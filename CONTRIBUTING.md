@@ -1,36 +1,42 @@
 # Contributing to PUMA Canvas
 
-Thank you for your interest in **PUMA Canvas**. Canvas is an **independent companion workspace** to the Netherlands Forensic Institute's [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma), not an official NFI product or validation service.
+**PUMA Canvas** is an independent open-source companion workbench for the Netherlands Forensic Institute's [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). It is not an official NFI product or validation service.
 
-> **Experimental Alpha (`0.1.0-alpha.0`):** Licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Schemas and interfaces remain subject to change in subsequent alpha releases.
-
----
-
-## Scope Boundaries
-
-- **Canvas vs Upstream NFI PUMA:**
-  - Changes to visual workflow authoring, blueprints, Magic Variables, execution overlays, practitioner review controls, execution history, session recording, and exports belong in PUMA Canvas.
-  - Changes to Android/iOS application `StateGraph` models, selectors, or upstream action implementations belong upstream in `NetherlandsForensicInstitute/puma`. Do not silently mutate a pinned `pumapy 7.1.0` checkout inside Canvas patches.
+> **Note:** PUMA Canvas (`0.1.0-alpha.0`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Schemas and interfaces may change in subsequent alpha releases.
 
 ---
 
-## Asset, Privacy & Sanitisation Rules
+## 1. Scope boundaries
 
-1. **Third-Party Artwork & Exclusions:** Existing third-party application icons in `ui/assets/app-icons/` are explicitly excluded from the Canvas `EUPL-1.2` licence grant with unresolved redistribution rights documented in `THIRD_PARTY_NOTICES.md` and `ui/assets/app-icons/NOTICE.md`. Do not add new trademarked publisher artwork without recording rights-holder provenance and explicit licence exclusion; built-in monogram badges cover unmapped apps automatically.
-2. **No Forensic Evidence, PII, or Local Paths:** Never commit live handset serials (`adb devices`), LAN IP addresses (`192.168.x.x`), personal local filesystem paths, real accounts, police/case references, or captured handset screenshots. Use `[SIMULATION]` fixtures and RFC 5737 addresses (`192.0.2.x`).
-3. **Licensed Dependencies & Media:** Any bundled asset or library must carry a verified OSI or `CC0-1.0` notice recorded in `THIRD_PARTY_NOTICES.md`.
+Keep changes aligned with the project's architectural boundary:
+
+- **Belongs in PUMA Canvas:** Visual workflow authoring, blueprints, Magic Variables, execution overlays, practitioner review controls, execution history, session recording, and evidence exports.
+- **Belongs upstream in `NetherlandsForensicInstitute/puma`:** Android or iOS application `StateGraph` models, UI selectors, and upstream action implementations. Do not mutate a pinned `pumapy 7.1.0` checkout inside Canvas patches.
 
 ---
 
-## Verification Before Submitting Changes
+## 2. Asset, privacy, and sanitisation rules
 
-Verify syntax, isolated Demonstration mode, and clean archive assembly locally before opening changes:
+1. **Third-party artwork and exclusions:** The `33` existing third-party application and platform icons in `ui/assets/app-icons/` (alongside locally drawn `android_settings.png`) are explicitly excluded from the Canvas `EUPL-1.2` licence grant and carry unresolved redistribution rights (documented in [Third-party notices](THIRD_PARTY_NOTICES.md) and [`ui/assets/app-icons/NOTICE.md`](ui/assets/app-icons/NOTICE.md)). Do not add new trademarked publisher artwork without recording rights-holder provenance and an explicit licence exclusion. Built-in monogram badges cover unmapped applications automatically.
+2. **No forensic evidence, PII, or local paths:** Never commit handset serials (`adb devices`), LAN IP addresses (`192.168.x.x`), personal filesystem paths, real accounts, case references, or captured handset screenshots. Use `[SIMULATION]` fixtures and RFC 5737 addresses (`192.0.2.x`).
+3. **Licensed dependencies and media:** Every bundled library or media asset must include a verified OSI-approved or `CC0-1.0` notice in [Third-party notices](THIRD_PARTY_NOTICES.md).
+
+---
+
+## 3. Verification before submitting changes
+
+Run syntax compilation, verify **Demonstration mode**, and verify clean recipient archive assembly locally before submitting a pull request:
 
 ```powershell
 python -m py_compile (Get-ChildItem -Filter '*.py' -Name)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Start-PUMA-Canvas-Demo.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\New-PUMA-Canvas-NativeArchive.ps1 -Commit HEAD -OutputArchive .\test-recipient.zip
 ```
 
-If working from the full development checkout containing regression suites, run offline verification in isolated temporary directories (`PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, `PUMA_MAP_OFFLINE=1`) pointing `PUMA_RESEARCH_ROOT` at a clean NFI PUMA `7.1.0` installation (`python -m unittest discover -s . -p "test_*.py"`).
+If you are working from a development checkout that includes the regression suite, run offline verification in isolated temporary directories (`PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, `PUMA_MAP_OFFLINE=1`) with `PUMA_RESEARCH_ROOT` pointed at a clean NFI PUMA `7.1.0` installation:
 
-Maintain the strict separation between **execution returned**, **observed outcome**, **practitioner confirmation**, and **independent verification** — never promote exit code `0` alone into verified device behaviour.
+```powershell
+python -m unittest discover -s . -p "test_*.py"
+```
+
+Always preserve the strict separation between **runner return**, **observed outcome**, **practitioner confirmation**, and **independent verification**. Exit code `0` indicates only reported successful runner completion, not proof of successful device activity.

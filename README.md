@@ -1,63 +1,80 @@
-<p align="left">
-  <img src="ui/assets/canvas-mark.png" alt="PUMA Canvas" width="240">
+<p align="center">
+  <img src="ui/assets/canvas-mark.png" alt="PUMA Canvas" width="372" />
 </p>
 
-# PUMA Canvas
+# PUMA Canvas (`0.1.0-alpha.0`)
 
-> **Status:** Experimental Alpha (`0.1.0-alpha.0`) · **Licence:** [EUPL-1.2](LICENSE)  
-> **Notice:** PUMA Canvas is an **independent companion project** to the Netherlands Forensic Institute's [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). It is **not** an official NFI product, endorsement, or validated forensic tool.  
+**PUMA Canvas** is an open-source, local-first visual workflow workbench for the [Netherlands Forensic Institute (NFI) PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). You use it to design reproducible mobile-application test scenarios, run them through a pinned NFI PUMA `7.1.0` runtime, review captured artefacts, and export self-contained evidence packages.
 
----
+> **Warning — Experimental alpha:** PUMA Canvas is an independent open-source companion project. It is not an official NFI product, is not accredited under ISO/IEC 17025, is not approved by the Forensic Science Regulator (FSR), and does not validate forensic tools or methods. Read [Known limitations](KNOWN_LIMITATIONS.md) before operational use.
 
-## What PUMA Canvas Is
-
-PUMA Canvas is a local desktop web workspace for authoring, executing, recording, inspecting, and exporting digital forensic ground-truth workflows alongside a pinned installation of **NFI PUMA (`pumapy 7.1.0`)**.
-
-It solves a practical problem in forensic testbench workflows: constructing repeatable, multi-step handset activities with explicit parameters, separating software return codes from observed device effects, keeping manual and automated practitioner logs synchronised, and reopening historical executions with preserved evidence and configuration outside any single live recorder session.
-
-### Relationship to Official NFI PUMA
-
-- **Official NFI PUMA (`7.1.0`)** provides the underlying Android/iOS application automation abstractions and `StateGraph` action implementations.
-- **PUMA Canvas** sits cleanly alongside an unmodified NFI PUMA checkout (`--native-only`), providing freeform workflow authoring, parameter inheritance, reusable blueprints, execution inspection, practitioner review, session recording, execution history, and tabular/ZIP evidence exports.
-- Application integrations in Native mode are inspected directly from your installed `pumapy 7.1.0` source tree into `docs/puma_app_capabilities.json`; Canvas never patches official NFI PUMA silently.
+> **Download release (`v0.1.0-alpha.0`):** Download the tested recipient package (`PUMA-Canvas-0.1.0-alpha.0-recipient.zip`) and its `SHA-256` checksum from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0).
 
 ---
 
-## Visual Overview (`[SIMULATION]` Examples)
+## Architecture and separation of responsibility
 
-The screenshots below were captured from synthetic `[SIMULATION]` fixtures in Demonstration mode (`Device execution disabled`).
+PUMA Canvas separates experiment design and record-keeping from device automation:
 
-| Workflow | View |
+- **Official NFI PUMA (`7.1.0`)** provides the Android and iOS application `StateGraph` models and execution primitives.
+- **PUMA Canvas (`puma-workbench`)** provides visual graph authoring, plain-English action configuration, reusable blueprints, execution overlays, practitioner review controls, persistent execution history, and evidence exports.
+
+*All screenshots below were captured using synthetic demonstration fixtures (`[SIMULATION]`), with no physical handset data or case information.*
+
+| Authoring canvas | Action configuration |
+| :---: | :---: |
+| ![Canvas authoring](docs/media/01_canvas_authoring.png) | ![Action configuration](docs/media/02_action_configuration.png) |
+| **Reusable blueprints** | **Execution visualisation overlay** |
+| ![Reusable blueprints](docs/media/03_blueprints.png) | ![Execution visualisation](docs/media/04_execution_visualisation.png) |
+| **Execution inspector and review** | **Ground-truth recorder** |
+| ![Execution inspector](docs/media/05_execution_inspector.png) | ![Ground-truth recorder](docs/media/06_ground_truth_recorder.png) |
+| **Execution history (`Runs`)** | **Recorder-independent export** |
+| ![Execution history](docs/media/07_execution_history.png) | ![Evidence export](docs/media/08_evidence_export.png) |
+
+---
+
+## Supported platforms and prerequisites
+
+| Component | Requirement or tested scope |
 | --- | --- |
-| **1. Canvas Authoring** — Dotted pan/zoom graph workspace with typed Native actions and conditional edges | ![Canvas authoring with Native actions](docs/media/01_canvas_authoring.png) |
-| **2. Natural-Language Action Configuration** — Sentence-style parameter editor with inherited profile values and inline overrides | ![Natural-language action configuration card](docs/media/02_action_configuration.png) |
-| **3. Reusable Blueprints** — Blueprint library books, pinned revisions, and inline step expansion | ![Blueprint library and reusable workflow blocks](docs/media/03_blueprints.png) |
-| **4. Power Automate-Style Execution Visualisation** — Floating execution status overlay and colour-coded step states (`Returned`, review indicator) | ![Power Automate style execution overlay on canvas](docs/media/04_execution_visualisation.png) |
-| **5. Execution Inspector** — Step-by-step outcomes, captured artefacts, practitioner confirmation, and technical separation | ![Execution inspector modal showing step evidence and review controls](docs/media/05_execution_inspector.png) |
-| **6. Ground-Truth Recorder** — Contemporaneous automated and manual timeline logging with session controls | ![Ground-truth session recorder panel](docs/media/06_ground_truth_recorder.png) |
-| **7. Execution History (`Runs`)** — Cross-scenario execution browser accessible across restarts without keeping a scenario open | ![Cross-scenario execution history browser](docs/media/07_execution_history.png) |
-| **8. Recorder-Independent Evidence Export** — Execution-scoped CSV, XLSX, JSONL, JSON manifest, and ZIP package with `SHA256SUMS.txt` | ![Recorder-independent execution export dialog](docs/media/08_evidence_export.png) |
-
----
-
-## Supported Platforms & Prerequisites
-
-| Component | Requirement |
-| --- | --- |
-| **Operating system** | Windows 10 / Windows 11 (x64) |
-| **Python** | CPython **3.12** (`py -3.12`), 64-bit |
-| **Git** | Git for Windows (`git` on `PATH`) |
-| **Pinned NFI PUMA** | Official release `7.1.0` (commit `2692ddc896c624d12ea8f8c877948992375cb877`, tree `8336f526e5e216a666745e0f697bad457e2009ef`) |
-| **Android** | Physical-device execution tested on a Motorola Moto G32 running Android 13. Wider device and application compatibility has not been established. *(Normal mode physical runs require an authorised Android handset, Android SDK Platform-Tools `adb`, and Appium on `http://127.0.0.1:4723`.)* |
+| **Host operating system** | Windows 10 or Windows 11 (x64). |
+| **Python** | 64-bit CPython `3.12` (`py -3.12`). |
+| **Git** | Git for Windows (`git` on `PATH`). |
+| **Pinned NFI PUMA** | Official release `7.1.0` (commit `2692ddc896c624d12ea8f8c877948992375cb877`, tree `8336f526e5e216a666745e0f697bad457e2009ef`). |
+| **Android** | Physical-device execution tested on a Motorola Moto G32 running Android 13. Wider device and application compatibility has not been established. Normal-mode physical runs require an authorised Android handset, Android SDK Platform-Tools (`adb`), and Appium on `http://127.0.0.1:4723`. |
 | **iOS** | Action catalogue included. Physical-device execution has not been tested for this release. |
 
 ---
 
-## Installation & Launch Modes
+## Installation
 
-Unpack the recipient archive to a staging folder, then run `Install-PUMA-Canvas-Native.ps1` targeting a **new** destination directory (paths with spaces are supported).
+> **Caution:** Always target a new destination folder that does not yet exist. The installer refuses to overwrite an existing directory to protect prior installations and evidence. Paths with spaces are supported.
 
-### Offline Installation (Verified Bundle & Wheelhouse)
+### Online installation from the extracted release folder (recommended)
+
+1. Download and extract `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0) into a staging folder.
+2. Open PowerShell in the extracted folder and run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 -Online -Destination "C:\PUMA Canvas\Alpha"
+```
+
+This installs from the extracted folder (`-CanvasDir`, default), clones official NFI PUMA `7.1.0` from GitHub, and installs hash-verified binary wheels from PyPI.
+
+### Alternative: Online installation directly from the ZIP archive
+
+Requires `Install-PUMA-Canvas-Native.ps1` and `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` in the current folder plus HTTPS access to GitHub and PyPI:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
+  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.0-recipient.zip `
+  -Online `
+  -Destination "C:\PUMA Canvas\Alpha"
+```
+
+### Alternative: Offline installation (verified bundle and wheelhouse)
+
+Requires the Canvas recipient ZIP archive, a verified NFI PUMA `7.1.0` Git bundle (`-PumaBundle`), and a pre-populated hash-checked wheelhouse directory (`-Wheelhouse`):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
@@ -67,75 +84,71 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native
   -Destination "C:\PUMA Canvas\Alpha"
 ```
 
-### Online Installation (Extracted Folder + GitHub `7.1.0` + Hash-Verified PyPI Wheels)
+---
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
-  -Online `
-  -Destination "C:\PUMA Canvas\Alpha"
-```
+## Startup modes
 
-### Startup Modes
-
-| Mode | Launcher | Port & Data Directory | Purpose |
+| Mode | Launcher | URL and data directory | Behaviour |
 | --- | --- | --- | --- |
-| **Normal practitioner mode** | `Start-PUMA-Canvas.ps1` | `http://127.0.0.1:8642/` · `<install>\native-data` | Supports authorised physical handset discovery, live Appium execution, synthetic fixtures, history, and exports |
-| **Demonstration mode** | `Start-PUMA-Canvas-Demo.ps1` | `http://127.0.0.1:8643/` · `<install>\demo-data` | Isolated synthetic `[SIMULATION]` database pre-seeded for offline walkthroughs; live ADB discovery and physical dispatch return `HTTP 403` |
-| **Development & test mode** | *(Source checkout only)* | Disposable temp directories | Reserved for engineering and regression suites (`PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, `PUMA_MAP_OFFLINE=1`) |
+| **Normal practitioner mode** | `Start-PUMA-Canvas.ps1` | `http://127.0.0.1:8642/` · `<install>\native-data` | Enables authorised ADB device discovery, live Appium runs, synthetic fixtures, execution history, and exports. |
+| **Demonstration mode** | `Start-PUMA-Canvas-Demo.ps1` | `http://127.0.0.1:8643/` · `<install>\demo-data` | Seeds an isolated synthetic `[SIMULATION]` database for offline walkthroughs. Blocks ADB discovery and physical dispatch server-side (`HTTP 403`). |
+| **Development and test mode** | Source checkout only | Disposable temporary directories | Reserved for offline test suites (`PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, `PUMA_MAP_OFFLINE=1`). |
 
-> Note: `Start-PUMA-Canvas-Native.ps1` remains available for compatibility and defaults safely to **Demonstration mode** (`--preview`) unless `-Live` or `-Mode Normal` is explicitly supplied.
-
----
-
-## First Experiment Walkthrough
-
-1. Launch **Demonstration mode** (`Start-PUMA-Canvas-Demo.ps1`) to explore safely without hardware, or **Normal practitioner mode** (`Start-PUMA-Canvas.ps1`) with synthetic fixtures or an authorised test handset.
-2. Open the **Devices** pill (top left) to confirm your active target device (for example `Synthetic Handset A [SIMULATION]`), accounts, or registered targets.
-3. Click actions from the right-hand **Actions** shelf (or drag them onto the canvas) and link ports (`on_success`, `on_failure`, `always`).
-4. Double-click any action card to inspect or override natural-language inputs and device selection, then press `Ctrl+S` (or click **Save**) to save the scenario.
-5. Click **Run** (or open `▾` next to **Run** to choose `Complete`, `Step`, `Repeat ×N`, or `Selected`).
-6. Open **Inspect run** or **Runs** (top toolbar) to examine outcomes, recorded artefacts, complete pending practitioner reviews, export `.csv` / `.xlsx` / `.jsonl` / `.json` / `.zip` packages, or duplicate a historical scenario cleanly for a new revision.
+> **Note:** `Start-PUMA-Canvas-Native.ps1` remains available for backwards compatibility. It starts in **Demonstration mode** (`--preview`) by default unless you pass `-Live` or `-Mode Normal`.
 
 ---
 
-## Execution History, Evidence Inspection & Exports
+## First experiment walkthrough
 
-- **Execution History (`Runs`):** Always accessible from the top toolbar (`Runs`) even after closing and restarting Canvas, or when the original editable scenario has since been modified or deleted.
-- **Forensic Status Separation:** Canvas never treats `exit_code == 0` as proof that the intended real-world activity succeeded on a device. Returned steps require practitioner review (`Confirmed` / `Rejected` / `Unable to confirm`), which remains separate from `Independent verification`.
-- **Recorder-Independent Exports:** Select any execution in **Runs** or **Inspect run** and click **Export** to download CSV, XLSX (formula-neutralised), JSONL, JSON manifest, individual native artefacts (`results.json`, `puma_gtl.log`, console logs, screenshots), or a self-contained `.zip` archive with `SHA256SUMS.txt`.
-- **Ground-Truth Recorder (`Record`):** Optional live session panel for capturing timestamped automated and manual events alongside scenario runs.
+1. Start **Demonstration mode** (`Start-PUMA-Canvas-Demo.ps1`) to explore without hardware, or start **Normal practitioner mode** (`Start-PUMA-Canvas.ps1`) for bench work.
+2. Select the **Devices** pill in the top-left corner and verify the active target device (for example, `Synthetic Handset A [SIMULATION]`).
+3. In the right-hand **Actions** shelf, select actions to add them to the canvas, then link output ports to input ports (`on_success`, `on_failure`, or `always`).
+4. Double-click an action card to edit its parameters or target device, then select **Apply**.
+5. Press `Ctrl+S` (or select **Save**) to save the scenario revision.
+6. Select **Run** (or open the **▾** menu beside **Run** to choose **Complete**, **Step**, **Repeat ×N**, or **Selected**).
+7. Select **Inspect run** or **Runs** in the top toolbar to review artefacts, record practitioner verdicts, export evidence packages, or duplicate a historical scenario into a new draft.
 
 ---
 
-## Known Limitations
+## Execution history, review, and exports
 
-Canvas is an **experimental alpha** and makes **no claim** of ISO/IEC 17025 accreditation, Forensic Science Regulator (FSR) approval, universal device compatibility, or complete application support. Important documented boundaries include:
+- **Persistent execution history (`Runs`):** Remains available after restarts and after the original scenario is edited or deleted.
+- **Forensic status separation:** Exit code `0` indicates only reported successful runner completion, not proof that the intended activity occurred on the device. Returned steps require practitioner review (**Confirmed**, **Rejected**, or **Unable to confirm**), which remains distinct from **Independent verification**.
+- **Recorder-independent exports:** From **Runs** or **Inspect run**, select **Export** to download CSV, formula-neutralised XLSX, JSONL, JSON manifest, individual raw artefacts (`results.json`, `puma_gtl.log`, console logs, screenshots), or a `.zip` package with `SHA256SUMS.txt`.
+- **Ground-truth recorder (`Record`):** Optional live session panel that records automated steps and manual practitioner notes in chronological order.
+
+---
+
+## Key limitations
+
+Canvas makes no claim of ISO/IEC 17025 accreditation, FSR approval, universal device compatibility, or complete application support:
 
 - **Android:** Physical-device execution tested on a Motorola Moto G32 running Android 13. Wider device and application compatibility has not been established.
 - **iOS:** Action catalogue included. Physical-device execution has not been tested for this release.
-- **Google Maps (`26.49.00` vs `26.47.00` pin):** Official `pumapy 7.1.0` targets `26.47.00`; newer Maps versions fail `home_state` detection.
-- **Motorola Android Settings & messaging apps:** System settings UI structure varies by OEM OS build, and messaging actions depend on account login state and privacy controls.
-- **Sequential worker queue & step repetition:** Scenarios run sequentially in a single worker queue, and single-step mode executes one attempt per action by design.
-- **Silent loss of unavailable inputs on form apply:** If a saved scenario references an action or parameter missing from the active catalogue, UI form application can discard unavailable keys (fix targeted for `0.1.0-alpha.1`).
-- **Third-party application icons:** Application-specific icons (`ui/assets/app-icons/*.png`) are retained for usability and identification, are **explicitly excluded from the `EUPL-1.2` licence grant**, and carry unresolved redistribution rights (attribution does not constitute permission; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`ui/assets/app-icons/NOTICE.md`](ui/assets/app-icons/NOTICE.md)). Built-in monogram badges serve as automatic fallback for unmapped or removed icons.
+- **Google Maps version pin:** Official `pumapy 7.1.0` targets `26.47.00`. Google Maps `26.49.00` fails `home_state` detection.
+- **OEM settings and messaging apps:** System settings screens vary by OEM build, and messaging actions depend on active accounts and privacy settings.
+- **Sequential execution:** Scenarios run in a single sequential worker queue. Single-step mode runs one attempt per action by design.
+- **Unavailable scenario parameters (`0.1.0-alpha.1` fix planned):** If a saved scenario references an action or parameter missing from the active catalogue, applying the step card form in `ui/canvas.js` can discard those unavailable keys.
+- **Third-party application icons:** `33` third-party application and platform icons (`ui/assets/app-icons/*.png`, alongside locally drawn `android_settings.png`) are retained for usability and identification. They are **explicitly excluded from the `EUPL-1.2` licence grant** and carry unresolved redistribution rights; attribution does not constitute permission (see [Third-party notices](THIRD_PARTY_NOTICES.md) and [`ui/assets/app-icons/NOTICE.md`](ui/assets/app-icons/NOTICE.md)). Built-in monogram badges act as automatic fallbacks when an icon is absent.
 
-Read [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) in full before operational use.
+Read [Known limitations](KNOWN_LIMITATIONS.md) in full before operational use.
 
 ---
 
-## Problem Reporting & Further Documentation
+## Documentation index and issue reporting
 
-- Check **About & compatibility** inside Canvas (`...` menu -> `About & compatibility`) for active mode, Canvas version, and Native PUMA commit details.
-- Include Canvas version, mode (`Normal` / `Demonstration`), sanitised console logs, and synthetic reproduction steps when reporting issues. **Never attach real device extractions, case data, hardware serials, LAN IPs, or credentials.**
+Open **...** → **About & compatibility** inside Canvas to view the active mode, Canvas version, and pinned Native PUMA commit.
 
-| Document | Purpose |
+> **Warning:** Never attach real device extractions, case data, hardware serials, LAN IP addresses, or credentials to issue reports. Include only the Canvas version, active mode, sanitised logs, and synthetic reproduction steps.
+
+| Document | Contents |
 | --- | --- |
-| [`GETTING_STARTED.md`](GETTING_STARTED.md) | Step-by-step cold-start installation, mode selection, and first synthetic run |
-| [`USER_GUIDE.md`](USER_GUIDE.md) | Authoring, Blueprints, Safeguards, Recorder, `Runs` history, and Exports |
-| [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) | Forensic truth model, explicit non-claims, and tested compatibility boundaries |
-| [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | Common installation, startup, ADB/Appium, and safeguard prompts |
-| [`SECURITY.md`](SECURITY.md) | Localhost trust boundary, credential handling, and `pumapy 7.1.0` advisories |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution rules, asset rules, and offline development checks |
-| [`CHANGELOG.md`](CHANGELOG.md) | Changes through `0.1.0-alpha.0` |
-| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Bundled dependency and asset attributions (`EUPL-1.2`, `BSD-2-Clause`, `CC0-1.0`) |
-| [`LICENSE`](LICENSE) | Root open-source licence (`EUPL-1.2`, compatible with NFI PUMA `7.1.0`) |
+| [Getting started](GETTING_STARTED.md) | Cold-start installation, mode selection, and first synthetic run |
+| [User guide](USER_GUIDE.md) | Workspace layout, authoring, blueprints, safeguards, history, and exports |
+| [Known limitations](KNOWN_LIMITATIONS.md) | Explicit non-claims, forensic truth model, and tested boundaries |
+| [Troubleshooting](TROUBLESHOOTING.md) | Installation, startup, ADB/Appium, and safeguard error resolutions |
+| [Security policy](SECURITY.md) | Localhost trust boundary, credential handling, and `pumapy 7.1.0` advisories |
+| [Contributing](CONTRIBUTING.md) | Scope boundaries, asset rules, and offline verification checks |
+| [Changelog](CHANGELOG.md) | Release history through `0.1.0-alpha.0` |
+| [Third-party notices](THIRD_PARTY_NOTICES.md) | Bundled library, audio, and icon notices (`EUPL-1.2`, `BSD-2-Clause`, `CC0-1.0`) |
+| [Licence](LICENSE) | Root open-source licence (`EUPL-1.2`, compatible with NFI PUMA `7.1.0`) |
