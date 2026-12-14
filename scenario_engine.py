@@ -394,7 +394,7 @@ def normalize_scenario(raw: dict) -> dict:
                 "instance_mode": inst_mode,
                 "expanded": bool(raw_bp.get("expanded", False)),
                 "role_bindings": {str(k): str(v) for k, v in (raw_bp.get("role_bindings") or {}).items() if k},
-                "param_values": {str(k): str(v) for k, v in (raw_bp.get("param_values") or {}).items() if v is not None},
+                "param_values": {str(k): copy.deepcopy(v) for k, v in (raw_bp.get("param_values") or {}).items() if v is not None},
                 "repetitions": reps_clamped,
                 "delay_between_ms": max(0, int(raw_bp.get("delay_between_ms") if raw_bp.get("delay_between_ms") is not None else ((snap or {}).get("default_delay_between_ms") or 0))),
                 "pinned_snapshot": snap,
@@ -593,6 +593,7 @@ def expand_scenario_blueprints(raw_or_scn: dict, *, _visited: frozenset[str] = f
                 st_sess.pop("writes_authorized", None)
 
                 # Apply exposed parameter bindings targeting this step
+                bp_bound_planned: dict[str, str] = {}
                 for pname, pdef in param_defs.items():
                     pval = rep_params.get(pname, "")
                     for b in (pdef.get("bindings") or []):
@@ -601,15 +602,21 @@ def expand_scenario_blueprints(raw_or_scn: dict, *, _visited: frozenset[str] = f
                             fld = b.get("field", "")
                             if tgt_bucket == "inputs" and fld:
                                 st_inputs[fld] = pval
+                                bp_bound_planned[fld] = f"{{{{bp_in.{pname}}}}}"
                             elif tgt_bucket == "session_inputs" and fld and fld != "writes_authorized":
                                 st_sess[fld] = pval
 
-                def _subst(val: Any) -> str:
-                    s = str(val)
+                def _subst(val: Any) -> Any:
+                    if not isinstance(val, str):
+                        return copy.deepcopy(val)
+                    s = val
                     for m in list(bp_mod._BP_IN_PATTERN.finditer(s)):
                         pn = m.group(1)
                         if pn in rep_params:
-                            s = s.replace(m.group(0), rep_params[pn])
+                            rv = rep_params[pn]
+                            if s == m.group(0) and not isinstance(rv, str):
+                                return copy.deepcopy(rv)
+                            s = s.replace(m.group(0), str(rv))
                     for tok in action_catalog.extract_template_vars(s):
                         sm = bp_mod._STEP_OUT_PATTERN.match(tok)
                         if sm and sm.group(1) in sid_to_nid:
@@ -621,8 +628,8 @@ def expand_scenario_blueprints(raw_or_scn: dict, *, _visited: frozenset[str] = f
                 resolved_in = {k: _subst(v) for k, v in st_inputs.items()}
                 resolved_sess = {k: _subst(v) for k, v in st_sess.items()}
                 st_asr = copy.deepcopy(st.get("assertions") or {"check": "manual", "target": "", "expected": ""})
-                st_asr["target"] = _subst(st_asr.get("target") or "")
-                st_asr["expected"] = _subst(st_asr.get("expected") or "")
+                st_asr["target"] = str(_subst(st_asr.get("target") or ""))
+                st_asr["expected"] = str(_subst(st_asr.get("expected") or ""))
 
                 st_ovr = list(st.get("overrides") or [])
                 st_timing = copy.deepcopy(st.get("timing") or dict(node.get("timing") or {}))
@@ -698,6 +705,27 @@ def expand_scenario_blueprints(raw_or_scn: dict, *, _visited: frozenset[str] = f
                         "role_id": role_id,
                         "repetition": rep,
                         "total_repetitions": reps,
+                        **(
+                            {
+                                "planned_inputs": {
+                                    **{
+                                        k: ("[REDACTED]" if _SENSITIVE_BINDING_KEYS.search(str(k)) else str(v))
+                                        for k, v in bp_bound_planned.items()
+                                    },
+                                    **{
+                                        k: ("[REDACTED]" if _SENSITIVE_BINDING_KEYS.search(str(k)) else str(v))
+                                        for k, v in (st.get("inputs") or {}).items()
+                                        if isinstance(v, str) and "{{" in v
+                                    },
+                                }
+                            }
+                            if bp_bound_planned
+                            or (
+                                isinstance(st.get("inputs"), dict)
+                                and any(isinstance(v, str) and "{{" in v for v in (st.get("inputs") or {}).values())
+                            )
+                            else {}
+                        ),
                         **({"source_blueprint": copy.deepcopy(st["source_provenance"])} if isinstance(st.get("source_provenance"), dict) and st["source_provenance"] else {}),
                     },
                 })
@@ -836,7 +864,7 @@ def upgrade_blueprint_node(raw_or_scn: dict, node_id: str) -> dict:
     valid_roles = {r["id"] for r in snap.get("roles", [])}
     valid_params = {p["name"]: p for p in snap.get("exposed_params", [])}
     new_roles = {k: v for k, v in (bp_cfg.get("role_bindings") or {}).items() if k in valid_roles}
-    new_params = {k: v for k, v in (bp_cfg.get("param_values") or {}).items() if k in valid_params}
+    new_params = {str(k): copy.deepcopy(v) for k, v in (bp_cfg.get("param_values") or {}).items() if v is not None}
     for pname, pdef in valid_params.items():
         if pname not in new_params and pdef.get("default"):
             new_params[pname] = str(pdef["default"])
@@ -1120,7 +1148,195 @@ def _redact_provenance(prov: dict) -> dict:
         }
     if isinstance(prov.get("configuration_snapshot"), dict):
         out["configuration_snapshot"] = _redact_mapping(prov["configuration_snapshot"])
+    if isinstance(prov.get("intended_activity"), dict):
+        out["intended_activity"] = _redact_mapping(prov["intended_activity"])
     return out
+
+
+def _is_sensitive_param(field_name: str, field_def: dict | None = None) -> bool:
+    if _SENSITIVE_BINDING_KEYS.search(str(field_name or "")):
+        return True
+    pm = (field_def or {}).get("presentation") if isinstance((field_def or {}).get("presentation"), dict) else {}
+    if pm.get("secret") or pm.get("masked"):
+        return True
+    try:
+        import presentation_catalog
+        return bool(presentation_catalog._is_secret_field(str(field_name or "")))
+    except Exception:
+        return False
+
+
+def _build_intended_activity(
+    app_def: dict | None,
+    act_def: dict | None,
+    provenance: dict,
+    *,
+    session_inputs: dict[str, Any] | None = None,
+    scenario_revision: int | None = None,
+    blueprint_provenance: dict | None = None,
+) -> dict[str, Any]:
+    """Build deterministic, redacted intended-activity metadata reusing Canvas block summaries."""
+    if not isinstance(act_def, dict) or not act_def.get("id"):
+        return {
+            "available": False,
+            "summary": "",
+            "compact": "",
+            "unavailable_reason": "Intended activity details are unavailable for this historical execution.",
+            "scenario_revision": scenario_revision,
+            "source": "unavailable",
+        }
+
+    snap = provenance.get("configuration_snapshot") if isinstance(provenance.get("configuration_snapshot"), dict) else {}
+    raw_inputs = dict(provenance.get("raw_inputs") or {})
+    resolved_inputs = dict(provenance.get("resolved_inputs") or {})
+    bindings_used = provenance.get("bindings_used") if isinstance(provenance.get("bindings_used"), dict) else {}
+    param_sources = snap.get("parameter_sources") if isinstance(snap.get("parameter_sources"), dict) else {}
+    input_sources = {
+        k: str(v.get("source") or "")
+        for k, v in param_sources.items()
+        if isinstance(v, dict)
+    }
+
+    fields = list(act_def.get("fields") or [])
+    fmap = {f["name"]: f for f in fields if isinstance(f, dict) and f.get("name")}
+    safe_resolved = {
+        k: ("[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else v)
+        for k, v in resolved_inputs.items()
+    }
+    safe_raw = {
+        k: ("[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else v)
+        for k, v in raw_inputs.items()
+    }
+    safe_session = {
+        k: ("[REDACTED]" if _is_sensitive_param(k) else v)
+        for k, v in (session_inputs or {}).items()
+    }
+
+    bp_prov = blueprint_provenance if isinstance(blueprint_provenance, dict) else {}
+    bp_planned = bp_prov.get("planned_inputs") if isinstance(bp_prov.get("planned_inputs"), dict) else {}
+    combined_planned = dict(safe_raw)
+    for k, v in bp_planned.items():
+        if k not in combined_planned or "{{" not in str(combined_planned.get(k) or ""):
+            combined_planned[k] = "[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else str(v)
+
+    device_alias = str(snap.get("device_alias") or "")
+    persona_name = str(((snap.get("assigned_persona") or {}).get("name")) or "")
+    app_name = str((app_def or {}).get("name") or (app_def or {}).get("id") or "")
+
+    summary_obj = action_catalog.build_node_instruction_summary(
+        app_def,
+        act_def,
+        safe_resolved,
+        safe_session,
+        device_alias=device_alias,
+        persona_name=persona_name,
+        mask_secrets=True,
+        input_sources=input_sources,
+    )
+    detailed = str(summary_obj.get("detailed_instruction") or summary_obj.get("instruction") or "").strip()
+    compact = str(summary_obj.get("compact_instruction") or detailed or act_def.get("label") or "").strip()
+
+    # Preserve full non-secret URL in the inspector detail sentence when Canvas card summary truncated it
+    if detailed:
+        for url_field in ("url_string", "url"):
+            full_url = str(safe_resolved.get(url_field) or "").strip()
+            if full_url and full_url != "[REDACTED]" and full_url not in detailed:
+                for seg in summary_obj.get("segments") or []:
+                    if isinstance(seg, dict) and seg.get("field") == url_field and seg.get("text"):
+                        seg_txt = str(seg["text"])
+                        if seg_txt and seg_txt in detailed:
+                            detailed = detailed.replace(seg_txt, full_url, 1)
+                            break
+
+    base_sentence = detailed or str(act_def.get("label") or act_def.get("id") or "Action").strip()
+    sentence = base_sentence.rstrip(".")
+    if app_name and app_name.lower() not in sentence.lower():
+        sentence = f"{sentence} using {app_name}"
+    if device_alias and device_alias.lower() not in sentence.lower():
+        sentence = f"{sentence} on {device_alias}"
+    sentence = f"{sentence}."
+
+    # Distinguish planned Magic Variable / blueprint expressions from resolved values
+    parameter_resolutions: list[dict[str, str]] = []
+    all_keys = list(dict.fromkeys([*combined_planned.keys(), *safe_resolved.keys()]))
+    for fn in all_keys:
+        if _is_sensitive_param(fn, fmap.get(fn)):
+            continue
+        planned_val = str(combined_planned.get(fn) or "")
+        resolved_val = str(safe_resolved.get(fn) or "")
+        has_expr = "{{" in planned_val and "}}" in planned_val
+        if not has_expr and planned_val == resolved_val:
+            continue
+        if not planned_val or not resolved_val or planned_val == resolved_val:
+            continue
+        fdef = fmap.get(fn) or {}
+        pm = fdef.get("presentation") if isinstance(fdef.get("presentation"), dict) else {}
+        label = str(pm.get("display_name") or fdef.get("label") or fn)
+        if fn in bp_planned:
+            src_kind = "blueprint_parameter"
+        elif any(tok in planned_val for tok in bindings_used):
+            src_kind = "magic_variable"
+        elif has_expr:
+            src_kind = "magic_variable"
+        else:
+            src_kind = "resolved"
+        parameter_resolutions.append({
+            "field": fn,
+            "label": label,
+            "planned": planned_val,
+            "resolved": resolved_val,
+            "source": src_kind,
+        })
+
+    planned_summary = ""
+    if parameter_resolutions:
+        planned_obj = action_catalog.build_node_instruction_summary(
+            app_def,
+            act_def,
+            combined_planned,
+            safe_session,
+            device_alias=device_alias,
+            persona_name=persona_name,
+            mask_secrets=True,
+            input_sources=input_sources,
+        )
+        planned_summary = str(planned_obj.get("detailed_instruction") or planned_obj.get("instruction") or "").strip()
+
+    acct = snap.get("configured_account") if isinstance(snap.get("configured_account"), dict) else {}
+    acct_display = ""
+    if str(acct.get("status") or "") not in {"", "not_configured"}:
+        d_txt = str(acct.get("display") or "").strip()
+        i_txt = str(acct.get("identifier") or "").strip()
+        if d_txt and i_txt and d_txt != i_txt:
+            acct_display = f"{d_txt} ({i_txt})"
+        else:
+            acct_display = d_txt or i_txt
+
+    recipient = ""
+    for rf in (*action_catalog.TARGETS, *RECIPIENT_WARNING_FIELDS):
+        if _is_sensitive_param(rf, fmap.get(rf)):
+            continue
+        rv = str(safe_resolved.get(rf) or "").strip()
+        if rv and rv != "[REDACTED]":
+            recipient = rv
+            break
+
+    return _redact_mapping({
+        "available": True,
+        "summary": sentence,
+        "instruction": base_sentence,
+        "compact": compact,
+        "planned_summary": planned_summary,
+        "parameter_resolutions": parameter_resolutions,
+        "app_name": app_name,
+        "device_alias": device_alias,
+        "account_display": acct_display,
+        "recipient": recipient if (recipient and recipient.lower() not in sentence.lower()) else "",
+        "scenario_revision": scenario_revision,
+        "blueprint_name": str(bp_prov.get("blueprint_name") or ""),
+        "blueprint_revision": bp_prov.get("blueprint_revision"),
+        "source": "recorded_attempt",
+    })
 
 
 RECIPIENT_WARNING_FIELDS = frozenset({
@@ -2014,6 +2230,11 @@ def resolve_node_configuration(
         else:
             eff_session[fn] = ""
             sources[f"session:{fn}"] = {"source": "unset", "label": "Unset"}
+
+    for raw_sk, raw_sv in (node.get("session_inputs") or {}).items():
+        if raw_sk not in eff_session and raw_sv is not None and raw_sv != "":
+            eff_session[raw_sk] = raw_sv
+            sources[f"session:{raw_sk}"] = {"source": "unavailable", "label": "Unavailable parameter (preserved)"}
 
     if node["app_id"] == "discord" and node["action_id"] not in action_catalog.DISCORD_PEER_FREE:
         peer = (node.get("inputs") or {}).get("peer_display")
@@ -3897,7 +4118,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                     exp_fixes.setdefault(nid, auth_fix)
                     exp_badges.setdefault(nid, "Auth writes")
                     raise ValueError(f"{app_def['name']} requires 'writes_authorized = true' in account profile or scenario defaults.")
-            if session_fields:
+            if session_fields or resolved_session:
                 action_catalog.validate_session({**app_def, "session_fields": session_fields}, resolved_session, allow_vars=True)
             if act_def.get("requires_recipient") and rconf["profile"].get("approved_contacts"):
                 recip_val = next((resolved_inputs.get(k, "") for k in action_catalog.TARGETS if resolved_inputs.get(k)), "")
@@ -4377,6 +4598,14 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     if node.get("blueprint_provenance"):
         provenance_payload["blueprint"] = node["blueprint_provenance"]
     provenance = _redact_provenance(provenance_payload)
+    provenance["intended_activity"] = _build_intended_activity(
+        app_def,
+        act_def,
+        provenance,
+        session_inputs=resolved_session,
+        scenario_revision=scenario.get("revision", 1),
+        blueprint_provenance=node.get("blueprint_provenance"),
+    )
     assert_bindings = dict(bindings) | {
         k: str(v["value"]) for k, v in trace_bindings.items() if isinstance(v, dict) and "value" in v
     }
@@ -5151,6 +5380,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "outcome": outcome_msg, "error": err_msg, "run_id": run_id,
                             "started_at": started_at, "ended_at": ended_at,
                             "evidence_persisted": bool(run_id), "exit_code": rc,
+                            "intended_activity": copy.deepcopy(prov.get("intended_activity")) if isinstance(prov.get("intended_activity"), dict) else None,
                         })
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(diag, shot_path, run_id)
                         if execution_channel == "synthetic":
@@ -5245,6 +5475,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "outcome": outcome, "error": err_msg, "run_id": partial_run_id,
                             "started_at": started_at, "ended_at": ended_at,
                             "evidence_persisted": bool(partial_run_id), "exit_code": None,
+                            "intended_activity": copy.deepcopy(prov.get("intended_activity")) if isinstance(prov.get("intended_activity"), dict) else None,
                         })
                         logs.append(f"[{nid}] ERROR: {err_msg}")
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(
@@ -6061,9 +6292,129 @@ def duplicate_historical_scenario(srun_id: str, *, new_name: str = "") -> dict:
 
 
 _TIMING_BOUNDARIES_NOTE = (
-    "total_elapsed_ms measures Canvas host step start-to-finish (including setup/import); "
-    "runner_duration_ms measures in-runner execution; unmeasured phases stay null."
+    "Host start and runner return timestamps reflect the workstation clock and do not prove "
+    "the exact moment an on-device activity occurred. total_elapsed_ms measures host step "
+    "start-to-finish (including setup/import); runner_duration_ms measures in-runner execution; "
+    "unmeasured phases stay null."
 )
+
+_TIMESTAMP_PROVENANCE_LABELS = {
+    "host_utc": "Host workstation clock (UTC)",
+    "host_filesystem_mtime": "File modification time (host filesystem)",
+    "native_puma_utc": "Native PUMA recorded timestamp",
+    "device_reported_utc": "Device-reported clock",
+    "unavailable": "Not recorded",
+}
+
+
+def _artifact_timestamp_entry(art: dict) -> dict:
+    name = str(art.get("name") or (Path(art["path"]).name if art.get("path") else "artefact"))
+    kind = str(art.get("kind") or "Artifact")
+    captured = str(art.get("captured_at") or "").strip()
+    prov = str(art.get("timestamp_provenance") or "").strip()
+    if captured:
+        if not prov:
+            prov = "native_puma_utc"
+    else:
+        mtime_rec = str(art.get("mtime_utc") or "").strip()
+        if mtime_rec:
+            captured = mtime_rec
+            prov = prov or "host_filesystem_mtime"
+        elif art.get("path"):
+            try:
+                p = Path(str(art["path"]))
+                if p.is_file():
+                    captured = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds")
+                    prov = "host_filesystem_mtime"
+            except OSError:
+                pass
+    if not captured:
+        prov = "unavailable"
+    return {
+        "name": name,
+        "kind": kind,
+        "captured_at": captured,
+        "provenance": prov,
+        "provenance_label": _TIMESTAMP_PROVENANCE_LABELS.get(prov, prov or "Not recorded"),
+    }
+
+
+def _build_attempt_timing(
+    *,
+    started_at: str,
+    ended_at: str,
+    state: str,
+    run_id: str = "",
+    attempt_id: str = "",
+    run_obj: dict | None = None,
+    artifacts: list | None = None,
+    diag_timing: dict | None = None,
+    diag: dict | None = None,
+    screenshot_path: str = "",
+) -> dict:
+    dt_map = diag_timing if isinstance(diag_timing, dict) else {}
+    d_map = diag if isinstance(diag, dict) else {}
+    raw_runner_dur = dt_map.get("runner_duration_ms")
+    if type(raw_runner_dur) is not int:
+        raw_runner_dur = d_map.get("duration_ms") if type(d_map.get("duration_ms")) is int else None
+
+    art_ts_list: list[dict] = []
+    seen_art_names: set[str] = set()
+    for art in artifacts or []:
+        if not isinstance(art, dict):
+            continue
+        entry = _artifact_timestamp_entry(art)
+        art_ts_list.append(entry)
+        seen_art_names.add(entry["name"])
+
+    if screenshot_path and not any(a["kind"] == "Screenshot" and a["captured_at"] for a in art_ts_list):
+        p = Path(str(screenshot_path))
+        if p.name not in seen_art_names:
+            try:
+                if p.is_file():
+                    captured = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds")
+                    art_ts_list.append({
+                        "name": p.name,
+                        "kind": "Screenshot",
+                        "captured_at": captured,
+                        "provenance": "host_filesystem_mtime",
+                        "provenance_label": _TIMESTAMP_PROVENANCE_LABELS["host_filesystem_mtime"],
+                    })
+            except OSError:
+                pass
+
+    shot_entry = next((a for a in art_ts_list if a["kind"] == "Screenshot" and a["captured_at"]), None)
+    r_meta = (run_obj.get("metadata") if isinstance(run_obj, dict) and isinstance(run_obj.get("metadata"), dict) else {})
+    native_started = str((run_obj or {}).get("started") or "").strip()
+    native_ended = str((run_obj or {}).get("ended") or "").strip()
+    device_reported = str(r_meta.get("device_reported_utc") or "").strip()
+    resolved_attempt_id = str(attempt_id or (run_obj or {}).get("attempt_id") or "").strip()
+
+    s_at = str(started_at or "").strip()
+    e_at = str(ended_at or "").strip()
+    return {
+        "started_at": s_at,
+        "ended_at": e_at,
+        "total_elapsed_ms": _elapsed_ms(s_at, e_at, active=(state == "running")),
+        "runner_duration_ms": raw_runner_dur,
+        "navigation_ms": dt_map.get("navigation_ms") if type(dt_map.get("navigation_ms")) is int else None,
+        "activity_ms": dt_map.get("activity_ms") if type(dt_map.get("activity_ms")) is int else None,
+        "evidence_ms": dt_map.get("evidence_ms") if type(dt_map.get("evidence_ms")) is int else None,
+        "timestamp_source": "host_utc",
+        "timestamp_source_label": _TIMESTAMP_PROVENANCE_LABELS["host_utc"],
+        "timing_boundaries": _TIMING_BOUNDARIES_NOTE,
+        "run_id": str(run_id or "").strip(),
+        "attempt_id": resolved_attempt_id,
+        "native_puma_started_at": native_started,
+        "native_puma_ended_at": native_ended,
+        "native_puma_provenance_label": _TIMESTAMP_PROVENANCE_LABELS["native_puma_utc"] if (native_started or native_ended) else "",
+        "device_reported_at": device_reported,
+        "device_reported_provenance_label": _TIMESTAMP_PROVENANCE_LABELS["device_reported_utc"] if device_reported else "",
+        "screenshot_captured_at": shot_entry["captured_at"] if shot_entry else "",
+        "screenshot_timestamp_provenance": shot_entry["provenance"] if shot_entry else "",
+        "screenshot_timestamp_provenance_label": shot_entry["provenance_label"] if shot_entry else "",
+        "artifact_timestamps": art_ts_list,
+    }
 
 _STAGE_LABELS = {
     "pre_activity_navigation": "Pre-activity navigation",
@@ -6871,28 +7222,35 @@ def get_scenario_run(srun_id: str) -> dict:
             current_stage = _execution_stage_label(st, "running") if st else (str(node.get("outcome") or "") or "Running")
 
         diag_timing = diag.get("timing") if isinstance(diag.get("timing"), dict) else {}
-        raw_runner_dur = diag_timing.get("runner_duration_ms")
-        if type(raw_runner_dur) is not int:
-            raw_runner_dur = diag.get("duration_ms") if type(diag.get("duration_ms")) is int else None
-        node["timing"] = {
-            "total_elapsed_ms": _elapsed_ms(
-                node.get("started_at") or "",
-                node.get("ended_at") or "",
-                active=(node.get("state") == "running"),
-            ),
-            "runner_duration_ms": raw_runner_dur,
-            "navigation_ms": diag_timing.get("navigation_ms") if type(diag_timing.get("navigation_ms")) is int else None,
-            "activity_ms": diag_timing.get("activity_ms") if type(diag_timing.get("activity_ms")) is int else None,
-            "evidence_ms": diag_timing.get("evidence_ms") if type(diag_timing.get("evidence_ms")) is int else None,
-            "timestamp_source": "host_utc",
-            "timing_boundaries": _TIMING_BOUNDARIES_NOTE,
-        }
+        node["timing"] = _build_attempt_timing(
+            started_at=str(node.get("started_at") or ""),
+            ended_at=str(node.get("ended_at") or ""),
+            state=str(node.get("state") or ""),
+            run_id=rid,
+            attempt_id=str((run_obj or {}).get("attempt_id") or ""),
+            run_obj=run_obj,
+            artifacts=artifacts,
+            diag_timing=diag_timing,
+            diag=diag,
+            screenshot_path=str(node.get("screenshot_path") or ""),
+        )
 
         diag_summary = build_node_diagnostic_summary(node, diag, meta, artifacts=artifacts, run_id=rid)
         node["diagnostic_summary"] = diag_summary
         prov_entry = fit_provenance.get(nid) if isinstance(fit_provenance.get(nid), dict) else {}
         snap_entry = prov_entry.get("configuration_snapshot") if isinstance(prov_entry.get("configuration_snapshot"), dict) else None
         node["configuration_snapshot"] = snap_entry
+        if isinstance(prov_entry.get("intended_activity"), dict) and prov_entry["intended_activity"].get("available"):
+            node["intended_activity"] = copy.deepcopy(prov_entry["intended_activity"])
+        else:
+            node["intended_activity"] = {
+                "available": False,
+                "summary": "",
+                "compact": "",
+                "unavailable_reason": "Intended activity details are unavailable for this historical execution.",
+                "scenario_revision": run_rev_num,
+                "source": "unavailable",
+            }
         if snap_entry and snap_entry.get("device_alias"):
             node["device_label_snapshot"] = str(snap_entry["device_alias"])
         evidence_list = diag_summary["evidence"]
@@ -6966,6 +7324,18 @@ def get_scenario_run(srun_id: str) -> dict:
             rep_entry["review"] = rep_rev
             rep_artifacts = (rep_run_obj or {}).get("artifacts") if rep_run_obj else None
             rep_entry["evidence"] = _build_evidence_items({}, {}, artifacts=rep_artifacts, run_id=rep_rid)
+            rep_entry["timing"] = _build_attempt_timing(
+                started_at=str(rep_entry.get("started_at") or ""),
+                ended_at=str(rep_entry.get("ended_at") or ""),
+                state=str(rep_entry.get("state") or ""),
+                run_id=rep_rid,
+                attempt_id=str(rep_entry.get("action_iteration_id") or (rep_run_obj or {}).get("attempt_id") or ""),
+                run_obj=rep_run_obj,
+                artifacts=list(rep_artifacts or []),
+                diag_timing=diag_timing if (len(raw_reps) == 1 and rep_rid and rep_rid == rid) else None,
+                diag=diag if (len(raw_reps) == 1 and rep_rid and rep_rid == rid) else None,
+                screenshot_path=str(node.get("screenshot_path") or "") if (len(raw_reps) == 1 and rep_rid == rid) else "",
+            )
             _tally_review_obj(rep_rev)
             hydrated_reps.append(rep_entry)
         node["repetition_outcomes"] = hydrated_reps

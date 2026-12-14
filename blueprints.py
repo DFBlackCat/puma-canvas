@@ -272,8 +272,8 @@ def normalize_blueprint(raw: dict[str, Any], *, defs: dict[str, dict] | None = N
             "label": str(rs.get("label") or rs.get("action_id") or kind)[:90],
             "x": float(rs.get("x") if rs.get("x") is not None else (idx - 1) * 220),
             "y": float(rs.get("y") if rs.get("y") is not None else 0),
-            "inputs": {str(k): str(v) for k, v in (rs.get("inputs") or {}).items() if v is not None},
-            "session_inputs": {str(k): str(v) for k, v in sess_in.items() if v is not None},
+            "inputs": {str(k): copy.deepcopy(v) for k, v in (rs.get("inputs") or {}).items() if v is not None},
+            "session_inputs": {str(k): copy.deepcopy(v) for k, v in sess_in.items() if v is not None},
             "overrides": [str(k) for k in (rs.get("overrides") or [])],
             "timing": {
                 "delay_before_ms": max(0, int(t_raw.get("delay_before_ms") or 0)),

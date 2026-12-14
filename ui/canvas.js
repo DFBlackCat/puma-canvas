@@ -2271,6 +2271,8 @@ function switchInventoryTab(tab) {
   const bpTab = $("#inv-tab-blueprints");
   const actPane = $("#inv-actions-pane");
   const bpPane = $("#inv-blueprints-pane");
+  const platFilter = $("#platform-filter");
+  const origFilter = $("#origin-filter");
   const isBp = state.inventoryTab === "blueprints";
   state.search = isBp ? (state.bpSearch || "") : (state.actSearch || "");
   const searchInput = $("#inv-search");
@@ -2281,6 +2283,8 @@ function switchInventoryTab(tab) {
   bpTab?.classList.toggle("ic-inv-tab-active", isBp);
   actTab?.setAttribute("aria-selected", String(!isBp));
   bpTab?.setAttribute("aria-selected", String(isBp));
+  if (platFilter) platFilter.hidden = isBp;
+  if (origFilter) origFilter.hidden = isBp;
   if (actPane) actPane.hidden = isBp;
   if (bpPane) bpPane.hidden = !isBp;
   renderInventory();
@@ -2547,13 +2551,18 @@ function renderInventory() {
   const matchesAction = (app, action) => origin === "all" || actionOrigin(app, action) === origin;
   const scopedCandidate = state.selectedAppId && state.apps[state.selectedAppId] ? state.apps[state.selectedAppId] : null;
   const scopedApp = scopedCandidate && onPlatform(scopedCandidate) && matchesOrigin(scopedCandidate) ? scopedCandidate : null;
+  const isBp = state.inventoryTab === "blueprints";
+  const platFilter = $("#platform-filter");
+  const origFilter = $("#origin-filter");
+  if (platFilter) platFilter.hidden = isBp;
+  if (origFilter) origFilter.hidden = isBp;
   const searchInput = $("#inv-search");
   if (searchInput) {
-    const isBp = state.inventoryTab === "blueprints";
     const curBook = isBp ? (state.blueprintBooks || []).find((b) => b.id === state.currentBookId) : null;
     searchInput.placeholder = isBp
       ? (curBook ? `Search within ${curBook.name}...` : "Search blueprint library...")
       : (scopedApp ? `Search within ${inventoryAppName(scopedApp)}...` : plat === "ios" ? "Search iOS apps or actions..." : plat === "android" ? "Search Android apps or actions..." : "Search all apps or actions...");
+    searchInput.setAttribute("aria-label", isBp ? "Search blueprint library" : "Search apps or actions");
     const tabVal = isBp ? (state.bpSearch || "") : (state.actSearch || "");
     if (searchInput.value !== tabVal) searchInput.value = tabVal;
   }
@@ -3806,24 +3815,91 @@ async function showEvidencePreview(containerEl, ev) {
 }
 
 function formatTimestampSource(src) {
-  if (!src) return "Not recorded";
-  if (src === "host_utc") return "Host clock (UTC)";
+  if (!src || src === "unavailable") return "Not recorded";
+  if (src === "host_utc") return "Host workstation clock (UTC)";
+  if (src === "host_filesystem_mtime") return "File modification time (host filesystem)";
+  if (src === "native_puma_utc") return "Native PUMA recorded timestamp";
+  if (src === "device_reported_utc") return "Device-reported clock";
   return String(src);
 }
 
-function renderTimingGridHtml(timing, legacyDiag) {
+function formatPractitionerTimestamp(isoStr, timeZone = "UTC") {
+  const raw = String(isoStr || "").trim();
+  if (!raw) return "Not recorded";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  try {
+    const dtf = new Intl.DateTimeFormat("en-GB", {
+      timeZone: timeZone || "UTC",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+      timeZoneName: "short",
+    });
+    const parts = {};
+    for (const p of dtf.formatToParts(d)) {
+      parts[p.type] = p.value;
+    }
+    const tzName = parts.timeZoneName || (timeZone === "UTC" ? "UTC" : timeZone);
+    return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}:${parts.second} ${tzName}`;
+  } catch {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+  }
+}
+
+function formatIsoUtcTimestamp(isoStr) {
+  return formatPractitionerTimestamp(isoStr, "UTC");
+}
+
+if (typeof window !== "undefined") {
+  window.__pumaFormatPractitionerTimestamp = formatPractitionerTimestamp;
+}
+
+function renderTimingGridHtml(timing, legacyDiag, node = null) {
   const t = timing || {};
+  const startedAt = t.started_at || node?.started_at || "";
+  const endedAt = t.ended_at || node?.ended_at || "";
   const totalMs = t.total_elapsed_ms ?? legacyDiag?.duration_ms ?? null;
+  const shotAt = t.screenshot_captured_at || "";
+  const shotProv = t.screenshot_timestamp_provenance_label || formatTimestampSource(t.screenshot_timestamp_provenance);
+  const shotDisplay = shotAt
+    ? `${formatPractitionerTimestamp(shotAt, "UTC")} (${shotProv})`
+    : "Not recorded";
+
   const rows = [
-    ["Total elapsed", formatTimingOrNotRecorded(totalMs)],
-    ["Runner", formatTimingOrNotRecorded(t.runner_duration_ms)],
-    ["Pre-activity navigation", formatTimingOrNotRecorded(t.navigation_ms)],
-    ["Activity", formatTimingOrNotRecorded(t.activity_ms)],
-    ["Evidence", formatTimingOrNotRecorded(t.evidence_ms)],
-    ["Timestamp source", formatTimestampSource(t.timestamp_source)],
+    ["Execution started", formatPractitionerTimestamp(startedAt, "UTC"), startedAt],
+    ["Runner return / ended", formatPractitionerTimestamp(endedAt, "UTC"), endedAt],
+    ["Duration", formatTimingOrNotRecorded(totalMs), ""],
+    ["Runner duration", formatTimingOrNotRecorded(t.runner_duration_ms), ""],
+    ["Screenshot captured", shotDisplay, shotAt],
   ];
-  return `<div class="ic-exec-timing-grid">${rows.map(([k, v]) =>
-    `<div class="ic-exec-timing-item"><span>${esc(k)}</span><span>${esc(v)}</span></div>`
+  if (t.native_puma_started_at || t.native_puma_ended_at) {
+    const nativeVal = t.native_puma_started_at && t.native_puma_ended_at && t.native_puma_started_at !== t.native_puma_ended_at
+      ? `${formatPractitionerTimestamp(t.native_puma_started_at, "UTC")} -> ${formatPractitionerTimestamp(t.native_puma_ended_at, "UTC")}`
+      : formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at, "UTC");
+    rows.push(["Native PUMA timestamp", `${nativeVal} (Native PUMA recorded timestamp)`, t.native_puma_started_at || t.native_puma_ended_at]);
+  }
+  if (t.device_reported_at) {
+    rows.push(["Device-reported time", `${formatPractitionerTimestamp(t.device_reported_at, "UTC")} (Device-reported clock)`, t.device_reported_at]);
+  }
+  const otherArts = (Array.isArray(t.artifact_timestamps) ? t.artifact_timestamps : [])
+    .filter((a) => a && a.kind !== "Screenshot" && a.captured_at);
+  for (const art of otherArts.slice(0, 4)) {
+    const provLbl = art.provenance_label || formatTimestampSource(art.provenance);
+    rows.push([`Artefact (${art.name})`, `${formatPractitionerTimestamp(art.captured_at, "UTC")} (${provLbl})`, art.captured_at]);
+  }
+  rows.push(["Clock provenance", t.timestamp_source_label || formatTimestampSource(t.timestamp_source), ""]);
+  if (t.attempt_id || t.run_id) {
+    const refParts = [t.run_id ? `Run ${t.run_id}` : "", t.attempt_id ? `Attempt ${t.attempt_id}` : ""].filter(Boolean);
+    rows.push(["Correlation ref", refParts.join(" · "), ""]);
+  }
+  return `<div class="ic-exec-timing-grid">${rows.map(([k, v, rawIso]) =>
+    `<div class="ic-exec-timing-item"${rawIso ? ` title="ISO 8601 UTC: ${esc(rawIso)}"` : ""}><span>${esc(k)}</span><span>${esc(v)}</span></div>`
   ).join("")}</div>`;
 }
 
@@ -3831,11 +3907,24 @@ function buildConciseDiagnosticText({
   actionLabel, appName, statusLabel, execStatusLabel, reviewSummary,
   durationText, headline, activityStartedText = "", metaBits = [],
   knownIssue = null, guidance = null, timing = null, legacyDiag = null, errorSummary = "",
-  isSynthetic = false,
+  isSynthetic = false, intendedActivity = null,
 }) {
   const lines = [];
   const execLbl = execStatusLabel || statusLabel || "Recorded";
   lines.push(`${actionLabel || "Action"}${appName ? ` · ${appName}` : ""} [${execLbl}${durationText ? ` · ${durationText}` : ""}]`);
+  if (intendedActivity?.available && intendedActivity.summary) {
+    lines.push(`Intended activity: ${intendedActivity.summary}`);
+    if (intendedActivity.scenario_revision != null) {
+      lines.push(`Inherited from executed scenario revision r${intendedActivity.scenario_revision}`);
+    }
+    if (Array.isArray(intendedActivity.parameter_resolutions) && intendedActivity.parameter_resolutions.length) {
+      for (const pr of intendedActivity.parameter_resolutions) {
+        lines.push(`- ${pr.label || pr.field}: planned ${pr.planned} -> resolved ${pr.resolved}`);
+      }
+    }
+  } else if (intendedActivity && intendedActivity.available === false) {
+    lines.push(`Intended activity: ${intendedActivity.unavailable_reason || "Intended activity details are unavailable for this historical execution."}`);
+  }
   if (isSynthetic) lines.push("Execution channel: Synthetic simulation (no physical device actions dispatched)");
   if (headline) lines.push(`Outcome: ${headline}`);
   if (activityStartedText) lines.push(`Activity started: ${activityStartedText}`);
@@ -3850,15 +3939,32 @@ function buildConciseDiagnosticText({
   }
   if (errorSummary) lines.push(`Failure reason: ${errorSummary}`);
   const t = timing || {};
+  lines.push(`Execution started: ${formatPractitionerTimestamp(t.started_at, "UTC")}`);
+  lines.push(`Runner return / ended: ${formatPractitionerTimestamp(t.ended_at, "UTC")}`);
+  if (t.screenshot_captured_at) {
+    const sProv = t.screenshot_timestamp_provenance_label || formatTimestampSource(t.screenshot_timestamp_provenance);
+    lines.push(`Screenshot captured: ${formatPractitionerTimestamp(t.screenshot_captured_at, "UTC")} (${sProv})`);
+  } else {
+    lines.push("Screenshot captured: Not recorded");
+  }
+  if (t.native_puma_started_at || t.native_puma_ended_at) {
+    lines.push(`Native PUMA timestamp: ${formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at, "UTC")} (Native PUMA recorded timestamp)`);
+  }
+  const otherArtTs = (Array.isArray(t.artifact_timestamps) ? t.artifact_timestamps : [])
+    .filter((a) => a && a.kind !== "Screenshot" && a.captured_at);
+  for (const art of otherArtTs.slice(0, 4)) {
+    lines.push(`Artefact (${art.name}): ${formatPractitionerTimestamp(art.captured_at, "UTC")} (${art.provenance_label || formatTimestampSource(art.provenance)})`);
+  }
   const totalMs = t.total_elapsed_ms ?? legacyDiag?.duration_ms ?? null;
   const timingParts = [
-    totalMs != null ? `Total ${formatTimingOrNotRecorded(totalMs)}` : "",
+    totalMs != null ? `Duration ${formatTimingOrNotRecorded(totalMs)}` : "",
     t.runner_duration_ms != null ? `Runner ${formatTimingOrNotRecorded(t.runner_duration_ms)}` : "",
-    t.navigation_ms != null ? `Nav ${formatTimingOrNotRecorded(t.navigation_ms)}` : "",
-    t.activity_ms != null ? `Activity ${formatTimingOrNotRecorded(t.activity_ms)}` : "",
-    t.evidence_ms != null ? `Evidence ${formatTimingOrNotRecorded(t.evidence_ms)}` : "",
   ].filter(Boolean);
-  if (timingParts.length) lines.push(`Timing: ${timingParts.join(" · ")} (Source: ${formatTimestampSource(t.timestamp_source)})`);
+  if (timingParts.length) lines.push(`Timing: ${timingParts.join(" · ")}`);
+  lines.push(`Timestamp provenance: ${t.timestamp_source_label || formatTimestampSource(t.timestamp_source)} — host dispatch and runner return timestamps do not prove the exact moment an on-device activity occurred.`);
+  if (t.run_id || t.attempt_id) {
+    lines.push(`Correlation ref: ${[t.run_id ? `Run ${t.run_id}` : "", t.attempt_id ? `Attempt ${t.attempt_id}` : ""].filter(Boolean).join(" · ")}`);
+  }
   if (guidance?.summary) lines.push(`Recovery: ${guidance.summary}`);
   if (Array.isArray(guidance?.steps) && guidance.steps.length) {
     for (const s of guidance.steps) lines.push(`  * ${s}`);
@@ -4160,7 +4266,7 @@ function openExecNodePopover(execNodeId, anchorEl = null) {
       </div>
       ${compatCardHtml ? `<div data-exec-section="3-compat">${compatCardHtml}</div>` : ""}
       <div data-exec-section="4-evidence">${evidenceHtml}</div>
-      <div class="ic-exec-timing-block" data-exec-section="5-timing"><h4>Execution timing</h4>${renderTimingGridHtml(runNode.timing, legacyDiag)}<div class="ic-muted" style="font-size:10.5px;">Timing categories may overlap; they are not necessarily additive.</div></div>
+      <div class="ic-exec-timing-block" data-exec-section="5-timing"><h4>Execution timing</h4>${renderTimingGridHtml(runNode.timing, legacyDiag)}<div class="ic-muted" style="font-size:10.5px;">Host start and runner return timestamps reflect the workstation clock and do not prove the exact moment an on-device activity occurred.</div></div>
       ${guidanceHtml ? `<div data-exec-section="6-recovery">${guidanceHtml}</div>` : ""}
       <details class="ic-details ic-exec-tech" data-exec-section="7-technical"${prevTechOpen ? " open" : ""}>
         <summary>Technical diagnostics</summary>
@@ -5022,6 +5128,7 @@ function isNodeCardDirty() {
   if (!card || card.hidden || !form || !form.dataset.nodeId || form._initialCardSnapshot === undefined) {
     return false;
   }
+  if (form._removedUnavailable && form._removedUnavailable.size > 0) return true;
   return snapshotNodeCardForm(form) !== form._initialCardSnapshot;
 }
 
@@ -6107,6 +6214,72 @@ function getBlueprintParamMeta(p, snap) {
   return { choices, minimum, maximum };
 }
 
+const SENSITIVE_PARAM_RE = /(password|passcode|cookie|secret|token|credential|auth|(^|_)pin($|_)|(^|_)key($|_))/i;
+
+function _clonePreservedValue(val) {
+  if (val === null || typeof val !== "object") return val;
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return val;
+  }
+}
+
+function _formatPreservedParamValue(name, val) {
+  if (SENSITIVE_PARAM_RE.test(String(name || ""))) return "[REDACTED]";
+  if (typeof val === "string") return val;
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
+function renderUnavailableParamsHtml(entries) {
+  if (!Array.isArray(entries) || !entries.length) return "";
+  const rows = entries.map((item) => {
+    const token = `${item.bucket}:${item.key}`;
+    const shownVal = _formatPreservedParamValue(item.key, item.value);
+    const scopeTag = item.bucket === "sess"
+      ? `<span class="ic-unavail-scope">Session</span>`
+      : (item.bucket === "bp_param" ? `<span class="ic-unavail-scope">Blueprint</span>` : "");
+    return `<div class="ic-unavail-row" data-unavail-row="${esc(token)}">` +
+      `<div class="ic-unavail-main">` +
+        `<div class="ic-unavail-key"><code>${esc(item.key)}</code>${scopeTag}</div>` +
+        `<div class="ic-unavail-val" title="${esc(shownVal)}">${esc(shownVal)}</div>` +
+      `</div>` +
+      `<button type="button" class="ic-btn-xs ic-unavail-rm" data-remove-unavail="${esc(token)}" aria-label="Remove unavailable parameter ${esc(item.key)}">Remove</button>` +
+    `</div>`;
+  }).join("");
+  return `<div class="ic-unavail-params" role="region" aria-label="Unavailable parameters">` +
+    `<div class="ic-unavail-head">Unavailable parameters</div>` +
+    `<div class="ic-unavail-note">This parameter is not supported by the current action catalogue. Its saved value has been preserved.</div>` +
+    `<div class="ic-unavail-list">${rows}</div>` +
+  `</div>`;
+}
+
+function bindUnavailableParamRemoval(form) {
+  form._removedUnavailable = new Set();
+  for (const btn of $$("[data-remove-unavail]", form)) {
+    btn.addEventListener("click", () => {
+      const token = btn.dataset.removeUnavail || "";
+      if (!token) return;
+      const keyName = token.replace(/^(in|sess|bp_param):/, "");
+      const ok = window.confirm(
+        `Remove unavailable parameter "${keyName}"? Its preserved value will be permanently deleted when you click Apply.`
+      );
+      if (!ok) return;
+      form._removedUnavailable.add(token);
+      btn.closest("[data-unavail-row]")?.remove();
+      const box = $(".ic-unavail-params", form);
+      if (box && !$$("[data-unavail-row]", box).length) {
+        box.remove();
+      }
+      syncNodeCardDirtyIndicator();
+    });
+  }
+}
+
 function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
   const bp = node.blueprint || {};
   const snap = bp.pinned_snapshot || {};
@@ -6229,6 +6402,11 @@ function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
   const bpSuggestionList = bpSuggestions.length
     ? `<datalist id="ic-recipient-suggestions">${bpSuggestions.map((s) => `<option value="${esc(s.value)}"></option>`).join("")}</datalist>`
     : "";
+  const exposedNameSet = new Set(exposedParams.map((p) => p.name));
+  const bpUnavailableEntries = Object.entries(pvals)
+    .filter(([k, v]) => !exposedNameSet.has(k) && v !== undefined)
+    .map(([k, v]) => ({ bucket: "bp_param", key: k, value: v }));
+  const bpUnavailableHtml = renderUnavailableParamsHtml(bpUnavailableEntries);
   $("#node-config-form").innerHTML = `
     <div class="ic-sc-body">
       <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
@@ -6240,6 +6418,7 @@ function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
         <div class="ic-sc-token-rows">${rolesHtml || `<div class="ic-muted">No external roles declared.</div>`}</div>
       </div>
       ${exposedParams.length ? `<div class="ic-bp-card-section"><div class="ic-bp-card-section-title">Parameters</div><div class="ic-sc-token-rows">${paramsHtml}</div></div>` : ""}
+      ${bpUnavailableHtml}
       <div class="ic-sc-sentence"><div class="ic-sc-row">
         <span class="ic-sc-word">Repeat</span>
         <span class="ic-sc-token-wrap"><input type="number" class="ic-sc-token-input" min="1" max="50" name="bp_reps" value="${reps}" aria-label="Repetitions"></span>
@@ -6306,6 +6485,7 @@ function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
     }
   };
   for (const w of $$(".ic-sc-token-wrap", form)) form._bindTokenWrap(w);
+  bindUnavailableParamRemoval(form);
   for (const sel of $$(".ic-sc-token-select", form)) {
     sel.addEventListener("change", () => {
       sel.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", sel.value === "");
@@ -6843,6 +7023,17 @@ async function openNodeConfig(nodeId, opts = {}) {
     `</div>`;
   };
 
+  const knownSessNameSet = new Set(allSessFields.map((f) => f.name));
+  const actionUnavailableEntries = [
+    ...Object.entries(node.inputs || {})
+      .filter(([k, v]) => !Object.prototype.hasOwnProperty.call(fieldMap, k) && v !== undefined)
+      .map(([k, v]) => ({ bucket: "in", key: k, value: v })),
+    ...Object.entries(node.session_inputs || {})
+      .filter(([k, v]) => !knownSessNameSet.has(k) && v !== undefined)
+      .map(([k, v]) => ({ bucket: "sess", key: k, value: v })),
+  ];
+  const actionUnavailableHtml = renderUnavailableParamsHtml(actionUnavailableEntries);
+
   $("#node-config-form").innerHTML = `
     <div class="ic-sc-body">
       <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
@@ -6854,6 +7045,7 @@ async function openNodeConfig(nodeId, opts = {}) {
       ${identitySessHtml ? `<div class="ic-sc-token-rows">${identitySessHtml}</div>` : ""}
       ${requiredSessHtml ? `<div class="ic-sc-req-sess">${requiredSessHtml}</div>` : ""}
       ${inheritedNotes.length ? `<div class="ic-sc-inherit-note">${inheritedNotes.join(" · ")} <span class="ic-muted">Edit a value to override it. Type any recipient; suggestions are optional.</span></div>` : ""}
+      ${actionUnavailableHtml}
 
       <details class="ic-sc-details"${openAdvanced ? " open" : ""}>
         <summary class="ic-sc-details-sum">
@@ -6956,6 +7148,7 @@ async function openNodeConfig(nodeId, opts = {}) {
       foot.textContent = count ? `${count} override${count > 1 ? "s" : ""} active` : "Scenario defaults inherited";
     }
   };
+  bindUnavailableParamRemoval(form);
   const bindTokenWrap = (wrap) => {
     syncMagicVarDisplay(wrap, form._resolvedContext?.variables);
     const inp = $(".ic-sc-token-input", wrap);
@@ -7461,7 +7654,7 @@ function openAboutModal() {
     <p class="ic-muted">Independent visual companion for forensic ground-truth experiment design alongside official NFI PUMA. Experimental alpha — not an official NFI product or formal validation guarantee.</p>
     <div class="ic-layer-card">
       <div class="ic-layer-head"><strong>Runtime &amp; versions</strong></div>
-      <div class="ic-muted">Canvas version: <code>${esc(cfg.app_version || "0.1.0-alpha.0")}</code></div>
+      <div class="ic-muted">Canvas version: <code>${esc(cfg.app_version || "0.1.0-alpha.1")}</code></div>
       <div class="ic-muted">Native PUMA pin: <code>${esc(pumaPin)}</code></div>
       <div class="ic-muted">Active mode: <strong>${esc(modeLabel)}</strong></div>
       <div class="ic-muted">Supported platforms: ${esc(platforms)}</div>
@@ -8610,6 +8803,62 @@ async function openRunHistory() {
   }
 }
 
+function renderIntendedActivityCard(node, run) {
+  const ia = node?.intended_activity;
+  const card = document.createElement("div");
+  card.className = "ic-insp-card ic-insp-intended-card";
+  card.dataset.intendedAvailable = ia?.available ? "true" : "false";
+
+  const lbl = document.createElement("div");
+  lbl.className = "ic-insp-section-lbl";
+  lbl.textContent = "Intended activity";
+  card.append(lbl);
+
+  if (ia?.available && ia.summary) {
+    const main = document.createElement("div");
+    main.className = "ic-insp-intended-main";
+    main.textContent = ia.summary;
+    card.append(main);
+
+    const rev = ia.scenario_revision ?? run?.scenario_revision;
+    const metaParts = [
+      rev != null ? `Inherited from executed scenario revision r${rev}` : "Inherited from executed scenario revision",
+      ia.blueprint_name ? `Blueprint: ${ia.blueprint_name}${ia.blueprint_revision != null ? ` (r${ia.blueprint_revision})` : ""}` : "",
+      ia.account_display ? `Account: ${ia.account_display}` : "",
+      ia.recipient ? `Recipient: ${ia.recipient}` : "",
+    ].filter(Boolean);
+    const metaEl = document.createElement("div");
+    metaEl.className = "ic-insp-intended-meta";
+    metaEl.textContent = metaParts.join(" · ");
+    card.append(metaEl);
+
+    if (Array.isArray(ia.parameter_resolutions) && ia.parameter_resolutions.length) {
+      const resBox = document.createElement("div");
+      resBox.className = "ic-insp-intended-resolutions";
+      for (const pr of ia.parameter_resolutions) {
+        const row = document.createElement("div");
+        row.className = "ic-insp-intended-res-row";
+        const kindTag = pr.source === "blueprint_parameter"
+          ? "Blueprint parameter"
+          : (pr.source === "magic_variable" ? "Magic variable" : "Resolved parameter");
+        row.innerHTML =
+          `<span class="ic-insp-intended-res-lbl">${esc(pr.label || pr.field)} (${esc(kindTag)}):</span> ` +
+          `<span class="ic-muted">Planned</span> <code>${esc(pr.planned)}</code> ` +
+          `<span class="ic-muted">→ Resolved</span> <code>${esc(pr.resolved)}</code>`;
+        resBox.append(row);
+      }
+      card.append(resBox);
+    }
+  } else {
+    const unavail = document.createElement("div");
+    unavail.className = "ic-muted";
+    unavail.style.fontSize = "12.5px";
+    unavail.textContent = ia?.unavailable_reason || "Intended activity details are unavailable for this historical execution.";
+    card.append(unavail);
+  }
+  return card;
+}
+
 function openExecutionInspector(run, history = [], selectedNodeId = null, opts = {}) {
   const dlg = $("#aux-dialog");
   const body = $("#aux-dialog-body");
@@ -8891,6 +9140,7 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
       legacyDiag,
       errorSummary: node.error || diag.technical?.appium_error || legacyDiag.appium_error || "",
       isSynthetic: Boolean(run?.is_synthetic_simulation || run?.execution_channel === "synthetic" || node?.is_synthetic_simulation),
+      intendedActivity: node.intended_activity || null,
     });
     copyBtn.dataset.diagSummary = stepConciseText;
     copyBtn.addEventListener("click", (ev) => {
@@ -8900,6 +9150,9 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
     paneHead.append(copyBtn);
     summary.append(paneHead);
     details.append(summary);
+
+    // 0. Intended activity card (above execution outcome and captured evidence)
+    details.append(renderIntendedActivityCard(node, run));
 
     // 1. Outcome & diagnostics hero card
     const heroCard = document.createElement("div");
@@ -9007,7 +9260,7 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
     metaGrid.className = "ic-insp-meta-grid";
     const timingDiv = document.createElement("div");
     timingDiv.className = "ic-exec-timing-block";
-    timingDiv.innerHTML = `<h4>Execution timing</h4>${renderTimingGridHtml(node.timing, legacyDiag)}<div class="ic-muted" style="font-size:10.5px;">Timing categories may overlap; they are not necessarily additive.</div>`;
+    timingDiv.innerHTML = `<h4>Execution timing</h4>${renderTimingGridHtml(node.timing, legacyDiag, node)}<div class="ic-muted" style="font-size:10.5px;">Host start and runner return timestamps reflect the workstation clock and do not prove the exact moment an on-device activity occurred.</div>`;
     metaGrid.append(timingDiv);
     if (node.configuration_snapshot) {
       const snapWrap = document.createElement("div");
@@ -9033,7 +9286,16 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
         item.className = `ic-insp-rep-item${itemCls}`;
         const left = document.createElement("span");
         const revTag = rvo ? ` · Review: ${rvo}` : "";
-        left.textContent = `Iter ${rep.iteration || 1} · Rep ${rep.action_iteration || 1}/${rep.action_iteration_total || 1} — ${rst || "unknown"}${revTag}`;
+        const repTs = rep.started_at
+          ? ` · ${formatPractitionerTimestamp(rep.started_at, "UTC")}${rep.ended_at ? ` -> ${formatPractitionerTimestamp(rep.ended_at, "UTC")}` : ""}`
+          : " · Not recorded";
+        const repShot = rep.timing?.screenshot_captured_at
+          ? ` · Screenshot: ${formatPractitionerTimestamp(rep.timing.screenshot_captured_at, "UTC")}`
+          : "";
+        const repIntended = rep.intended_activity?.available && rep.intended_activity.compact
+          ? ` · ${rep.intended_activity.compact}`
+          : "";
+        left.textContent = `Iter ${rep.iteration || 1} · Rep ${rep.action_iteration || 1}/${rep.action_iteration_total || 1} — ${rst || "unknown"}${repTs}${repShot}${revTag}${repIntended}`;
         const right = document.createElement("span");
         right.className = "ic-muted";
         right.textContent = rep.outcome || rep.error || "";
@@ -9188,6 +9450,9 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
     btn.type = "button";
     btn.className = "ic-insp-step-btn";
     btn.dataset.inspPickNode = nodeId;
+    const compactIntended = node.intended_activity?.available && node.intended_activity.compact
+      ? node.intended_activity.compact
+      : "";
     btn.innerHTML = `
       <span class="ic-insp-step-bar ${toneCls}" aria-hidden="true"></span>
       <span class="ic-insp-step-copy">
@@ -9196,6 +9461,7 @@ function openExecutionInspector(run, history = [], selectedNodeId = null, opts =
           ${appId ? appLogo(appId, 14) : ""}
           <span class="ic-insp-step-name">${esc(humanNodeLabelFromRun(run, nodeId))}</span>
         </span>
+        ${compactIntended ? `<span class="ic-insp-step-intended" title="${esc(node.intended_activity.summary || compactIntended)}">${esc(compactIntended)}</span>` : ""}
         <span class="ic-insp-step-sub">
           <span>${esc(badge.label)}${devLabel ? ` · ${esc(devLabel)}` : ""}</span>
           <span>${esc(badge.durationText || "")}</span>
@@ -10911,9 +11177,18 @@ function setupEvents() {
           newParams[pname] = val;
         }
       }
+      const removedUnavail = form._removedUnavailable || new Set();
+      const prevBpParams = bpCfg.param_values || {};
+      const exposedParamNames = new Set((snap?.exposed_params || []).map((p) => p.name));
+      const preservedBpParams = {};
+      for (const [pk, pv] of Object.entries(prevBpParams)) {
+        if (!exposedParamNames.has(pk) && !removedUnavail.has(`bp_param:${pk}`) && pv !== undefined) {
+          preservedBpParams[pk] = _clonePreservedValue(pv);
+        }
+      }
       snapshotHistory();
       bpCfg.role_bindings = newRoles;
-      bpCfg.param_values = newParams;
+      bpCfg.param_values = { ...preservedBpParams, ...newParams };
       bpCfg.repetitions = Math.max(1, Math.min(50, Number(fdBp.get("bp_reps") || 1) || 1));
       bpCfg.delay_between_ms = Math.max(0, Number(fdBp.get("bp_delay_ms") || 0) || 0);
       node.blueprint = bpCfg;
@@ -10946,7 +11221,14 @@ function setupEvents() {
     const active = form._activeOverrides || new Set();
     const fd = new FormData(form);
 
-    const parsedInputs = {};
+    const removedUnavail = form._removedUnavailable || new Set();
+    const preservedInputs = {};
+    for (const [k, v] of Object.entries(node.inputs || {})) {
+      if (!Object.prototype.hasOwnProperty.call(fieldMap, k) && !removedUnavail.has(`in:${k}`) && v !== undefined) {
+        preservedInputs[k] = _clonePreservedValue(v);
+      }
+    }
+    const parsedInputs = { ...preservedInputs };
     for (const [k, raw] of fd.entries()) {
       if (!k.startsWith("in:")) continue;
       const fname = k.slice(3);
@@ -11039,7 +11321,13 @@ function setupEvents() {
     node.target_device_id = active.has("target_device_id") ? String(fd.get("target_device_id") || "") : "";
     node.inputs = parsedInputs;
     const previousSession = { ...(node.session_inputs || {}) };
+    const knownSessNames = new Set((app?.session_fields || []).map((f) => f.name));
     node.session_inputs = {};
+    for (const [sk, sv] of Object.entries(previousSession)) {
+      if (!knownSessNames.has(sk) && !removedUnavail.has(`sess:${sk}`) && sv !== undefined) {
+        node.session_inputs[sk] = _clonePreservedValue(sv);
+      }
+    }
     for (const [k, v] of fd.entries()) {
       if (k.startsWith("sess:")) {
         const name = k.slice(5);

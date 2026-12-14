@@ -232,12 +232,18 @@ def normalize(source: Path, override: str = "", *, active: dict[str, Any] | None
     for file in sorted(folder.iterdir()):
         if not file.is_file() or file.suffix.lower() not in SUFFIX_KINDS:
             continue
+        st = file.stat()
+        mtime_utc = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds")
         artifacts.append({"name": file.name, "kind": SUFFIX_KINDS[file.suffix.lower()],
-                          "path": str(file.resolve()), "size": file.stat().st_size, "sha256": digest(file)})
+                          "path": str(file.resolve()), "size": st.st_size, "sha256": digest(file),
+                          "mtime_utc": mtime_utc, "timestamp_provenance": "host_filesystem_mtime"})
     parent_console = folder.parent / "console.log"
     if parent_console.is_file() and not any(row["name"] == "console.log" for row in artifacts):
+        st = parent_console.stat()
+        mtime_utc = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds")
         artifacts.append({"name": "console.log", "kind": "Log", "path": str(parent_console.resolve()),
-                          "size": parent_console.stat().st_size, "sha256": digest(parent_console)})
+                          "size": st.st_size, "sha256": digest(parent_console),
+                          "mtime_utc": mtime_utc, "timestamp_provenance": "host_filesystem_mtime"})
     source_key = str(folder.resolve()) if source.is_dir() or source.name in RESULT_NAMES else str(source.resolve())
     app_package = safe_id(metadata.get("app_package") or metadata.get("package")) or package
     started = timestamp(metadata.get("started_utc"))

@@ -2,7 +2,7 @@
 
 **PUMA Canvas** is an independent open-source companion workbench for the Netherlands Forensic Institute's [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). It is not an official NFI product or validation service.
 
-> **Note:** PUMA Canvas (`0.1.0-alpha.0`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Schemas and interfaces may change in subsequent alpha releases.
+> **Note:** PUMA Canvas (`0.1.0-alpha.1`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Schemas and interfaces may change in subsequent alpha releases.
 
 ---
 

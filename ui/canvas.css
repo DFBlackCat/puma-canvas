@@ -4089,6 +4089,12 @@ body {
 .ic-exec-timing-item span:last-child,
 .ic-exec-timing-item strong {
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.ic-insp-meta-grid .ic-exec-timing-grid {
+  grid-template-columns: 1fr;
 }
 
 .ic-exec-review-box {
@@ -6744,3 +6750,129 @@ body {
 }
 
 
+
+
+/* Execution Inspector — Intended Activity (alpha.1) */
+.ic-insp-intended-card {
+  background: #fafafa;
+  border-color: #e4e4e7;
+}
+.ic-insp-intended-main {
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ic-insp-intended-meta {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #71717a;
+}
+.ic-insp-intended-resolutions {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #e4e4e7;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ic-insp-intended-res-row {
+  font-size: 11.5px;
+  color: #3f3f46;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ic-insp-intended-res-lbl {
+  font-weight: 600;
+  color: #27272a;
+}
+.ic-insp-step-intended {
+  display: block;
+  font-size: 11.5px;
+  color: #52525b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 1px 0 2px 0;
+}
+
+/* P0 alpha.1 — Unavailable parameters preserved section */
+.ic-unavail-params {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid #fde68a;
+  border-radius: 9px;
+  background: #fffbeb;
+}
+
+.ic-unavail-head {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #92400e;
+  margin-bottom: 3px;
+}
+
+.ic-unavail-note {
+  font-size: 11.5px;
+  color: #78350f;
+  margin-bottom: 7px;
+  line-height: 1.35;
+}
+
+.ic-unavail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ic-unavail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border: 1px solid #fef3c7;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.ic-unavail-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ic-unavail-key {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.ic-unavail-scope {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #f4f4f5;
+  color: #52525b;
+}
+
+.ic-unavail-val {
+  font-size: 11.5px;
+  color: #52525b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ic-unavail-rm {
+  flex-shrink: 0;
+  color: #991b1b;
+  border-color: #fecaca;
+}

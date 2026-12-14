@@ -1,6 +1,6 @@
 # PUMA Canvas User Guide
 
-This guide covers the core authoring, safeguard, execution, review, and export workflows in PUMA Canvas (`0.1.0-alpha.0`).
+This guide covers the core authoring, safeguard, execution, review, and export workflows in PUMA Canvas (`0.1.0-alpha.1`).
 
 ---
 

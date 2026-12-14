@@ -998,8 +998,10 @@ def build_action_sentence_spec(act_def: dict) -> dict:
     return _finish([_seg_text(label), _seg_text("on"), _seg_phone()], "tokens")
 
 
-def extract_template_vars(raw: str) -> list[str]:
-    return [m.group(1) for m in TEMPLATE_VAR_PATTERN.finditer(raw or "")]
+def extract_template_vars(raw: object) -> list[str]:
+    if not isinstance(raw, str):
+        return []
+    return [m.group(1) for m in TEMPLATE_VAR_PATTERN.finditer(raw)]
 
 
 def parse_node_output_var(token: str) -> dict | None:

@@ -764,6 +764,21 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                             art_status = "hash_mismatch"
                             mismatch_cnt += 1
 
+            art_captured_utc = str(art.get("captured_at") or art.get("mtime_utc") or "").strip()
+            art_ts_prov = str(art.get("timestamp_provenance") or "").strip()
+            if not art_captured_utc and fpath.is_file():
+                try:
+                    art_captured_utc = datetime.fromtimestamp(
+                        fpath.stat().st_mtime, tz=timezone.utc
+                    ).isoformat(timespec="milliseconds")
+                    art_ts_prov = art_ts_prov or "host_filesystem_mtime"
+                except OSError:
+                    pass
+            if not art_captured_utc:
+                art_ts_prov = "unavailable"
+            elif not art_ts_prov:
+                art_ts_prov = "host_filesystem_mtime"
+
             artefact_items.append({
                 "run_ref": run_ref,
                 "native_run_id": rid,
@@ -775,6 +790,8 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 "actual_sha256": actual_sha,
                 "status": art_status,
                 "archive_path": arc_path,
+                "captured_utc": art_captured_utc,
+                "timestamp_provenance": art_ts_prov,
                 "is_synthetic_simulation": run_is_syn,
             })
 
@@ -828,18 +845,23 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 "sequence": seq_idx,
                 "node_id": nid,
                 "activity": str(meta.get("label") or meta.get("action_id") or nid),
+                "intended_activity": "",
                 "application": str(meta.get("app_name") or meta.get("app_id") or ""),
                 "device": str(devs_now.get(str(meta.get("device_id") or ""), {}).get("alias") or meta.get("device_id") or ""),
                 "iteration": 1,
                 "repetition": 1,
                 "attempt": 0,
+                "attempt_id": "",
                 "execution_outcome": unatt_state,
                 "outcome_status": "paused_pending_step" if unatt_state == "pending" else "not_attempted",
                 "stage": "Pre-activity (not started)",
                 "expected_end_state": "",
                 "started_utc": "",
                 "ended_utc": "",
-                "timestamp_source": "Host clock (UTC)",
+                "screenshot_captured_utc": "",
+                "screenshot_timestamp_provenance": "",
+                "timestamp_source": "Host workstation clock (UTC)",
+                "native_puma_utc": "",
                 "elapsed_ms": None,
                 "runner_duration_ms": None,
                 "practitioner_review": "Not applicable",
@@ -897,6 +919,9 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                     (f"R-{rep_rid[:10].upper()}" + (" (Synthetic)" if is_syn else ""))
                     if rep_rid else ("Synthetic" if is_syn else "")
                 )
+                rep_timing = rep.get("timing") if isinstance(rep.get("timing"), dict) else {}
+                rep_ia = rep.get("intended_activity") if isinstance(rep.get("intended_activity"), dict) else (nr.get("intended_activity") if isinstance(nr.get("intended_activity"), dict) else {})
+                rep_ia_summary = _scrub_text(rep_ia.get("summary") or "") if rep_ia.get("available") else ""
                 rep_start = str(rep.get("started_at") or "")
                 rep_end = str(rep.get("ended_at") or "")
                 rep_elapsed = scenario_engine._elapsed_ms(rep_start, rep_end, active=(rep_state == "running"))
@@ -913,18 +938,23 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                     "sequence": seq_idx,
                     "node_id": nid,
                     "activity": label,
+                    "intended_activity": rep_ia_summary,
                     "application": app_name,
                     "device": dev_label,
                     "iteration": int(rep.get("iteration") or 1),
                     "repetition": int(rep.get("action_iteration") or r_idx),
                     "attempt": int(rep.get("attempt") or (0 if rep_state in {"not_attempted", "skipped", "cancelled", "pending"} else 1)),
+                    "attempt_id": str(rep_timing.get("attempt_id") or rep.get("action_iteration_id") or (rep_review or {}).get("attempt_id") or ""),
                     "execution_outcome": rep_state,
                     "outcome_status": str(rep.get("outcome_status") or (diag.get("outcome_status") or "" if is_single_matched else "")),
                     "stage": rep_stage,
                     "expected_end_state": str(diag.get("expected_end_state") or ""),
                     "started_utc": rep_start,
                     "ended_utc": rep_end,
-                    "timestamp_source": "Host clock (UTC)",
+                    "screenshot_captured_utc": str(rep_timing.get("screenshot_captured_at") or (timing.get("screenshot_captured_at") if is_single_matched else "") or ""),
+                    "screenshot_timestamp_provenance": str(rep_timing.get("screenshot_timestamp_provenance_label") or (timing.get("screenshot_timestamp_provenance_label") if is_single_matched else "") or ""),
+                    "timestamp_source": "Host workstation clock (UTC)",
+                    "native_puma_utc": str(rep_timing.get("native_puma_started_at") or (timing.get("native_puma_started_at") if is_single_matched else "") or ""),
                     "elapsed_ms": rep_elapsed if rep_elapsed is not None else (timing.get("total_elapsed_ms") if is_single_matched else None),
                     "runner_duration_ms": rep_runner_dur,
                     "practitioner_review": rev_lbl,
@@ -949,6 +979,8 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 (f"R-{rid[:10].upper()}" + (" (Synthetic)" if is_syn else ""))
                 if rid else ("Synthetic" if is_syn else "")
             )
+            node_ia = nr.get("intended_activity") if isinstance(nr.get("intended_activity"), dict) else {}
+            node_ia_summary = _scrub_text(node_ia.get("summary") or "") if node_ia.get("available") else ""
             activity_rows.append({
                 "execution_id": sid,
                 "scenario_name": scn_name,
@@ -959,18 +991,23 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 "sequence": seq_idx,
                 "node_id": nid,
                 "activity": label,
+                "intended_activity": node_ia_summary,
                 "application": app_name,
                 "device": dev_label,
                 "iteration": 1,
                 "repetition": 1,
                 "attempt": 0 if st in {"not_attempted", "skipped", "cancelled", "pending"} else 1,
+                "attempt_id": str(timing.get("attempt_id") or (nr.get("review") or {}).get("attempt_id") or ""),
                 "execution_outcome": st,
                 "outcome_status": str(diag.get("outcome_status") or nr.get("outcome_status") or ""),
                 "stage": str(diag.get("execution_stage_label") or diag.get("execution_stage") or ""),
                 "expected_end_state": str(diag.get("expected_end_state") or ""),
                 "started_utc": str(nr.get("started_at") or ""),
                 "ended_utc": str(nr.get("ended_at") or ""),
-                "timestamp_source": "Host clock (UTC)",
+                "screenshot_captured_utc": str(timing.get("screenshot_captured_at") or ""),
+                "screenshot_timestamp_provenance": str(timing.get("screenshot_timestamp_provenance_label") or ""),
+                "timestamp_source": "Host workstation clock (UTC)",
+                "native_puma_utc": str(timing.get("native_puma_started_at") or ""),
                 "elapsed_ms": timing.get("total_elapsed_ms"),
                 "runner_duration_ms": timing.get("runner_duration_ms"),
                 "practitioner_review": rev_lbl,
@@ -997,18 +1034,23 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
             "sequence": len(ordered_ids) + exc_idx,
             "node_id": str(ex.get("node_id") or ex.get("id") or ""),
             "activity": str(ex.get("label") or ex.get("action_id") or ex.get("id") or ""),
+            "intended_activity": "",
             "application": str(ex.get("app_id") or ""),
             "device": str(devs_now.get(str(ex.get("device_id") or ""), {}).get("alias") or ex.get("device_id") or ""),
             "iteration": 0,
             "repetition": 0,
             "attempt": 0,
+            "attempt_id": "",
             "execution_outcome": "excluded",
             "outcome_status": str(ex.get("reason") or "excluded_by_selection"),
             "stage": "Excluded by selection",
             "expected_end_state": "",
             "started_utc": "",
             "ended_utc": "",
-            "timestamp_source": "Host clock (UTC)",
+            "screenshot_captured_utc": "",
+            "screenshot_timestamp_provenance": "",
+            "timestamp_source": "Host workstation clock (UTC)",
+            "native_puma_utc": "",
             "elapsed_ms": None,
             "runner_duration_ms": None,
             "practitioner_review": "Not applicable",
@@ -1051,18 +1093,23 @@ _SCENARIO_CSV_HEADERS = [
     ("sequence", "Sequence"),
     ("node_id", "Step ID"),
     ("activity", "Activity"),
+    ("intended_activity", "Intended activity"),
     ("application", "Application"),
     ("device", "Device"),
     ("iteration", "Iteration"),
     ("repetition", "Repetition"),
     ("attempt", "Attempt"),
+    ("attempt_id", "Attempt ID"),
     ("execution_outcome", "Execution outcome"),
     ("outcome_status", "Outcome detail"),
     ("stage", "Execution stage"),
     ("expected_end_state", "Expected end state"),
     ("started_utc", "Started UTC"),
     ("ended_utc", "Ended UTC"),
+    ("screenshot_captured_utc", "Screenshot captured UTC"),
+    ("screenshot_timestamp_provenance", "Screenshot timestamp provenance"),
     ("timestamp_source", "Timestamp source"),
+    ("native_puma_utc", "Native PUMA UTC"),
     ("elapsed_ms", "Total elapsed (ms)"),
     ("runner_duration_ms", "Runner duration (ms)"),
     ("practitioner_review", "Practitioner review"),
@@ -1178,7 +1225,7 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, *, render_dir: Path | None = None) 
                 "Runner duration (ms)",
                 "Artefacts",
             ],
-            "dateColumns": ["Started UTC", "Ended UTC", "Reviewed UTC"],
+            "dateColumns": ["Started UTC", "Ended UTC", "Screenshot captured UTC", "Native PUMA UTC", "Reviewed UTC"],
             "rows": [
                 [
                     ("Yes" if row.get(k) else "No") if isinstance(row.get(k), bool)

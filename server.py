@@ -176,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                 "cases": [] if native else [{"id": key, "name": name, "expected": expected}
                                              for key, (name, expected) in wb.CASES.items()],
                 "pin": native.get("version", wb.PIN),
-                "app_version": "0.1.0-alpha.0",
+                "app_version": "0.1.0-alpha.1",
                 "mode": "demonstration" if self.server.preview else "normal",
                 "supported_platforms": [
                     "Host: Windows 10/11 (x64, Python 3.12)",
@@ -1068,7 +1068,7 @@ def main() -> None:
             mode = "DEMONSTRATION MODE (ISOLATED SYNTHETIC / PHYSICAL EXECUTION DISABLED)"
         else:
             mode = "NORMAL PRACTITIONER MODE (LIVE BENCH)"
-        print(f"PUMA Canvas 0.1.0-alpha.0 | {mode} | {address}", flush=True)
+        print(f"PUMA Canvas 0.1.0-alpha.1 | {mode} | {address}", flush=True)
         print(f"Local data | {wb.DATA}", flush=True)
         if not args.no_browser:
             webbrowser.open(address)

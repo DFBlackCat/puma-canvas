@@ -1,5 +1,17 @@
 # Changelog
 
+## `0.1.0-alpha.1` — Experimental Alpha (`2026-12-14`)
+
+### Bug fixes
+
+- **Prevented silent parameter loss on Apply (P0):** Updated `ui/canvas.js`, `blueprints.py`, `scenario_engine.py`, and `action_catalog.py` so opening and applying a configuration card preserves unrecognised action inputs (`node.inputs`), session inputs (`session_inputs`), blueprint parameters (`param_values`), nested blueprint step parameters, and Magic Variable bindings with their original JSON types and structure.
+- Added a compact **Unavailable parameters** section in affected configuration cards showing the parameter name, preserved value (with existing sensitive-value redaction), explanation, and explicit confirmation-gated removal, while keeping backend compatibility validation fail-closed for incompatible actions.
+
+### Practitioner review and usability improvements
+
+- Added **Intended activity** summaries and absolute execution timing (`DD/MM/YYYY HH:mm:ss` with explicit timezone and timestamp provenance) in the Execution Inspector and evidence exports, sourced strictly from preserved executed scenario revisions and recorded attempt inputs.
+- Removed inappropriate platform and origin filter controls from the Blueprints library tab while retaining them in the Actions tab and preserving underlying platform compatibility metadata.
+
 ## `0.1.0-alpha.0` — Experimental Alpha (`2026-12-14`)
 
 ### Packaging, launchers, and documentation

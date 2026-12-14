@@ -1,6 +1,6 @@
 # Getting Started with PUMA Canvas
 
-This guide walks you through installing PUMA Canvas (`0.1.0-alpha.0`) on Windows (x64), starting **Demonstration** or **Normal practitioner** mode, and running a first synthetic experiment.
+This guide walks you through installing PUMA Canvas (`0.1.0-alpha.1`) on Windows (x64), starting **Demonstration** or **Normal practitioner** mode, and running a first synthetic experiment.
 
 ---
 
@@ -30,7 +30,7 @@ Verify that the host workstation meets these requirements before installing:
 
 ### Option A — Online installation from the extracted release folder (recommended)
 
-1. Download `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0) and extract it to a staging folder.
+1. Download `PUMA-Canvas-0.1.0-alpha.1-recipient.zip` from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.1) and extract it to a staging folder.
 2. Open PowerShell in that extracted folder and run:
 
 ```powershell
@@ -41,11 +41,11 @@ This clones official NFI PUMA at tag `7.1.0` (commit `2692ddc896c624d12ea8f8c877
 
 ### Option B — Online installation directly from the ZIP archive
 
-Use this alternative if you want the installer to extract `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` itself. Requires `Install-PUMA-Canvas-Native.ps1` and the ZIP archive in the working folder plus HTTPS access to GitHub and PyPI:
+Use this alternative if you want the installer to extract `PUMA-Canvas-0.1.0-alpha.1-recipient.zip` itself. Requires `Install-PUMA-Canvas-Native.ps1` and the ZIP archive in the working folder plus HTTPS access to GitHub and PyPI:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
-  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.0-recipient.zip `
+  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.1-recipient.zip `
   -Online `
   -Destination "C:\PUMA Canvas\Alpha"
 ```
@@ -56,7 +56,7 @@ Use this alternative when installing without internet access. Requires the Canva
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
-  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.0-recipient.zip `
+  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.1-recipient.zip `
   -PumaBundle .\puma-public-complete-7.1.0.bundle `
   -Wheelhouse .\wheelhouse `
   -Destination "C:\PUMA Canvas\Alpha"

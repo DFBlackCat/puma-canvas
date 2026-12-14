@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Use this reference to resolve common installation, startup, safeguard, and hardware issues in PUMA Canvas (`0.1.0-alpha.0`).
+Use this reference to resolve common installation, startup, safeguard, and hardware issues in PUMA Canvas (`0.1.0-alpha.1`).
 
 ---
 

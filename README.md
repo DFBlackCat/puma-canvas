@@ -2,13 +2,13 @@
   <img src="ui/assets/canvas-mark.png" alt="PUMA Canvas" width="372" />
 </p>
 
-# PUMA Canvas (`0.1.0-alpha.0`)
+# PUMA Canvas (`0.1.0-alpha.1`)
 
 **PUMA Canvas** is an open-source, local-first visual workflow workbench for the [Netherlands Forensic Institute (NFI) PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). You use it to design reproducible mobile-application test scenarios, run them through a pinned NFI PUMA `7.1.0` runtime, review captured artefacts, and export self-contained evidence packages.
 
 > **Warning — Experimental alpha:** PUMA Canvas is an independent open-source companion project. It is not an official NFI product and does not validate forensic tools or methods. Read [Known limitations](KNOWN_LIMITATIONS.md) before operational use.
 
-> **Download release (`v0.1.0-alpha.0`):** Download the tested recipient package (`PUMA-Canvas-0.1.0-alpha.0-recipient.zip`) and its `SHA-256` checksum from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0).
+> **Download release (`v0.1.0-alpha.1`):** Download the tested recipient package (`PUMA-Canvas-0.1.0-alpha.1-recipient.zip`) and its `SHA-256` checksum from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.1).
 
 ---
 
@@ -52,7 +52,7 @@ PUMA Canvas separates experiment design and record-keeping from device automatio
 
 ### Online installation from the extracted release folder (recommended)
 
-1. Download and extract `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0) into a staging folder.
+1. Download and extract `PUMA-Canvas-0.1.0-alpha.1-recipient.zip` from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.1) into a staging folder.
 2. Open PowerShell in the extracted folder and run:
 
 ```powershell
@@ -63,11 +63,11 @@ This installs from the extracted folder (`-CanvasDir`, default), clones official
 
 ### Alternative: Online installation directly from the ZIP archive
 
-Requires `Install-PUMA-Canvas-Native.ps1` and `PUMA-Canvas-0.1.0-alpha.0-recipient.zip` in the current folder plus HTTPS access to GitHub and PyPI:
+Requires `Install-PUMA-Canvas-Native.ps1` and `PUMA-Canvas-0.1.0-alpha.1-recipient.zip` in the current folder plus HTTPS access to GitHub and PyPI:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
-  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.0-recipient.zip `
+  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.1-recipient.zip `
   -Online `
   -Destination "C:\PUMA Canvas\Alpha"
 ```
@@ -78,7 +78,7 @@ Requires the Canvas recipient ZIP archive, a verified NFI PUMA `7.1.0` Git bundl
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native.ps1 `
-  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.0-recipient.zip `
+  -CanvasArchive .\PUMA-Canvas-0.1.0-alpha.1-recipient.zip `
   -PumaBundle .\puma-public-complete-7.1.0.bundle `
   -Wheelhouse .\wheelhouse `
   -Destination "C:\PUMA Canvas\Alpha"
@@ -128,7 +128,7 @@ Canvas makes no claim of universal device compatibility, complete application su
 - **Google Maps version pin:** Official `pumapy 7.1.0` targets `26.47.00`. Google Maps `26.49.00` fails `home_state` detection.
 - **OEM settings and messaging apps:** System settings screens vary by OEM build, and messaging actions depend on active accounts and privacy settings.
 - **Sequential execution:** Scenarios run in a single sequential worker queue. Single-step mode runs one attempt per action by design.
-- **Unavailable scenario parameters (`0.1.0-alpha.1` fix planned):** If a saved scenario references an action or parameter missing from the active catalogue, applying the step card form in `ui/canvas.js` can discard those unavailable keys.
+- **Unavailable scenario parameters:** Preserved safely across configuration edits, reloads, exports, and blueprint expansion (`0.1.0-alpha.1`), and shown under **Unavailable parameters** with explicit confirmation-gated removal; incompatible actions remain blocked from execution until a compatible catalogue is restored.
 - **Third-party application icons:** `33` third-party application and platform icons (`ui/assets/app-icons/*.png`, alongside locally drawn `android_settings.png`) are retained for usability and identification. They are **explicitly excluded from the `EUPL-1.2` licence grant** and carry unresolved redistribution rights; attribution does not constitute permission (see [Third-party notices](THIRD_PARTY_NOTICES.md) and [`ui/assets/app-icons/NOTICE.md`](ui/assets/app-icons/NOTICE.md)). Built-in monogram badges act as automatic fallbacks when an icon is absent.
 
 Read [Known limitations](KNOWN_LIMITATIONS.md) in full before operational use.
@@ -149,6 +149,6 @@ Open **...** → **About & compatibility** inside Canvas to view the active mode
 | [Troubleshooting](TROUBLESHOOTING.md) | Installation, startup, ADB/Appium, and safeguard error resolutions |
 | [Security policy](SECURITY.md) | Localhost trust boundary, credential handling, and `pumapy 7.1.0` advisories |
 | [Contributing](CONTRIBUTING.md) | Scope boundaries, asset rules, and offline verification checks |
-| [Changelog](CHANGELOG.md) | Release history through `0.1.0-alpha.0` |
+| [Changelog](CHANGELOG.md) | Release history through `0.1.0-alpha.1` |
 | [Third-party notices](THIRD_PARTY_NOTICES.md) | Bundled library, audio, and icon notices (`EUPL-1.2`, `BSD-2-Clause`, `CC0-1.0`) |
 | [Licence](LICENSE) | Root open-source licence (`EUPL-1.2`, compatible with NFI PUMA `7.1.0`) |
