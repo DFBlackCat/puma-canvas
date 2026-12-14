@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>PUMA Canvas</title>
+  <link rel="stylesheet" href="/puma-classic.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="pf-skip-link" href="#content">Skip to main content</a>
+  <div class="pf-shell">
+    <aside id="sidebar" class="pf-sidebar pf-collapsed" aria-label="Primary navigation">
+      <a class="pf-brand" href="#overview" aria-label="PUMA Canvas home">
+        <img class="pf-mascot" src="/assets/mascot.png" width="32" height="32" alt="">
+        <span>PUMA Canvas</span>
+      </a>
+      <nav id="nav" aria-label="Destinations">
+        <a class="pf-nav" href="#overview" data-route="overview">Overview</a>
+        <a class="pf-nav" href="#devices" data-route="devices">Devices</a>
+        <a class="pf-nav" href="#templates" data-route="templates">Templates</a>
+        <a class="pf-nav" href="#runs" data-route="runs">Runs</a>
+        <a class="pf-nav" href="#catalogue" data-route="catalogue">Catalogue</a>
+      </nav>
+      <div class="pf-nav-foot">
+        <div id="env-badge">LOCAL WORKSPACE</div>
+      </div>
+    </aside>
+
+    <header class="pf-topbar">
+      <div class="pf-title">
+        <button id="menu-toggle" class="pf-menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">Menu</button>
+        <span>PUMA Canvas</span>
+        <span class="pf-title-sep" aria-hidden="true">/</span>
+        <span id="crumb">Overview</span>
+      </div>
+      <div class="pf-topbar-actions">
+        <button id="import-button" class="pf-btn" type="button">Import</button>
+        <button id="export-button" class="pf-btn pf-btn-primary" type="button">Export</button>
+        <button id="help-button" class="pf-btn" type="button">Settings &amp; Help</button>
+      </div>
+    </header>
+
+    <div id="command-bar" class="pf-command-bar" role="toolbar" aria-label="Contextual commands"></div>
+
+    <main id="content" class="pf-main" tabindex="-1">
+      <p class="pf-empty">Loading PUMA Canvas…</p>
+    </main>
+
+    <footer id="system-strip" class="pf-status" aria-label="Operational status">
+      <span>Loading workspace status…</span>
+    </footer>
+  </div>
+
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <header class="pf-dialog-head">
+      <div class="pf-actions">
+        <button id="dialog-back" class="pf-btn pf-btn-sm" type="button" hidden>Back</button>
+        <h2 id="dialog-title">Dialog</h2>
+      </div>
+      <button id="close-dialog" class="pf-btn pf-btn-sm" type="button" aria-label="Close dialog">Close [Esc]</button>
+    </header>
+    <div id="dialog-error" class="pf-error-summary" role="alert" hidden></div>
+    <div id="dialog-body" class="pf-dialog-body"></div>
+  </dialog>
+
+  <datalist id="app-ids"></datalist>
+</body>
+</html>

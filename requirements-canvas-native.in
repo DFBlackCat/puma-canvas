@@ -1,0 +1,11 @@
+# Native Canvas runtime for Windows x64 and CPython 3.12.
+# NFI PUMA tag 7.1.0: 2692ddc896c624d12ea8f8c877948992375cb877.
+# The published wheel supplies the install_requires from that tag's setup.py.
+pumapy==7.1.0
+
+# The upstream checkout also declares typing-extensions in requirements.txt.
+typing-extensions~=4.15.0
+
+# Canvas workbook and XML support.
+-r requirements-canvas.txt
+lxml

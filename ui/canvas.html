@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PUMA — Infinite Canvas Script Creator</title>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/canvas.css">
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/pickers.js"></script>
+  <script src="/upstream-updates.js" defer></script>
+  <script src="/uisfx-soft.js"></script>
+  <script type="module" src="/canvas.js"></script>
+</head>
+<body>
+  <div id="app" class="ic-app">
+    <main id="canvas-viewport" class="ic-canvas" tabindex="0" aria-label="Infinite scenario canvas">
+      <div id="canvas-stage" class="ic-stage">
+        <div id="group-layer" class="ic-groups"></div>
+        <svg id="edge-layer" class="ic-edges" aria-hidden="true">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"></path>
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#18181b"></path>
+            </marker>
+            <marker id="arrow-exec-pass" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#16a34a"></path>
+            </marker>
+            <marker id="arrow-exec-run" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"></path>
+            </marker>
+            <marker id="arrow-exec-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"></path>
+            </marker>
+            <marker id="arrow-exec-fail" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"></path>
+            </marker>
+            <marker id="arrow-exec-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#cbd5e1"></path>
+            </marker>
+          </defs>
+        </svg>
+        <div id="edge-badge-layer" class="ic-nodes"></div>
+        <div id="node-layer" class="ic-nodes"></div>
+      </div>
+      <div id="marquee" class="ic-marquee" hidden></div>
+
+      <div class="ic-corner-brand">
+        <img class="ic-brand-mark" src="/assets/canvas-mark.png" alt="PUMA Canvas" width="745" height="401">
+      </div>
+
+      <!-- Minimal Floating Top Controls -->
+      <div class="ic-top-controls" role="toolbar" aria-label="Scenario controls">
+        <div class="ic-device-wrap">
+          <button id="device-pill" type="button" class="ic-pill" aria-expanded="false">
+            <span id="active-device-dot" class="ic-dot"></span>
+            <span id="active-device-label">No phone</span>
+            <span id="device-count-badge" class="ic-muted">0 online</span>
+          </button>
+          <div id="device-popover" class="ic-popover ic-device-popover" hidden role="dialog" aria-label="Workspace devices and reconciliation">
+            <div class="ic-pop-head ic-dev-pop-head">
+              <strong>Workspace devices</strong>
+              <div class="ic-dev-pop-actions">
+                <button id="discover-btn" type="button" class="ic-btn-xs ic-btn-primary-xs">Discover devices</button>
+                <button id="manage-personas-btn" type="button" class="ic-btn-xs">Manage personas</button>
+                <button id="device-popover-close" type="button" class="ic-mini-btn" aria-label="Close devices popover" title="Close">✕</button>
+              </div>
+            </div>
+            <div id="device-reconcile-banner" class="ic-reconcile-banner" hidden></div>
+            <div id="device-list" class="ic-pop-list ic-dev-pop-list"></div>
+            <div class="ic-dev-pop-foot">
+              <button id="popover-register-device-btn" type="button" class="ic-btn-xs">+ Register offline device</button>
+            </div>
+          </div>
+        </div>
+
+        <input id="scenario-name" class="ic-title-input" type="text" value="Untitled scenario" maxlength="120" aria-label="Scenario name">
+
+        <button id="new-scenario-btn" type="button" class="ic-pill" title="Start a new blank scenario">New</button>
+        <button id="save-btn" type="button" class="ic-pill" title="Save scenario (Ctrl+S)">Save<span id="save-dirty-dot" class="ic-save-dirty-dot" hidden aria-hidden="true"></span></button>
+        <button id="save-bp-btn" type="button" class="ic-pill" title="Save selected subgraph or scenario as a reusable parameterised blueprint">Save as blueprint</button>
+        <button id="expand-all-bp-btn" type="button" class="ic-pill" hidden title="Expand or collapse all blueprint blocks on canvas">Expand all</button>
+        <div class="ic-load-wrap">
+          <button id="load-btn" type="button" disabled class="ic-pill" aria-expanded="false">Load</button>
+          <div id="load-popover" class="ic-popover ic-popover-wide" hidden>
+            <div class="ic-pop-head">
+              <strong>Saved scenarios &amp; templates</strong>
+              <button id="new-canvas-btn" type="button" class="ic-btn-xs">New blank</button>
+            </div>
+            <div id="load-list" class="ic-pop-list"></div>
+          </div>
+        </div>
+        <button id="runs-btn" type="button" class="ic-pill ic-runs-btn" title="Browse previous executions across all scenarios">
+          <svg class="ic-runs-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.65M2.5 2.5v2.75h2.75M8 4.75V8l2.25 1.35" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Runs</span>
+          <span id="runs-review-badge" class="ic-runs-badge" hidden>0</span>
+        </button>
+
+        <span id="preview-mode-badge" class="ic-preview-badge" hidden title="Isolated demonstration mode — physical device discovery and execution are disabled">Device execution disabled</span>
+        <button id="status-pill" type="button" class="ic-pill ic-status-pill" hidden title="Click to inspect semantic, configuration, and device readiness checks and fixes">Checking…</button>
+        <div class="ic-run-split">
+          <button id="run-btn" type="button" class="ic-pill ic-pill-run ic-run-main" title="Run scenario with selected execution mode">Run</button>
+          <button id="run-mode-btn" type="button" class="ic-pill ic-pill-run ic-run-caret" aria-expanded="false" aria-label="Choose execution mode" title="Choose execution mode">▾</button>
+          <div id="run-mode-popover" class="ic-popover ic-popover-wide" hidden role="menu" aria-label="Execution modes">
+            <div class="ic-pop-head"><strong>Execution mode</strong></div>
+            <button type="button" class="ic-menu-item" data-run-mode="complete"><span>Run complete scenario</span><span class="ic-muted">All actions in order</span></button>
+            <button type="button" class="ic-menu-item" data-run-mode="step"><span>Step through scenario</span><span class="ic-muted">One action at a time</span></button>
+            <div class="ic-menu-item ic-menu-repeat">
+              <button type="button" class="ic-repeat-pick" data-run-mode="repeat">Repeat scenario</button>
+              <label class="ic-repeat-count">× <input id="run-repeat-count" type="number" min="2" max="50" value="3" aria-label="Repeat iterations"></label>
+            </div>
+            <button type="button" class="ic-menu-item" data-run-mode="selected"><span>Run selected actions</span><span id="run-selected-count" class="ic-muted">0 selected</span></button>
+            <div id="run-mode-safety-note" class="ic-mode-note">Physical execution — runs real actions on connected handset(s); mixed physical and synthetic workflows are blocked.</div>
+          </div>
+        </div>
+        <button id="cancel-btn" type="button" class="ic-pill ic-pill-danger" hidden>Stop</button>
+      <button type="button" id="compat-stop-btn" class="ic-btn-xs" hidden>Stop compatibility test</button>
+        <button id="logs-btn" type="button" class="ic-pill" hidden>Inspect run</button>
+        <span class="ic-rec-tools" role="group" aria-label="Session recording">
+          <button id="rec-record-btn" type="button" class="ic-pill" aria-expanded="false">Record</button>
+          <button id="rec-manual-btn" type="button" class="ic-pill" hidden>Manual entry</button>
+          <div id="rec-start-pop" class="ic-popover ic-rec-start" hidden role="dialog" aria-label="Start recording">
+            <div class="ic-pop-head"><strong>Recording session</strong></div>
+            <label class="ic-rec-label" for="rec-name-input">Name</label>
+            <input id="rec-name-input" class="ic-rec-input" type="text" maxlength="120" placeholder="Recording session">
+            <label class="ic-rec-label ic-rec-check"><input id="rec-synthetic" type="checkbox"> Synthetic data only</label>
+            <button id="rec-start-btn" type="button" class="ic-pill ic-pill-run">Start</button>
+            <button id="rec-review-btn" type="button" class="ic-pill" hidden>Review last session</button>
+            <strong class="ic-rec-history-label">Session history</strong>
+            <div id="rec-recent" class="ic-pop-list"></div>
+          </div>
+        </span>
+      </div>
+
+      <!-- Compact Sound Settings (bottom-right floating chrome) -->
+      <div class="ic-sound-wrap">
+        <button id="sound-btn" type="button" class="ic-pill ic-sound-btn" aria-expanded="false" aria-haspopup="dialog"
+                title="Sound settings — uisfx.com Soft pack (offline, muted by default)">Sound</button>
+        <div id="sound-popover" class="ic-popover ic-sound-pop" hidden role="dialog" aria-label="Sound settings">
+          <div class="ic-pop-head">
+            <strong>Sound</strong>
+            <span class="ic-muted">uisfx.com Soft · CC0 offline</span>
+          </div>
+          <label class="ic-switch" for="sound-master-mute">
+            <span>Mute all sound</span>
+            <input id="sound-master-mute" type="checkbox" checked>
+            <span class="ic-switch-ui" aria-hidden="true"></span>
+          </label>
+          <div class="ic-field">
+            <label for="sound-master-volume">Master volume <span id="sound-master-volume-value" class="ic-muted">50%</span></label>
+            <input id="sound-master-volume" type="range" min="0" max="100" step="1" value="50">
+          </div>
+          <div class="ic-sound-cat">
+            <label class="ic-switch" for="sound-alerts-enabled">
+              <span>Alerts</span>
+              <input id="sound-alerts-enabled" type="checkbox" checked>
+              <span class="ic-switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="ic-sound-cat-row">
+              <input id="sound-alerts-volume" type="range" min="0" max="100" step="1" value="70" aria-label="Alerts volume">
+              <button type="button" class="ic-btn-xs" data-sound-preview="alerts">Preview</button>
+            </div>
+          </div>
+          <div class="ic-sound-cat">
+            <label class="ic-switch" for="sound-execution-enabled">
+              <span>Execution</span>
+              <input id="sound-execution-enabled" type="checkbox" checked>
+              <span class="ic-switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="ic-sound-cat-row">
+              <input id="sound-execution-volume" type="range" min="0" max="100" step="1" value="55" aria-label="Execution volume">
+              <button type="button" class="ic-btn-xs" data-sound-preview="execution">Preview</button>
+            </div>
+          </div>
+          <div class="ic-sound-cat">
+            <label class="ic-switch" for="sound-interface-enabled">
+              <span>Interface</span>
+              <input id="sound-interface-enabled" type="checkbox">
+              <span class="ic-switch-ui" aria-hidden="true"></span>
+            </label>
+            <div class="ic-sound-cat-row">
+              <input id="sound-interface-volume" type="range" min="0" max="100" step="1" value="40" aria-label="Interface volume">
+              <button type="button" class="ic-btn-xs" data-sound-preview="interface">Preview</button>
+            </div>
+          </div>
+          <p class="ic-muted ic-sound-note">Bundled offline Soft pack audio assets from uisfx.com (CC0 1.0). Master sound is off by default.</p>
+        </div>
+      </div>
+
+      <!-- Floating Execution Overlay Pill (shown only during or after an active run until dismissed) -->
+      <div id="run-overlay-pill" class="ic-run-overlay" hidden role="region" aria-label="Execution status"></div>
+
+      <!-- Contextual Execution Diagnostics & Practitioner Confirmation Popover -->
+      <div id="exec-node-popover" class="ic-popover ic-exec-popover" hidden role="dialog" aria-label="Execution diagnostics and confirmation"></div>
+
+      <!-- Minimal Contextual Suggestion Pill (shown only when a node lacks a deterministic prerequisite) -->
+      <div id="suggestion-bar" class="ic-suggestion-bar" hidden></div>
+
+      <!-- Minimal Floating Physical Test Stepper (shown only during active Test session) -->
+      <div id="test-stepper" class="ic-test-stepper" hidden></div>
+
+      <!-- Subtle Drag Snap Cue (shown only when dragging near selected node) -->
+      <div id="snap-hint" class="ic-snap-hint" hidden></div>
+
+      <!-- Contextual Quick-Add Search (opened only on double-click on empty canvas) -->
+      <div id="quick-search-pop" class="ic-popover ic-quick-search" hidden role="dialog" aria-label="Quick add action">
+        <input id="quick-search-input" class="ic-inv-search" type="search" placeholder="Add action..." aria-label="Search action to add">
+        <div id="quick-search-list" class="ic-pop-list"></div>
+      </div>
+
+      <!-- Quick Inline Device Switcher (opened only when clicking phone badge on a box) -->
+      <div id="quick-device-pop" class="ic-popover" hidden role="menu" aria-label="Reassign device"></div>
+
+      <!-- Apple Shortcuts–inspired Compact Contextual Card (anchored near double-clicked node) -->
+      <div id="node-card" class="ic-node-card" hidden role="dialog" aria-labelledby="node-card-title">
+        <div class="ic-sc-head">
+          <div class="ic-sc-title-row">
+            <span id="node-card-badge" class="ic-sc-app-badge">App</span>
+            <strong id="node-card-title" class="ic-sc-title">Configure action</strong>
+            <span id="node-card-out-pill" class="ic-sc-out-pill" hidden></span>
+            <span id="node-card-dirty-pill" class="ic-dev-dirty-pill" hidden>Unapplied</span>
+          </div>
+          <div class="ic-sc-head-actions">
+            <button id="node-card-more" type="button" class="ic-mini-btn ic-sc-close" aria-label="Inherited settings, technical info and options" aria-expanded="false" title="Inherited settings, technical info & options">⋯</button>
+            <button id="node-card-close" type="button" class="ic-mini-btn ic-sc-close" aria-label="Close action configuration" title="Close (Esc)">✕</button>
+          </div>
+        </div>
+        <div id="node-card-dirty-bar" class="ic-node-dirty-bar" role="alert" hidden></div>
+        <p id="node-card-host" class="ic-ios-host-note" hidden></p>
+        <form id="node-config-form" class="ic-sc-form" novalidate></form>
+      </div>
+
+      <!-- Magic Variable, Override & Card Options Popovers -->
+      <div id="var-picker-pop" class="ic-popover ic-var-pop" hidden role="dialog" aria-label="Insert variable"></div>
+      <div id="override-picker-pop" class="ic-popover ic-var-pop" hidden role="dialog" aria-label="Add override"></div>
+      <div id="card-more-pop" class="ic-popover ic-card-more-pop" hidden role="menu" aria-label="Action options"></div>
+
+      <!-- Minimal Bottom-Left Canvas Utilities -->
+      <div class="ic-bottom-controls">
+        <button id="zoom-out-btn" type="button" class="ic-mini-btn" title="Zoom out" aria-label="Zoom out">-</button>
+        <button id="zoom-reset-btn" type="button" class="ic-mini-btn" title="Reset zoom">100%</button>
+        <button id="zoom-in-btn" type="button" class="ic-mini-btn" title="Zoom in" aria-label="Zoom in">+</button>
+        <div id="density-control" class="ic-seg-group" role="group" aria-label="Node card density">
+          <button type="button" class="ic-seg-btn" data-density="compact" aria-pressed="false" title="Compact labels (auto-used when zoomed out)">Compact</button>
+          <button type="button" class="ic-seg-btn ic-seg-active" data-density="detailed" aria-pressed="true" title="Apple Shortcuts natural-language instructions">Detailed</button>
+          <button type="button" class="ic-seg-btn" data-density="technical" aria-pressed="false" title="App IDs, field keys &amp; version metadata">Technical</button>
+        </div>
+        <button id="arrange-btn" type="button" class="ic-mini-btn" title="Auto-arrange layout">Arrange</button>
+        <button id="undo-btn" type="button" class="ic-mini-btn" title="Undo (Ctrl+Z)">Undo</button>
+        <button id="redo-btn" type="button" class="ic-mini-btn" title="Redo (Ctrl+Y)">Redo</button>
+        <button id="clear-btn" type="button" class="ic-mini-btn" title="Clear canvas">Clear</button>
+        <div class="ic-more-wrap">
+          <button id="more-btn" type="button" class="ic-mini-btn" aria-expanded="false">...</button>
+          <div id="more-popover" class="ic-popover ic-popover-up ic-more-menu" hidden role="menu" aria-label="Canvas menu">
+            <button id="defaults-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8 5.6 18.4"/></svg><span class="ic-menu-label">Defaults &amp; profiles</span></button>
+            <button id="dup-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V5h10"/></svg><span class="ic-menu-label">Duplicate selected</span><span class="ic-menu-kbd">Ctrl+D</span></button>
+            <button id="group-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5v4M16 4h3v4M8 20H5v-4M16 20h3v-4"/></svg><span class="ic-menu-label">Group selected</span><span class="ic-menu-kbd">Ctrl+G</span></button>
+            <div class="ic-menu-sep" role="separator"></div>
+            <button id="export-py-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8 4 12l4 4M16 8l4 4-4 4M13 6l-2 12"/></svg><span class="ic-menu-label">Export Python</span><span class="ic-menu-kbd">.py</span></button>
+            <button id="export-json-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg><span class="ic-menu-label">Export scenario</span><span class="ic-menu-kbd">JSON</span></button>
+            <button id="export-portable-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 18h14"/></svg><span class="ic-menu-label">Export portable (roles)</span><span class="ic-menu-kbd">roles</span></button>
+            <button id="import-portable-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4"/><path d="M5 18h14"/></svg><span class="ic-menu-label">Import portable</span><span class="ic-menu-kbd">JSON</span></button>
+            <button id="import-bp-more-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4"/><path d="M5 18h14"/></svg><span class="ic-menu-label">Import blueprint</span></button>
+            <div class="ic-menu-sep" role="separator"></div>
+            <button id="ext-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16a5 5 0 0 1 8.5-3.5L16 10"/><path d="M16 6v4h4"/><path d="M19 8a5 5 0 0 1-8.5 3.5L8 14"/><path d="M8 18v-4H4"/></svg><span class="ic-menu-label">Evolution &amp; control flow</span></button>
+            <div class="ic-menu-sep" role="separator"></div>
+            <button id="about-btn" type="button" class="ic-menu-item" role="menuitem"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span class="ic-menu-label">About &amp; compatibility</span></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Validation / Preview Banner (only appears on validation error or preview warning) -->
+      <aside id="rec-panel" class="ic-rec-panel" hidden aria-label="Session activity">
+        <header class="ic-rec-head">
+          <strong id="rec-title"><span id="rec-dot" class="ic-rec-dot" hidden></span><span id="rec-title-text">Recording session</span></strong>
+          <span id="rec-count" class="ic-muted">0 activities</span>
+          <button id="rec-panel-close" type="button" class="ic-mini-btn" aria-label="Hide session panel" title="Hide the panel. The recording keeps running.">×</button>
+        </header>
+        <div id="rec-session-name" class="ic-muted"></div>
+        <form id="rec-manual-form" class="ic-rec-form" hidden>
+          <div class="ic-rec-form-title">Add manual activity</div>
+          <label class="ic-rec-label" for="rec-time">Time performed</label>
+          <div class="ic-rec-grid">
+            <input id="rec-time" class="ic-rec-input" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="2026-01-31T09:15:00+00:00" aria-describedby="rec-time-hint">
+            <button id="rec-now-btn" type="button" class="ic-pill">Now</button>
+          </div>
+          <p id="rec-time-hint" class="ic-muted">Date and time with a UTC offset, for example 2026-01-31T09:15:00+00:00.</p>
+          <div class="ic-rec-grid">
+            <label class="ic-rec-label">Device
+              <input id="rec-device" class="ic-rec-input" list="rec-device-list" autocomplete="off">
+            </label>
+            <label class="ic-rec-label">Application
+              <input id="rec-application" class="ic-rec-input" list="rec-app-list" autocomplete="off">
+            </label>
+            <label class="ic-rec-label">Activity
+              <input id="rec-activity" class="ic-rec-input" list="rec-activity-list" autocomplete="off">
+            </label>
+          </div>
+          <label class="ic-rec-label" for="rec-details">Details (optional)</label>
+          <textarea id="rec-details" class="ic-rec-input" rows="2"></textarea>
+          <datalist id="rec-device-list"></datalist>
+          <datalist id="rec-app-list"></datalist>
+          <datalist id="rec-activity-list"></datalist>
+          <div class="ic-rec-actions">
+            <button id="rec-add-btn" type="submit" class="ic-pill ic-pill-run">Add activity</button>
+            <button id="rec-form-cancel" type="button" class="ic-pill">Cancel</button>
+          </div>
+        </form>
+        <div class="ic-rec-actions" aria-label="Recording controls">
+          <button id="rec-full-btn" type="button" class="ic-pill" aria-expanded="false">Full review</button>
+          <button id="rec-hide-btn" type="button" class="ic-pill">Hide</button>
+          <button id="rec-stop-btn" type="button" class="ic-pill ic-pill-danger" hidden>Stop</button>
+          <button id="rec-export-xlsx-btn" type="button" class="ic-pill">Export XLSX</button>
+          <button id="rec-export-btn" type="button" class="ic-pill">CSV</button>
+          <button id="rec-export-jsonl-btn" type="button" class="ic-pill">JSONL</button>
+        </div>
+        <details id="rec-history" class="ic-rec-history" hidden>
+          <summary>Session history</summary>
+          <p class="ic-muted">Sessions stay in Canvas. Export CSV or XLSX to save a copy.</p>
+          <div id="rec-history-list" class="ic-pop-list"></div>
+        </details>
+        <details id="rec-synthetic-exports" hidden>
+          <summary>Export synthetic content</summary>
+          <p class="ic-muted">Includes intended synthetic inputs. Only use this for a controlled synthetic session.</p>
+          <div class="ic-rec-actions">
+            <button id="rec-synthetic-xlsx-btn" type="button" class="ic-pill">Download synthetic XLSX</button>
+            <button id="rec-synthetic-csv-btn" type="button" class="ic-pill">Download synthetic CSV</button>
+            <button id="rec-synthetic-jsonl-btn" type="button" class="ic-pill">Download synthetic JSONL</button>
+          </div>
+        </details>
+        <div id="rec-table-wrap" class="ic-rec-activities"></div>
+      </aside>
+
+      <div id="toast" class="ic-toast" role="status" aria-live="polite" hidden></div>
+    </main>
+
+    <!-- Narrow Right-Hand Infinite Craft Inventory -->
+    <aside id="inventory" class="ic-inventory" aria-label="Action and blueprint inventory">
+      <div class="ic-inv-tabs" role="tablist" aria-label="Inventory mode">
+        <button id="inv-tab-actions" type="button" role="tab" aria-selected="true" class="ic-inv-tab ic-inv-tab-active" data-inv-tab="actions">Actions</button>
+        <button id="inv-tab-blueprints" type="button" role="tab" aria-selected="false" class="ic-inv-tab" data-inv-tab="blueprints">Blueprints <span id="bp-tab-count" class="ic-muted">0</span></button>
+      </div>
+      <div id="platform-filter" class="ic-chip-pool ic-platform-filter" role="group" aria-label="Platform">
+        <button type="button" class="ic-chip" data-platform-filter="all" aria-pressed="false">All platforms</button>
+        <button type="button" class="ic-chip" data-platform-filter="android" aria-pressed="false"><span data-plat-icon="platform.android"></span><span>Android</span></button>
+        <button type="button" class="ic-chip" data-platform-filter="ios" aria-pressed="false"><span data-plat-icon="platform.ios"></span><span>iOS</span></button>
+      </div>
+      <div id="origin-filter" class="ic-chip-pool ic-platform-filter" role="group" aria-label="Integration origin">
+        <button type="button" class="ic-chip" data-origin-filter="all" aria-pressed="true">All origins</button>
+        <button type="button" class="ic-chip" data-origin-filter="Native" aria-pressed="false">Native</button>
+        <button type="button" class="ic-chip" data-origin-filter="Custom" aria-pressed="false">Custom</button>
+      </div>
+      <div class="ic-inv-search-wrap">
+        <input id="inv-search" class="ic-inv-search" type="search" placeholder="Search apps or actions..." aria-label="Search apps or actions">
+      </div>
+      <div id="inv-actions-pane" class="ic-inv-scroll" aria-busy="true">
+        <p id="inv-catalogue-status" class="ic-muted">Loading catalogue…</p>
+        <div id="inv-catalogue" hidden>
+        <section class="ic-inv-section" aria-labelledby="apps-heading">
+          <div class="ic-inv-head">
+            <h2 id="apps-heading">Applications</h2>
+            <div class="ic-inv-head-actions">
+              <button id="apps-manage-btn" type="button" class="ic-btn-xs" title="Discover installed apps, import integrations &amp; inspect compatibility">Manage</button>
+              <span id="apps-count" class="ic-muted"></span>
+            </div>
+          </div>
+          <p id="ios-host-note" class="ic-ios-host-note" hidden></p>
+          <p id="origin-filter-note" class="ic-capability-note" role="status" hidden></p>
+          <div id="app-chips" class="ic-app-groups"></div>
+        </section>
+
+        <section class="ic-inv-section" aria-labelledby="actions-heading">
+          <div class="ic-inv-head">
+            <h2 id="actions-heading">Actions</h2>
+            <div class="ic-inv-head-actions">
+              <button id="compat-only-btn" type="button" class="ic-btn-xs ic-compat-filter" hidden aria-pressed="false" title="Filter to compatible next actions">Compatible</button>
+              <span id="actions-count" class="ic-muted"></span>
+            </div>
+          </div>
+          <div id="action-chips" class="ic-chip-pool"></div>
+        </section>
+        </div>
+      </div>
+
+      <div id="inv-blueprints-pane" class="ic-inv-scroll ic-bp-pane" hidden>
+        <div class="ic-bp-lib-header">
+          <div id="bp-breadcrumb" class="ic-bp-breadcrumb" aria-label="Blueprint library path">
+            <span class="ic-bp-crumb-current">Blueprint library</span>
+          </div>
+          <div class="ic-inv-head-actions">
+            <button id="bp-view-grid" type="button" class="ic-btn-xs ic-view-btn ic-view-active" title="Grid view" aria-pressed="true" aria-label="Grid view">⊞</button>
+            <button id="bp-view-list" type="button" class="ic-btn-xs ic-view-btn" title="List view" aria-pressed="false" aria-label="List view">☰</button>
+            <button id="bp-import-btn" type="button" class="ic-btn-xs" title="Import portable PUMABP1 or JSON blueprint">Import</button>
+          </div>
+        </div>
+        <div id="blueprint-list" class="ic-bp-library-body"></div>
+        <div class="ic-bp-lib-footer">
+          <button id="new-book-btn" type="button" class="ic-bp-new-book-btn">+ New blueprint book</button>
+          <span id="bp-lib-summary" class="ic-muted">0 books</span>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- On-Demand Execution Logs / History / Validation / Evolution Modal -->
+  <dialog id="aux-dialog" class="ic-dialog" aria-labelledby="aux-dialog-title">
+    <div class="ic-dialog-head">
+      <h2 id="aux-dialog-title">Details</h2>
+      <button id="aux-dialog-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
+    </div>
+    <div id="aux-dialog-body" class="ic-dialog-body"></div>
+  </dialog>
+
+  <!-- Recorder-Independent Multi-Format Execution Export Dialogue -->
+  <dialog id="export-run-dialog" class="ic-dialog ic-export-dialog" aria-labelledby="export-dialog-title">
+    <div class="ic-dialog-head">
+      <div class="ic-export-head-titles">
+        <h2 id="export-dialog-title">Export execution</h2>
+        <div id="export-dialog-sub" class="ic-export-sub"></div>
+      </div>
+      <button id="export-dialog-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
+    </div>
+    <div id="export-dialog-body" class="ic-dialog-body"></div>
+  </dialog>
+
+  <dialog id="picker-dialog" class="ic-dialog ic-picker-dialog" aria-labelledby="picker-dialog-title">
+    <div class="ic-dialog-head">
+      <h2 id="picker-dialog-title">Select value</h2>
+      <button id="picker-dialog-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
+    </div>
+    <div id="picker-dialog-body" class="ic-dialog-body"></div>
+  </dialog>
+
+  <!-- Unified 6-Tab Device & Test Persona Configuration Modal -->
+  <dialog id="device-config-modal" class="ic-dialog ic-dev-modal" aria-labelledby="dev-modal-title">
+    <div id="dev-modal-shell" class="ic-dev-modal-shell"></div>
+  </dialog>
+</body>
+</html>
