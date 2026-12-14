@@ -8,8 +8,6 @@ PUMA Canvas (`0.1.0-alpha.0`) is an **experimental alpha** companion workbench f
 
 PUMA Canvas does **not** claim or confer:
 
-- **ISO/IEC 17025 accreditation** of workflows, methods, tools, or laboratory records.
-- **Forensic Science Regulator (FSR) approval** or statutory compliance sign-off.
 - **Universal Android or iOS device compatibility** across OEM customisations, security patches, or OS updates.
 - **Complete or error-free application support** beyond the package versions pinned and tested by NFI PUMA `7.1.0`.
 - **Independent verification based on script completion:** Exit code `0` indicates only reported successful runner completion (the script finished without raising an unhandled Python or Appium error), not proof that the intended activity occurred on the device.

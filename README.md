@@ -6,7 +6,7 @@
 
 **PUMA Canvas** is an open-source, local-first visual workflow workbench for the [Netherlands Forensic Institute (NFI) PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). You use it to design reproducible mobile-application test scenarios, run them through a pinned NFI PUMA `7.1.0` runtime, review captured artefacts, and export self-contained evidence packages.
 
-> **Warning — Experimental alpha:** PUMA Canvas is an independent open-source companion project. It is not an official NFI product, is not accredited under ISO/IEC 17025, is not approved by the Forensic Science Regulator (FSR), and does not validate forensic tools or methods. Read [Known limitations](KNOWN_LIMITATIONS.md) before operational use.
+> **Warning — Experimental alpha:** PUMA Canvas is an independent open-source companion project. It is not an official NFI product and does not validate forensic tools or methods. Read [Known limitations](KNOWN_LIMITATIONS.md) before operational use.
 
 > **Download release (`v0.1.0-alpha.0`):** Download the tested recipient package (`PUMA-Canvas-0.1.0-alpha.0-recipient.zip`) and its `SHA-256` checksum from the [GitHub pre-release page](https://github.com/DFBlackCat/puma-canvas/releases/tag/v0.1.0-alpha.0).
 
@@ -121,7 +121,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-PUMA-Canvas-Native
 
 ## Key limitations
 
-Canvas makes no claim of ISO/IEC 17025 accreditation, FSR approval, universal device compatibility, or complete application support:
+Canvas makes no claim of universal device compatibility, complete application support, or formal forensic validation:
 
 - **Android:** Physical-device execution tested on a Motorola Moto G32 running Android 13. Wider device and application compatibility has not been established.
 - **iOS:** Action catalogue included. Physical-device execution has not been tested for this release.
