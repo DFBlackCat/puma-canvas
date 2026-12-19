@@ -255,6 +255,160 @@ console.log("WAVE9_LR_OK");
         self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         self.assertIn("WAVE9_LR_OK", proc.stdout)
 
+    def test_render_blueprint_and_action_nodes_without_active_run(self) -> None:
+        import subprocess
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        ui_root = (REPO_ROOT / "ui").resolve().as_uri()
+        js = f"""
+import assert from "node:assert/strict";
+import {{ registerHooks }} from "node:module";
+const uiRoot = {json.dumps(ui_root)};
+registerHooks({{
+  resolve(spec, ctx, next) {{
+    if (spec.startsWith("/")) return next(uiRoot + spec, ctx);
+    return next(spec, ctx);
+  }},
+}});
+globalThis.document = {{ activeElement: null }};
+globalThis.CSS = {{ escape: (s) => String(s) }};
+function makeEl(id = "") {{
+  const classes = new Set();
+  const attrs = new Map();
+  return {{
+    id,
+    hidden: false,
+    disabled: false,
+    inert: false,
+    value: "",
+    textContent: "",
+    innerHTML: "",
+    outerHTML: "<defs></defs>",
+    dataset: {{}},
+    style: {{}},
+    title: "",
+    classList: {{
+      toggle(k, on) {{ if (on === undefined) {{ if (classes.has(k)) classes.delete(k); else classes.add(k); }} else if (on) classes.add(k); else classes.delete(k); }},
+      add(k) {{ classes.add(k); }},
+      remove(k) {{ classes.delete(k); }},
+      contains(k) {{ return classes.has(k); }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    getAttribute(k) {{ return attrs.get(k); }},
+    querySelector(sel) {{ if (sel === "defs") return {{ outerHTML: "<defs></defs>" }}; return null; }},
+    closest() {{ return null; }},
+    matches() {{ return false; }},
+    focus() {{}},
+  }};
+}}
+const els = new Map();
+const $ = (sel) => {{
+  if (!els.has(sel)) els.set(sel, makeEl(sel));
+  return els.get(sel);
+}};
+const $$ = () => [];
+const state = {{
+  config: {{}},
+  apps: {{
+    chrome: {{ id: "chrome", name: "Google Chrome", actions: [{{ id: "open_url", label: "Open URL", fields: [] }}] }},
+  }},
+  devices: [],
+  nodeDensity: "detailed",
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  selectedNodes: new Set(),
+  selectedEdgeId: "",
+  editingGroupId: "",
+  activeRun: null,
+  activeRunId: "",
+  lastRunId: "",
+  activeTest: null,
+  lastValidation: null,
+  nodeIssues: {{}},
+  nodeFixes: {{}},
+  bpActiveRep: {{}},
+  phoneLanePlacement: "",
+  scenario: {{
+    id: "scn-1",
+    name: "Test",
+    phone_roles: [],
+    groups: [],
+    edges: [],
+    nodes: [
+      {{
+        id: "bp-1",
+        kind: "blueprint",
+        app_id: "blueprint",
+        action_id: "bp-builtin-browser-activity",
+        label: "Browser activity (Chrome)",
+        device_id: "",
+        x: 100,
+        y: 120,
+        inputs: {{}},
+        blueprint: {{
+          blueprint_id: "bp-builtin-browser-activity",
+          version: "1.0",
+          expanded: false,
+          repetitions: 1,
+          role_bindings: {{}},
+          param_values: {{}},
+          pinned_snapshot: {{
+            name: "Browser activity (Chrome)",
+            version: "1.0",
+            roles: [],
+            exposed_params: [],
+            steps: [{{ id: "s1", app_id: "chrome", action_id: "open_url", label: "Open URL" }}],
+          }},
+        }},
+      }},
+      {{
+        id: "n-1",
+        kind: "action",
+        app_id: "chrome",
+        action_id: "open_url",
+        label: "Open URL",
+        device_id: "",
+        x: 380,
+        y: 120,
+        inputs: {{}},
+        repeat: {{ count: 1, delay_ms: 0 }},
+      }},
+    ],
+  }},
+}};
+const {{ createGraphRenderer }} = await import(uiRoot + "/modules/graph-renderer.js");
+const renderer = createGraphRenderer({{
+  $, $$, state,
+  bpEntryRepIndex: () => 1,
+  deriveExecNodeBadge: () => ({{ key: "pending", pillCls: "", accentCls: "", label: "Pending", tooltip: "" }}),
+  deviceById: () => null,
+  execBadgeIconSvg: () => "",
+  formatExecDuration: (ms) => `${{Math.round(ms / 1000)}}s`,
+  formatMagicVarInfo: () => "",
+  inventoryAppName: (a) => a?.name || "",
+  isRunHistoricalAgainstCanvas: () => false,
+  isScenarioDirty: () => false,
+  parseActionRepetition: () => ({{ current: 1, total: 1 }}),
+  positionExecNodePopover: () => {{}},
+  renderRunOverlayPill: () => {{}},
+  renderStatusIndicators: () => {{}},
+  readSnapTarget: () => null,
+  readWire: () => null,
+  syncDirtyIndicator: () => {{}},
+}});
+renderer.renderCanvas();
+const html = $("#node-layer").innerHTML;
+assert.match(html, /ic-node-blueprint/);
+assert.match(html, /data-node-id="bp-1"/);
+assert.match(html, /data-node-id="n-1"/);
+console.log("WAVE9B_RENDER_OK");
+"""
+        proc = subprocess.run([node, "--input-type=module", "-e", js], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertIn("WAVE9B_RENDER_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

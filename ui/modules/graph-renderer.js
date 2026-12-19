@@ -122,6 +122,7 @@ export function createGraphRenderer({
     const runDone = runEntries.some(([, v]) => v.state && v.state !== "pending");
     let statusHtml = "";
     let bpExecAccentCls = "";
+    let bpLongCls = "";
     if (runDone || (runEntries.length > 0 && (runActive || ["failed", "cancelled", "completed", "completed_with_review"].includes(state.activeRun?.state)))) {
       const derived = runEntries.map(([k, v]) => [k, v, deriveExecNodeBadge(v)]);
       const total = derived.length;
@@ -158,7 +159,6 @@ export function createGraphRenderer({
       let bpDurHtml = "";
       let bpLongRunHtml = "";
       let bpSlowChip = "";
-      let bpLongCls = "";
       if (runningCnt > 0 && firstStartIso) {
         const liveElapsed = formatExecDuration(Math.max(0, Date.now() - Date.parse(firstStartIso)));
         bpDurHtml = `<span class="ic-node-exec-dur" data-live-started-at="${esc(firstStartIso)}">${esc(liveElapsed)}</span>`;
