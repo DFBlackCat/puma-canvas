@@ -214,15 +214,18 @@ export function createNodeEditor({
     // Missing saved role bindings are visible from the placed snapshot immediately.
     // Do not wait on a background check or mistake its unavailability for readiness.
     const missingRoles = roles.filter(r => r.required !== false && !deviceById(roleBindings[r.id]))
-      .map(r => `Assign a physical device to role '${r.label || r.id}'.`);
+      .map(r => `Select a connected phone for '${r.label || r.id}'.`);
     const bpIssues = [...new Set([...missingRoles, ...(state.nodeIssues?.[node.id] || [])])];
     const bpStepStates = state.lastValidation?.blueprint_step_states?.[node.id] || [];
     const affectedStepNotes = bpStepStates
       .filter((s) => (s.issues || []).length || (s.operational_status && s.operational_status !== "ready"))
       .map((s, idx) => `• ${s.label}: ${s.short_badge || (s.issues || [])[0] || (s.operational_issues || [])[0] || "needs attention"}`);
-    const forBlueprintMode = message => state.config?.rehearsal_available
-      ? String(message).replace(/^Assign a physical device to role /, "Choose a demo fixture for ")
-      : message;
+    const forBlueprintMode = message => {
+      const normalized = String(message).replace(/^Assign a physical device to role /, "Select a connected phone for ");
+      return state.config?.rehearsal_available
+        ? normalized.replace(/^Select a connected phone for /, "Choose a demo fixture for ")
+        : normalized;
+    };
     const bpIssueBanner = bpIssues.length
       ? `<div class="ic-bp-card-issues"><strong>${bpIssues.length} validation issue${bpIssues.length === 1 ? "" : "s"}:</strong>${bpIssues.map((m) => `<div>• ${esc(forBlueprintMode(m))}</div>`).join("")}${affectedStepNotes.length ? `<div class="ic-muted" style="margin-top:2px;">Affected steps: ${esc(affectedStepNotes.join(" · "))}</div>` : ""}</div>`
       : "";

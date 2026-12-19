@@ -86,6 +86,7 @@
           <p class="ic-muted ic-sound-note">Bundled offline Soft pack audio assets from uisfx.com (CC0 1.0). Master sound is off by default.</p>
         </div>
       </div>
+      <a id="help-btn" class="ic-pill ic-help-btn" href="/help.html" target="_blank" rel="noopener" title="Open PUMA Canvas Help Guide (ADB, Appium, running plans)">Help</a>
 
         </div>
       </div>
@@ -214,8 +215,6 @@
             <p class="ic-muted" id="rec-normal-note" hidden>Reviewed Normal phone runs need this recorder stopped.</p>
             <label class="ic-rec-label" for="rec-name-input">Name</label>
             <input id="rec-name-input" class="ic-rec-input" type="text" maxlength="120" placeholder="Recording session">
-            <label class="ic-rec-label ic-rec-check"><input id="rec-synthetic" type="checkbox" aria-describedby="rec-synthetic-note"> Synthetic data only</label>
-            <p class="ic-muted" id="rec-synthetic-note">Your declaration, not a filter. It enables more detailed synthetic exports; it does not check or redact what you record.</p>
             <button id="rec-start-btn" type="button" class="ic-pill ic-pill-run" aria-describedby="rec-capture-note">Start recording</button>
             <button id="rec-review-btn" type="button" class="ic-pill" hidden>Review last session</button>
             <strong class="ic-rec-history-label">Session history</strong>
@@ -521,7 +520,7 @@
             <button type="button" id="prepare-test-image" class="ic-menu-item" role="menuitem" tabindex="-1" hidden><span>Prepare a test image</span><span class="ic-muted">Create and check it on this computer only</span></button>
             <button id="dup-btn" type="button" class="ic-menu-item" role="menuitem" tabindex="-1"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V5h10"/></svg><span class="ic-menu-label">Duplicate selected</span><span class="ic-menu-kbd">Ctrl+D</span></button>
             <button id="expand-all-bp-btn" type="button" class="ic-menu-item" hidden role="menuitem" tabindex="-1">Show all blueprint steps</button>
-            <button id="group-btn" type="button" class="ic-menu-item" role="menuitem" tabindex="-1"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5v4M16 4h3v4M8 20H5v-4M16 20h3v-4"/></svg><span class="ic-menu-label">Group selected</span><span class="ic-menu-kbd">Ctrl+G</span></button>
+            <button id="group-btn" type="button" class="ic-menu-item" role="menuitem" tabindex="-1"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5v4M16 4h3v4M8 20H5v-4M16 20h3v-4"/></svg><span class="ic-menu-label">Select group</span><span class="ic-menu-kbd">Ctrl+G</span></button>
             <div class="ic-menu-sep" role="separator"></div>
             <button id="ext-btn" type="button" class="ic-menu-item" role="menuitem" tabindex="-1"><svg class="ic-menu-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16a5 5 0 0 1 8.5-3.5L16 10"/><path d="M16 6v4h4"/><path d="M19 8a5 5 0 0 1-8.5 3.5L8 14"/><path d="M8 18v-4H4"/></svg><span class="ic-menu-label">Evolution &amp; control flow</span></button>
             <div class="ic-menu-sep" role="separator"></div>

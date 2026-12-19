@@ -34,8 +34,19 @@ export function isExplicitFixtureScope(state, plan, selectedIds = null) {
   });
 }
 
+export function hasStrictBenchProfile(val) {
+  return Boolean(
+    val?.normal_bench_sha256 ||
+    val?.normal_run_readiness?.strict_bench_configured ||
+    (val?.layers?.operational?.devices || []).some(d => d.transport_qualification === "supervised_bench")
+  );
+}
+
 export function normalModeNeedsComplete(state, mode = state.runMode, plan = state.scenario) {
-  return !state.config?.preview && ["step", "repeat"].includes(mode) && !isExplicitFixtureScope(state, plan);
+  if (state.config?.preview || isExplicitFixtureScope(state, plan)) return false;
+  if (mode === "step") return true;
+  if (mode === "repeat") return hasStrictBenchProfile(state.lastValidation);
+  return false;
 }
 
 export function createRunStatus({
@@ -67,25 +78,41 @@ export function createRunStatus({
     if (!runBtn) return;
     const selCount = state.selectedNodes.size;
     $("#edit-selected-node").disabled = selCount !== 1;
-    const review = "Review run";
-    if (state.runMode === "step") runBtn.textContent = review + " · Step";
-    else if (state.runMode === "repeat") runBtn.textContent = review + " ×" + state.repeatIterations;
-    else if (state.runMode === "selected") runBtn.textContent = review + " · " + selCount + " sel";
-    else runBtn.textContent = review;
+    const activeSt = state.activeRun?.state || "";
+    const isBusyRunning = ["running", "cancelling"].includes(activeSt);
+    const isChecking = readDispatchPending();
+    const baseLabel = "Run";
+    let label = baseLabel;
+    if (state.runMode === "step") label = baseLabel + " · Step";
+    else if (state.runMode === "repeat") label = baseLabel + " ×" + state.repeatIterations;
+    else if (state.runMode === "selected") label = baseLabel + " · " + selCount + " sel";
     const countBadge = $("#run-selected-count");
     if (countBadge) countBadge.textContent = `${selCount} selected`;
 
     const mix = detectScenarioTargetMix();
     const isMixed = !state.config?.preview && mix.isMixed;
     const demo = state.config?.rehearsal_available;
-    if (demo) runBtn.textContent = "Rehearse";
-    else if (state.config?.preview) runBtn.textContent = "Check plan";
-    runBtn.disabled = isMixed || readDispatchPending() || !state.scenario.nodes.length;
+    if (isChecking) label = "Checking…";
+    else if (isBusyRunning) label = "Running…";
+    else if (demo) label = "Rehearse";
+    else if (state.config?.preview) label = "Check plan";
+    runBtn.textContent = label;
+    runBtn.disabled = isMixed || isChecking || isBusyRunning || !state.scenario.nodes.length;
     runBtn.setAttribute("aria-disabled", String(runBtn.disabled));
-    runBtn.setAttribute("aria-busy", String(readDispatchPending()));
+    runBtn.setAttribute("aria-busy", String(isChecking || isBusyRunning));
+    runBtn.setAttribute("aria-label", isChecking ? "Checking plan before running"
+      : isBusyRunning ? "Run in progress"
+      : demo ? "Rehearse plan with offline fixtures"
+      : state.config?.preview ? "Check plan without running on phones"
+      : state.runMode === "step" ? "Run plan step by step"
+      : state.runMode === "repeat" ? `Run plan ${state.repeatIterations} times`
+      : state.runMode === "selected" ? `Run ${selCount} selected steps`
+      : "Run plan on connected phones");
     runBtn.title = isMixed
       ? "This workflow mixes Demo fixtures and other device records."
-      : demo ? "Save, check and rehearse with offline fixtures. No app or device is opened." : "Review the current plan before confirming execution.";
+      : demo ? "Save, check and rehearse with offline fixtures. No app or device is opened."
+      : state.config?.preview ? "Check this plan without contacting phones."
+      : "Run the current plan on connected phones (opens review before starting).";
     if (!state.config?.preview && state.scenario.nodes.length) runBtn.setAttribute("aria-describedby", "status-pill");
     else runBtn.removeAttribute("aria-describedby");
     if (!state.config?.preview && !state.validationUnavailable && !["running", "cancelling"].includes(state.activeRun?.state)) {
@@ -114,7 +141,7 @@ export function createRunStatus({
         } else if (mix.targets.length && mix.synCount === mix.targets.length) {
           noteEl.textContent = "Simulation mode — targeted devices are synthetic fixtures; no physical handset actions will run.";
         } else {
-          noteEl.textContent = "Review checks this plan and its assigned phones. Starting an eligible run needs separate confirmation.";
+          noteEl.textContent = "Opens a quick review of planned actions and assigned phones before starting.";
         }
       }
     }
@@ -139,6 +166,12 @@ export function createRunStatus({
     const readiness = v.normal_run_readiness;
     const issues = readiness?.issues || [];
     if (issues.some(i => i.code === "discovery_only")) return "Discovery only · no live runs";
+    const hasNonQuickRunIssue = issues.some(i => !["unreviewed", "quick_run_ready"].includes(i.code));
+    if (!hasNonQuickRunIssue && (issues.some(i => i.code === "quick_run_ready") ||
+        (readiness?.quick_run_eligible === true && !readiness?.strict_bench_configured))) {
+      return "Quick Run ready";
+    }
+    if (issues.some(i => i.code === "quick_run_ready")) return "Quick Run checks need attention";
     if (issues.some(i => i.code === "unreviewed")) return "Live setup not reviewed";
     if (issues.some(i => i.code === "scope_refused")) return "Live setup does not match";
     const phones = v.layers?.operational?.devices || [];

@@ -1,7 +1,7 @@
 import { appColorFor } from "/modules/app-colors.js";
 import { manualActivity } from "/modules/manual-activity.js";
 import {assignedLaneRole} from "/modules/phone-roles.js";
-import { appVersionFindingHtml, blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
+import { blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
 
 // Rendering and camera share the editor state but never change the saved graph.
@@ -11,6 +11,73 @@ export function createGraphRenderer({
   parseActionRepetition, positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators,
   readSnapTarget, readWire, syncDirtyIndicator
 }) {
+  function shortVersionToken(ver) {
+    const clean = String(ver || "").trim();
+    if (!clean) return "?";
+    const token = clean.split(/\s+/)[0];
+    return token.length > 18 ? `${token.slice(0, 17)}…` : token;
+  }
+
+  function renderCompactVersionBadge(row, { target = "" } = {}) {
+    if (!row) return "";
+    const title = {
+      differs_from_pin: "App version differs from pin",
+      matches_pin: "App version matches pin",
+      not_established: "App version not established",
+    }[row.comparison] || "App version not established";
+    const recorded = row.recorded_version || "Not recorded";
+    const pin = row.pinned_version || "Not recorded";
+    const source = row.source === "demo_fixture" ? "Demo fixture" :
+      row.source === "stored_phone_inventory" ? "Saved app scan" : "Inventory source not established";
+    const time = row.recorded_version
+      ? (row.observed_at ? `${source} · ${row.observed_at}` : `${source} · Time not recorded`)
+      : (row.source === "demo_fixture" ? "No app version in the demo fixture" :
+        row.observed_at ? `No app version in the saved scan · ${row.observed_at}` : "No saved app version");
+    const freshness = row.latest_scan_failed
+      ? (row.recorded_version ? `Earlier record retained; latest app scan failed. ${time}` : "Latest app scan failed; no saved app version.")
+      : time;
+    const scopeLine = row.provider_scope
+      ? `${row.outside_provider_scope ? "Provider scope differs: " : ""}${row.provider_scope}`
+      : "";
+    const fullTip = [
+      target,
+      title,
+      `Recorded version: ${recorded} · PUMA pin: ${pin}`,
+      freshness,
+      scopeLine,
+    ].filter(Boolean).join("\n");
+
+    if (row.comparison === "differs_from_pin") {
+      return `<span class="ic-drift-pill" title="${esc(fullTip)}">Drift: ${esc(shortVersionToken(row.recorded_version))} ≠ ${esc(shortVersionToken(row.pinned_version))}</span>`;
+    }
+    if (row.comparison === "matches_pin") {
+      if (row.latest_scan_failed) {
+        return `<span class="ic-version-finding" title="${esc(fullTip)}">Scan failed</span>`;
+      }
+      if (row.outside_provider_scope) {
+        return `<span class="ic-version-finding" title="${esc(fullTip)}">Scope differs</span>`;
+      }
+      return "";
+    }
+    const shortMissing = row.latest_scan_failed
+      ? "Scan failed"
+      : (row.recorded_version ? "Version unpinned" : "Not scanned");
+    return `<span class="ic-version-finding" title="${esc(fullTip)}">${esc(shortMissing)}</span>`;
+  }
+
+  function renderOperatorNoteBadge(node) {
+    const notes = Array.isArray(node?.operator_notes) ? node.operator_notes : [];
+    if (!notes.length) return "";
+    const summaryLines = notes.map((item) => {
+      const kind = item?.prompt_kind || "Prompt";
+      const text = item?.prompt_text ? `: ${item.prompt_text}` : "";
+      const action = item?.action_taken ? ` (${item.action_taken})` : "";
+      return `${kind}${text}${action}`;
+    });
+    const tip = `Operator-reported (not independently observed):\n${summaryLines.join("\n")}`;
+    return `<span class="ic-op-note-badge" title="${esc(tip)}">Note (${notes.length})</span>`;
+  }
+
   function renderBlueprintCanvasNode(n, commonMeta) {
     const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true } = commonMeta;
     const densityCls = density === "technical" ? " ic-node-technical" : (density === "compact" ? " ic-node-compact" : " ic-node-detailed");
@@ -39,10 +106,10 @@ export function createGraphRenderer({
     const notableVersionRows = versionRows.filter(row => row.comparison !== "matches_pin" || row.latest_scan_failed || row.outside_provider_scope);
     const versionHtml = (row) => {
       const dev = row && deviceById(row.device_id);
-      return dev ? appVersionFindingHtml(row, { target: row.app + " · " + phoneDisplayName(dev, state.devices) }) : "";
+      return dev ? renderCompactVersionBadge(row, { target: (row.app || row.app_id || "") + " · " + phoneDisplayName(dev, state.devices) }) : "";
     };
     const collapsedVersion = !expanded && notableVersionRows.length > 0
-      ? versionHtml(notableVersionRows[0]) + (notableVersionRows.length > 1 ? '<small class="ic-muted">Show steps for the other app versions.</small>' : "")
+      ? versionHtml(notableVersionRows[0]) + (notableVersionRows.length > 1 ? `<span class="ic-muted" title="Show steps to inspect ${notableVersionRows.length - 1} other app version finding(s)"> +${notableVersionRows.length - 1} more</span>` : "")
       : "";
 
 
@@ -311,7 +378,9 @@ export function createGraphRenderer({
         const stepIssues = expMatches.flatMap((s) => s.issues || []);
         const hasErr = stepIssues.length > 0;
         const stepOpIssues = expMatches.flatMap((s) => s.operational_issues || []);
-        const stepOpBad = expMatches.some((s) => s.operational_status && s.operational_status !== "ready");
+        const stepOpStatuses = expMatches.map((s) => s.operational_status).filter(Boolean);
+        const stepOpBad = stepOpStatuses.some((st) => st !== "ready");
+        const stepOpNonDriftBad = stepOpStatuses.some((st) => st !== "ready" && st !== "version_drift");
         const rAll = effectiveRunEntries.filter(([k]) => matchesStepSuffix(k, st.id));
         const runMatch = rAll.find(([, v]) => v.state === "running") || rAll.find(([, v]) => v.state === "failed") || rAll.find(([, v]) => v.state === "inconclusive") || rAll[rAll.length - 1];
         const tAll = testEntries.filter((r) => matchesStepSuffix(r.node_id, st.id));
@@ -334,7 +403,7 @@ export function createGraphRenderer({
           ? " ic-bp-step-err"
           : (runBadge?.key === "running"
             ? " ic-bp-step-run"
-            : (testMatch?.status === "inconclusive" || runBadge?.key === "needs_review" || stepOpBad
+            : (testMatch?.status === "inconclusive" || runBadge?.key === "needs_review" || stepOpNonDriftBad
               ? " ic-bp-step-warn"
               : (haltedLater || runBadge?.key === "skipped" || runBadge?.key === "cancelled"
                 ? " ic-bp-step-skip"
@@ -395,6 +464,7 @@ export function createGraphRenderer({
     const pillsHtml = (density !== "compact" || updatePill)
       ? `<div class="ic-bp-pills">${density !== "compact" ? `${rolePills.join("")}${paramPills.join("")}` : ""}${updatePill}</div>`
       : "";
+    const opNoteBadge = renderOperatorNoteBadge(n);
     return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
       `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
       `<div class="ic-bp-head">` +
@@ -408,6 +478,7 @@ export function createGraphRenderer({
       collapsedVersion +
       techMetaHtml +
       statusHtml +
+      opNoteBadge +
       `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
       `</div>`;
   }
@@ -1043,6 +1114,7 @@ export function createGraphRenderer({
       const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
       const appColorStyle = appColor ? `;--app-color:${esc(appColor)};` : "";
+      const opNoteBadge = renderOperatorNoteBadge(n);
       if (manualActivity(n)) {
         const guidance = n.inputs?.instruction;
         const manualApp = String(n.inputs?.application || "").trim();
@@ -1053,10 +1125,11 @@ export function createGraphRenderer({
           `<div class="ic-node-head"><div class="ic-node-title">${esc(n.label)}</div></div>` +
           `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
+          opNoteBadge +
           `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div></div>`;
       }
       const version = dev && versionFor(n.device_id, n.app_id);
-      const versionHtml = appVersionFindingHtml(version, { target: density === "compact" && version ? appLabel + " · " + phoneLabel : "" });
+      const versionHtml = version ? renderCompactVersionBadge(version, { target: [appLabel, phoneLabel].filter(Boolean).join(" · ") }) : "";
       const summaryHtml = renderInstructionSummaryHtml(n, density);
       const techHtml = density === "technical" ? renderTechnicalMetaHtml(n, app, runNode, stInfo) : "";
       let statusHtml = "";
@@ -1175,6 +1248,7 @@ export function createGraphRenderer({
         versionHtml +
         techHtml +
         statusHtml +
+        opNoteBadge +
         runningSliverHtml +
         `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
         `</div>`;
@@ -1200,15 +1274,20 @@ export function createGraphRenderer({
 
     // Render Groups behind nodes
     const grpLayer = $("#group-layer");
+    const editingGroupId = String(state.editingGroupId || "");
     grpLayer.innerHTML = (state.scenario.groups || []).map((g) => {
-      const boxes = g.node_ids.map((id) => rects[id]).filter(Boolean);
+      const boxes = (g.node_ids || []).map((id) => rects[id]).filter(Boolean);
       if (!boxes.length) return "";
       const minX = Math.min(...boxes.map((b) => b.x)) - 16;
       const minY = Math.min(...boxes.map((b) => b.y)) - 22;
       const maxX = Math.max(...boxes.map((b) => b.x + b.w)) + 16;
       const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 14;
-      return `<div class="ic-group-box" style="left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px">` +
-        `<span class="ic-group-label">${esc(g.name)}</span></div>`;
+      const rawTitle = g.name || g.label || g.title || "";
+      const headerHtml = editingGroupId && editingGroupId === g.id
+        ? `<input type="text" class="ic-group-title-input" data-group-title-input="${esc(g.id)}" value="${esc(rawTitle)}" aria-label="Group name" maxlength="60">`
+        : `<button type="button" class="ic-group-title-btn" data-rename-group="${esc(g.id)}" title="Click to rename group">${esc(rawTitle || "Group")}</button>`;
+      return `<div class="ic-group-box" data-group-id="${esc(g.id)}" style="left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px">` +
+        `<span class="ic-group-label">${headerHtml}</span></div>`;
     }).join("");
 
     renderEdges(rects);

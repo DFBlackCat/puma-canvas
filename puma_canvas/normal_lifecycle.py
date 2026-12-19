@@ -109,7 +109,216 @@ def _replace_marker(path, item):
         tmp.unlink(missing_ok=True)
 
 
-def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_digest, attempt_id, marker):
+def _direct_exit_log_path(folder):
+    return folder / "direct-session-exit.jsonl"
+
+
+def _read_direct_exit_records(folder):
+    path = _direct_exit_log_path(folder)
+    if not path.is_file():
+        return []
+    data = _read_small(path, 1_048_576)
+    records = []
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        if not isinstance(obj, dict):
+            raise ValueError("Malformed direct session exit record.")
+        records.append(obj)
+    return records
+
+
+def _latest_direct_session_exit(folder, *, attempt, marker_shas, hardware_sha256, scenario_run_id, owned_plan_digest):
+    matching = [
+        rec for rec in _read_direct_exit_records(folder)
+        if (rec.get("attempt") == attempt
+            and rec.get("hardware_sha256") == hardware_sha256
+            and rec.get("scenario_run_id") == scenario_run_id
+            and rec.get("owned_plan_digest") == owned_plan_digest
+            and rec.get("markers") == marker_shas)
+    ]
+    return matching[-1] if matching else None
+
+
+def record_direct_session_exit(profile, *, serial, hardware_sha256, attempt, scenario_run_id,
+                               owned_plan_digest, session_id_sha256, quit_returned,
+                               action_returned_normally, session_absent_verified):
+    """Append direct-local-run teardown observation bound to exact active .pending marker SHAs."""
+    import re
+    if (not isinstance(serial, str) or not serial
+            or not isinstance(hardware_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", hardware_sha256)
+            or not isinstance(attempt, str) or not attempt.strip()
+            or not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)):
+        raise ValueError("Exact direct session exit identity fields are required.")
+    sid_sha = str(session_id_sha256 or "")
+    if sid_sha and not re.fullmatch(r"[a-f0-9]{64}", sid_sha):
+        raise ValueError("session_id_sha256 must be a lowercase 64-hex SHA-256 or empty.")
+    if session_absent_verified is True and not sid_sha:
+        raise ValueError("Verified session absence requires session_id_sha256.")
+    keys = _keys([serial, "physical-asset:" + hardware_sha256])
+    folder = quarantine_root(profile) / "normal-lifecycle"
+    with _held_claims(folder / "locks", keys):
+        markers = {}
+        for key in keys:
+            obj, digest, _ = _read_marker(folder / (key + ".pending"), key)
+            if (obj.get("attempt") != attempt
+                    or obj.get("scenario_run_id") != scenario_run_id
+                    or obj.get("owned_plan_digest") != owned_plan_digest
+                    or obj.get("hardware_sha256") != hardware_sha256
+                    or not isinstance(obj.get("keys"), list) or sorted(obj["keys"]) != keys):
+                raise ValueError("Pending marker does not match this exact direct run attempt.")
+            markers[key] = digest
+        payload = {
+            "schema": "canvas.direct-session-exit/1",
+            "attempt": attempt,
+            "scenario_run_id": scenario_run_id,
+            "owned_plan_digest": owned_plan_digest,
+            "hardware_sha256": hardware_sha256,
+            "session_id_sha256": sid_sha,
+            "markers": markers,
+            "quit_returned": quit_returned is True,
+            "action_returned_normally": action_returned_normally is True,
+            "session_absent_verified": session_absent_verified is True,
+            "recorded_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        _write(_direct_exit_log_path(folder), payload)
+        return payload
+
+
+def direct_step_ready_to_continue(profile, *, serial, hardware_sha256, scenario_run_id, owned_plan_digest):
+    """Return True iff no .pending markers exist or the exact same direct run exited cleanly with verified absence."""
+    import re
+    if (not isinstance(serial, str) or not serial
+            or not isinstance(hardware_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", hardware_sha256)):
+        return False
+    folder = quarantine_root(profile) / "normal-lifecycle"
+    keys = _keys([serial, "physical-asset:" + hardware_sha256])
+    marker = lambda k: folder / (k + ".pending")
+    existing = [k for k in keys if marker(k).exists()]
+    if not existing:
+        return True
+    if (len(existing) != len(keys)
+            or not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)):
+        return False
+    try:
+        prev_shas = {}
+        prev_attempts = set()
+        for key in keys:
+            obj, digest, _ = _read_marker(marker(key), key)
+            if (obj.get("scenario_run_id") != scenario_run_id
+                    or obj.get("owned_plan_digest") != owned_plan_digest
+                    or obj.get("hardware_sha256") != hardware_sha256
+                    or not isinstance(obj.get("keys"), list) or sorted(obj["keys"]) != keys):
+                return False
+            prev_shas[key] = digest
+            prev_attempts.add(obj["attempt"])
+        if len(prev_attempts) != 1:
+            return False
+        prev_attempt = next(iter(prev_attempts))
+        for key in keys:
+            rows = [json.loads(line) for line in _read_small(folder / (key + ".jsonl"), 1_048_576).splitlines() if line.strip()]
+            if not rows or rows[-1].get("attempt") != prev_attempt:
+                return False
+            prev_rows = [row for row in rows if row.get("attempt") == prev_attempt]
+            if (prev_rows[-1].get("stage") != "host_runner_returned"
+                    or prev_rows[-1].get("clean_worker_exit") is not True
+                    or any(row.get("stage") != "host_admitted_runner" and row.get("clean_worker_exit") is not True for row in prev_rows)):
+                return False
+        evidence = _latest_direct_session_exit(
+            folder, attempt=prev_attempt, marker_shas=prev_shas,
+            hardware_sha256=hardware_sha256, scenario_run_id=scenario_run_id,
+            owned_plan_digest=owned_plan_digest,
+        )
+        return bool(
+            evidence
+            and evidence.get("session_absent_verified") is True
+            and evidence.get("quit_returned") is True
+            and isinstance(evidence.get("session_id_sha256"), str)
+            and re.fullmatch(r"[a-f0-9]{64}", evidence["session_id_sha256"])
+        )
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return False
+
+
+def retire_direct_marker(profile, keys, attempt_id, *, scenario_run_id, owned_plan_digest, hardware_sha256):
+    """Retire direct-local-run .pending markers only on fully verified clean exit; never for strict bench runs."""
+    import re
+    if (not isinstance(attempt_id, str) or not attempt_id.strip()
+            or not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)
+            or not isinstance(hardware_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", hardware_sha256)):
+        return False
+    norm_keys = sorted({str(k) for k in (keys or []) if isinstance(k, str) and re.fullmatch(r"[a-f0-9]{64}", k)})
+    asset_key = _keys(["physical-asset:" + hardware_sha256])[0]
+    if len(norm_keys) < 2 or asset_key not in norm_keys:
+        return False
+    folder = quarantine_root(profile) / "normal-lifecycle"
+    with _held_claims(folder / "locks", norm_keys):
+        marker = lambda k: folder / (k + ".pending")
+        if not all(marker(k).exists() for k in norm_keys):
+            return False
+        marker_shas = {}
+        try:
+            for key in norm_keys:
+                obj, digest, _ = _read_marker(marker(key), key)
+                if (obj.get("attempt") != attempt_id
+                        or obj.get("scenario_run_id") != scenario_run_id
+                        or obj.get("owned_plan_digest") != owned_plan_digest
+                        or obj.get("hardware_sha256") != hardware_sha256
+                        or not isinstance(obj.get("keys"), list) or sorted(obj["keys"]) != norm_keys):
+                    return False
+                marker_shas[key] = digest
+                rows = [json.loads(line) for line in _read_small(folder / (key + ".jsonl"), 1_048_576).splitlines() if line.strip()]
+                if not rows or rows[-1].get("attempt") != attempt_id:
+                    return False
+                att_rows = [row for row in rows if row.get("attempt") == attempt_id]
+                if (att_rows[-1].get("stage") != "host_runner_returned"
+                        or att_rows[-1].get("clean_worker_exit") is not True
+                        or any(row.get("stage") != "host_admitted_runner" and row.get("clean_worker_exit") is not True for row in att_rows)):
+                    return False
+            evidence = _latest_direct_session_exit(
+                folder, attempt=attempt_id, marker_shas=marker_shas,
+                hardware_sha256=hardware_sha256, scenario_run_id=scenario_run_id,
+                owned_plan_digest=owned_plan_digest,
+            )
+            if not (
+                evidence
+                and evidence.get("quit_returned") is True
+                and evidence.get("action_returned_normally") is True
+                and evidence.get("session_absent_verified") is True
+                and isinstance(evidence.get("session_id_sha256"), str)
+                and re.fullmatch(r"[a-f0-9]{64}", evidence["session_id_sha256"])
+            ):
+                return False
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return False
+        now = datetime.now(timezone.utc).isoformat()
+        for key in norm_keys:
+            _write(folder / (key + ".jsonl"), {
+                "attempt": attempt_id,
+                "device_sha256": key,
+                "time": now,
+                "stage": "direct_run_marker_retired",
+                "scenario_run_id": scenario_run_id,
+                "owned_plan_digest": owned_plan_digest,
+                "hardware_sha256": hardware_sha256,
+                "retired_marker_sha256": marker_shas[key],
+                "session_id_sha256": evidence["session_id_sha256"],
+                "clean_worker_exit": True,
+                "quit_returned": True,
+                "action_returned_normally": True,
+                "session_absent_verified": True,
+            })
+        for key in norm_keys:
+            marker(key).unlink()
+        return True
+
+
+def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_digest, attempt_id, marker,
+                          direct_local_run=False):
     import re
     if (not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
             or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)):
@@ -159,6 +368,22 @@ def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_
                 or prev_rows[-1].get("clean_worker_exit") is not True
                 or any(row.get("stage") != "host_admitted_runner" and row.get("clean_worker_exit") is not True for row in prev_rows)):
             raise DeviceBusy("The previous step on this phone did not exit cleanly; quarantine remains.")
+    if direct_local_run:
+        try:
+            evidence = _latest_direct_session_exit(
+                folder, attempt=prev_attempt, marker_shas=prev_shas,
+                hardware_sha256=hw_sha, scenario_run_id=scenario_run_id,
+                owned_plan_digest=owned_plan_digest,
+            )
+        except (OSError, ValueError, TypeError) as error:
+            raise DeviceBusy("Direct session exit record for the previous step is unreadable; quarantine remains.") from error
+        if (not evidence
+                or evidence.get("session_absent_verified") is not True
+                or evidence.get("quit_returned") is not True
+                or not isinstance(evidence.get("session_id_sha256"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", evidence["session_id_sha256"])):
+            raise DeviceBusy("Verified direct session absence for the previous step is missing; quarantine remains.")
+        return prev_attempt, prev_shas, hw_sha
     try:
         evidence = _latest_session_absence(folder, asset_key, attempt=prev_attempt)
     except (OSError, ValueError, TypeError) as error:
@@ -174,7 +399,8 @@ def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_
     return prev_attempt, prev_shas, hw_sha
 
 
-def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_digest=None, allow_same_run=False):
+def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_digest=None, allow_same_run=False,
+          direct_local_run=False):
     import re
     if not isinstance(attempt_id, str) or not attempt_id.strip():
         raise ValueError("An exact attempt identifier is required.")
@@ -197,6 +423,7 @@ def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_dige
                 owned_plan_digest=owned_plan_digest,
                 attempt_id=attempt_id,
                 marker=marker,
+                direct_local_run=bool(direct_local_run),
             )
             for key in keys:
                 item = {

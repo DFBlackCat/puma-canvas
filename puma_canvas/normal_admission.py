@@ -1,6 +1,8 @@
 """One-use Windows Normal launch approvals, incapable of qualifying a driver."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -20,12 +22,21 @@ def describe_request(payload):
 
     if payload.get("confirmed_physical_artifacts") is not True:
         raise PermissionError("Confirm the authorised test phones and exact plan first.")
+    direct_requested = payload.get("direct_local_run") is True
     from puma_canvas.normal_bench import check_plan, load_profile
     bench = None
     try:
         bench = load_profile(wb.DATA, project=wb.PROJECT)
     except PermissionError:
-        wb.require_qualified_physical_transport()
+        if direct_requested and not wb.PREVIEW_ONLY:
+            bench = None
+        else:
+            wb.require_qualified_physical_transport()
+    if direct_requested and bench is not None:
+        raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
+    if direct_requested and wb.PREVIEW_ONLY:
+        raise PermissionError("Direct local run is not available in Demo mode.")
+    direct_local_run = bool(direct_requested and bench is None and not wb.PREVIEW_ONLY)
     lock = wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock"
     if not lock.is_file():
         raise PermissionError("The installed Windows runtime lock is missing; recheck this installation.")
@@ -81,6 +92,44 @@ def describe_request(payload):
             if review_status(wb.DATA, serial=target["target_serial"],
                              hardware_sha256=target["hardware_serial_sha256"])["quarantine_pending"]:
                 raise PermissionError("A selected test phone needs independent cleanup review before it can be reused.")
+    elif direct_local_run:
+        if (os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
+                or os.environ.get("PUMA_NORMAL_PROBE_USB")
+                or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
+            raise PermissionError("Direct local run is unavailable under a discovery-only or bench-pinned launch.")
+        if mode not in ("complete", "selected", "repeat"):
+            raise PermissionError("Direct local Quick Run supports complete, selected, and repeat modes.")
+        import action_catalog
+        from puma_canvas.normal_owned_dispatch import direct_quarantine_status
+        from puma_canvas.normal_saved_plan import describe, require_match
+        defs = action_catalog.definitions(wb.RESEARCH)
+        active_sel = set(engine._expand_selected_node_ids(expanded, selected)) if selected else None
+        for node in expanded.get("nodes") or []:
+            if active_sel is not None and node.get("id") not in active_sel:
+                continue
+            if node.get("kind") == "action" and (defs.get(node.get("app_id") or "") or {}).get("platform") == "ios":
+                raise PermissionError(action_catalog.IOS_HOST_MESSAGE)
+        actual = engine.scenario_fingerprint(expanded, devs=devices, already_expanded=True)
+        if actual != check:
+            raise wb.ConflictError("The saved plan or its phone assignment changed. Check it again.")
+        contract = describe(saved, expanded, devices, actual, direct_local_run=True)
+        if contract["blockers"]:
+            raise PermissionError("This saved plan is not eligible for direct local run: " + ", ".join(contract["blockers"]))
+        require_match(payload.get("owned_plan_digest"), contract)
+        owned = contract["digest"]
+        for did in sorted(ids):
+            phone = devices[did]
+            if phone.get("is_synthetic") or phone.get("device_origin") != "physical":
+                raise PermissionError("Direct local run requires registered physical test phones.")
+            if phone.get("state") != "device":
+                raise PermissionError(f"Phone '{phone.get('alias', did)}' is offline or unavailable.")
+            if engine._pending_reconciliations_for_devices({did: phone}):
+                raise PermissionError(f"Phone '{phone.get('alias', did)}' has unresolved identity ambiguity.")
+            if direct_quarantine_status(wb.DATA, did, phone.get("serial") or "")["quarantine_pending"]:
+                raise PermissionError("A selected test phone needs independent cleanup review before it can be reused.")
+        health = wb.appium_health()
+        if not health.get("ready"):
+            raise PermissionError(f"Appium is not ready on {wb.APPIUM}.")
     pledges, permissions = {}, {}
     with wb.transaction() as db:
         for device_id in sorted(ids):
@@ -94,12 +143,21 @@ def describe_request(payload):
                 record = {"pledge_id": pledge, "expires_utc": target_profile(bench, device_id).get("expires_utc")}
                 check_permission(record)
                 permissions[_sha(device_id)] = record
-    binding, _ = engine._grant_binding(saved, check, mode=mode, iterations=iterations, selected_node_ids=selected)
+            elif direct_local_run:
+                from puma_canvas.normal_saved_plan import _sha
+                from puma_canvas.normal_owned_dispatch import check_permission
+                record = {"pledge_id": pledge, "expires_utc": (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()}
+                check_permission(record)
+                permissions[_sha(device_id)] = record
+    binding, _ = engine._grant_binding(
+        saved, check, mode=mode, iterations=iterations, selected_node_ids=selected,
+        direct_local_run=direct_local_run,
+    )
     material = [engine.normalize_scenario(saved), binding, lock_digest, pledges, sorted(selected),
                 recording, payload.get("exploratory_grant") or ""]
     bench_sha = bench["profile_sha256"] if bench else ""
-    binding = hashlib.sha256(json.dumps([material, bench_sha, owned], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return binding, bench_sha, owned, permissions
+    binding = hashlib.sha256(json.dumps([material, bench_sha, owned, direct_local_run], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return binding, bench_sha, owned, permissions, direct_local_run
 
 
 def issue(payload):
@@ -125,13 +183,29 @@ def _consume_checked(payload):
     if not stored or stored[0] <= time.monotonic():
         raise PermissionError("The physical run approval has expired or was already used.")
     current = describe_request(payload)
-    if stored[1] != current:
+    expected = stored[1]
+    if (isinstance(expected, tuple) and isinstance(current, tuple)
+            and len(expected) == 5 and len(current) == 5 and expected[4] is True and current[4] is True):
+        # Direct local runs mint a fresh 30m window at issue() time; preserve the original
+        # issued deadline (never extend it) while strictly matching binding, scope, and pledges.
+        expected_pledges = {k: v.get("pledge_id") for k, v in (expected[3] or {}).items()}
+        current_pledges = {k: v.get("pledge_id") for k, v in (current[3] or {}).items()}
+        if (expected[0], expected[1], expected[2], expected[4], expected_pledges) != (
+                current[0], current[1], current[2], current[4], current_pledges):
+            raise PermissionError("The saved revision, target devices, runtime or run scope changed after confirmation.")
+        from puma_canvas.normal_owned_dispatch import check_permission
+        for permit in (expected[3] or {}).values():
+            check_permission(permit)
+        return expected
+    if expected != current:
         raise PermissionError("The saved revision, target devices, runtime or run scope changed after confirmation.")
     return current
 
 
 def consume(payload):
     current = _consume_checked(payload)
+    if isinstance(current, tuple) and len(current) > 4 and current[4]:
+        raise PermissionError("Direct local run is not supported on this endpoint.")
     return current[1] if isinstance(current, tuple) else ""
 
 
@@ -140,4 +214,14 @@ def consume_execution_scope(payload):
     current = _consume_checked(payload)
     if not isinstance(current, tuple):
         return "", "", {}
+    if len(current) > 4 and current[4]:
+        raise PermissionError("Direct local run requires consume_execution_scope_v2.")
     return current[1], current[2], current[3]
+
+
+def consume_execution_scope_v2(payload):
+    """Return (bench_sha, owned_digest, permissions, direct_local_run) from the one-use approval."""
+    current = _consume_checked(payload)
+    if not isinstance(current, tuple):
+        return "", "", {}, False
+    return current[1], current[2], current[3], bool(len(current) > 4 and current[4])

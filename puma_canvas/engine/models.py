@@ -192,6 +192,22 @@ def normalize_scenario(raw: dict) -> dict:
             node_entry["device_role_id"] = str(n.get("device_role_id")).strip()
         if str(n.get("target_device_role_id") or "").strip():
             node_entry["target_device_role_id"] = str(n.get("target_device_role_id")).strip()
+        if isinstance(n.get("operator_notes"), list) and n["operator_notes"]:
+            clean_notes = []
+            for note in n["operator_notes"][-200:]:
+                if not isinstance(note, dict):
+                    continue
+                clean_notes.append({
+                    "id": str(note.get("id") or "")[:64],
+                    "recorded_utc": str(note.get("recorded_utc") or "")[:64],
+                    "prompt_kind": str(note.get("prompt_kind") or "Other")[:80],
+                    "prompt_text": str(note.get("prompt_text") or "")[:500],
+                    "action_taken": str(note.get("action_taken") or "")[:300],
+                    "operator_reported": True,
+                    "independently_observed": False,
+                })
+            if clean_notes:
+                node_entry["operator_notes"] = clean_notes
         nodes.append(node_entry)
 
     edges = []
@@ -227,7 +243,7 @@ def normalize_scenario(raw: dict) -> dict:
         if nids:
             groups.append({
                 "id": str(g.get("id") or f"grp-{idx}"),
-                "name": str(g.get("name") or f"Group {idx}")[:60],
+                "name": str(g.get("name") or g.get("label") or g.get("title") or f"Group {idx}")[:60],
                 "node_ids": nids,
                 "collapsed": bool(g.get("collapsed", False)),
             })

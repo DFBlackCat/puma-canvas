@@ -26,7 +26,7 @@ def _ref(value):
     return {"saved": bool(value), "digest": _sha(value) if value else ""}
 
 
-def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=None):
+def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=None, direct_local_run=False):
     """Pure projection. Return no raw serial, session, input value or condition text."""
     from puma_canvas.engine.models import normalize_scenario
     from puma_canvas.engine.validator import _topological_waves
@@ -82,6 +82,12 @@ def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=N
             problems.append("unassigned_phone")
         elif p.get("device_origin") != "physical" or p.get("is_synthetic"):
             problems.append("not_registered_physical")
+        if tdid:
+            tp = devices.get(tdid)
+            if not isinstance(tp, dict):
+                problems.append("unassigned_phone")
+            elif tp.get("device_origin") != "physical" or tp.get("is_synthetic"):
+                problems.append("not_registered_physical")
         action_kinds.append(shape)
         pkg = SUPPORTED[aid][0] if aid in SUPPORTED else ""
         if not pkg and v2_actions:
@@ -160,10 +166,15 @@ def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=N
             problems.append("v2_bench_profile_does_not_cover_plan")
         else:
             v2_covers_plan = bool(nodes) and "unassigned_phone" not in problems and "not_registered_physical" not in problems
+    is_direct = bool(direct_local_run and bench_profile is None)
     if v2_covers_plan:
         for row in rows:
             if row["provider_shape"] == "outside_current_driver":
                 row["provider_shape"] = "v2_bench_covered"
+    elif is_direct:
+        for row in rows:
+            if row["provider_shape"] == "outside_current_driver":
+                row["provider_shape"] = "direct_local_android"
     else:
         for n, shape in zip(nodes, action_kinds):
             if shape == "outside_current_driver":
@@ -175,9 +186,10 @@ def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=N
         if len(nodes) > 1 and (len(nodes) != 2 or len(actors) != 2 or set(action_kinds) != {"owned_chrome_blank_tab"}):
             problems.append("additional_physical_operation_not_qualified")
     problems = list(dict.fromkeys(problems))
+    driver_shape = "outside_scope" if problems else ("direct_local_android" if is_direct else "requires_existing_bench")
     return {"schema": SCHEMA, "scenario_id": saved["id"], "revision": saved["revision"],
             "digest": plan_digest, "steps": rows, "dependencies": deps, "waves": waves,
-            "blockers": problems, "driver_shape": "outside_scope" if problems else "requires_existing_bench",
+            "blockers": problems, "driver_shape": driver_shape,
             "execution_authorized": False, "observation": "not_checked"}
 
 
@@ -187,7 +199,7 @@ def require_match(received, fresh):
     return fresh
 
 
-def current(scenario_id, revision, *, expected=None, candidate=None, checked_fingerprint=None, bench_profile=None):
+def current(scenario_id, revision, *, expected=None, candidate=None, checked_fingerprint=None, bench_profile=None, direct_local_run=False):
     """Refresh using stored local data only; never call ADB, Appium, a device or an action."""
     import scenario_engine as engine
     import workbench as wb
@@ -206,14 +218,14 @@ def current(scenario_id, revision, *, expected=None, candidate=None, checked_fin
     graph = engine.expand_scenario_blueprints(saved)
     # Use the same captured inventory for the checked fingerprint and the seal.
     stamp = checked_fingerprint or engine.scenario_fingerprint(graph, devs=devices, already_expanded=True)
-    manifest = describe(saved, graph, devices, stamp, bench_profile=bench_profile)
+    manifest = describe(saved, graph, devices, stamp, bench_profile=bench_profile, direct_local_run=direct_local_run)
     return require_match(expected, manifest) if expected is not None else manifest
 
 
-def recheck_worker(scenario_id, revision, expected, *, bench_profile=None):
+def recheck_worker(scenario_id, revision, expected, *, bench_profile=None, direct_local_run=False):
     """No changed revision/phone can be silently adopted by a queued or waiting worker."""
     import workbench as wb
     try:
-        return current(scenario_id, revision, expected=expected, bench_profile=bench_profile)
+        return current(scenario_id, revision, expected=expected, bench_profile=bench_profile, direct_local_run=direct_local_run)
     except (LookupError, ValueError, wb.ConflictError) as error:
         raise OwnedPlanChanged("The saved plan changed before the next action. Review the latest revision; no action was retried.") from error

@@ -3,6 +3,7 @@
 Local coordination, not authentication against a local administrator. The existing
 bench, owner, cancellation, quarantine, endpoint and cleanup checks still apply.
 """
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 import sqlite3
@@ -30,11 +31,64 @@ def check_permission(record, *, now=None):
         raise OwnedPlanChanged("The reviewed time window for this test phone is no longer current. No new activity will run.")
 
 
-def reviewed_run_evidence(saved, expanded, phones, fingerprint, digest, permissions, *, bench_profile=None):
+def direct_hardware_sha256(device_id, *, db=None):
+    """Return SHA-256 of the confirmed hardware_serial alias, or empty string if absent."""
+    import workbench as wb
+    if not device_id:
+        return ""
+    def _lookup(conn):
+        row = conn.execute(
+            """SELECT alias_value FROM device_identifier_aliases
+               WHERE device_id = ? AND alias_type = 'hardware_serial' AND confirmed = 1
+               ORDER BY last_seen DESC, rowid DESC LIMIT 1""",
+            (device_id,),
+        ).fetchone()
+        return str(row["alias_value"]).strip() if row and row["alias_value"] else ""
+    try:
+        if db is not None:
+            hw = _lookup(db)
+        else:
+            with wb.transaction() as conn:
+                hw = _lookup(conn)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return ""
+    if not hw or hw.casefold() in wb.GENERIC_SERIALS:
+        return ""
+    return hashlib.sha256(hw.encode("utf-8")).hexdigest()
+
+
+def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_run_id=None, owned_plan_digest=None):
+    """Fail-closed quarantine status check for a registered physical phone without a bench profile."""
+    from puma_canvas.normal_lifecycle import direct_step_ready_to_continue, review_status
+    if not serial:
+        return {"state": "missing_serial", "quarantine_pending": True, "reuse_authorized": False}
+    hw_sha = direct_hardware_sha256(device_id, db=db)
+    if not hw_sha:
+        return {"state": "hardware_identity_missing", "quarantine_pending": True, "reuse_authorized": False}
+    try:
+        status = review_status(data_dir, serial=serial, hardware_sha256=hw_sha)
+        if (status.get("quarantine_pending") and scenario_run_id and owned_plan_digest
+                and direct_step_ready_to_continue(
+                    data_dir, serial=serial, hardware_sha256=hw_sha,
+                    scenario_run_id=scenario_run_id, owned_plan_digest=owned_plan_digest,
+                )):
+            return {**status, "state": "direct_same_run_ready", "quarantine_pending": False}
+        return status
+    except (ValueError, OSError, PermissionError, TypeError):
+        return {"state": "conflicting_or_unreadable", "quarantine_pending": True, "reuse_authorized": False}
+
+
+def reviewed_run_evidence(saved, expanded, phones, fingerprint, digest, permissions, *,
+                          bench_profile=None, direct_local_run=False, selected_node_ids=None):
     """Freeze the already-consumed operator authority, not a driver or observation claim."""
     from puma_canvas.normal_saved_plan import describe, require_match
-    contract = require_match(digest, describe(saved, expanded, phones, fingerprint, bench_profile=bench_profile))
-    roles = {step["target"]["digest"] for step in contract["steps"]}
+    contract = require_match(digest, describe(saved, expanded, phones, fingerprint, bench_profile=bench_profile, direct_local_run=direct_local_run))
+    if selected_node_ids:
+        import scenario_engine as eng
+        active_ids = set(eng._expand_selected_node_ids(expanded, selected_node_ids))
+        roles = {step["target"]["digest"] for step in contract["steps"] if step["id"] in active_ids}
+    else:
+        roles = {step["target"]["digest"] for step in contract["steps"]}
     if not isinstance(permissions, dict) or set(permissions) != roles:
         raise PermissionError("Confirm the exact test phones again before starting this run.")
     for permit in permissions.values():
@@ -46,7 +100,7 @@ def reviewed_run_evidence(saved, expanded, phones, fingerprint, digest, permissi
 def _effect(cfg, serial):
     """Only after the existing compiler/bench seals its fixed, public primitive."""
     keys = ("id", "platform", "package", "version", "commit", "module", "class_name", "device_id", "appium",
-            "normal_bench_sha256", "normal_target_profile_sha256", "steps", "repeat", "exploratory_installation",
+            "normal_bench_sha256", "normal_target_profile_sha256", "direct_local_run", "steps", "repeat", "exploratory_installation",
             "recipient_scope", "session", "native_session_defaults", "bundle_path", "supervised_clock_scope",
             "integration_class", "workbench_dir", "research", "needs_journal", "exploratory_target_installation",
             "device_file_bindings")
@@ -123,6 +177,9 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
             if active != required["pledge_id"]:
                 raise OwnedPlanChanged("The test-phone pledge changed after approval. Review this run again.")
             bench_profile = None
+            is_direct = config.get("direct_local_run") is True
+            if is_direct and config.get("normal_bench_sha256"):
+                raise OwnedPlanChanged("Direct local run cannot be combined with a supervised bench profile.")
             if config.get("normal_bench_sha256"):
                 try:
                     from puma_canvas.normal_bench import load_profile
@@ -131,7 +188,23 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
                     raise OwnedPlanChanged("The reviewed bench profile is missing or no longer current. No new activity is admitted.") from error
                 if bench_profile.get("profile_sha256") != config.get("normal_bench_sha256"):
                     raise OwnedPlanChanged("The reviewed bench profile changed after approval. No new activity is admitted.")
-            live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"], bench_profile=bench_profile)
+            elif is_direct:
+                import os
+                if wb.PREVIEW_ONLY:
+                    raise OwnedPlanChanged("Direct local run is not available in Demo mode.")
+                if (os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
+                        or os.environ.get("PUMA_NORMAL_PROBE_USB")
+                        or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
+                    raise OwnedPlanChanged("Direct local run is unavailable under a discovery-only or bench-pinned launch.")
+                if direct_quarantine_status(
+                    wb.DATA, row["actor_device_id"], serial, db=db,
+                    scenario_run_id=proof["run"], owned_plan_digest=proof["digest"],
+                )["quarantine_pending"]:
+                    raise OwnedPlanChanged("A selected test phone needs independent cleanup review before reuse.")
+            else:
+                raise OwnedPlanChanged(ERROR)
+            live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"],
+                                  bench_profile=bench_profile, direct_local_run=is_direct)
             if (approved.get("digest") != proof["digest"] or live.get("blockers")
                     or not any(n["id"] == proof["node"] and n["target"]["digest"] == _sha(row["actor_device_id"])
                                for n in live["steps"])):

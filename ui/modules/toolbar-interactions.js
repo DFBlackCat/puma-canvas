@@ -156,7 +156,7 @@ function portablePreviewError(error) {
 
 export function bindToolbarInteractions({
   $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
-  confirmUnsavedScenarioChanges, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
+  confirmUnsavedScenarioChanges, createGroupForNodes, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
   guardMatchingRunOverlayEdit, insertSuggestedIntermediate, inventoryAppName, openAboutModal, openDefaultsModal,
   openDeviceConfigModal, openEvolutionModal, openNodeConfig, openPackageCheck, openPersonasManagerModal,
   openCurrentPlanCheck, openQuickGuide, openRegisterDeviceModal, openRunHistory, openRunsHistoryModal, openStepInspectDialog, planProjectionActive,
@@ -506,6 +506,8 @@ export function bindToolbarInteractions({
     $("#clear-confirm-btn").onclick = () => {
       dlg.close();
       snapshotHistory();
+      exitSelectGroupMode();
+      state.editingGroupId = "";
       state.scenario.nodes = [];
       state.scenario.edges = [];
       state.scenario.groups = [];
@@ -524,7 +526,201 @@ export function bindToolbarInteractions({
   });
   $("#defaults-btn").addEventListener("click", () => void openDefaultsModal());
   $("#dup-btn").addEventListener("click", duplicateSelected);
-  $("#group-btn").addEventListener("click", groupSelected);
+  let selectGroupDrag = null;
+  let selectGroupMarquee = null;
+  let selectGroupHud = null;
+
+  function rectsOverlap(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  }
+
+  function removeSelectGroupMarquee() {
+    selectGroupMarquee?.remove();
+    selectGroupMarquee = null;
+  }
+
+  function fallbackCreateGroup(nodeIds) {
+    const validIds = Array.from(new Set(
+      (nodeIds || []).filter((id) => id && state.scenario.nodes.some((n) => n.id === id))
+    ));
+    if (!validIds.length) return null;
+    snapshotHistory();
+    if (!Array.isArray(state.scenario.groups)) state.scenario.groups = [];
+    const used = new Set();
+    for (const g of state.scenario.groups) {
+      const m = /^Group (\d+)$/.exec(String(g?.name || "").trim());
+      if (m) used.add(Number(m[1]));
+    }
+    let n = 1;
+    while (used.has(n)) n += 1;
+    const newGroup = {
+      id: "grp-" + Math.random().toString(36).slice(2, 6),
+      name: `Group ${n}`,
+      node_ids: validIds,
+      collapsed: false,
+    };
+    state.scenario.groups.push(newGroup);
+    state.selectedNodes = new Set(validIds);
+    state.editingGroupId = newGroup.id;
+    renderCanvas();
+    requestAnimationFrame(() => {
+      const inp = $(`.ic-group-title-input[data-group-title-input="${CSS.escape(newGroup.id)}"]`) || $(".ic-group-title-input");
+      if (inp) {
+        inp.focus({ preventScroll: true });
+        inp.select?.();
+      }
+    });
+    return newGroup;
+  }
+
+  function onSelectGroupPointerDown(e) {
+    if (!state.selectGroupMode) return;
+    if (e.button !== 0) return;
+    if (e.target.closest("#select-group-hud")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const vp = $("#canvas-viewport");
+    removeSelectGroupMarquee();
+    selectGroupDrag = { startX: e.clientX, startY: e.clientY, pointerId: e.pointerId };
+    try { vp?.setPointerCapture?.(e.pointerId); } catch { /* ignore capture errors */ }
+    const box = document.createElement("div");
+    box.id = "select-group-marquee";
+    box.className = "ic-marquee-box";
+    box.style.position = "fixed";
+    box.style.pointerEvents = "none";
+    box.style.left = `${e.clientX}px`;
+    box.style.top = `${e.clientY}px`;
+    box.style.width = "0px";
+    box.style.height = "0px";
+    document.body.appendChild(box);
+    selectGroupMarquee = box;
+  }
+
+  function onSelectGroupPointerMove(e) {
+    if (!state.selectGroupMode || !selectGroupDrag || e.pointerId !== selectGroupDrag.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!selectGroupMarquee) return;
+    const left = Math.min(selectGroupDrag.startX, e.clientX);
+    const top = Math.min(selectGroupDrag.startY, e.clientY);
+    const width = Math.abs(e.clientX - selectGroupDrag.startX);
+    const height = Math.abs(e.clientY - selectGroupDrag.startY);
+    selectGroupMarquee.style.left = `${left}px`;
+    selectGroupMarquee.style.top = `${top}px`;
+    selectGroupMarquee.style.width = `${width}px`;
+    selectGroupMarquee.style.height = `${height}px`;
+  }
+
+  function onSelectGroupPointerUp(e) {
+    if (!state.selectGroupMode || !selectGroupDrag || e.pointerId !== selectGroupDrag.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const vp = $("#canvas-viewport");
+    try { vp?.releasePointerCapture?.(e.pointerId); } catch { /* ignore capture errors */ }
+    const drag = selectGroupDrag;
+    selectGroupDrag = null;
+    removeSelectGroupMarquee();
+    const dragRect = {
+      left: Math.min(drag.startX, e.clientX),
+      right: Math.max(drag.startX, e.clientX),
+      top: Math.min(drag.startY, e.clientY),
+      bottom: Math.max(drag.startY, e.clientY),
+    };
+    const matchedIds = vp
+      ? Array.from(new Set(
+          $$(".ic-node[data-node-id]", vp)
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && rectsOverlap(dragRect, r);
+            })
+            .map((el) => el.dataset.nodeId)
+            .filter((id) => id && state.scenario.nodes.some((n) => n.id === id))
+        ))
+      : [];
+    exitSelectGroupMode();
+    if (!matchedIds.length) {
+      toast("No blocks inside box — Select group cancelled.");
+      return;
+    }
+    if (guardMatchingRunOverlayEdit("group selected items")) return;
+    if (typeof createGroupForNodes === "function") createGroupForNodes(matchedIds);
+    else fallbackCreateGroup(matchedIds);
+  }
+
+  function onSelectGroupPointerCancel(e) {
+    if (!selectGroupDrag || e.pointerId !== selectGroupDrag.pointerId) return;
+    selectGroupDrag = null;
+    removeSelectGroupMarquee();
+  }
+
+  function onSelectGroupKeyDown(e) {
+    if (!state.selectGroupMode || e.key !== "Escape") return;
+    if ($("#picker-dialog")?.open || $("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#device-config-modal")?.open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    exitSelectGroupMode();
+  }
+
+  function exitSelectGroupMode() {
+    const vp = $("#canvas-viewport");
+    if (vp) {
+      vp.classList.remove("ic-select-group-mode");
+      vp.removeEventListener("pointerdown", onSelectGroupPointerDown, true);
+      vp.removeEventListener("pointermove", onSelectGroupPointerMove, true);
+      vp.removeEventListener("pointerup", onSelectGroupPointerUp, true);
+      vp.removeEventListener("pointercancel", onSelectGroupPointerCancel, true);
+    }
+    window.removeEventListener("keydown", onSelectGroupKeyDown, true);
+    removeSelectGroupMarquee();
+    selectGroupDrag = null;
+    selectGroupHud?.remove();
+    selectGroupHud = null;
+    $("#select-group-hud")?.remove();
+    state.selectGroupMode = false;
+  }
+
+  function enterSelectGroupMode() {
+    if (guardMatchingRunOverlayEdit("group items")) return;
+    if (planProjectionActive?.()) {
+      toast("Switch to Canvas view to drag-select a group.");
+      return;
+    }
+    const vp = $("#canvas-viewport");
+    if (!vp) return;
+    closePopovers();
+    exitSelectGroupMode();
+    state.selectGroupMode = true;
+    vp.classList.add("ic-select-group-mode");
+
+    const hud = document.createElement("div");
+    hud.id = "select-group-hud";
+    hud.className = "ic-select-group-hud";
+    hud.setAttribute("role", "status");
+    hud.setAttribute("aria-live", "polite");
+    const selCount = state.selectedNodes.size;
+    hud.innerHTML =
+      `<span>Drag a box over the blocks to group them · Esc to cancel</span>` +
+      (selCount >= 2 ? `<button type="button" id="select-group-selected-btn" class="ic-btn-xs ic-btn-primary-xs">Group selected (${selCount})</button>` : "") +
+      `<button type="button" id="select-group-cancel-btn" class="ic-btn-xs">Cancel</button>`;
+    vp.appendChild(hud);
+    selectGroupHud = hud;
+    hud.querySelector("#select-group-cancel-btn")?.addEventListener("click", () => exitSelectGroupMode());
+    hud.querySelector("#select-group-selected-btn")?.addEventListener("click", () => {
+      exitSelectGroupMode();
+      groupSelected();
+    });
+
+    vp.addEventListener("pointerdown", onSelectGroupPointerDown, true);
+    vp.addEventListener("pointermove", onSelectGroupPointerMove, true);
+    vp.addEventListener("pointerup", onSelectGroupPointerUp, true);
+    vp.addEventListener("pointercancel", onSelectGroupPointerCancel, true);
+    window.addEventListener("keydown", onSelectGroupKeyDown, true);
+  }
+
+  $("#group-btn").addEventListener("click", () => {
+    closeTools();
+    enterSelectGroupMode();
+  });
   $("#ext-btn").addEventListener("click", openEvolutionModal);
   $("#about-btn")?.addEventListener("click", () => { closeTools(); openAboutModal(); });
   $("#export-py-btn").addEventListener("click", async () => {
@@ -753,5 +949,5 @@ export function bindToolbarInteractions({
     if (dropped) void loadFile(dropped, false);
   }
   $("#load-portable-btn")?.addEventListener("click", () => showPortableImport());
-  return { showPortableImport };
+  return { showPortableImport, enterSelectGroupMode, exitSelectGroupMode };
 }

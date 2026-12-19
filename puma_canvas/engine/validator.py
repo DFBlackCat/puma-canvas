@@ -132,6 +132,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             "blueprint_updates": {},
             "blueprint_step_states": {},
             "fingerprint": "",
+            "quick_run_plan_digest": "",
             "test_status": "untested",
             "execution_status": "not_run",
             "verification_status": "untested",
@@ -581,9 +582,11 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             _mark_node_op(n["id"], "ios_host", detail, fix_ios)
 
     physical_targets = [did for did in participants if _derive_device_origin(devs[did]) == "physical"]
+    profile_configured = bool(os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"))
     supervised_bench = False
     supervised_refusal = ""
     paired_targets = {}
+    bench = None
     if physical_targets and not wb.PREVIEW_ONLY and not local_binding_review:
         from puma_canvas.normal_bench import check_plan, load_profile
         try:
@@ -592,7 +595,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             supervised_bench = True
             paired_targets = bench.get("targets", {})
         except PermissionError as error:
-            if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+            if profile_configured:
                 supervised_refusal = str(error)
     for did in physical_targets:
         entry = {"node_id":"", "device_id":did, "message":supervised_refusal or "Driver session is not qualified on this build.",
@@ -616,6 +619,14 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                          "message":"Previous run needs independent cleanup review before reuse.",
                          "fix":{"kind":"focus_inventory","label":"Review test phone"}}
                 (op_errors if require_live_devices else op_warnings).append(entry)
+    elif not profile_configured and physical_targets and not wb.PREVIEW_ONLY and not local_binding_review:
+        from puma_canvas.normal_owned_dispatch import direct_quarantine_status
+        for did in physical_targets:
+            try:
+                result = direct_quarantine_status(wb.DATA, did, devs[did].get("serial") or "")
+            except (ValueError, OSError, PermissionError):
+                result = {"state": "conflicting_or_unreadable", "quarantine_pending": True, "reuse_authorized": False}
+            cleanup_by_device[did] = {"state": result["state"], "quarantine_pending": result["quarantine_pending"]}
     pledge_status = {}
     saved_pledges = set()
     if physical_targets:
@@ -822,23 +833,59 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     binding_review = (_describe_planned_bindings(eval_scn, devs, defs, exp_resolved, waves, logical_valid, version_findings)
                       if local_binding_review else None)
     normal_run = None
+    quick_run_plan_digest = ""
     if not local_binding_review and not wb.PREVIEW_ONLY:
         import shutil
         from puma_canvas.normal_readiness import describe
+        quick_extra_blockers: list[str] = []
+        if physical_targets:
+            for did in physical_targets:
+                if (cleanup_by_device.get(did) or {}).get("state") == "hardware_identity_missing":
+                    quick_extra_blockers.append("hardware_identity_missing")
+            if ios_nodes:
+                quick_extra_blockers.append("ios_host")
+            target_part_devs = {did: devs[did] for did in participants if did in devs}
+            if _pending_reconciliations_for_devices(target_part_devs):
+                quick_extra_blockers.append("reconciliation_pending")
+            part_origins = {_derive_device_origin(dev) for dev in target_part_devs.values()}
+            if "unknown" in part_origins:
+                quick_extra_blockers.append("origin_invalid")
+            if "synthetic" in part_origins and any(o != "synthetic" for o in part_origins):
+                quick_extra_blockers.append("mixed_origins")
+            for (did, aid), info in device_app_usage.items():
+                pkgs = info["device"].get("packages") or []
+                if not pkgs:
+                    quick_extra_blockers.append("unscanned")
+                elif not any(p.get("package") == info["app_def"]["package"] for p in pkgs):
+                    quick_extra_blockers.append("missing_app")
         normal_run = describe(
             logical_valid=logical_valid, errors=all_errors, physical_targets=physical_targets,
             reviewed=supervised_bench, rejected=supervised_refusal,
             discovery_scope=bool(os.environ.get("PUMA_NORMAL_PROBE_USB") or os.environ.get("PUMA_NORMAL_PROBE_WIFI")),
-            profile_configured=bool(os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")), health=appium_status,
+            profile_configured=profile_configured, health=appium_status,
             appium_command=bool(appium_status and not appium_status["reachable"] and (shutil.which("appium.cmd") or shutil.which("appium"))),
             pledges=pledge_status, pins=recorded_app_pins, cleanup=cleanup_by_device,
             online=all(d["online"] for d in op_device_summaries),
             exploratory_chrome=bool(supervised_bench and bench.get("exploratory_chrome") is True),
+            extra_blockers=quick_extra_blockers,
+            appium_url=wb.APPIUM,
         )
+        if (not profile_configured and physical_targets
+                and normal_run.get("quick_run_available_with_pledge")
+                and scn.get("id") and type(scn.get("revision")) is int and scn["revision"] >= 1
+                and not bp_expand_failed and not cycle_nodes and fp):
+            from puma_canvas.normal_saved_plan import describe as _describe_saved_plan
+            try:
+                _qr = _describe_saved_plan(scn, eval_scn, devs, fp, direct_local_run=True)
+                if not _qr.get("blockers"):
+                    quick_run_plan_digest = _qr["digest"]
+            except (ValueError, LookupError):
+                quick_run_plan_digest = ""
     return {
         **({"binding_review": binding_review} if local_binding_review else {}),
         "rehearsal": rehearsal_check,
         "normal_run_readiness": normal_run,
+        "quick_run_plan_digest": quick_run_plan_digest,
         "valid": overall_valid,
         "logical_valid": logical_valid,
         "operational_ready": op_ready,

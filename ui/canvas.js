@@ -101,6 +101,8 @@ const state = {
   zoom: 1,
   selectedNodes: new Set(),
   selectedEdgeId: "",
+  editingGroupId: "",
+  selectGroupMode: false,
   activeRunId: "",
   lastRunId: "",
   activeRun: null,
@@ -133,6 +135,8 @@ let toastTimer = null;
 let pollTimer = null;
 let validationTimer = null;
 let validationRequest = 0;
+let enterSelectGroupMode = () => {};
+let exitSelectGroupMode = () => {};
 const reviewValidationSnapshots = new WeakMap();
 let latestAuthoringCheck = null;
 
@@ -168,6 +172,7 @@ function scenarioDirtyFingerprint(scn = state.scenario) {
       assertions: n.assertions, retry: n.retry, repeat: n.repeat,
       on_failure: n.on_failure, ground_truth: n.ground_truth,
       advanced: n.advanced, control: n.control, blueprint: n.blueprint,
+      operator_notes: n.operator_notes || [],
     })),
     edges: (s.edges || []).map((e) => ({ id: e.id, from: e.from, to: e.to, condition: e.condition || "always" })),
     groups: (s.groups || []).map((g) => ({ id: g.id, name: g.name, node_ids: g.node_ids, collapsed: g.collapsed })),
@@ -277,6 +282,8 @@ function resetToBlankScenario() {
     },
     nodes: [], edges: [], groups: [], metadata: { generation: 0, parent_ids: [] },
   };
+  exitSelectGroupMode();
+  state.editingGroupId = "";
   state.selectedNodes.clear();
   state.selectedEdgeId = "";
   clearInterval(pollTimer);
@@ -366,6 +373,9 @@ function restoreSnapshot(rawJson) {
   latestAuthoringCheck = null;
   state.selectedNodes = new Set(selection.filter((id) => snap.nodes.some((n) => n.id === id)));
   state.selectedEdgeId = snap.edges.some((e) => e.id === edge) ? edge : "";
+  if (state.editingGroupId && !(snap.groups || []).some((g) => g.id === state.editingGroupId)) {
+    state.editingGroupId = "";
+  }
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();
@@ -1296,6 +1306,8 @@ function applyLoadedScenario(scn, {draft = false} = {}) {
   state.undoStack = [];
   state.redoStack = [];
   state.scenario = draft ? {...scn, id: "", revision: 0} : scn;
+  exitSelectGroupMode();
+  state.editingGroupId = "";
   const hadInventoryState = state.selectedNodes.size > 0 || Boolean(state.nextCompat || state.bpNextCompat || state.compatibleOnly);
   state.selectedNodes.clear();
   state.selectedEdgeId = "";
@@ -1576,6 +1588,7 @@ function setupEvents() {
 
   bindBoardInteractions({
     $, $$, pointerState, state, api, applyCamera, applyFix, closeNodeCard, closePopovers,
+    enterSelectGroupMode: () => enterSelectGroupMode(), exitSelectGroupMode: () => exitSelectGroupMode(),
     guardMatchingRunOverlayEdit, isMatchingRunOverlayActive, isNodeCardDirty, openBlueprintDiffModal,
     openExecNodePopover, openNodeConfig, openQuickDevicePicker, openQuickSearch, playSound,
     positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
@@ -1616,6 +1629,11 @@ function setupEvents() {
     }
     if (e.key === "Escape") {
       if ($("#picker-dialog")?.open || $("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#device-config-modal")?.open) return;
+      if (state.selectGroupMode) {
+        e.preventDefault();
+        exitSelectGroupMode();
+        return;
+      }
       const execPop = $("#exec-node-popover");
       if (execPop && !execPop.hidden) {
         closeExecNodePopover();
@@ -1675,7 +1693,9 @@ function setupEvents() {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
       e.preventDefault(); duplicateSelected();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
-      e.preventDefault(); groupSelected();
+      e.preventDefault();
+      if (state.selectedNodes.size >= 2) groupSelected();
+      else enterSelectGroupMode();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
       state.selectedNodes = new Set(state.scenario.nodes.map((n) => n.id));
@@ -1687,9 +1707,9 @@ function setupEvents() {
 
   bindPreparedFileChain({ $, state, api, isScenarioDirty, closePopovers });
   $("#manual-activity-chip").hidden = Boolean(state.config?.preview);
-  const { showPortableImport } = bindToolbarInteractions({
+  const toolbarActions = bindToolbarInteractions({
     $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
-    confirmUnsavedScenarioChanges, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
+    confirmUnsavedScenarioChanges, createGroupForNodes, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
     guardMatchingRunOverlayEdit, insertSuggestedIntermediate, inventoryAppName, openAboutModal, openDefaultsModal,
     openDeviceConfigModal, openEvolutionModal, openNodeConfig, openPackageCheck, openPersonasManagerModal,
     openCurrentPlanCheck, openQuickGuide, openRegisterDeviceModal, openRunHistory, openRunsHistoryModal, openStepInspectDialog, planProjectionActive,
@@ -1698,6 +1718,9 @@ function setupEvents() {
     runScenario, saveCurrentScenario, scheduleValidation, setInventoryOpen, setPlanProjection,
     snapshotHistory, syncDirtyIndicator, toast, undo, zoomAtCentre,
   });
+  const { showPortableImport } = toolbarActions;
+  if (typeof toolbarActions.enterSelectGroupMode === "function") enterSelectGroupMode = toolbarActions.enterSelectGroupMode;
+  if (typeof toolbarActions.exitSelectGroupMode === "function") exitSelectGroupMode = toolbarActions.exitSelectGroupMode;
   bindNodeEditorInteractions({
     $, $$, state, _clonePreservedValue, api, autosizeTokenInput, canonicalFieldNumber, closeNodeCard,
     closePopovers, getBlueprintParamMeta, openBlueprintDiffModal, openCardMoreMenu, openDeviceConfigModal,
@@ -1765,20 +1788,64 @@ function duplicateSelected() {
   scheduleValidation(40);
 }
 
+function nextGroupName(groups = state.scenario.groups || []) {
+  const used = new Set();
+  for (const g of groups) {
+    const m = /^Group (\d+)$/.exec(String(g?.name || "").trim());
+    if (m) used.add(Number(m[1]));
+  }
+  let n = 1;
+  while (used.has(n)) n += 1;
+  return `Group ${n}`;
+}
+
+function focusGroupTitleInput(groupId) {
+  requestAnimationFrame(() => {
+    const selector = groupId
+      ? `.ic-group-title-input[data-group-title-input="${CSS.escape(groupId)}"]`
+      : ".ic-group-title-input";
+    const input = $(selector) || $(".ic-group-title-input");
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.select?.();
+    }
+  });
+}
+
+function createGroupForNodes(nodeIds) {
+  if (guardMatchingRunOverlayEdit("group selected items")) return null;
+  const validIds = Array.from(new Set(
+    (nodeIds || []).filter((id) => id && state.scenario.nodes.some((n) => n.id === id))
+  ));
+  if (!validIds.length) return null;
+  snapshotHistory();
+  if (!Array.isArray(state.scenario.groups)) state.scenario.groups = [];
+  const existingIds = new Set(state.scenario.groups.map((g) => g.id));
+  let gid = "";
+  do {
+    gid = "grp-" + Math.random().toString(36).slice(2, 6);
+  } while (existingIds.has(gid));
+  const newGroup = {
+    id: gid,
+    name: nextGroupName(state.scenario.groups),
+    node_ids: validIds,
+    collapsed: false,
+  };
+  state.scenario.groups.push(newGroup);
+  state.selectedNodes = new Set(validIds);
+  state.editingGroupId = newGroup.id;
+  renderCanvas();
+  focusGroupTitleInput(newGroup.id);
+  return newGroup;
+}
+
 function groupSelected() {
   if (guardMatchingRunOverlayEdit("group selected items")) return;
   if (state.selectedNodes.size < 2) {
     toast("Select at least 2 boxes (Shift+Click) to group.", true);
     return;
   }
-  snapshotHistory();
-  state.scenario.groups.push({
-    id: "grp-" + Math.random().toString(36).slice(2, 6),
-    name: `Group ${state.scenario.groups.length + 1}`,
-    node_ids: Array.from(state.selectedNodes),
-    collapsed: false,
-  });
-  renderCanvas();
+  createGroupForNodes(Array.from(state.selectedNodes));
 }
 
 const { renderRecorderPanel, refreshRecording, bindRecorder, hideRecordingPanel,

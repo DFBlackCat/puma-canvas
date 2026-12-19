@@ -238,7 +238,7 @@ export function createWorkbenchSettings({
       ${rows ? `<table class="ic-runtime-table"><caption>Differences a fresh pinned installation would address</caption>
         <thead><tr><th scope="col">Dependency</th><th scope="col">Here now</th><th scope="col">Required version</th></tr></thead><tbody>${rows}</tbody></table>`
         : "<p>No package version differences found.</p>"}
-      <p>Keep your approved profile while testing any separate installation. Version labels do not verify installed files, Windows compatibility or the upstream source.</p>
+      <p>Version labels do not verify installed file hashes or runtime compatibility.</p>
       ${pre.puma_required_revision ? `<details class="ic-rec-disclosure"><summary>Required upstream source</summary>
         <p>Revision <code>${esc(pre.puma_required_revision)}</code>; tree <code>${esc(pre.puma_required_tree || "not supplied")}</code>. These are required, not verified local values.</p></details>` : ""}`;
   }
@@ -303,7 +303,7 @@ export function createWorkbenchSettings({
           const same = binding && ["scenario_run_id", "receipt_id", "device_id", "attempt"].every(key => binding[key] === scope[key]);
           if (!same) {
             scopeLine.textContent = "Current cleanup status for this attempt: Unknown.";
-            result.textContent = "Keep any hold in place. Use the approved local cleanup procedure with the exact original records.";
+            result.textContent = "Cleanup hold remains in place. The supplied files did not match this attempt. See /help.html for cleanup review details.";
             return;
           }
           scopeLine.textContent = "At this check: a hold was recorded for this attempt.";
@@ -331,8 +331,7 @@ export function createWorkbenchSettings({
         <dt>Original before-state digest</dt><dd>Not retained with this run. Use the separately retained original digest.</dd>
       </dl>
       <p id="cleanup-recorded-hold">Current cleanup status: Unknown until the files are checked.</p>
-      <p>File checking does not verify the observer or clear a hold. For an independent review, use
-        <code>${SETUP_PROCEDURE}</code>, “Cleanup review is separate from a returned action”.</p>
+      <p>File checking does not verify the observer or clear a hold. See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
       <div id="settings-cleanup-fields">${cleanupEvidenceFields("", true)}</div>
       <button type="button" id="back-to-cleanup-run" class="ic-btn-xs">Back to this run</button>
     `;
@@ -345,7 +344,7 @@ export function createWorkbenchSettings({
   function openGuidedRunReview(guided) {
     const dlg = $("#aux-dialog"), body = $("#aux-dialog-body"), title = $("#aux-dialog-title");
     const back = '<button type="button" class="ic-pill" id="guided-run-return">Return to run review</button>';
-    const procedure = (section) => `<p>Use your approved local procedure: <code>${OPERATOR_PROCEDURE}</code>, “${esc(section)}”.</p>`;
+    const procedure = (section) => `<p>See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> or <code>${OPERATOR_PROCEDURE}</code> (“${esc(section)}”) for reference.</p>`;
     const details = '<details class="ic-run-check-details"><summary>Where to get the records</summary>';
     const digestHint = "Paste the SHA-256 retained separately when this file was collected.";
     const targets = guided.targets;
@@ -354,11 +353,11 @@ export function createWorkbenchSettings({
     if (guide) {
       const topic = guided.topic;
       const topics = {
-        setup: ["Read setup guidance", "The exact scope is not established. Do not submit another phone’s files or treat this as qualification."],
-        cleanup: ["Read cleanup guidance", "Keep the hold in place. Match the recorded attempt using independent records under the approved local procedure."],
-        offline: ["Review saved connection", "Reconnect only the assigned test phone. A saved label is not proof that the phone is connected."],
-        identity: ["Review phone identity", "The endpoint identity is unresolved. Do not choose a similar model or reuse an older registration as proof."],
-        listener: ["Read listener requirements", "Use the existing approved listener requirements. Canvas cannot start or repair a listener from this review."],
+        setup: ["Setup details", "This plan scope is not configured in a strict bench profile yet. See the help guide for setup details."],
+        cleanup: ["Cleanup details", "A cleanup hold is active for this phone. Compare the retained before/after records for the matching attempt to review cleanup."],
+        offline: ["Connection details", "Reconnect the assigned test phone via USB ADB and unlock it before running."],
+        identity: ["Phone identity details", "The phone identity is unresolved. Check or reconcile the device in Phones."],
+        listener: ["Appium details", "Appium must be running and reachable before starting a run. Canvas does not start Appium automatically from this dialog."],
       };
       const [heading, instruction] = topics[topic];
       title.textContent = heading;
@@ -367,7 +366,7 @@ export function createWorkbenchSettings({
         <p>${esc(instruction)}</p>
         ${procedure(topic === "cleanup" ? "Cleanup review is separate from a returned action" : "Operator-only preflight evidence tools")}
         <div class="ic-dialog-actions">${back}${phonesRoute ? '<button type="button" class="ic-pill" id="guided-open-phones">Open saved Phones list</button>' : ""}</div>
-        ${phonesRoute ? '<p class="ic-muted">Phones is a manual handoff. If you use it, return to the plan and choose Review run again.</p>' : ""}`;
+        ${phonesRoute ? '<p class="ic-muted">After updating Phones, return to the plan and choose Run again.</p>' : ""}`;
       $("#guided-run-return").onclick = guided.recheck;
       if (phonesRoute) $("#guided-open-phones").onclick = () => {
         if (!guided.current()) { guided.recheck(); return; }
@@ -398,7 +397,7 @@ export function createWorkbenchSettings({
        ${details}<p>Use the original before-state and the independent after-state for the same phone and attempt, with each separately retained digest. A fresh capture cannot replace the original.</p>
        ${procedure("Cleanup review is separate from a returned action")}</details>` :
       `<p>${paired ? "This is a paired check. Keep each phone’s records with its own role." : "Check files for the named role only."} Matching files do not qualify this launch.</p>
-       ${details}<ol><li>In the approved operator procedure, keep the phone observation produced after matching the exact registration and observing the app’s required starting state.</li>
+       ${details}<ol><li>Use the phone observation saved after checking the registered device and app starting state.</li>
        <li>Use the setup observation from <strong>ComposeObservation</strong> and the printed digest kept separately at collection. Do not edit the JSON or replace a missing digest by recomputing it from an unverified copy.</li>
        <li>Keep the original paired before-state and separate lifecycle approval for the operator’s launch setup. This file check does not collect those items or generate launch inputs.</li></ol>
        ${procedure("Operator-only preflight evidence tools")}</details>`;
@@ -541,7 +540,7 @@ export function createWorkbenchSettings({
       : "Windows x64 (Python 3.12)";
     const registeredChoices = state.devices.filter(d => d.recorded_device_kind === "physical" && !d.is_synthetic)
       .map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
-    const identityNote = "If your test phone is missing, use approved targeted discovery and resolve any pending identity review. An emulator or an unconfirmed ADB entry is not a reviewed physical phone.";
+    const identityNote = "If your test phone is missing, run discovery and resolve any pending identity review. An emulator or unconfirmed ADB entry is not a registered physical phone.";
     $("#aux-dialog-title").textContent = "Settings & compatibility";
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-settings-intro">Check this installation and set up test phones.</p>
@@ -590,7 +589,7 @@ export function createWorkbenchSettings({
         <p>Compare the selected test phones with their independently retained setup records.</p>
         <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review Normal setup</button>
         <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
-          <p>For each role, use the setup observation from <code>ComposeObservation</code> after reviewing its exact test phone. See <code>${SETUP_PROCEDURE}</code>, “Operator-only preflight evidence tools”. You can check setup requirements before you have the files.</p>
+          <p>For each role, select the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for optional strict bench profiles.</p>
           ${[1,2].map(i => `<fieldset><legend>Phone ${i}${i === 2 ? " (optional)" : ""}</legend>
             <label>Role name <input id="normal-role-${i}" value="Phone ${i}" maxlength="80"></label>
             ${evidenceField("normal-phone-" + i, "Registered test phone", '<select ATTRS><option value="">Choose a phone</option>' + registeredChoices + '</select>',
@@ -616,7 +615,7 @@ export function createWorkbenchSettings({
         <div id="settings-cleanup-fields" hidden>
           <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
           ${cleanupEvidenceFields(registeredChoices, false)}
-          <p>Checking files does not clear a hold. Keep the originals for the independent review in <code>${SETUP_PROCEDURE}</code>, “Cleanup review is separate from a returned action”.</p>
+          <p>Checking files does not clear a hold. See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
         </div>
       </section>`}
       <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
@@ -633,7 +632,7 @@ export function createWorkbenchSettings({
         <h3 id="settings-section-help" tabindex="-1">About Canvas and local help</h3>
         <p class="ic-muted">Canvas is an independent tool for making test plans and recording their runs. It uses the Netherlands Forensic Institute’s PUMA runtime.</p>
         <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
-        <p class="ic-muted" style="margin:4px 0 0;">See <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
+        <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · See also <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
         <p class="ic-muted" style="margin:4px 0 0;">Before reporting a bug, attach Canvas version, active mode (Normal/Demo), sanitised logs, and synthetic reproduction steps — never include live case evidence, serials, or credentials.</p>
       </section>
       </div>
@@ -810,7 +809,7 @@ export function createWorkbenchSettings({
       const rows = (report.steps || []).map(row => `<tr><th scope="row">${esc(row.label)}</th><td>${esc(row.app)}</td>
         <td>${version(row)}</td><td>${esc(phone(row.phone))}</td><td>${row.peer ? esc(phone(row.peer)) : "—"}${row.recipient === "saved_contact_match" ? " · saved contact matches" : ""}</td></tr>`).join("");
       result.textContent = channel + ". " + report.scope;
-      result.insertAdjacentHTML("afterend", `<p>${esc(report.channel_issue || "")}</p><p>Canvas did not recheck app versions on the phone. Live readiness and permission to run were not checked here.</p>
+      result.insertAdjacentHTML("afterend", `<p>${esc(report.channel_issue || "")}</p><p class="ic-muted">Shows saved app versions from the last device scan.</p>
         ${rows ? `<table class="ic-runtime-table"><caption>Planned actions and assigned phones</caption><thead><tr><th scope="col">Action</th><th scope="col">App</th><th scope="col">App version on file</th><th scope="col">On this phone</th><th scope="col">Other phone</th></tr></thead><tbody>${rows}</tbody></table>` : "<p>Add an action to review its assignments.</p>"}
         ${report.total_steps > 32 ? "<p>Only the first 32 planned actions are shown.</p>" : ""}`);
     } catch (err) { if (result.isConnected) result.textContent = err.message; }

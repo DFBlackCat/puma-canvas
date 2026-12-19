@@ -1,0 +1,1739 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PUMA Canvas Help Guide</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-alt: #f0f4f9;
+      --text: #182230;
+      --text-muted: #4b5a6e;
+      --heading: #0f2744;
+      --border: #d7e0eb;
+      --accent: #1d4ed8;
+      --accent-soft: #e8f0fe;
+      --code-bg: #eef2f7;
+      --code-text: #132238;
+      --mark-bg: #fef08a;
+      --mark-text: #1f2937;
+      --note-accent: #1d4ed8;
+      --note-bg: #eff6ff;
+      --tip-accent: #15803d;
+      --tip-bg: #f0fdf4;
+      --important-accent: #b45309;
+      --important-bg: #fffbeb;
+      --caution-accent: #c2410c;
+      --caution-bg: #fff7ed;
+      --stop-accent: #991b1b;
+      --stop-bg: #fef2f2;
+      --record-accent: #334155;
+      --record-bg: #f1f5f9;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
+      --radius: 10px;
+      --sidebar-w: 280px;
+      --font-sans: "Aptos", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0d131c;
+        --surface: #141c28;
+        --surface-alt: #1a2433;
+        --text: #e2e8f0;
+        --text-muted: #9fb0c6;
+        --heading: #e8f0fa;
+        --border: #2a394e;
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --code-bg: #0b1018;
+        --code-text: #dbeafe;
+        --mark-bg: #854d0e;
+        --mark-text: #fef9c3;
+        --note-accent: #60a5fa;
+        --note-bg: rgba(59, 130, 246, 0.12);
+        --tip-accent: #4ade80;
+        --tip-bg: rgba(34, 197, 94, 0.11);
+        --important-accent: #fbbf24;
+        --important-bg: rgba(245, 158, 11, 0.12);
+        --caution-accent: #fb923c;
+        --caution-bg: rgba(249, 115, 22, 0.12);
+        --stop-accent: #f87171;
+        --stop-bg: rgba(239, 68, 68, 0.14);
+        --record-accent: #94a3b8;
+        --record-bg: rgba(148, 163, 184, 0.12);
+        --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0d131c;
+      --surface: #141c28;
+      --surface-alt: #1a2433;
+      --text: #e2e8f0;
+      --text-muted: #9fb0c6;
+      --heading: #e8f0fa;
+      --border: #2a394e;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --code-bg: #0b1018;
+      --code-text: #dbeafe;
+      --mark-bg: #854d0e;
+      --mark-text: #fef9c3;
+      --note-accent: #60a5fa;
+      --note-bg: rgba(59, 130, 246, 0.12);
+      --tip-accent: #4ade80;
+      --tip-bg: rgba(34, 197, 94, 0.11);
+      --important-accent: #fbbf24;
+      --important-bg: rgba(245, 158, 11, 0.12);
+      --caution-accent: #fb923c;
+      --caution-bg: rgba(249, 115, 22, 0.12);
+      --stop-accent: #f87171;
+      --stop-bg: rgba(239, 68, 68, 0.14);
+      --record-accent: #94a3b8;
+      --record-bg: rgba(148, 163, 184, 0.12);
+      --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.62;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      z-index: 1000;
+      background: var(--accent);
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 0 0 8px 0;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      left: 0;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--heading);
+      white-space: nowrap;
+    }
+
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .offline-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: var(--surface-alt);
+      border-color: var(--accent);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      max-width: 1320px;
+      margin: 0 auto;
+      gap: 24px;
+      padding: 20px;
+      align-items: start;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 72px;
+      max-height: calc(100vh - 92px);
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .search-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .search-wrap {
+      position: relative;
+      margin-bottom: 8px;
+    }
+
+    #help-search {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+    }
+
+    #help-search::placeholder {
+      color: var(--text-muted);
+    }
+
+    .search-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 20px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .link-btn {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--accent);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: underline;
+    }
+
+    .nav-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin: 12px 0 6px;
+    }
+
+    .nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 6px 9px;
+      border-radius: 6px;
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      line-height: 1.35;
+      border-left: 3px solid transparent;
+    }
+
+    .nav-link:hover {
+      background: var(--surface-alt);
+      color: var(--heading);
+    }
+
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+      border-left-color: var(--accent);
+    }
+
+    .nav-link.sub {
+      padding-left: 20px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .nav-link.dimmed {
+      opacity: 0.4;
+    }
+
+    .sidebar-foot {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .content {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px;
+      box-shadow: var(--shadow);
+    }
+
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin: 0 0 6px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.22;
+      color: var(--heading);
+      letter-spacing: -0.015em;
+    }
+
+    .lead {
+      margin: 0 0 16px;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 68ch;
+    }
+
+    .route-strip {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .route-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .route-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .route-card strong {
+      display: block;
+      font-size: 13px;
+      color: var(--heading);
+      margin-bottom: 2px;
+    }
+
+    .route-card span {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+
+    .doc-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 76px;
+    }
+
+    .doc-section[hidden] {
+      display: none;
+    }
+
+    .section-kicker {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin: 0 0 4px;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 21px;
+      line-height: 1.3;
+      color: var(--heading);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+
+    h3 {
+      margin: 20px 0 8px;
+      font-size: 16px;
+      line-height: 1.35;
+      color: var(--heading);
+      scroll-margin-top: 76px;
+    }
+
+    p {
+      margin: 0 0 12px;
+      max-width: 74ch;
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+      max-width: 74ch;
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    .steps {
+      list-style: none;
+      counter-reset: step;
+      padding-left: 0;
+      margin: 12px 0 16px;
+      max-width: 76ch;
+    }
+
+    .steps > li {
+      counter-increment: step;
+      position: relative;
+      padding: 10px 12px 10px 44px;
+      margin-bottom: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .steps > li::before {
+      content: counter(step);
+      position: absolute;
+      left: 12px;
+      top: 10px;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--heading);
+      color: var(--surface);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .check-line {
+      display: block;
+      margin-top: 4px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .check-line strong {
+      color: var(--text);
+    }
+
+    .callout {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--note-accent);
+      background: var(--note-bg);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin: 14px 0;
+      max-width: 76ch;
+    }
+
+    .callout-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 4px;
+      color: var(--note-accent);
+    }
+
+    .callout p:last-child,
+    .callout ul:last-child {
+      margin-bottom: 0;
+    }
+
+    .callout-tip { border-left-color: var(--tip-accent); background: var(--tip-bg); }
+    .callout-tip .callout-label { color: var(--tip-accent); }
+    .callout-important { border-left-color: var(--important-accent); background: var(--important-bg); }
+    .callout-important .callout-label { color: var(--important-accent); }
+    .callout-caution { border-left-color: var(--caution-accent); background: var(--caution-bg); }
+    .callout-caution .callout-label { color: var(--caution-accent); }
+    .callout-stop { border-left-color: var(--stop-accent); background: var(--stop-bg); }
+    .callout-stop .callout-label { color: var(--stop-accent); }
+    .callout-record { border-left-color: var(--record-accent); background: var(--record-bg); }
+    .callout-record .callout-label { color: var(--record-accent); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    .code-block {
+      position: relative;
+      margin: 10px 0 16px;
+      max-width: 76ch;
+    }
+
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      padding-right: 76px;
+      background: var(--code-bg);
+      color: var(--code-text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
+
+    pre code {
+      background: none;
+      border: 0;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0 16px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      line-height: 1.48;
+    }
+
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--surface-alt);
+      color: var(--heading);
+      font-weight: 700;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    tbody tr:nth-child(even) td {
+      background: color-mix(in srgb, var(--surface-alt) 45%, transparent);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin: 12px 0 16px;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      background: var(--surface-alt);
+    }
+
+    .card h4 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+      color: var(--heading);
+    }
+
+    .card p {
+      margin: 0;
+      font-size: 13.5px;
+    }
+
+    .card p + p {
+      margin-top: 6px;
+    }
+
+    .subsection {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px dashed var(--border);
+      scroll-margin-top: 76px;
+    }
+
+    .kbd {
+      display: inline-block;
+      padding: 1px 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-bottom-width: 2px;
+      border-radius: 4px;
+      color: var(--heading);
+    }
+
+    mark {
+      background: var(--mark-bg);
+      color: var(--mark-text);
+      border-radius: 2px;
+      padding: 0 2px;
+    }
+
+    .no-results {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 28px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .no-results[hidden] {
+      display: none;
+    }
+
+    .guide-footer {
+      text-align: center;
+      padding: 8px 0 24px;
+      color: var(--text-muted);
+      font-size: 12.5px;
+    }
+
+    @media (max-width: 960px) {
+      .layout {
+        grid-template-columns: 1fr;
+        padding: 14px;
+      }
+
+      .sidebar {
+        position: static;
+        max-height: none;
+      }
+
+      .route-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .route-strip {
+        grid-template-columns: 1fr;
+      }
+
+      .doc-section, .hero {
+        padding: 18px;
+      }
+
+      .offline-pill {
+        display: none;
+      }
+    }
+
+    @media print {
+      .topbar, .sidebar, .copy-btn, .skip-link {
+        display: none !important;
+      }
+
+      .layout {
+        display: block;
+        max-width: none;
+        padding: 0;
+      }
+
+      .doc-section, .hero {
+        box-shadow: none;
+        border: 1px solid #cbd5e1;
+        break-inside: avoid;
+        margin-bottom: 14px;
+      }
+
+      .doc-section[hidden] {
+        display: block !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to guide content</a>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">PC</span>
+        <span>PUMA Canvas Help Guide</span>
+      </div>
+      <span class="offline-pill">100% offline · local reference</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="theme-toggle" class="btn" type="button" aria-label="Switch colour theme">Dark theme</button>
+      <a class="btn btn-primary" href="/">Back to Canvas</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="Help guide navigation">
+      <label class="search-label" for="help-search">Filter this guide</label>
+      <div class="search-wrap">
+        <input id="help-search" type="search" placeholder="Search errors, ADB, Appium, groups…" autocomplete="off">
+      </div>
+      <div class="search-meta">
+        <span id="search-status" role="status" aria-live="polite">All 8 sections shown</span>
+        <button id="search-clear" class="link-btn" type="button" hidden>Clear</button>
+      </div>
+
+      <div class="nav-title">Sections</div>
+      <nav aria-label="Guide sections">
+        <ul class="nav-list" id="sidebar-nav">
+          <li><a class="nav-link active" href="#quick-start" data-target="quick-start">1. Quick Start (5 minutes)</a></li>
+          <li><a class="nav-link" href="#adb" data-target="adb">2. Android, USB Debugging &amp; ADB</a></li>
+          <li><a class="nav-link" href="#appium" data-target="appium">3. Appium &amp; UiAutomator2</a></li>
+          <li><a class="nav-link" href="#building-plans" data-target="building-plans">4. Building Plans on the Canvas</a></li>
+          <li><a class="nav-link" href="#running-plans" data-target="running-plans">5. Running Plans &amp; Quick Run</a></li>
+          <li><a class="nav-link sub" href="#strict-bench" data-target="strict-bench">Optional: normal-bench.json</a></li>
+          <li><a class="nav-link" href="#interruptions" data-target="interruptions">6. Interruptions &amp; Operator Notes</a></li>
+          <li><a class="nav-link" href="#evidence" data-target="evidence">7. Evidence &amp; Exports</a></li>
+          <li><a class="nav-link" href="#troubleshooting" data-target="troubleshooting">8. Troubleshooting &amp; Error Lookup</a></li>
+        </ul>
+      </nav>
+
+      <div class="sidebar-foot">
+        This guide runs locally with no internet connection or external assets.
+      </div>
+    </aside>
+
+    <main id="main-content" class="content">
+      <section class="hero" aria-labelledby="guide-title">
+        <p class="eyebrow">Plain-English Operator Reference</p>
+        <h1 id="guide-title">Generate repeatable Android ground-truth runs with PUMA Canvas</h1>
+        <p class="lead">
+          Use this guide to connect an Android test phone, build a visual plan, run it, and locate the saved logs and screenshots. Every step names one action and what you should see next.
+        </p>
+
+        <div class="route-strip" aria-label="Normal workflow at a glance">
+          <div class="route-card">
+            <span class="route-num" aria-hidden="true">1</span>
+            <strong>Open Canvas</strong>
+            <span>Launch the local web workspace.</span>
+          </div>
+          <div class="route-card">
+            <span class="route-num" aria-hidden="true">2</span>
+            <strong>Drag a step</strong>
+            <span>Pick an action or built-in blueprint.</span>
+          </div>
+          <div class="route-card">
+            <span class="route-num" aria-hidden="true">3</span>
+            <strong>Pick a phone</strong>
+            <span>Choose the target phone right on the card.</span>
+          </div>
+          <div class="route-card">
+            <span class="route-num" aria-hidden="true">4</span>
+            <strong>Connect &amp; start</strong>
+            <span>USB ADB ready + Appium running locally.</span>
+          </div>
+          <div class="route-card">
+            <span class="route-num" aria-hidden="true">5</span>
+            <strong>Run &amp; inspect</strong>
+            <span>Review results, screenshots, and logs.</span>
+          </div>
+        </div>
+      </section>
+
+      <div id="no-results" class="no-results" hidden>
+        <p><strong>No matching sections found.</strong> Try a shorter word such as <code>adb</code>, <code>appium</code>, <code>drift</code>, <code>group</code>, or <code>export</code>.</p>
+        <button id="no-results-clear" class="btn" type="button">Show all sections</button>
+      </div>
+
+      <!-- SECTION 1: QUICK START -->
+      <section id="quick-start" class="doc-section" data-section="quick-start">
+        <p class="section-kicker">Section 1</p>
+        <h2>Quick Start (5-minute path)</h2>
+        <p>
+          Follow these five steps to go from a blank screen to your first run. If you only want to explore the layout without a phone plugged in, you can skip steps 3 and 4 and save a draft plan.
+        </p>
+
+        <ol class="steps">
+          <li>
+            <strong>Open Canvas.</strong> Open the local address printed by the Canvas launcher (or select <a href="/">Back to Canvas</a> in the top-right corner).
+            <span class="check-line"><strong>Check:</strong> The top bar displays <em>PUMA Canvas</em>, <em>Phones</em>, <em>Save</em>, and the left panel shows <em>Actions</em> and <em>Blueprints</em>.</span>
+          </li>
+          <li>
+            <strong>Drag an action or built-in blueprint onto the board.</strong> Open the <em>Actions</em> tab to add a single app action, or open the <em>Blueprints</em> tab to drop in a ready-made multi-step sequence.
+            <span class="check-line"><strong>Check:</strong> A card appears on the canvas. Double-click the card to fill in required inputs such as a URL or text value, then select <em>Apply</em>.</span>
+          </li>
+          <li>
+            <strong>Pick a phone right on the card.</strong> Click the phone badge on the card and choose your connected test phone (or choose a reusable role such as <em>Browser phone</em>).
+            <span class="check-line"><strong>Check:</strong> The card shows the chosen phone name instead of an unassigned prompt.</span>
+          </li>
+          <li>
+            <strong>Connect your Android phone via USB and start Appium.</strong> Confirm <code>adb devices</code> lists your phone as <code>device</code>, then start Appium on <code>http://127.0.0.1:4723</code>. See <a href="#adb">Section 2</a> and <a href="#appium">Section 3</a> if either tool is not set up yet.
+            <span class="check-line"><strong>Check:</strong> Open <em>Phones</em> → <em>Find connected phones</em>. Your phone appears online.</span>
+          </li>
+          <li>
+            <strong>Click <em>Run</em> (or <em>Review run</em>).</strong> Quick Run checks that the phone is online, Appium is reachable, the phone is marked as a test phone, and app versions match.
+            <span class="check-line"><strong>Check:</strong> Once checks pass and you confirm start, progress badges update live on each card. Select <em>Inspect run</em> or <em>Run records</em> to view logs and screenshots.</span>
+          </li>
+        </ol>
+
+        <div class="callout callout-note">
+          <span class="callout-label">NOTE</span>
+          <p>
+            <strong>Demo mode vs Normal mode:</strong> If the top bar shows <em>Device execution disabled</em>, Canvas is running in isolated demo mode. Demo mode lets you practise building plans and rehearsing built-in example steps with no phone attached, but it blocks live Android runs.
+          </p>
+        </div>
+
+        <div class="callout callout-tip">
+          <span class="callout-label">TIP</span>
+          <p>
+            <strong>Save your work early.</strong> An amber dot on <em>Save</em> means you have unsaved edits. Press <span class="kbd">Ctrl</span>+<span class="kbd">S</span> to save a draft at any time.
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 2: ADB -->
+      <section id="adb" class="doc-section" data-section="adb">
+        <p class="section-kicker">Section 2</p>
+        <h2>Prerequisites: Android, USB Debugging &amp; ADB</h2>
+        <p>
+          <strong>ADB (Android Debug Bridge)</strong> is Google’s command-line tool that lets Windows talk to an Android phone over USB. Canvas uses ADB to detect connected test phones and read basic device details.
+        </p>
+
+        <h3>Enable USB debugging on the Android phone</h3>
+        <ol class="steps">
+          <li>
+            <strong>Open Developer options.</strong> Open Android <em>Settings → About phone</em> and tap <em>Build number</em> <strong>7 times</strong> until the phone says you are a developer.
+            <span class="check-line"><strong>Check:</strong> A new <em>Developer options</em> menu appears under <em>Settings → System</em> (or directly inside <em>Settings</em> on some models).</span>
+          </li>
+          <li>
+            <strong>Turn on USB debugging.</strong> Open <em>Developer options</em> and toggle <em>USB debugging</em> on.
+            <span class="check-line"><strong>Check:</strong> The switch is enabled and stays on after leaving the menu.</span>
+          </li>
+          <li>
+            <strong>Connect with a USB data cable.</strong> Unlock the phone and plug it straight into your Windows computer. Avoid charge-only cables and unpowered USB hubs.
+            <span class="check-line"><strong>Check:</strong> A prompt titled <em>Allow USB debugging?</em> appears on the phone screen (first connection only).</span>
+          </li>
+          <li>
+            <strong>Approve the RSA trust prompt.</strong> Read the computer key fingerprint on the prompt. If it is your workstation, tap <strong>Allow</strong> (or check <em>Always allow from this computer</em> and tap <strong>Allow</strong>).
+            <span class="check-line"><strong>Check:</strong> The prompt closes and the phone stays unlocked.</span>
+          </li>
+        </ol>
+
+        <h3>Verify ADB in Windows PowerShell</h3>
+        <p>Open Windows PowerShell and run:</p>
+        <div class="code-block">
+          <pre><code>adb devices</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+        <p>Look at the column to the right of your phone’s serial number:</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>What you see</th>
+                <th>What it means</th>
+                <th>What to do next</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>device</code></td>
+                <td>Phone is connected, unlocked, and trusted.</td>
+                <td>Ready. Return to Canvas and click <em>Phones → Find connected phones</em>.</td>
+              </tr>
+              <tr>
+                <td><code>unauthorized</code></td>
+                <td>The phone has not trusted this Windows computer yet.</td>
+                <td>Unlock the phone and tap <strong>Allow</strong> on the <em>Allow USB debugging?</em> prompt. If no prompt appears, unplug the cable, run <code>adb kill-server</code>, run <code>adb start-server</code>, and plug back in.</td>
+              </tr>
+              <tr>
+                <td><code>offline</code></td>
+                <td>The USB connection dropped or the ADB daemon is stuck.</td>
+                <td>Unplug and reconnect the USB cable directly to a PC port. Toggle <em>USB debugging</em> off and back on, then run <code>adb reconnect offline</code> (or <code>adb kill-server</code> followed by <code>adb devices</code>).</td>
+              </tr>
+              <tr>
+                <td>Empty list</td>
+                <td>Windows cannot see the phone in USB debugging mode.</td>
+                <td>Try a known USB data cable, unlock the phone, confirm <em>USB debugging</em> is on, and switch the phone’s USB mode from <em>No data transfer</em> to <em>File transfer (MTP)</em> if needed.</td>
+              </tr>
+              <tr>
+                <td><code>ADB not found on PATH</code> (or <em>adb is not recognized</em>)</td>
+                <td>Windows does not know where <code>adb.exe</code> is installed.</td>
+                <td>Follow the <em>Check and add ADB to PATH</em> steps directly below.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Check and add ADB to Windows <code>PATH</code></h3>
+        <p>
+          <strong>PATH</strong> is the list of folders Windows searches when you type a command such as <code>adb</code>. Most Android setups place <code>adb.exe</code> in one of these folders:
+        </p>
+        <ul>
+          <li><code>C:\platform-tools</code> (standalone Android SDK Platform-Tools ZIP)</li>
+          <li><code>%LOCALAPPDATA%\Android\Sdk\platform-tools</code> (installed by Android Studio)</li>
+        </ul>
+        <ol class="steps">
+          <li>
+            <strong>Check whether Windows can already find <code>adb.exe</code>.</strong>
+            <div class="code-block">
+              <pre><code>where.exe adb</code></pre>
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+            </div>
+            <span class="check-line"><strong>Check:</strong> If a full path to <code>adb.exe</code> prints, ADB is already on <code>PATH</code>.</span>
+          </li>
+          <li>
+            <strong>Locate your folder if nothing prints.</strong> Confirm <code>adb.exe</code> exists inside <code>C:\platform-tools</code> or <code>%LOCALAPPDATA%\Android\Sdk\platform-tools</code>. If neither exists, install Android SDK Platform-Tools first.
+          </li>
+          <li>
+            <strong>Add the folder to your User <code>Path</code>.</strong> Press the Windows key, search for <em>Edit environment variables for your account</em>, select <em>Path → Edit → New</em>, paste the folder containing <code>adb.exe</code>, and click <strong>OK</strong> twice.
+          </li>
+          <li>
+            <strong>Open a new PowerShell window and verify.</strong> Close existing terminals so they load the updated <code>PATH</code>, then run <code>adb version</code> and <code>adb devices</code>.
+            <span class="check-line"><strong>Check:</strong> <code>adb version</code> prints a version line such as <em>Android Debug Bridge version…</em>.</span>
+          </li>
+        </ol>
+
+        <div class="callout callout-caution">
+          <span class="callout-label">CAUTION</span>
+          <p>
+            <strong>Test phones only.</strong> Use dedicated test phones for automated runs. Running actions can change app state, create browser history, or produce real files and network traffic on the connected device.
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 3: APPIUM -->
+      <section id="appium" class="doc-section" data-section="appium">
+        <p class="section-kicker">Section 3</p>
+        <h2>Prerequisites: Appium &amp; UiAutomator2</h2>
+        <p>
+          <strong>Appium</strong> is the local automation server that receives actions from Canvas and sends taps, typing, and screen reads to Android. <strong>UiAutomator2</strong> is the Android driver plugin that Appium uses to control Android apps.
+        </p>
+
+        <h3>Install and verify UiAutomator2 (one-time setup)</h3>
+        <ol class="steps">
+          <li>
+            <strong>List installed Appium drivers.</strong> Run this command in PowerShell:
+            <div class="code-block">
+              <pre><code>appium driver list --installed</code></pre>
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+            </div>
+            <span class="check-line"><strong>Check:</strong> <code>uiautomator2</code> appears in the list.</span>
+          </li>
+          <li>
+            <strong>Install UiAutomator2 if it is missing.</strong>
+            <div class="code-block">
+              <pre><code>appium driver install uiautomator2</code></pre>
+              <button class="copy-btn" type="button" data-copy>Copy</button>
+            </div>
+            <span class="check-line"><strong>Check:</strong> Repeat <code>appium driver list --installed</code> and confirm <code>uiautomator2</code> is listed.</span>
+          </li>
+        </ol>
+
+        <h3>Start Appium for one phone</h3>
+        <p>Run Appium on the local loopback address so only this computer can talk to it:</p>
+        <div class="code-block">
+          <pre><code>appium --address 127.0.0.1 --port 4723</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+        <p>Leave this PowerShell window open while you run plans in Canvas. Closing it stops Appium immediately.</p>
+
+        <h3>Check that Appium is ready</h3>
+        <p>Open a second PowerShell window (or a browser tab) and check the status address:</p>
+        <div class="code-block">
+          <pre><code>Invoke-RestMethod http://127.0.0.1:4723/status</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+        <p><strong>What to look for:</strong> Opening <code>http://127.0.0.1:4723/status</code> returns JSON containing <code>"ready": true</code> inside <code>value</code>.</p>
+
+        <div class="callout callout-important">
+          <span class="callout-label">IMPORTANT</span>
+          <p>
+            <strong>Appium status alone does not test your phone.</strong> <code>"ready": true</code> only confirms the Appium server is running on port <code>4723</code>. Canvas also checks <code>adb devices</code> separately to confirm your phone is plugged in and trusted.
+          </p>
+        </div>
+
+        <h3>Using two or more phones (separate ports)</h3>
+        <p>
+          Give each physical phone its own Appium listener port so two sessions never collide. By convention, step up by two (<code>4723</code>, <code>4725</code>, <code>4727</code>, …):
+        </p>
+        <div class="code-block">
+          <pre><code># Phone 1 (window 1)
+appium --address 127.0.0.1 --port 4723
+
+# Phone 2 (window 2)
+appium --address 127.0.0.1 --port 4725</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+        <p>
+          When running two phones with a strict bench profile, also assign each phone a distinct Android UiAutomator2 <code>system_port</code> so the helper ports inside Android do not clash.
+        </p>
+      </section>
+
+      <!-- SECTION 4: BUILDING PLANS -->
+      <section id="building-plans" class="doc-section" data-section="building-plans">
+        <p class="section-kicker">Section 4</p>
+        <h2>Building Plans on the Canvas</h2>
+        <p>
+          A <strong>plan</strong> (scenario) is a visual diagram of steps executed in order. You can drag steps anywhere on the board, link them, assign phones, and group related steps visually.
+        </p>
+
+        <h3>Three kinds of cards</h3>
+        <div class="grid-2">
+          <div class="card">
+            <h4>Actions</h4>
+            <p>Single automated app operations (for example, opening a URL in Chrome or reading brightness in Settings). Use the <em>Actions</em> tab on the left to filter by platform (Android / iOS), origin (Native / Custom), or search by keyword.</p>
+          </div>
+          <div class="card">
+            <h4>Built-in Blueprints</h4>
+            <p>Reusable, pinned multi-step workflows stored in books under the <em>Blueprints</em> tab. Drag a blueprint onto the board to use it as one block. You can expand it inline to inspect the steps inside or unlink it into editable actions.</p>
+          </div>
+          <div class="card">
+            <h4>Manual activities</h4>
+            <p>Human-performed steps that Canvas does not automate. Add a <em>Manual activity</em> card when you want a reminder and a place to record something you perform yourself on the phone.</p>
+          </div>
+          <div class="card">
+            <h4>Unapplied edits</h4>
+            <p>Double-click any card (or select it and press <span class="kbd">Enter</span>) to edit its inputs. Click <em>Apply</em> to save changes onto the card. An amber <em>Unapplied</em> badge warns if edits are still pending.</p>
+          </div>
+        </div>
+
+        <h3>Link steps and set edge conditions</h3>
+        <ol class="steps">
+          <li>
+            <strong>Connect two cards.</strong> Drag from a card’s output port (<code>○</code> on the right/bottom edge) to the next card’s input port.
+            <span class="check-line"><strong>Check:</strong> An arrow connects the first card to the second card.</span>
+          </li>
+          <li>
+            <strong>Change when the arrow runs (optional).</strong> Click the condition badge on the arrow to cycle between:
+            <ul>
+              <li><code>always</code> — run the next step regardless of the previous result.</li>
+              <li><code>on_success</code> — run only if the previous step succeeded.</li>
+              <li><code>on_failure</code> — run only if the previous step failed.</li>
+            </ul>
+          </li>
+        </ol>
+
+        <h3>Assign phones right on the block (or use Phone roles)</h3>
+        <ul>
+          <li><strong>Inline phone selection:</strong> Click the phone badge on any card to choose a connected phone right on the block. Changing one card’s direct phone choice affects only that card.</li>
+          <li><strong>Reusable Phone roles:</strong> Open <em>Phones → Phone roles</em> to name roles such as <em>Sender</em> or <em>Browser phone</em>. When you export a <strong>Portable plan</strong>, phone roles stay in the file while your local phone serials are cleared so someone else can bind their own phones cleanly.</li>
+          <li><strong>Consistent visual identity:</strong> Each app gets a persistent color (saved locally in your browser under <code>puma_canvas_app_colors_v1</code>). Chrome, Firefox, Settings, and other apps keep the same accent color across cards and across saved plans.</li>
+        </ul>
+
+        <h3>Group steps with <em>Select group</em></h3>
+        <ol class="steps">
+          <li>
+            <strong>Open <em>Canvas tools → Select group</em></strong> (or press <span class="kbd">Ctrl</span>+<span class="kbd">G</span>).
+            <span class="check-line"><strong>Check:</strong> The cursor switches into a Snipping Tool-style drag box mode.</span>
+          </li>
+          <li>
+            <strong>Drag a box around the cards you want to group.</strong>
+            <span class="check-line"><strong>Check:</strong> A shaded frame wraps all cards inside the rectangle.</span>
+          </li>
+          <li>
+            <strong>Click the group title to rename it.</strong> Type a clear label such as <code>Chrome</code> or <code>Firefox</code> and press <span class="kbd">Enter</span>.
+            <span class="check-line"><strong>Check:</strong> The renamed frame stays grouped behind those cards when you zoom or pan.</span>
+          </li>
+        </ol>
+
+        <h3>Switch between plan views and card densities</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>View / Control</th>
+                <th>Best for</th>
+                <th>Key detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Canvas</strong></td>
+                <td>Building and rearranging the full flowchart.</td>
+                <td>Free pan-and-zoom board with arrows, groups, and inline phone badges.</td>
+              </tr>
+              <tr>
+                <td><strong>Step Stack</strong></td>
+                <td>Reading steps in a clean top-to-bottom list.</td>
+                <td>Helpful for checking execution order and missing inputs quickly.</td>
+              </tr>
+              <tr>
+                <td><strong>Phone Lanes</strong></td>
+                <td>Seeing which phone handles each step in a multi-phone plan.</td>
+                <td>Enabled once steps are assigned to two or more phones. Lanes show assignment, not guaranteed simultaneous timing.</td>
+              </tr>
+              <tr>
+                <td><strong>Compact / Detailed / Technical</strong></td>
+                <td>Controlling how much text appears on each card.</td>
+                <td>Found in the bottom toolbar. <em>Detailed</em> gives plain-English summaries; <em>Technical</em> shows app IDs, parameter keys, and version metadata.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>
+          <strong>Useful shortcuts:</strong>
+          <span class="kbd">Ctrl</span>+<span class="kbd">S</span> Save ·
+          <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> Undo ·
+          <span class="kbd">Ctrl</span>+<span class="kbd">Y</span> Redo ·
+          <span class="kbd">Ctrl</span>+<span class="kbd">D</span> Duplicate selected ·
+          <span class="kbd">Ctrl</span>+<span class="kbd">G</span> Select group ·
+          <span class="kbd">Enter</span> Edit selected step.
+        </p>
+      </section>
+
+      <!-- SECTION 5: RUNNING PLANS -->
+      <section id="running-plans" class="doc-section" data-section="running-plans">
+        <p class="section-kicker">Section 5</p>
+        <h2>Running Plans — Quick Run &amp; Optional Configuration</h2>
+        <p>
+          When you select <strong>Run</strong> (or <strong>Review run</strong>), Canvas runs automatic pre-flight checks before touching the phone. If anything blocks the run, Canvas names the exact issue and offers a direct button to jump to the card or setting that needs attention.
+        </p>
+
+        <h3>What Quick Run checks automatically</h3>
+        <ul>
+          <li><strong>Phone online:</strong> Confirms each assigned phone is visible and marked <code>device</code> in ADB.</li>
+          <li><strong>Appium ready:</strong> Confirms the local Appium server responds with <code>"ready": true</code>.</li>
+          <li><strong>Test-phone confirmation:</strong> Verifies you have marked each physical device as a dedicated test phone (and have not mixed physical phones with synthetic simulation fixtures in the same plan).</li>
+          <li><strong>Required inputs &amp; phone assignments:</strong> Confirms every card has its required fields filled in and a phone selected (no unassigned roles such as <em>Browser phone</em>).</li>
+          <li><strong>App version drift:</strong> Compares the app version installed on the phone against the version pinned by PUMA.</li>
+          <li><strong>Previous cleanup hold:</strong> Checks whether the phone has an unresolved cleanup review from an earlier interrupted or uncertain run.</li>
+        </ul>
+
+        <h3>Handling app version drift</h3>
+        <p>
+          <strong>Version drift</strong> simply means the app version on your phone (for example, a newer Chrome update) is different from the exact version PUMA originally tested against (the <em>pinned version</em>).
+        </p>
+        <ul>
+          <li><strong>Continue with installed app version:</strong> Choose this when you want to run anyway against the app currently on the phone. Canvas records the actual installed version in the run output and flags the run as exploratory rather than pinned-verified.</li>
+          <li><strong>Use a pinned version:</strong> Choose this when you need to match the exact tested version before running (either switch to a phone with that version installed or check compatibility under <em>Inspect apps</em>).</li>
+        </ul>
+
+        <h3>Optional: Defaults &amp; profiles</h3>
+        <p>
+          Open <strong>Canvas tools → Defaults &amp; profiles</strong> (or expand <em>Execution &amp; overrides</em> inside any card) to adjust how Canvas runs steps and captures outputs:
+        </p>
+        <ul>
+          <li><strong>Screenshots:</strong> Capture a screen image after each step (on by default).</li>
+          <li><strong>GTL logs:</strong> Record PUMA’s execution log file alongside step results (on by default).</li>
+          <li><strong>Timeouts:</strong> Maximum seconds to wait for an action before stopping (default: <code>120</code> s).</li>
+          <li><strong>Failure behaviour:</strong> Whether to stop the plan when a step fails (<code>stop</code> is the safe default).</li>
+          <li><strong>Interruption rules:</strong> Default responses for unexpected popups, notifications, permissions, and “What’s new” screens (see <a href="#interruptions">Section 6</a>).</li>
+        </ul>
+
+        <div id="strict-bench" class="subsection" data-section="strict-bench">
+          <h3>Optional strict bench profiles (<code>normal-bench.json</code>)</h3>
+          <p>
+            You do <strong>not</strong> need a <code>normal-bench.json</code> file for everyday planning or Quick Run checks. It is an optional, locked configuration file for repeatable bench setups that must bind every run to exact reviewed inputs.
+          </p>
+          <p>A <code>normal-bench.json</code> profile pins:</p>
+          <ul>
+            <li>The exact registered handset identity and USB/Wi-Fi serial (by SHA-256 digest).</li>
+            <li>The exact running Appium process ID, loopback port (<code>4723</code>–<code>4799</code>), and Android driver <code>system_port</code>.</li>
+            <li>A retained <strong>before-state receipt</strong> (<code>normal-bench-before.json</code> and its SHA-256 digest).</li>
+            <li>The allowed actions, optional plan digest, and an expiry timestamp.</li>
+          </ul>
+          <div class="callout callout-note">
+            <span class="callout-label">NOTE</span>
+            <p>
+              <strong>When a profile expires or mismatches:</strong> Canvas stops before starting a driver session rather than silently falling back to an unlocked run. Review the named field in the check dialog, regenerate the observation files if hardware or Appium restarted, and re-run the check.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: INTERRUPTIONS -->
+      <section id="interruptions" class="doc-section" data-section="interruptions">
+        <p class="section-kicker">Section 6</p>
+        <h2>Interruptions, Popups &amp; Operator Notes</h2>
+        <p>
+          Phones occasionally show unexpected banners, app update prompts, permission dialogs, or system notifications in the middle of a run. Canvas separates <strong>automated handling</strong> from <strong>what you personally noticed and dismissed</strong> so the final record stays honest.
+        </p>
+
+        <h3>Default popup rules</h3>
+        <p>In <em>Defaults &amp; profiles</em>, Canvas ships with conservative defaults for common Android popups:</p>
+        <ul>
+          <li><strong>Default-app prompts:</strong> Dismiss automatically when safe.</li>
+          <li><strong>Notifications:</strong> Dismiss banner popups so they do not cover the target control.</li>
+          <li><strong>“What’s new” screens:</strong> Dismiss welcome/update splash cards.</li>
+          <li><strong>Permission prompts:</strong> <strong>Stop</strong> rather than guessing Allow or Deny.</li>
+        </ul>
+
+        <h3>Log a prompt or notification you dismissed yourself</h3>
+        <p>If you manually clear a popup or banner on the phone during a run, record it directly on the card:</p>
+        <ol class="steps">
+          <li>
+            <strong>Right-click the affected action card</strong> on the canvas.
+            <span class="check-line"><strong>Check:</strong> A context menu opens for that card.</span>
+          </li>
+          <li>
+            <strong>Select <em>Log dismissed prompt / notification…</em></strong>
+            <span class="check-line"><strong>Check:</strong> A small form opens to capture what appeared and when you dismissed it.</span>
+          </li>
+          <li>
+            <strong>Enter a short factual description and save.</strong>
+            <span class="check-line"><strong>Check:</strong> The entry is attached to the run record.</span>
+          </li>
+        </ol>
+
+        <div class="callout callout-record">
+          <span class="callout-label">RECORD</span>
+          <p>
+            <strong>How operator notes are labelled:</strong> Anything you log manually is stored honestly with <code>operator_reported: true</code> and <code>independently_observed: false</code>. Canvas never disguises a human note as a machine-verified observation.
+          </p>
+        </div>
+
+        <div class="callout callout-stop">
+          <span class="callout-label">STOP · NO AUTOMATIC RETRIES</span>
+          <p>
+            <strong>Why Canvas never automatically retries uncertain steps:</strong> If a step stops after being sent to the phone, Canvas cannot tell whether the action already happened on the device (for example, sending a message or visiting a URL twice). Retrying automatically would alter the phone state and hide what really occurred. Instead, Canvas marks the attempt uncertain (<em>Activity may have happened</em> / <em>Outcome unknown</em>) and leaves the next decision to you.
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 7: EVIDENCE & EXPORTS -->
+      <section id="evidence" class="doc-section" data-section="evidence">
+        <p class="section-kicker">Section 7</p>
+        <h2>Evidence, Exports &amp; Run Records</h2>
+        <p>
+          Canvas keeps editable <strong>plans</strong> separate from completed <strong>run records</strong>. Editing or clearing the canvas never deletes past runs or saved screenshots.
+        </p>
+
+        <h3>Where files live on disk</h3>
+        <p>
+          By default, Canvas saves its database, run records, and captured files inside its local data directory (<code>local-data</code> inside the Canvas folder, or the custom folder passed with <code>-DataDir</code> / <code>PUMA_WORKBENCH_DATA</code>). You rarely need to browse this folder manually — use <strong>Run records</strong> or <strong>Inspect run</strong> inside Canvas to open or export files cleanly.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Artefact / Export</th>
+                <th>What it contains</th>
+                <th>Where to get it</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Screenshots</strong></td>
+                <td>PNG images captured from the phone during step execution (when enabled).</td>
+                <td><em>Inspect run</em> or inside the exported ZIP package.</td>
+              </tr>
+              <tr>
+                <td><strong>GTL log</strong> (<code>puma_gtl.log</code> / <code>puma_native_gtl.log</code>)</td>
+                <td>Ground-truth timeline log written by the PUMA runner for the run.</td>
+                <td><em>Inspect run</em> or inside the exported ZIP package.</td>
+              </tr>
+              <tr>
+                <td><strong>Execution manifest</strong> (<code>.json</code>) &amp; <code>results.json</code></td>
+                <td>Structured record of plan revision, device details, step outcomes, host timestamps (UTC), and interruption review status.</td>
+                <td><em>Run records → Export evidence</em> or <em>Inspect run → Export</em>.</td>
+              </tr>
+              <tr>
+                <td><strong>Complete evidence package (<code>.zip</code>)</strong></td>
+                <td>Offline bundle containing <code>OPEN-FIRST.html</code>, manifest, logs, screenshots, and <code>SHA256SUMS.txt</code> file hashes.</td>
+                <td><em>Run records → Export evidence → Complete evidence package (.zip)</em>. Check any saved ZIP later via <em>Open → Check a saved package…</em>.</td>
+              </tr>
+              <tr>
+                <td><strong>Spreadsheets &amp; logs</strong> (<code>CSV</code>, <code>XLSX</code>, <code>JSONL</code>)</td>
+                <td>Flat tabular summaries for analysis or reporting.</td>
+                <td><em>Run records → Export evidence</em> (run data) or <em>Record</em> panel (optional session activity log).</td>
+              </tr>
+              <tr>
+                <td><strong>Plan exports</strong> (<code>Canvas draft</code>, <code>Portable plan</code>, <code>Python source</code>)</td>
+                <td>Reusable plan files <strong>without</strong> run evidence. <em>Portable plan (.json)</em> strips local phone assignments so plans can move to another bench.</td>
+                <td>Top toolbar → <em>Export plan</em>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-tip">
+          <span class="callout-label">TIP</span>
+          <p>
+            <strong>Interrupted runs:</strong> If a worker stops mid-run, open <em>Run records → Inspect</em> and read <em>What happened before interruption?</em>. Each step is clearly labelled as <em>Runner returned</em>, <em>Stopped before dispatch</em>, <em>Activity may have happened</em>, or <em>Outcome unknown</em>.
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 8: TROUBLESHOOTING -->
+      <section id="troubleshooting" class="doc-section" data-section="troubleshooting">
+        <p class="section-kicker">Section 8</p>
+        <h2>Troubleshooting &amp; Error Lookup</h2>
+        <p>
+          Find the exact message shown in Canvas or PowerShell on the left and follow the immediate action on the right.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Message / Error</th>
+                <th>What it means</th>
+                <th>Immediate action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>Appium not reachable</code></td>
+                <td>Canvas could not connect to Appium at <code>http://127.0.0.1:4723</code> (or your configured port).</td>
+                <td>Start Appium in PowerShell: <code>appium --address 127.0.0.1 --port 4723</code>. Check <code>http://127.0.0.1:4723/status</code> shows <code>"ready": true</code>, then click <em>Recheck</em> in Canvas.</td>
+              </tr>
+              <tr>
+                <td><code>Version drift</code></td>
+                <td>The app version installed on the phone differs from the version pinned by PUMA.</td>
+                <td>Either select <strong>Continue with installed app version</strong> to run with the current version recorded clearly as exploratory, or switch to a phone with the pinned version installed.</td>
+              </tr>
+              <tr>
+                <td><code>Previous run needs cleanup review</code><br><span class="check-line">(or <em>Previous run needs independent cleanup review before reuse.</em>)</span></td>
+                <td>An earlier run on this phone ended with uncertain cleanup, so Canvas placed a hold on reusing the device.</td>
+                <td>Open <em>Run records</em> and inspect the previous run on that phone. Verify the phone has no stray Appium session or leftover app state before starting a new run. Do not hand-edit internal manifest or quarantine files.</td>
+              </tr>
+              <tr>
+                <td><code>Phone offline</code></td>
+                <td>ADB cannot talk to the phone (unplugged, asleep/locked, or stuck USB session).</td>
+                <td>Unlock the phone, unplug and reconnect the USB data cable directly to a PC port, run <code>adb devices</code> to confirm it reads <code>device</code>, then click <em>Phones → Find connected phones</em> in Canvas.</td>
+              </tr>
+              <tr>
+                <td><code>Select a connected phone for 'Browser phone'</code></td>
+                <td>A plan card or blueprint uses the phone role <em>Browser phone</em>, but no online phone is bound to that role.</td>
+                <td>Click the phone badge on the card (or open <em>Phones → Phone roles</em>), pick an online test phone for <em>Browser phone</em>, save the plan, and run again.</td>
+              </tr>
+              <tr>
+                <td><code>Manual activity in this plan</code></td>
+                <td>The plan includes a <em>Manual activity</em> card meant for a person to perform rather than Appium.</td>
+                <td>Open the manual activity card, perform and record that step yourself, and note that Canvas pauses automated execution at manual checkpoints.</td>
+              </tr>
+              <tr>
+                <td><code>unauthorized</code> (in <code>adb devices</code>)</td>
+                <td>The phone has not trusted this computer’s USB debugging key yet.</td>
+                <td>Unlock the phone and tap <strong>Allow</strong> on the <em>Allow USB debugging?</em> prompt. If no prompt appears, run <code>adb kill-server</code> then <code>adb devices</code> and reconnect the cable.</td>
+              </tr>
+              <tr>
+                <td><code>ADB not found on PATH</code></td>
+                <td>Windows cannot locate <code>adb.exe</code>.</td>
+                <td>Add <code>C:\platform-tools</code> (or <code>%LOCALAPPDATA%\Android\Sdk\platform-tools</code>) to your User <code>Path</code> environment variable, then open a new PowerShell window. See <a href="#adb">Section 2</a>.</td>
+              </tr>
+              <tr>
+                <td>Local port already in use (<code>WinError 10048</code>)</td>
+                <td>Another running program is already listening on the chosen Canvas or Appium port.</td>
+                <td>For Canvas, relaunch with <code>-Port 0</code> so Windows picks a free port automatically. For Appium, use another free port such as <code>4725</code> and update the port setting to match.</td>
+              </tr>
+              <tr>
+                <td>Mixed physical and synthetic devices blocked</td>
+                <td>Some cards target a real phone while others target a <code>[SIMULATION]</code> fixture.</td>
+                <td>Reassign every card in the plan so all steps use real phones only, or all steps use simulation fixtures only.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-note">
+          <span class="callout-label">STILL STUCK?</span>
+          <p>
+            Open <strong>Settings</strong> in Canvas to confirm the installed build version, launch mode (<em>Normal</em> vs <em>Demo</em>), and local versions of Python, ADB, and Appium. Return to <a href="/">Canvas</a> when you are ready to run again.
+          </p>
+        </div>
+      </section>
+
+      <footer class="guide-footer">
+        PUMA Canvas Offline Help Guide · Built with inline HTML, CSS, and JavaScript (no external network requests).
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var root = document.documentElement;
+      var themeBtn = document.getElementById("theme-toggle");
+      var THEME_KEY = "puma_canvas_help_theme";
+
+      function effectiveTheme() {
+        var explicit = root.getAttribute("data-theme");
+        if (explicit === "dark" || explicit === "light") return explicit;
+        return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+
+      function updateThemeLabel() {
+        if (!themeBtn) return;
+        var current = effectiveTheme();
+        themeBtn.textContent = current === "dark" ? "Light theme" : "Dark theme";
+        themeBtn.setAttribute("aria-pressed", current === "dark" ? "true" : "false");
+      }
+
+      try {
+        var savedTheme = window.localStorage.getItem(THEME_KEY);
+        if (savedTheme === "dark" || savedTheme === "light") {
+          root.setAttribute("data-theme", savedTheme);
+        }
+      } catch (_err) {
+        // Ignore restricted storage.
+      }
+      updateThemeLabel();
+
+      if (themeBtn) {
+        themeBtn.addEventListener("click", function () {
+          var next = effectiveTheme() === "dark" ? "light" : "dark";
+          root.setAttribute("data-theme", next);
+          try {
+            window.localStorage.setItem(THEME_KEY, next);
+          } catch (_err) {
+            // Ignore restricted storage.
+          }
+          updateThemeLabel();
+        });
+      }
+
+      // Copy buttons for PowerShell / command blocks.
+      var copyButtons = document.querySelectorAll("[data-copy]");
+      copyButtons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var block = btn.closest(".code-block");
+          var code = block ? block.querySelector("code") : null;
+          if (!code) return;
+          var text = code.textContent || "";
+          var done = function () {
+            var original = btn.textContent;
+            btn.textContent = "Copied";
+            window.setTimeout(function () {
+              btn.textContent = original;
+            }, 1400);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {});
+          } else {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+              document.execCommand("copy");
+              done();
+            } catch (_err) {
+              // Ignore copy failure.
+            }
+            document.body.removeChild(ta);
+          }
+        });
+      });
+
+      // Live client-side search filter with clean highlight restoration.
+      var searchInput = document.getElementById("help-search");
+      var searchStatus = document.getElementById("search-status");
+      var searchClear = document.getElementById("search-clear");
+      var noResults = document.getElementById("no-results");
+      var noResultsClear = document.getElementById("no-results-clear");
+      var sections = Array.prototype.slice.call(document.querySelectorAll("section.doc-section"));
+      var navLinks = Array.prototype.slice.call(document.querySelectorAll("#sidebar-nav .nav-link"));
+      var totalSections = sections.length;
+
+      function clearHighlights(container) {
+        var marks = container.querySelectorAll("mark.search-hit");
+        marks.forEach(function (mark) {
+          var parent = mark.parentNode;
+          if (!parent) return;
+          parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+          parent.normalize();
+        });
+      }
+
+      function highlightMatches(container, query) {
+        var lower = query.toLowerCase();
+        var walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+          acceptNode: function (node) {
+            if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+            var tag = node.parentElement ? node.parentElement.tagName : "";
+            if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON" || tag === "MARK") {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return node.nodeValue.toLowerCase().indexOf(lower) !== -1
+              ? NodeFilter.FILTER_ACCEPT
+              : NodeFilter.FILTER_SKIP;
+          }
+        });
+        var hits = [];
+        var current;
+        while ((current = walker.nextNode())) hits.push(current);
+        hits.forEach(function (node) {
+          var text = node.nodeValue;
+          var idx = text.toLowerCase().indexOf(lower);
+          if (idx === -1) return;
+          var frag = document.createDocumentFragment();
+          var cursor = 0;
+          while (idx !== -1) {
+            if (idx > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, idx)));
+            var mark = document.createElement("mark");
+            mark.className = "search-hit";
+            mark.textContent = text.slice(idx, idx + query.length);
+            frag.appendChild(mark);
+            cursor = idx + query.length;
+            idx = text.toLowerCase().indexOf(lower, cursor);
+          }
+          if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+          node.parentNode.replaceChild(frag, node);
+        });
+      }
+
+      function applyFilter() {
+        var q = (searchInput ? searchInput.value : "").trim();
+        var qLower = q.toLowerCase();
+        var matchedIds = new Set();
+        var shown = 0;
+
+        sections.forEach(function (sec) {
+          clearHighlights(sec);
+          if (!q) {
+            sec.hidden = false;
+            matchedIds.add(sec.id);
+            shown += 1;
+            return;
+          }
+          var text = (sec.textContent || "").toLowerCase();
+          var match = text.indexOf(qLower) !== -1;
+          sec.hidden = !match;
+          if (match) {
+            matchedIds.add(sec.id);
+            var sub = sec.querySelectorAll("[id]");
+            sub.forEach(function (el) {
+              if ((el.textContent || "").toLowerCase().indexOf(qLower) !== -1) {
+                matchedIds.add(el.id);
+              }
+            });
+            highlightMatches(sec, q);
+            shown += 1;
+          }
+        });
+
+        navLinks.forEach(function (link) {
+          var target = link.getAttribute("data-target") || "";
+          if (!q) {
+            link.classList.remove("dimmed");
+          } else {
+            link.classList.toggle("dimmed", !matchedIds.has(target));
+          }
+        });
+
+        if (searchClear) searchClear.hidden = !q;
+        if (noResults) noResults.hidden = shown > 0;
+        if (searchStatus) {
+          if (!q) {
+            searchStatus.textContent = "All " + totalSections + " sections shown";
+          } else {
+            searchStatus.textContent = shown + " of " + totalSections + " sections match";
+          }
+        }
+      }
+
+      function clearSearch() {
+        if (!searchInput) return;
+        searchInput.value = "";
+        applyFilter();
+        searchInput.focus();
+      }
+
+      if (searchInput) searchInput.addEventListener("input", applyFilter);
+      if (searchClear) searchClear.addEventListener("click", clearSearch);
+      if (noResultsClear) noResultsClear.addEventListener("click", clearSearch);
+
+      // Highlight active sidebar link while scrolling.
+      function setActiveLink(id) {
+        navLinks.forEach(function (link) {
+          link.classList.toggle("active", link.getAttribute("data-target") === id);
+        });
+      }
+
+      navLinks.forEach(function (link) {
+        link.addEventListener("click", function () {
+          var target = link.getAttribute("data-target");
+          if (target) setActiveLink(target);
+        });
+      });
+
+      if ("IntersectionObserver" in window) {
+        var observed = document.querySelectorAll("section.doc-section, #strict-bench");
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting && !entry.target.hidden) {
+              setActiveLink(entry.target.id);
+            }
+          });
+        }, { rootMargin: "-15% 0px -70% 0px", threshold: 0 });
+        observed.forEach(function (el) { observer.observe(el); });
+      }
+    })();
+  </script>
+</body>
+</html>

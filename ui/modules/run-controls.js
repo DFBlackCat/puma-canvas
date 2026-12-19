@@ -1,9 +1,8 @@
 import { manualActivity } from "/modules/manual-activity.js";
-import { esc, phoneDisplayName, renderAppVersionSection } from "/modules/text.js";
-import { renderBlueprintPlanReview } from "/modules/readiness-panel.js";
+import { esc, phoneDisplayName } from "/modules/text.js";
+import { renderBlueprintPlanReview, renderCleanAppVersionSection, renderRunCheckDetails } from "/modules/readiness-panel.js";
 import { appLogo } from "/icons.js";
-import { renderRunCheckDetails } from "/modules/readiness-panel.js";
-import { captureRunStatusScope, isExplicitFixtureScope, normalModeNeedsComplete, rememberRunStatusCheck } from "/modules/run-status.js";
+import { captureRunStatusScope, hasStrictBenchProfile, isExplicitFixtureScope, normalModeNeedsComplete, rememberRunStatusCheck } from "/modules/run-status.js";
 import { renderRunPlanReview } from "/modules/run-review.js";
 
 export function createRunControls({
@@ -406,7 +405,7 @@ export function createRunControls({
       const exact = Boolean(phone && !unresolved && roles.size && /^[a-f0-9]{64}$/.test(phone.id) &&
         row.origin === "physical" && row.recorded_device_kind === "physical" &&
         phone.recorded_device_kind === "physical" && !phone.is_synthetic);
-      const endpoint = exact ? runPhoneLabel(phone) : "Endpoint not established";
+      const endpoint = exact ? runPhoneLabel(phone) : "Phone not confirmed";
       const safeLabel = exact && !endpoint.includes(" · ID ") ?
         [endpoint, phone.transport, "ID …" + phone.id.slice(-6)].filter(Boolean).join(" · ") : endpoint;
       const physicalLabel = [phone?.id, phone?.serial, phone?.active_epoch_id, phone?.recorded_device_kind, phone?.transport];
@@ -431,10 +430,10 @@ export function createRunControls({
     if (fix.kind === "assign_device" && node?.kind === "blueprint") {
       const role = node.blueprint?.pinned_snapshot?.roles?.find(r => r.id === fix.role_id);
       if (!role || fix.field !== "bp_role:" + role.id) return null;
-      return {node, field:fix.field, title:"Choose a device for " + (role.label || role.id), mapping:true};
+      return {node, field:fix.field, title:"Select a connected phone for '" + (role.label || role.id) + "'", mapping:true};
     }
     if (fix.kind === "assign_device" && node?.kind === "action" && !fix.role_id) {
-      return {node, field:"device_id", title:"Choose a device for " + (node.label || "this action"), mapping:true};
+      return {node, field:"device_id", title:"Select a connected phone for '" + (node.label || "this action") + "'", mapping:true};
     }
     if (fix.kind === "configure_node" && node?.kind === "blueprint") {
       const field = node.blueprint?.pinned_snapshot?.exposed_params?.find(p => fix.field === "bp_param:" + p.name);
@@ -497,7 +496,7 @@ export function createRunControls({
         if (typeof syncAuthoringCheck === "function") syncAuthoringCheck(null);
         renderCanvas();
       }
-      body.innerHTML = '<p>Plan or selection changed. The previous review no longer applies. Return to your current plan and choose Review run.</p>';
+      body.innerHTML = '<p>Plan or selection changed. The previous review no longer applies. Return to your current plan and choose Run.</p>';
       backToPlan();
       $("#run-readiness-close").focus();
     };
@@ -535,7 +534,7 @@ export function createRunControls({
         if (showNormalRunBlockers(next, context, preferredId, !next.valid || !next.operational_ready)) return;
         if (!next.valid || !next.operational_ready) { showValidationDialog(next); return; }
         $("#aux-dialog-title").textContent = "Run review refreshed";
-        body.innerHTML = '<p>The setup checks no longer report a blocker. Nothing started. Return to the plan and choose Review run to check and approve the exact scope.</p>';
+        body.innerHTML = '<p>The setup checks no longer report a blocker. Nothing started. Return to the plan and choose Run to review and start.</p>';
         backToPlan(); $("#run-readiness-close").focus();
       } catch (err) {
         if (visible()) { token.textContent = "Could not refresh this review: " + err.message; backToPlan(); }
@@ -589,8 +588,8 @@ export function createRunControls({
       primary === identity && identity ? "identity" :
       primary === listener && listener ? "listener" :
       primary === pledge && !chosen ? "identity" : "";
-    const guidanceLabel = {cleanup:"Read cleanup guidance", setup:"Read setup guidance",
-      offline:"Review connection guidance", identity:"Review phone identity guidance", listener:"Read listener guidance"};
+    const guidanceLabel = {cleanup:"Cleanup details", setup:"Setup details",
+      offline:"Connection details", identity:"Phone identity details", listener:"Appium details"};
     const draftRepair = primary.draftRepair;
     const needsPhone = draftRepair?.mapping && !state.devices.length;
     const repair = draftRepair ? (draftRepair.mapping ? (needsPhone ? "Open Phones" : "Open device field") : "Open input") :
@@ -606,7 +605,7 @@ export function createRunControls({
       ${primary.detail ? `<p>${esc(primary.detail)}</p>` : ""}
       ${draftRepair ? `<p class="ic-muted">${needsPhone ?
         "Register a dedicated test phone first, then assign it here and review the plan again." :
-        "Apply the change to your draft, then choose Review run again."}</p>` : ""}
+        "Apply the change to your draft, then choose Run again."}</p>` : ""}
       ${primary === setup || (primary === listener && targetList.length !== 1) ?
         '<p class="ic-muted">This finding applies to the launch; it does not identify a handset that failed.</p>' : ""}
       ${guidance === "offline" ? '<p class="ic-muted">The label describes the saved assignment, not a confirmed connection.</p>' : ""}
@@ -617,7 +616,7 @@ export function createRunControls({
       ${savedOwnedPlanInfo(val.owned_plan)}
       ${renderRunPlanReview(state, val, context.planContext)}
       ${renderBlueprintPlanReview(context.planContext?.plan || state.scenario, val)}
-      ${renderAppVersionSection(val, pinPhoneLabel, {liveCheck:true})}
+      ${renderCleanAppVersionSection(val, pinPhoneLabel, {liveCheck:true})}
       ${renderRunCheckDetails(val, pinPhoneLabel)}
       <div class="ic-dialog-actions"><button id="run-readiness-recheck" type="button" class="ic-pill">Check again</button></div>`;
     if (repair) $("#run-readiness-repair").onclick = () => {
@@ -806,6 +805,462 @@ export function createRunControls({
     });
   }
 
+  function supportsQuickRun(val) {
+    const r = val?.normal_run_readiness;
+    if (!r || hasStrictBenchProfile(val)) return false;
+    return typeof r.quick_run_eligible === "boolean" ||
+      typeof r.quick_run_available_with_pledge === "boolean" ||
+      Array.isArray(r.quick_run_blockers) ||
+      Array.isArray(r.quick_run_blocker_codes);
+  }
+
+  function quickRunBlockerInfo(code, appiumUrl = "") {
+    const url = appiumUrl || "http://127.0.0.1:4723";
+    const map = {
+      offline: {
+        title: "Assigned phone is offline",
+        next: "Reconnect the phone via USB ADB, unlock it, and run discovery in Phones.",
+      },
+      appium_not_ready: {
+        title: "Appium is not ready",
+        next: `Start or restart Appium and confirm it reports ready at ${url}.`,
+      },
+      appium_unreachable: {
+        title: "Appium is not reachable",
+        next: `Start Appium (for example: appium --port 4723) so it responds at ${url}.`,
+      },
+      appium_not_found: {
+        title: "Appium was not found",
+        next: `Install or start Appium so it listens at ${url}.`,
+      },
+      cleanup_required: {
+        title: "Cleanup review required before reuse",
+        next: "A previous run left a cleanup hold on this phone. Review it in Settings → Test phone cleanup.",
+      },
+      hardware_identity_missing: {
+        title: "Phone hardware serial is missing",
+        next: "Re-scan the connected phone in Phones to record its hardware serial.",
+      },
+      ios_host: {
+        title: "iOS requires a macOS host",
+        next: "Run iOS plans from a macOS machine with Xcode and Appium XCUITest.",
+      },
+      missing_app: {
+        title: "Required app is missing",
+        next: "Install the required app on the assigned phone, then refresh phone inventory.",
+      },
+      unscanned: {
+        title: "Apps have not been scanned on the phone",
+        next: "Open Phones and scan the installed apps on the assigned phone before running.",
+      },
+      reconciliation_pending: {
+        title: "Phone identity needs confirmation",
+        next: "Resolve the pending identity match in Phones before running.",
+      },
+      identity_unresolved: {
+        title: "Phone identity needs confirmation",
+        next: "Resolve the pending identity match in Phones before running.",
+      },
+      pending_reconciliation: {
+        title: "Phone identity needs confirmation",
+        next: "Resolve the pending identity match in Phones before running.",
+      },
+      origin_invalid: {
+        title: "Phone origin is not verified as physical",
+        next: "Re-scan the connected phone via USB ADB in Phones so its physical origin is verified.",
+      },
+      mixed_origins: {
+        title: "Mixed Demo and physical targets",
+        next: "Assign either all physical phones or all Demo fixtures in this plan.",
+      },
+      mixed_targets: {
+        title: "Mixed Demo and physical targets",
+        next: "Assign either all physical phones or all Demo fixtures in this plan.",
+      },
+      discovery_only: {
+        title: "Discovery-only mode is active",
+        next: "Restart Canvas without discovery-only mode to run plans on real phones.",
+      },
+      validation_error: {
+        title: "Plan has validation errors",
+        next: "Fix the highlighted issues in your plan, then check again.",
+      },
+      pledge_required: {
+        title: "Test-phone confirmation required",
+        next: "Confirm the assigned phone is a dedicated test device before running.",
+      },
+      recording_active: {
+        title: "Recording is active",
+        next: "Stop the active recording session before starting a run.",
+      },
+      manual_activity: {
+        title: "Manual step in this plan",
+        next: "Remove or handle the manual step separately before running automatically.",
+      },
+    };
+    const key = String(code || "").trim();
+    if (Object.hasOwn(map, key)) return map[key];
+    const lower = key.toLowerCase();
+    if (lower.includes("hardware serial") || lower.includes("hardware identity")) return map.hardware_identity_missing;
+    if (lower.includes("appium") && lower.includes("not ready")) return map.appium_not_ready;
+    if (lower.includes("appium") && (lower.includes("not reachable") || lower.includes("unreachable"))) return map.appium_unreachable;
+    if (lower.includes("appium") && lower.includes("not found")) return map.appium_not_found;
+    if (lower.includes("cleanup review") || lower.includes("cleanup hold")) return map.cleanup_required;
+    if (lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return map.ios_host;
+    if (lower.includes("required app") && (lower.includes("not found") || lower.includes("missing"))) return map.missing_app;
+    if (lower.includes("not been scanned") || lower.includes("unscanned")) return map.unscanned;
+    if (lower.includes("identity conflict") || lower.includes("identity ambiguity") || lower.includes("reconciliation")) return map.reconciliation_pending;
+    if (lower.includes("origin is not verified")) return map.origin_invalid;
+    if (lower.includes("mix synthetic and physical") || lower.includes("mixed demo")) return map.mixed_origins;
+    if (lower.includes("discovery only")) return map.discovery_only;
+    if (lower.includes("validation errors")) return map.validation_error;
+    if (lower.includes("offline") || lower.includes("not connected")) return map.offline;
+    const label = key.replaceAll("_", " ").replace(/^./, ch => ch.toUpperCase()) || "Run check needs attention";
+    return { title: label, next: "Check your connected phone, Appium, and plan inputs, then try again." };
+  }
+
+  function collectQuickRunPhones(plan, val) {
+    const byId = new Map();
+    const ensure = (id) => {
+      if (!id) return null;
+      if (!byId.has(id)) {
+        const dev = state.devices.find(d => d.id === id) || null;
+        byId.set(id, {
+          device_id: id,
+          device: dev,
+          label: dev ? runPhoneLabel(dev) : `Phone · ID …${String(id).slice(-6)}`,
+          roles: new Set(),
+        });
+      }
+      return byId.get(id);
+    };
+    for (const row of (val?.layers?.operational?.devices || [])) ensure(row.device_id);
+    for (const node of (plan?.nodes || [])) {
+      if (node.kind === "blueprint") {
+        const bindings = node.blueprint?.role_bindings || {};
+        for (const [roleId, devId] of Object.entries(bindings)) {
+          const entry = ensure(devId);
+          if (!entry) continue;
+          const role = node.blueprint?.pinned_snapshot?.roles?.find(r => r.id === roleId);
+          entry.roles.add(role?.label || roleId);
+        }
+      } else {
+        if (node.device_id) {
+          const entry = ensure(node.device_id);
+          if (entry && node.label) entry.roles.add(node.label);
+        }
+        if (node.target_device_id) {
+          const entry = ensure(node.target_device_id);
+          if (entry && node.label) entry.roles.add(`${node.label} (recipient)`);
+        }
+      }
+    }
+    return [...byId.values()].map(item => ({ ...item, roles: [...item.roles] }));
+  }
+
+  function activateRun(srun) {
+    state.activeRunId = srun.id;
+    state.lastRunId = srun.id;
+    state.activeRun = srun;
+    state.bpActiveRep = {};
+    closeExecNodePopover();
+    $("#run-btn").hidden = true;
+    $("#run-mode-btn").hidden = true;
+    $("#logs-btn").hidden = false;
+    renderCanvas();
+    playSound("execution", "start");
+    startRunPolling();
+  }
+
+  function showQuickRunBlockers(val, context, planContext) {
+    const dlg = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    const readiness = val?.normal_run_readiness || {};
+    const appiumUrl = readiness.appium_url || "";
+    const blockerCodes = Array.isArray(readiness.quick_run_blocker_codes) ? readiness.quick_run_blocker_codes : [];
+    const blockers = Array.isArray(readiness.quick_run_blockers) ? readiness.quick_run_blockers : [];
+    const items = (blockerCodes.length ? blockerCodes : blockers).map(code => quickRunBlockerInfo(code, appiumUrl));
+    const draftFixes = (val?.errors || []).map(err => ({ err, repair: exactDraftRepair(err) })).filter(x => x.repair);
+    if (!items.length && draftFixes.length) {
+      for (const { repair } of draftFixes) {
+        items.push({ title: repair.title, next: "Open this field in the plan editor and update it." });
+      }
+    }
+    if (!items.length) {
+      for (const err of (val?.errors || []).slice(0, 6)) {
+        items.push({
+          title: err.display_message || err.message || "Plan check needs attention",
+          next: "Update the plan or device setup, then check again.",
+        });
+      }
+    }
+    if (!items.length) {
+      items.push({
+        title: "Not ready to run yet",
+        next: "Verify a phone is connected via USB ADB and Appium is running.",
+      });
+    }
+    $("#aux-dialog-title").textContent = "Can't run on real phones yet";
+    body.innerHTML = `
+      <div class="ic-quick-run-banner">
+        <strong>Fix ${items.length === 1 ? "this item" : `these ${items.length} items`} to run on real phones</strong>
+        ${appiumUrl ? `<span class="ic-muted">Appium URL: <code>${esc(appiumUrl)}</code></span>` : ""}
+      </div>
+      <ul class="ic-quick-run-checklist">
+        ${items.map(item => `<li><strong>${esc(item.title)}</strong><div class="ic-muted">${esc(item.next)}</div></li>`).join("")}
+      </ul>
+      <p class="ic-muted">Need setup steps? <a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a></p>
+      <div class="ic-dialog-actions">
+        <button type="button" id="qr-blockers-close" class="ic-pill">Return to plan</button>
+        ${draftFixes.length ? `<button type="button" id="qr-blockers-fix" class="ic-pill">${esc(draftFixes[0].repair.mapping ? "Open device field" : "Open input")}</button>` : ""}
+        <button type="button" id="qr-blockers-recheck" class="ic-pill ic-pill-run">Check again</button>
+      </div>
+    `;
+    $("#qr-blockers-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
+    if ($("#qr-blockers-fix")) {
+      $("#qr-blockers-fix").onclick = () => {
+        dlg.close();
+        const fix = draftFixes[0].repair;
+        if (fix.mapping && !state.devices.length) $("#device-pill")?.click();
+        else void openNodeConfig(fix.node.id, { focusField: fix.field });
+      };
+    }
+    $("#qr-blockers-recheck").onclick = () => {
+      dlg.close();
+      void runScenario(planContext?.selectedIds?.length ? planContext.selectedIds : null);
+    };
+    if (!dlg.open) dlg.showModal();
+    $("#qr-blockers-recheck").focus();
+  }
+
+  function openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context) {
+    const dlg = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    const readiness = val?.normal_run_readiness || {};
+    const missingPledges = Array.isArray(readiness.quick_run_missing_pledges)
+      ? readiness.quick_run_missing_pledges.filter(Boolean)
+      : [];
+    const quickRunDrift = Boolean(readiness.quick_run_drift);
+    const isDirty = !plan.id || isScenarioDirty();
+    const phones = collectQuickRunPhones(plan, val);
+    const scopeLabel = mode === "selected"
+      ? `${selectedIds.length} selected ${selectedIds.length === 1 ? "step" : "steps"}`
+      : (mode === "repeat" ? `Full plan × ${iterations}` : "Full plan");
+    const appiumUrl = readiness.appium_url || "";
+    const driftRows = quickRunDrift
+      ? (val.layers?.operational?.saved_app_versions || []).filter(r => r.comparison === "differs_from_pin")
+      : [];
+    const driftErrors = quickRunDrift && !driftRows.length
+      ? (val.errors || []).filter(e => e.code === "version_drift" || String(e.message || "").startsWith("Version drift on "))
+      : [];
+    const pledgeChecksHtml = missingPledges.map(devId => {
+      const dev = state.devices.find(d => d.id === devId);
+      const label = dev ? runPhoneLabel(dev) : `Phone · ID …${String(devId).slice(-6)}`;
+      const needsSerialInput = !dev?.serial;
+      return `<div class="ic-quick-run-inline-check">
+        <label class="ic-field-inline">
+          <input type="checkbox" data-qr-pledge-check="${esc(devId)}">
+          <span>I confirm <strong>${esc(label)}</strong> is a dedicated test phone (<code>TEST DEVICE ONLY</code>).</span>
+        </label>
+        ${needsSerialInput ? `<div class="ic-field"><label>Exact ADB serial for ${esc(label)}</label><input type="text" data-qr-pledge-serial="${esc(devId)}" autocomplete="off" placeholder="Enter exact device serial"></div>` : ""}
+      </div>`;
+    }).join("");
+    const driftSummary = driftRows.length
+      ? driftRows.map(r => `<li><strong>${esc(r.app || r.app_id)}</strong>: installed <code>${esc(r.recorded_version || "unknown")}</code> vs pinned <code>${esc(r.pinned_version || "unknown")}</code></li>`).join("")
+      : driftErrors.map(e => `<li>${esc(e.display_message || e.message || "App version differs from pin")}</li>`).join("");
+    const driftCheckHtml = quickRunDrift ? `
+      <div class="ic-quick-run-inline-check">
+        <p><strong>Version drift detected</strong> — both the installed and pinned versions are saved in run evidence.</p>
+        ${driftSummary ? `<ul>${driftSummary}</ul>` : ""}
+        <label class="ic-field-inline">
+          <input type="checkbox" id="qr-drift-check">
+          <span>Run anyway with the installed app version(s) for this run.</span>
+        </label>
+      </div>` : "";
+    const checklistHtml = (pledgeChecksHtml || driftCheckHtml)
+      ? `<section class="ic-quick-run-checklist" aria-label="Before starting">${pledgeChecksHtml}${driftCheckHtml}</section>`
+      : "";
+    const phonesHtml = phones.length
+      ? `<section class="ic-check-section" aria-label="Assigned phones"><h3>Assigned phones</h3><ul class="ic-driver-checks">${phones.map(p =>
+          `<li><strong>${esc(p.label)}</strong>${p.roles.length ? ` <span>${esc(p.roles.join(" · "))}</span>` : ""}</li>`
+        ).join("")}</ul></section>`
+      : "";
+    const primaryLabel = isDirty ? "Save & Run on real phones" : "Run on real phones";
+    $("#aux-dialog-title").textContent = "Run on real phones";
+    body.innerHTML = `
+      <div class="ic-quick-run-banner">
+        <strong>${esc(plan.name || "Untitled plan")}</strong>
+        <span>${plan.id ? `rev ${Number(plan.revision)}` : "Unsaved draft"}${plan.id && isDirty ? " · unsaved changes" : ""} · ${esc(scopeLabel)}</span>
+        ${appiumUrl ? `<span class="ic-muted">Appium: <code>${esc(appiumUrl)}</code></span>` : ""}
+      </div>
+      ${phonesHtml}
+      ${checklistHtml}
+      ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
+      ${renderBlueprintPlanReview(plan, val, mode === "selected" ? selectedIds : null)}
+      ${renderCleanAppVersionSection(val, pinPhoneLabel, { liveCheck: true })}
+      <section class="ic-quick-run-discover" aria-label="Things you can configure">
+        <h3>Things you can configure</h3>
+        <ul>
+          <li><button type="button" class="ic-btn-xs" data-qr-open-defaults>Defaults &amp; profiles</button> — screenshots, GTL logs, timeouts, interruption policies</li>
+          <li><button type="button" class="ic-btn-xs" data-qr-open-defaults>Version pinning</button> — enforce or review pinned app versions</li>
+          <li><a href="/help.html#strict-bench" target="_blank" rel="noopener">Strict bench profiles</a> — optional locked JSON profile for repeatable lab runs</li>
+          <li><a href="/help.html" target="_blank" rel="noopener">Help guide</a> — ADB, Appium, running plans</li>
+        </ul>
+      </section>
+      <p id="qr-status" class="ic-muted" role="status" aria-live="polite"></p>
+      <div class="ic-dialog-actions">
+        <button type="button" id="qr-cancel-btn" class="ic-pill">Cancel</button>
+        <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run">${esc(primaryLabel)}</button>
+      </div>
+    `;
+    for (const btn of body.querySelectorAll("[data-qr-open-defaults]")) {
+      btn.onclick = () => {
+        dlg.close();
+        void openDefaultsModal();
+      };
+    }
+    const cancelBtn = $("#qr-cancel-btn");
+    const runBtn = $("#qr-run-btn");
+    const statusEl = $("#qr-status");
+    cancelBtn.onclick = () => dlg.close();
+    runBtn.onclick = async () => {
+      if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
+      for (const devId of missingPledges) {
+        const box = body.querySelector(`[data-qr-pledge-check="${CSS.escape(devId)}"]`);
+        if (!box?.checked) {
+          statusEl.textContent = "Confirm each test phone checkbox before starting.";
+          box?.focus();
+          return;
+        }
+        const dev = state.devices.find(d => d.id === devId);
+        const serialInput = body.querySelector(`[data-qr-pledge-serial="${CSS.escape(devId)}"]`);
+        if (!dev?.serial && !String(serialInput?.value || "").trim()) {
+          statusEl.textContent = "Enter the exact ADB serial for each phone being confirmed.";
+          serialInput?.focus();
+          return;
+        }
+      }
+      if (quickRunDrift) {
+        const driftBox = $("#qr-drift-check");
+        if (!driftBox?.checked) {
+          statusEl.textContent = "Confirm the version-drift checkbox to run with the installed version.";
+          driftBox?.focus();
+          return;
+        }
+      }
+      dispatchState.pending = true;
+      renderRunModeControl();
+      runBtn.disabled = true;
+      cancelBtn.disabled = true;
+      try {
+        let activePlan = structuredClone(state.scenario);
+        let activeVal = val;
+        const needSaveNow = !state.scenario.id || isScenarioDirty();
+        if (needSaveNow) {
+          statusEl.textContent = "Saving plan…";
+          const saved = await saveCurrentScenario();
+          if (!saved || state.scenario !== saved || isScenarioDirty()) {
+            toast("Could not save the draft. Run was not started.", true);
+            statusEl.textContent = "Save failed or was cancelled. Run was not started.";
+            return;
+          }
+          activePlan = structuredClone(state.scenario);
+          const savedSnapshot = JSON.stringify(activePlan);
+          const savedScope = captureRunStatusScope(state);
+          statusEl.textContent = "Validating saved plan…";
+          activeVal = await api("scenarios/validate", { ...activePlan, require_live_devices: true });
+          state.lastValidation = activeVal;
+          state.validationUnavailable = false;
+          state.nodeIssues = activeVal.node_issues || {};
+          state.nodeFixes = activeVal.node_fixes || {};
+          rememberRunStatusCheck(state, activeVal, () => savedScope(), mode === "complete");
+          syncCheckState(activeVal, savedSnapshot, mode === "complete");
+          renderCanvas();
+        }
+        if (missingPledges.length) {
+          for (const devId of missingPledges) {
+            statusEl.textContent = "Recording test-phone confirmation…";
+            const dev = state.devices.find(d => d.id === devId);
+            const serialInput = body.querySelector(`[data-qr-pledge-serial="${CSS.escape(devId)}"]`);
+            const confirmedSerial = String(dev?.serial || serialInput?.value || "").trim();
+            await api(`devices/${encodeURIComponent(devId)}/test-device-pledge`, {
+              confirmed_serial: confirmedSerial,
+              pledge: "TEST DEVICE ONLY",
+            });
+          }
+          statusEl.textContent = "Re-checking plan after confirmation…";
+          const refreshedSnapshot = JSON.stringify(activePlan);
+          const refreshedScope = captureRunStatusScope(state);
+          activeVal = await api("scenarios/validate", { ...activePlan, require_live_devices: true });
+          state.lastValidation = activeVal;
+          state.validationUnavailable = false;
+          state.nodeIssues = activeVal.node_issues || {};
+          state.nodeFixes = activeVal.node_fixes || {};
+          rememberRunStatusCheck(state, activeVal, () => refreshedScope(), mode === "complete");
+          syncCheckState(activeVal, refreshedSnapshot, mode === "complete");
+          renderCanvas();
+        }
+        const planDigest = activeVal?.quick_run_plan_digest;
+        if (typeof planDigest !== "string" || !/^[0-9a-f]{64}$/.test(planDigest)) {
+          if (activeVal?.normal_run_readiness?.quick_run_blockers?.length ||
+              activeVal?.normal_run_readiness?.quick_run_blocker_codes?.length) {
+            playSound("alerts", "warning");
+            showQuickRunBlockers(activeVal, context, planContext);
+            return;
+          }
+          throw new Error("The saved plan digest is unavailable. Check the plan blockers and try again.");
+        }
+        const grant = quickRunDrift && $("#qr-drift-check")?.checked
+          ? (statusEl.textContent = "Authorising version-drift run…",
+            (await api("scenarios/exploratory-authorisation", {
+              scenario: activePlan,
+              fingerprint: activeVal.fingerprint,
+              mode,
+              iterations,
+              selected_node_ids: selectedIds,
+              confirmed_physical_artifacts: true,
+              direct_local_run: true,
+            })).grant)
+          : "";
+        statusEl.textContent = "Approving run…";
+        const request = {
+          scenario: activePlan,
+          checked_fingerprint: activeVal.fingerprint,
+          mode,
+          iterations,
+          selected_node_ids: selectedIds,
+          confirmed_physical_artifacts: true,
+          recording_session_id: state.recActiveId,
+          exploratory_grant: grant,
+          direct_local_run: true,
+          owned_plan_digest: planDigest,
+        };
+        const approval = await api("scenarios/normal-approval", request);
+        statusEl.textContent = "Starting run on real phones…";
+        const srun = await api("scenarios/execute", { ...request, normal_approval: approval.approval });
+        dlg.close();
+        if (srun.scenario_id !== activePlan.id || Number(srun.scenario_revision) !== Number(activePlan.revision)) {
+          await refreshRunsSummaryBadge();
+          toast("The run belongs to a different revision. Open Runs to inspect it.", true);
+          return;
+        }
+        activateRun(srun);
+      } catch (err) {
+        if (statusEl.isConnected) statusEl.textContent = err?.message || "Could not start run.";
+        toast(err?.message || "Could not start run.", true);
+      } finally {
+        dispatchState.pending = false;
+        renderRunModeControl();
+        if (runBtn.isConnected) runBtn.disabled = false;
+        if (cancelBtn.isConnected) cancelBtn.disabled = false;
+      }
+    };
+    if (!dlg.open) dlg.showModal();
+    runBtn.focus();
+  }
+
   const dispatchState = { pending: false };
   async function runScenario(overrideSelectedIds = null, exploratoryFingerprint = "") {
     if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
@@ -876,19 +1331,27 @@ export function createRunControls({
     const context = reviewContext();
     const changed = () => !context.current() || state.scenario.id !== plan.id || state.scenario.revision !== plan.revision ||
       scenarioDirtyFingerprint() !== snapshot;
+    const showCompleteOnlyDialog = (title, html) => {
+      const dlg = $("#aux-dialog");
+      $("#aux-dialog-title").textContent = title;
+      $("#aux-dialog-body").innerHTML = html +
+        '<div class="ic-dialog-actions"><button id="run-readiness-close" type="button" class="ic-pill">Return to plan</button></div>';
+      $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
+      dlg.showModal();
+      $("#run-readiness-close").focus();
+    };
     const mode = state.config.rehearsal_available ? "complete" : (state.runMode || "complete");
     if (normalModeNeedsComplete(state, mode, plan)) {
-      const dlg = $("#aux-dialog");
-      $("#aux-dialog-title").textContent = "Live runs use Complete";
-      $("#aux-dialog-body").innerHTML = '<p>This Windows build runs complete plans on test phones. In Run options, choose Run complete scenario and review it again. No phone was checked or approved for this mode.</p><div class="ic-dialog-actions"><button id="run-readiness-close" class="ic-pill" type="button">Return to plan</button></div>';
-      $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
-      dlg.showModal(); $("#run-readiness-close").focus();
+      showCompleteOnlyDialog(
+        "Live runs use Complete",
+        '<p>This Windows build runs complete plans on test phones. In Run options, choose Run complete scenario and review it again. No phone was checked or approved for this mode.</p>'
+      );
       return;
     }
     const selectedIds = overrideSelectedIds || (mode === "selected" ? Array.from(state.selectedNodes) : []);
     const planContext = {plan, mode, selectedIds, iterations: state.repeatIterations, draft: needsSave, liveCheck: !state.config.preview};
     context.planContext = planContext;
-    const planReview = (check) => renderRunPlanReview(state, check, planContext) + (check ? renderBlueprintPlanReview(plan, check, mode === "selected" ? selectedIds : null) + (mode === "selected" ? "" : renderAppVersionSection(check, pinPhoneLabel, {liveCheck: !state.config.preview})) : "");
+    const planReview = (check) => renderRunPlanReview(state, check, planContext) + (check ? renderBlueprintPlanReview(plan, check, mode === "selected" ? selectedIds : null) + (mode === "selected" ? "" : renderCleanAppVersionSection(check, pinPhoneLabel, {liveCheck: !state.config.preview})) : "");
     if (mode === "selected") {
       if (!selectedIds.length) {
         toast("Select one or more boxes on the canvas to run.", true);
@@ -903,10 +1366,10 @@ export function createRunControls({
       if (changed() || state.scenario !== sourceDraft || scope() !== scopeBefore) {
         throw new Error("The plan or selection changed during checks. Review it again.");
       }
-      // A live Normal bench can only admit complete plans. Unknown targets do
-      // not inherit a green whole-plan check; explicit fixtures keep their
-      // existing nonphysical validation/refusal path.
-      const structuralOnly = !state.config.preview && !isExplicitFixtureScope(state, plan, selectedIds);
+      // A strict bench profile only admits complete plans. Without a strict bench,
+      // selected mode flows through to Quick Run validation.
+      const structuralOnly = !state.config.preview && !isExplicitFixtureScope(state, plan, selectedIds)
+        && hasStrictBenchProfile(state.lastValidation);
       if (!sub.valid) {
         $("#aux-dialog-title").textContent = "Selected action prerequisites";
         $("#aux-dialog-body").innerHTML = `
@@ -920,14 +1383,10 @@ export function createRunControls({
         return;
       }
       if (structuralOnly) {
-        const dlg = $("#aux-dialog");
-        $("#aux-dialog-title").textContent = "Selected actions checked";
-        $("#aux-dialog-body").innerHTML = planReview(null) +
-          '<p>The selected actions include their prerequisites. This Windows build runs complete plans only. Your draft and selection are unchanged.</p>' +
-          '<div class="ic-dialog-actions"><button id="run-readiness-close" type="button" class="ic-pill">Return to plan</button></div>';
-        $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
-        dlg.showModal();
-        $("#run-readiness-close").focus();
+        showCompleteOnlyDialog(
+          "Selected actions checked",
+          planReview(null) + '<p>The selected actions include their prerequisites. This Windows build runs complete plans only. Your draft and selection are unchanged.</p>'
+        );
         return;
       }
     }
@@ -956,6 +1415,34 @@ export function createRunControls({
     state.nodeIssues = val.node_issues || {};
     state.nodeFixes = val.node_fixes || {};
     renderCanvas();
+    const iterations = mode === "repeat" ? state.repeatIterations : 1;
+    if (!state.config.preview && supportsQuickRun(val)) {
+      const qr = val.normal_run_readiness || {};
+      if (qr.quick_run_eligible === true || qr.quick_run_available_with_pledge === true) {
+        openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context);
+        return;
+      }
+      playSound("alerts", "warning");
+      showQuickRunBlockers(val, context, planContext);
+      return;
+    }
+    if (!state.config.preview && hasStrictBenchProfile(val) &&
+        !isExplicitFixtureScope(state, plan, mode === "selected" ? selectedIds : null)) {
+      if (mode === "repeat") {
+        showCompleteOnlyDialog(
+          "Live runs use Complete",
+          '<p>This Windows build runs complete plans on test phones. In Run options, choose Run complete scenario and review it again. No phone was checked or approved for this mode.</p>'
+        );
+        return;
+      }
+      if (mode === "selected") {
+        showCompleteOnlyDialog(
+          "Selected actions checked",
+          planReview(null) + '<p>The selected actions include their prerequisites. This Windows build runs complete plans only. Your draft and selection are unchanged.</p>'
+        );
+        return;
+      }
+    }
     if (!val.valid) {
       const issues = val.errors || [];
       const drift = issues.filter((item) => String(item.message || "").startsWith("Version drift on ") && item.fix?.kind === "repair_commission");
@@ -982,7 +1469,6 @@ export function createRunControls({
     }
     if (!state.config.preview && showNormalRunBlockers(val, context)) return;
     if (!state.config.preview && needsSave) { returnToDraft(planReview(val)); return; }
-    const iterations = mode === "repeat" ? state.repeatIterations : 1;
     let srun;
     if (state.config.preview) {
       if (val.rehearsal?.supported === false) {
@@ -1029,17 +1515,7 @@ export function createRunControls({
       toast("The run belongs to a different revision. Open Runs to inspect it. Your draft is unchanged.", true);
       return;
     }
-    state.activeRunId = srun.id;
-    state.lastRunId = srun.id;
-    state.activeRun = srun;
-    state.bpActiveRep = {};
-    closeExecNodePopover();
-    $("#run-btn").hidden = true;
-    $("#run-mode-btn").hidden = true;
-    $("#logs-btn").hidden = false;
-    renderCanvas();
-    playSound("execution", "start");
-    startRunPolling();
+    activateRun(srun);
   }
 
   return { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,

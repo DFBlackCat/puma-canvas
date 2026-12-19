@@ -1,5 +1,11 @@
 import { esc as escapeText, phoneDisplayName, renderAppVersionSection } from "/modules/text.js";
 
+export function renderCleanAppVersionSection(val, phoneLabel, opts = {}) {
+  const html = renderAppVersionSection(val, phoneLabel, opts);
+  if (!html) return "";
+  return html.replace(/<p class="ic-muted">[^<]*Canvas did not recheck app versions on the phone\.[^<]*<\/p>/, "");
+}
+
 export function renderBlueprintPlanReview(plan, val, selectedIds = null) {
   const scope = selectedIds === null ? null : new Set(selectedIds);
   const groups = (plan?.nodes || []).filter(node => node.kind === "blueprint").map(node => {
@@ -204,9 +210,9 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       ${blueprintReview}
       ${renderLayer("Order of actions", sem)}
       ${renderLayer("Required configuration", cfg)}
-      ${renderAppVersionSection(val, item => reviewedPhone(item.device_id), {liveCheck, fullPlan})}
+      ${renderCleanAppVersionSection(val, item => reviewedPhone(item.device_id), {liveCheck, fullPlan})}
       ${driverCards ? `<section class="ic-check-section"><h3>Assigned phones</h3><ul class="ic-driver-checks">${driverCards}</ul>
-        <p class="ic-muted">No driver session opened. Server status does not prove admission, app compatibility or an observed outcome.</p></section>` : ""}
+        <p class="ic-muted">Read-only check; no phone session was opened.</p></section>` : ""}
       ${renderLayer("Device readiness", op, operationalReady ? "No issues found." : "This plan has not been cleared to run on a phone.")}
       <div class="ic-dialog-actions">${inventoryButton}</div>
     `;
@@ -263,7 +269,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         }
         state.lastValidation = null;
         try { await validateCurrentScenario(true); } catch { /* the saved pledge is independent of this refresh */ }
-        if (result.isConnected) result.textContent = "Pledge recorded. Driver session still not qualified.";
+        if (result.isConnected) result.textContent = "Pledge recorded.";
       } catch (error) {
         if (result.isConnected) {
           result.textContent = error.message;

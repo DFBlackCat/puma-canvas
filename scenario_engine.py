@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 from copy import deepcopy
 from dataclasses import dataclass
@@ -260,6 +261,7 @@ def _resolve_execution_channel_and_executor(
     normal_bench_sha256: str = "",
     plan_edges: list[dict] | None = None,
     normal_plan_digest: str = "",
+    direct_local_run: bool = False,
 ) -> tuple[dict[str, Any], Any]:
     """Fail-closed selection of execution channel and executor before admission or dispatch."""
     device_ids = [
@@ -297,6 +299,8 @@ def _resolve_execution_channel_and_executor(
             )
         return classification, sim_exec
     if explicit_arg is None and not (for_step_start and skip_live_check):
+        if normal_bench_sha256 and direct_local_run:
+            raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
         if normal_bench_sha256:
             from puma_canvas.normal_bench import check_plan, load_profile
             bench = load_profile(wb.DATA, project=wb.PROJECT)
@@ -306,6 +310,37 @@ def _resolve_execution_channel_and_executor(
                 raise PermissionError("Review the complete saved dependency graph before running.")
             check_plan({"nodes": active_nodes, "edges": plan_edges}, devs, bench,
                        plan_digest=normal_plan_digest or None)
+        elif direct_local_run:
+            if wb.PREVIEW_ONLY:
+                raise PermissionError("Direct local run is not available in Demo mode.")
+            if not normal_plan_digest:
+                raise PermissionError("No saved physical plan was reviewed for this worker.")
+            if plan_edges is None:
+                raise PermissionError("Review the complete saved dependency graph before running.")
+            from puma_canvas.normal_owned_dispatch import direct_quarantine_status
+            from puma_canvas.test_device_registry import require_current_pledge
+            target_ids = {
+                str(n.get(field))
+                for n in active_nodes
+                if isinstance(n, dict) and n.get("kind") == "action"
+                for field in ("device_id", "target_device_id")
+                if n.get(field)
+            }
+            if not target_ids:
+                raise PermissionError("Every active action needs its exact registered physical phone.")
+            with wb.transaction() as db:
+                for did in sorted(target_ids):
+                    phone = devs.get(did)
+                    if not phone or phone.get("is_synthetic") or _derive_device_origin(phone) != "physical":
+                        raise PermissionError("Direct local run requires registered physical test phones.")
+                    if phone.get("state") != "device":
+                        raise PermissionError(f"Phone '{phone.get('alias', did)}' is offline.")
+                    serial = phone.get("serial") or ""
+                    require_current_pledge(db, did, serial=serial)
+                    if direct_quarantine_status(wb.DATA, did, serial, db=db)["quarantine_pending"]:
+                        raise PermissionError("A selected test phone needs independent cleanup review before reuse.")
+            if not wb.appium_health().get("ready"):
+                raise PermissionError(f"Appium is not ready on {wb.APPIUM}.")
         else:
             wb.require_qualified_physical_transport()
     phys_exec = explicit_arg or _default_node_executor
@@ -942,7 +977,8 @@ def _update_node_db(srun_id: str, nid: str, device_id: str, attempt: int, state:
                                (json.dumps([*links, run_id]), srun_id))
 
 
-def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=None):
+def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=None,
+                   direct_local_run=False):
     expanded = expand_scenario_blueprints(scn)
     selected = set(_expand_selected_node_ids(expanded, selected_node_ids)) if mode == "selected" else None
     devices = {d["id"]: d for d in wb.devices()}
@@ -973,27 +1009,57 @@ def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=No
     for path in (wb.PYTHON, wb.PYTHON.parent.parent / "pyvenv.cfg",
                  wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock"):
         runtime[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+    payload_list = [str(wb.DATA), fingerprint, mode, iterations, bindings, runtime]
+    if direct_local_run:
+        payload_list.append({"direct_local_run": True})
     digest = hashlib.sha256(json.dumps(
-        [str(wb.DATA), fingerprint, mode, iterations, bindings, runtime], sort_keys=True,
+        payload_list, sort_keys=True,
     ).encode()).hexdigest()
     return digest, bindings
 
 
-def _drift_validation(scn, skip_live_check):
+def _drift_validation(scn, skip_live_check, *, direct_local_run=False):
     val = validate_scenario(scn, require_live_devices=not skip_live_check)
     drift = [item for item in val["errors"] + val["warnings"] if item.get("code") == "version_drift"]
     if not drift:
         raise PermissionError("Exploratory authorisation requires a current version-drift blocker.")
-    other = [item for item in val["errors"] if item.get("code") != "version_drift"]
+    from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
+    other = [
+        item for item in val["errors"]
+        if item.get("code") != "version_drift"
+        and not (direct_local_run and item.get("message") == QUALIFICATION_PLACEHOLDER_ERROR)
+    ]
     if other:
         raise ValueError("; ".join(item["message"] for item in other))
+    if direct_local_run:
+        readiness = val.get("normal_run_readiness") or {}
+        if not readiness.get("quick_run_eligible"):
+            reasons = list(readiness.get("quick_run_blockers") or [])
+            if readiness.get("quick_run_missing_pledges"):
+                reasons.append("Confirm the dedicated test phone pledge in Phones before running.")
+            raise PermissionError("; ".join(reasons) or "Direct local drift run is not eligible.")
     return val
 
 
 def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterations=1,
-                                    selected_node_ids=None, skip_live_check=False):
+                                    selected_node_ids=None, skip_live_check=False,
+                                    direct_local_run: bool = False):
+    if direct_local_run:
+        if wb.PREVIEW_ONLY:
+            raise PermissionError("Direct local run is not available in Demo mode.")
+        if (os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
+                or os.environ.get("PUMA_NORMAL_PROBE_USB")
+                or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
+            raise PermissionError("Direct local run is unavailable under a discovery-only or bench-pinned launch.")
+        from puma_canvas.normal_bench import load_profile as _load_bench
+        try:
+            _load_bench(wb.DATA, project=wb.PROJECT)
+        except PermissionError:
+            pass
+        else:
+            raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
     scn = normalize_scenario(raw)
-    val = _drift_validation(scn, skip_live_check)
+    val = _drift_validation(scn, skip_live_check, direct_local_run=direct_local_run)
     if not fingerprint or fingerprint != val["fingerprint"]:
         raise PermissionError("The scenario or observed app installation changed. Review the drift again.")
     if mode not in {"complete", "selected", "repeat", "step"}:
@@ -1002,6 +1068,7 @@ def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterat
         raise ValueError("Select a valid action subset before authorising drift.")
     binding, nodes = _grant_binding(
         scn, fingerprint, mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+        direct_local_run=direct_local_run,
     )
     if not any(node["drift"] for node in nodes.values()):
         raise PermissionError("There are no drifted actions in the approved scope.")
@@ -1017,16 +1084,18 @@ def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterat
     return grant
 
 
-def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1, selected_node_ids=None):
+def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1, selected_node_ids=None,
+                              direct_local_run: bool = False):
     if not grant:
         return validate_scenario(scn, require_live_devices=not skip_live_check), "", {}
     with _GRANT_LOCK:
         issued = _EXPLORATORY_GRANTS.pop(grant, None)
     if not issued or issued[0] <= time.monotonic():
         raise PermissionError("Exploratory authorisation is expired, unknown, or already used.")
-    val = _drift_validation(scn, skip_live_check)
+    val = _drift_validation(scn, skip_live_check, direct_local_run=direct_local_run)
     binding, nodes = _grant_binding(
         scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+        direct_local_run=direct_local_run,
     )
     if binding != issued[1]:
         raise PermissionError("The approved execution scope, app, device, or environment changed.")
@@ -1121,11 +1190,23 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
                              skip_live_check: bool = False,
                              recording_session_id: str = "", exploratory_grant: str = "",
                              rehearsal_fingerprint: str = "", checked_fingerprint: str = "", normal_bench_sha256: str = "",
-                             normal_plan_digest: str = "", normal_device_permissions=None, marker_replay=None) -> dict:
+                             normal_plan_digest: str = "", normal_device_permissions=None,
+                             direct_local_run: bool = False, marker_replay=None) -> dict:
     """Native physical execution and bounded, opt-in demonstration rehearsal."""
-    if normal_bench_sha256 and not normal_plan_digest:
+    if normal_bench_sha256 and direct_local_run:
+        raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
+    if direct_local_run and rehearsal_fingerprint:
+        raise PermissionError("Direct local run cannot be combined with rehearsal.")
+    if direct_local_run and (wb.PREVIEW_ONLY or not confirmed_physical_artifacts):
+        raise PermissionError("Direct local run requires Normal mode and physical artifact confirmation.")
+    if direct_local_run and (
+            os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
+            or os.environ.get("PUMA_NORMAL_PROBE_USB")
+            or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
+        raise PermissionError("Direct local run is unavailable under a discovery-only or bench-pinned launch.")
+    if (normal_bench_sha256 or direct_local_run) and not normal_plan_digest:
         raise PermissionError("Review the exact saved plan and its assigned phones before confirming this run.")
-    if normal_plan_digest and not normal_bench_sha256:
+    if normal_plan_digest and not normal_bench_sha256 and not direct_local_run:
         raise PermissionError("A saved-plan seal is not physical execution authority.")
     if normal_bench_sha256:
         from puma_canvas.normal_bench import is_v2_profile, load_profile as _load_bench
@@ -1147,6 +1228,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         raise PermissionError("Confirm that scenario execution may create real artefacts before starting.")
     exec_mode = mode if mode in {"complete", "step", "repeat", "selected"} else "complete"
     if exec_mode == "step":
+        if direct_local_run:
+            raise PermissionError("Direct local Quick Run supports complete, selected, and repeat modes.")
         return _start_scenario_test(
             raw_or_id,
             confirmed_physical_artifacts=confirmed_physical_artifacts,
@@ -1172,21 +1255,40 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
     exec_cls, _ = _resolve_execution_channel_and_executor(
         active_nodes_pre, devs_now, node_executor=node_executor, skip_live_check=skip_live_check,
         normal_bench_sha256=normal_bench_sha256, plan_edges=exec_scn_pre["edges"],
-        normal_plan_digest=normal_plan_digest,
+        normal_plan_digest=normal_plan_digest, direct_local_run=direct_local_run,
     )
 
     val, binding, bindings = _validation_for_execution(
         scn, exploratory_grant, skip_live_check, mode=exec_mode, iterations=iterations,
-        selected_node_ids=selected_node_ids,
+        selected_node_ids=selected_node_ids, direct_local_run=direct_local_run,
     )
-    if not val["valid"]:
+    if direct_local_run:
+        from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
+        blocking = [e for e in val["errors"] if e.get("message") != QUALIFICATION_PLACEHOLDER_ERROR]
+        if blocking:
+            raise ValueError("; ".join(e["message"] for e in blocking))
+        readiness = val.get("normal_run_readiness") or {}
+        if not readiness.get("quick_run_eligible"):
+            reasons = list(readiness.get("quick_run_blockers") or [])
+            if readiness.get("quick_run_missing_pledges"):
+                reasons.append("Confirm the dedicated test phone pledge in Phones before running.")
+            raise PermissionError("; ".join(reasons) or "This saved plan is not eligible for Quick Run.")
+    elif not val["valid"]:
         raise ValueError("; ".join(e["message"] for e in val["errors"]))
-    if normal_bench_sha256:
+    if normal_bench_sha256 or direct_local_run:
         from puma_canvas.normal_owned_dispatch import reviewed_run_evidence
-        from puma_canvas.normal_bench import load_profile as _load_bench
-        _bprof = _load_bench(wb.DATA, project=wb.PROJECT)
-        val.update(reviewed_run_evidence(scn, exec_scn_pre, devs_now, val["fingerprint"],
-                                         normal_plan_digest, normal_device_permissions, bench_profile=_bprof))
+        _bprof = None
+        if normal_bench_sha256:
+            from puma_canvas.normal_bench import load_profile as _load_bench
+            _bprof = _load_bench(wb.DATA, project=wb.PROJECT)
+        val.update(reviewed_run_evidence(
+            scn, exec_scn_pre, devs_now, val["fingerprint"],
+            normal_plan_digest, normal_device_permissions,
+            bench_profile=_bprof, direct_local_run=direct_local_run,
+            selected_node_ids=(selected_node_ids if exec_mode == "selected" else None),
+        ))
+        if direct_local_run:
+            val["direct_local_run"] = True
 
     if checked_fingerprint and checked_fingerprint != val["fingerprint"]:
         raise wb.ConflictError("The plan, device or app changed after confirmation. Check the plan again.")
@@ -1238,6 +1340,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         "exploratory_version_drift": bool(binding),
         "authorised_fingerprint": val["fingerprint"] if binding else "",
         "exploratory_scope": binding,
+        **({"direct_local_run": True} if direct_local_run else {}),
     }
     with ExitStack() as owner:
         owner.enter_context(claim_scenario_owner(wb.DATA, srun_id))
@@ -1293,6 +1396,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "confirmed_recipient_scopes": val.get("confirmed_recipient_scopes", {}),
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
+            "direct_local_run": direct_local_run,
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -1392,6 +1496,7 @@ def resume_mixed_plan(
             _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
         normal_bench_sha256 = str(val.get("normal_bench_sha256") or fit.get("normal_bench_sha256") or "")
         normal_plan_digest = str((val.get("owned_plan") or {}).get("digest") or "")
+        direct_local_run = bool(val.get("direct_local_run") or fit.get("direct_local_run"))
         kwargs = {
             "node_executor": node_executor,
             "owns_worker_tickets": bool(fit.get("continuation_protocol")),
@@ -1404,6 +1509,7 @@ def resume_mixed_plan(
             "confirmed_recipient_scopes": val.get("confirmed_recipient_scopes", {}),
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
+            "direct_local_run": direct_local_run,
         }
         args = (srun_id, exec_scn, cancel_ev, device_serials)
         worker_owner = owner.pop_all()

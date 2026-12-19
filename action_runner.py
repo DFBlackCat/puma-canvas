@@ -687,6 +687,7 @@ def _coerce_enum_arguments(cls, step):
         arguments[name] = _coerce_enum_value(enum_cls, value)
         changed = True
     if changed:
+        step = dict(step)
         step["arguments"] = arguments
     return step
 
@@ -697,8 +698,8 @@ def _bind_action_signature(cls, step):
     method = getattr(cls, step["action"])
     # Unwrap @action decorator if present because PUMA's wrapper does not preserve __wrapped__.
     target_fn = getattr(method, "action_function", method)
-    step = _coerce_enum_arguments(cls, step)
-    inspect.signature(target_fn).bind(None, **step["arguments"])
+    bound_step = _coerce_enum_arguments(cls, step)
+    inspect.signature(target_fn).bind(None, **bound_step["arguments"])
 
 
 def _observe_app_states(app) -> tuple[list[str], str]:
@@ -736,7 +737,7 @@ def _read_only_discord_session(config: dict, session: dict) -> dict:
     return adapted
 
 
-def _execute(config, cls, session, device, output, version, android):
+def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha=""):
     run_id = "WB-" + uuid4().hex[:12]
     output = output / run_id
     output.mkdir(parents=True)
@@ -760,19 +761,24 @@ def _execute(config, cls, session, device, output, version, android):
         metadata["blueprint_provenance"] = bp_prov
     scenarios, app = {}, None
     preparation = False
-    supervised = bool(config.get("normal_bench_sha256"))
+    bench_supervised = bool(config.get("normal_bench_sha256"))
+    is_direct = (config.get("direct_local_run") is True) and not bench_supervised
+    owned_dispatch = bench_supervised or is_direct
+    supervised = bench_supervised
     owned_session = None
     reviewed_remote = None
     reviewed_sid = ""
     owned_claim = ""
     def require_owned_transport():
         # Never inspect a replacement object, even when it repeats the original device and session strings.
-        if reviewed_remote is None or owned_session is None or _remote(app) is not reviewed_remote:
+        if reviewed_remote is None or _remote(app) is not reviewed_remote:
+            raise PermissionError("The driver is not the original reviewed session. No further device access is admitted.")
+        if bench_supervised and owned_session is None:
             raise PermissionError("The driver is not the original reviewed session. No further device access is admitted.")
         caps = getattr(reviewed_remote, "capabilities", {}) or {}
         if ((caps.get("udid") or caps.get("appium:udid")) != device
                 or getattr(reviewed_remote, "session_id", "") != reviewed_sid
-                or not owned_session.owns_handle(reviewed_sid)):
+                or (owned_session is not None and not owned_session.owns_handle(reviewed_sid))):
             raise PermissionError("The original driver, listener or phone no longer matches. No further device access is admitted.")
     def recheck_opened(phase, *, step=None):
         require_owned_transport()
@@ -829,7 +835,7 @@ def _execute(config, cls, session, device, output, version, android):
         try:
             _check_cancelled(output)
             session = _read_only_discord_session(config, session)
-            if supervised:
+            if owned_dispatch:
                 from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
                 owned_claim = check_owned_dispatch(config, device, 'before_session')
             preparation = True
@@ -837,7 +843,7 @@ def _execute(config, cls, session, device, output, version, android):
                 ledger.append("driver_preparation_started", {"intended_action_attempted": False})
                 ledger.write_manifest()
             app = cls(device, appium_server=config["appium"], **session)
-            if supervised:
+            if owned_dispatch:
                 driver = _remote(app)
                 caps = getattr(driver, "capabilities", {}) or {}
                 actual_endpoint = caps.get("udid") or caps.get("appium:udid")
@@ -848,11 +854,12 @@ def _execute(config, cls, session, device, output, version, android):
                 session_binding = {"session_sha256": hashlib.sha256(sid.encode("utf-8")).hexdigest(),
                     "endpoint_sha256": hashlib.sha256(actual_endpoint.encode("utf-8")).hexdigest(),
                     "clock_scope": str(config.get("supervised_clock_scope") or "")}
-                if not isinstance(scoped_bench, dict):
-                    raise PermissionError("No reviewed session owner is available. No intended action was attempted.")
-                from puma_canvas.normal_bench import _single_process
-                from puma_canvas.normal_session_cleanup import OwnedSession
-                owned_session = OwnedSession(sid, scoped_bench, locator=_single_process)
+                if bench_supervised:
+                    if not isinstance(scoped_bench, dict):
+                        raise PermissionError("No reviewed session owner is available. No intended action was attempted.")
+                    from puma_canvas.normal_bench import _single_process
+                    from puma_canvas.normal_session_cleanup import OwnedSession
+                    owned_session = OwnedSession(sid, scoped_bench, locator=_single_process)
                 metadata["reviewed_driver_session"] = session_binding
                 if ledger:
                     ledger.append("driver_session_opened", {
@@ -983,6 +990,7 @@ def _execute(config, cls, session, device, output, version, android):
             try:
                 print(f"{index}. {step['label']}", flush=True)
                 _check_cancelled(output)
+                raw_step = step
                 step = _coerce_enum_arguments(cls, step)
                 if step.get("kind") == "manual_checkpoint" or step["action"] == "manual_checkpoint":
                     row["observed"] = {"instruction": step.get("arguments", {}).get("instruction", step["expected"])}
@@ -999,12 +1007,12 @@ def _execute(config, cls, session, device, output, version, android):
                     controller.inspect_and_handle(app, stage="pre_activity_navigation")
 
                     def note_activity_admitted():
-                        if supervised:
-                            recheck_opened("admit_action", step=step)
+                        if owned_dispatch:
+                            recheck_opened("admit_action", step=raw_step)
                         app._current_exec_stage = "activity_attempted"
                         row["execution_stage"] = "activity_attempted"
                         ev = {"step": name, "action": step["action"]}
-                        if supervised:
+                        if owned_dispatch:
                             row["host_activity_started_ns"] = time.monotonic_ns()
                             ev.update(metadata["reviewed_driver_session"], host_monotonic_ns=row["host_activity_started_ns"])
                         if ledger:
@@ -1014,7 +1022,7 @@ def _execute(config, cls, session, device, output, version, android):
 
                     # Phase 1: Navigation before intended activity begins
                     if state_req is not None and callable(raw_fn) and hasattr(app, "go_to_state"):
-                        app.try_restart = not supervised
+                        app.try_restart = not owned_dispatch
                         if ledger:
                             ledger.append("navigation_started", {"step": name, "target_state": str(getattr(state_req, "id", state_req))})
                         navigation_arguments = step["arguments"]
@@ -1022,7 +1030,7 @@ def _execute(config, cls, session, device, output, version, android):
                             navigation_arguments = {"tab_index": None, **navigation_arguments}
                         nav_t0 = time.monotonic()
                         try:
-                            if supervised:
+                            if owned_dispatch:
                                 recheck_opened('before_navigation')
                             app.go_to_state(state_req, **navigation_arguments)
                             _check_cancelled(output)
@@ -1057,7 +1065,7 @@ def _execute(config, cls, session, device, output, version, android):
                                         _df_db,
                                         receipt_id=_dfb["receipt_id"],
                                         consumer_device_id=config.get("device_id") or "",
-                                        consumer_device_serial_sha256=(config.get("_private_normal_bench_context") or {}).get("hardware_serial_sha256") or "",
+                                        consumer_device_serial_sha256=(scoped_bench or {}).get("hardware_serial_sha256") or direct_hw_sha or "",
                                         consumer_app_id=config.get("id") or "",
                                         consumer_action_id=step["action"],
                                         consumer_field=_dfb["field"],
@@ -1072,7 +1080,7 @@ def _execute(config, cls, session, device, output, version, android):
                             act_ms = int((time.monotonic() - act_t0) * 1000)
                         if outer_end_state is not None:
                             app.current_state = outer_end_state
-                        app.try_restart = not supervised
+                        app.try_restart = not owned_dispatch
                     else:
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()
@@ -1125,7 +1133,7 @@ def _execute(config, cls, session, device, output, version, android):
                 elif row["execution_stage"] == "pre_activity_navigation":
                     outcome_st = "interruption_blocked" if isinstance(err, InterruptionError) else "pre_activity_not_started"
                     status_val = "FAIL"
-                    retry_elig = not supervised and not isinstance(err, InterruptionError)
+                    retry_elig = not owned_dispatch and not isinstance(err, InterruptionError)
                     reconcile_msg = "Stopped during pre-activity navigation before intended activity started."
                 else:
                     outcome_st = "uncertain_outcome"
@@ -1232,21 +1240,78 @@ def _execute(config, cls, session, device, output, version, android):
             teardown = "unknown_driver_preparation_incomplete"
         if app is not None:
             teardown_allowed = True
-            if supervised:
+            if owned_dispatch:
                 try:
                     require_owned_transport()
                 except Exception:
                     # No command, including quit, is safe on an unverified or changed handle.
                     teardown_allowed = False
-                    teardown = ("unverified_returned_session_no_cleanup_attempted" if owned_session is None else
+                    teardown = ("unverified_returned_session_no_cleanup_attempted"
+                                if reviewed_remote is None or (bench_supervised and owned_session is None) else
                                 "owned_session_identity_changed_cleanup_not_verified")
             if teardown_allowed:
                 try:
-                    (reviewed_remote if supervised else _remote(app)).quit()
+                    (reviewed_remote if owned_dispatch else _remote(app)).quit()
                     teardown = "driver_quit_returned_cleanup_not_verified"
                 except Exception as exc:
                     teardown = "driver_quit_failed_cleanup_not_verified"
                     logging.warning("Driver teardown did not establish cleanup: %s", type(exc).__name__)
+        if is_direct and direct_hw_sha and reviewed_sid:
+            quit_returned = (teardown == "driver_quit_returned_cleanup_not_verified")
+            session_absent_verified = False
+            if quit_returned:
+                try:
+                    from urllib.error import HTTPError
+                    from urllib.parse import quote, urlparse
+                    from urllib.request import Request, urlopen
+                    parsed_ap = urlparse(str(config.get("appium") or ""))
+                    if (parsed_ap.scheme in {"http", "https"}
+                            and (parsed_ap.hostname or "").lower() in {"127.0.0.1", "::1", "localhost"}):
+                        check_url = f"{str(config['appium']).rstrip('/')}/session/{quote(reviewed_sid, safe='')}"
+                        req = Request(check_url, method="GET")
+                        def _json_has_invalid_session(raw_bytes):
+                            try:
+                                body_obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                            except (ValueError, TypeError):
+                                return False
+                            return "invalid session id" in json.dumps(body_obj).lower()
+                        try:
+                            with urlopen(req, timeout=5) as resp:
+                                raw_body = resp.read(65536)
+                                if resp.status == 404 or _json_has_invalid_session(raw_body):
+                                    session_absent_verified = True
+                        except HTTPError as http_err:
+                            raw_body = b""
+                            try:
+                                raw_body = http_err.read(65536)
+                            except Exception:
+                                pass
+                            if http_err.code == 404 or _json_has_invalid_session(raw_body):
+                                session_absent_verified = True
+                except Exception:
+                    session_absent_verified = False
+            try:
+                import workbench as _wb_exit
+                from puma_canvas.normal_lifecycle import record_direct_session_exit
+                _proof = config.get("owned_plan_dispatch") or {}
+                _srun = str(_proof.get("run") or (config.get("provenance") or {}).get("scenario_run_id") or "")
+                _digest = str(_proof.get("digest") or "")
+                if _srun and _digest:
+                    record_direct_session_exit(
+                        _wb_exit.DATA,
+                        serial=device,
+                        hardware_sha256=direct_hw_sha,
+                        attempt=str(config.get("attempt_id") or output.parent.name),
+                        scenario_run_id=_srun,
+                        owned_plan_digest=_digest,
+                        session_id_sha256=hashlib.sha256(reviewed_sid.encode("utf-8")).hexdigest(),
+                        quit_returned=quit_returned,
+                        action_returned_normally=action_returned_normally,
+                        session_absent_verified=session_absent_verified,
+                    )
+            except Exception as exc:
+                session_absent_verified = False
+                logging.warning("Direct session exit record failed; quarantine retained: %s", type(exc).__name__)
         if owned_session is not None:
             quit_returned_utc = _now()
             cleanup = owned_session.stop(action_returned_normally=action_returned_normally,
@@ -1358,6 +1423,7 @@ def main(config):
     if not args.validate and (not args.device or not args.output or not args.confirm_synthetic):
         parser.error("Use --device, --output and --confirm-synthetic to run actions.")
     reviewed_bench = None
+    direct_hw_sha = ""
     if not args.validate:
         launch_source = Path(config.get("workbench_dir") or Path.cwd())
         if (launch_source / "device_ownership.py").is_file():
@@ -1365,6 +1431,8 @@ def main(config):
         try:
             from device_ownership import require_qualified_physical_transport
             import workbench
+            if config.get("normal_bench_sha256") and config.get("direct_local_run") is True:
+                raise PermissionError("Cannot combine a strict bench profile with direct local run.")
             if config.get("normal_bench_sha256"):
                 from puma_canvas.normal_bench import check_compiled, load_profile, target_profile
                 reviewed_bench = load_profile(workbench.DATA, project=workbench.PROJECT)
@@ -1372,6 +1440,12 @@ def main(config):
                 check_compiled(config, args.device, reviewed_bench)
                 from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
                 check_owned_dispatch(config, args.device, 'child_start')
+            elif config.get("direct_local_run") is True:
+                from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch, direct_hardware_sha256
+                check_owned_dispatch(config, args.device, 'child_start')
+                direct_hw_sha = direct_hardware_sha256(config.get("device_id") or "")
+                if not direct_hw_sha:
+                    raise PermissionError("Hardware identity is not established for this phone.")
             else:
                 require_qualified_physical_transport()
             from puma_canvas.test_device_registry import require_current_pledge
@@ -1423,14 +1497,24 @@ def main(config):
             print(f"Validated {len(config['steps'])} actions on {config['name']} {config['version']} without a device.")
             return 0
         prefix = ["adb", "-s", args.device, "shell"]
-        if reviewed_bench:
+        expected_hw_sha = reviewed_bench["hardware_serial_sha256"] if reviewed_bench else direct_hw_sha
+        if expected_hw_sha:
             try:
                 hardware = subprocess.check_output(
                     [*prefix, "getprop", "ro.serialno"], text=True, encoding="utf-8", timeout=8,
                 ).strip()
             except (OSError, UnicodeError, subprocess.SubprocessError):
                 hardware = ""
-            if not hardware or hashlib.sha256(hardware.encode("utf-8")).hexdigest() != reviewed_bench["hardware_serial_sha256"]:
+            if not hardware:
+                try:
+                    boot_hw = subprocess.check_output(
+                        [*prefix, "getprop", "ro.boot.serialno"], text=True, encoding="utf-8", timeout=8,
+                    ).strip()
+                except (OSError, UnicodeError, subprocess.SubprocessError):
+                    boot_hw = ""
+                if boot_hw and boot_hw.casefold() not in {"unknown", "0123456789abcdef", "0000000000000000", "emulator", "none", "null"}:
+                    hardware = boot_hw
+            if not hardware or hashlib.sha256(hardware.encode("utf-8")).hexdigest() != expected_hw_sha:
                 return _write_preflight_rejection(
                     config, args.output.resolve(), "The selected phone no longer matches its independently reviewed hardware identity.",
                 )
@@ -1467,7 +1551,7 @@ def main(config):
         if reviewed_bench:
             config["_private_normal_bench_context"] = reviewed_bench
         try:
-            return _execute(config, cls, session, args.device, out_root, observed, android)
+            return _execute(config, cls, session, args.device, out_root, observed, android, direct_hw_sha=direct_hw_sha)
         finally:
             _copy_native_gtl(isolation, out_root)
             logging.shutdown()

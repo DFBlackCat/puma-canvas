@@ -1,3 +1,5 @@
+import { esc } from "/modules/text.js";
+
 // Board pointer and wheel listeners share one gesture state with inventory.
 export function bindBoardInteractions({
   $, $$, pointerState, state, api, applyCamera, applyFix, closeNodeCard, closePopovers,
@@ -9,7 +11,225 @@ export function bindBoardInteractions({
   toggleBlueprintExpanded, validateCurrentScenario, zoomAround
 }) {
   const vp = $("#canvas-viewport");
+  let activeContextMenu = null;
+  let contextMenuReturnFocus = null;
+  const closeContextMenu = ({ restoreFocus = false } = {}) => {
+    if (activeContextMenu) {
+      activeContextMenu.remove();
+      activeContextMenu = null;
+    }
+    const target = contextMenuReturnFocus;
+    contextMenuReturnFocus = null;
+    if (restoreFocus && target?.isConnected && typeof target.focus === "function") {
+      target.focus();
+    }
+  };
+
+  const commitGroupRename = (groupId, rawValue, { render = true } = {}) => {
+    if (!groupId || String(state.editingGroupId || "") !== groupId) return;
+    const grp = (state.scenario.groups || []).find((g) => g.id === groupId);
+    const trimmed = String(rawValue || "").trim();
+    const prev = String(grp?.name || grp?.label || grp?.title || "");
+    state.editingGroupId = "";
+    if (grp && trimmed && trimmed !== prev) {
+      snapshotHistory();
+      grp.name = trimmed;
+    }
+    if (render) renderCanvas();
+  };
+
+  const cancelGroupRename = (groupId) => {
+    if (groupId && String(state.editingGroupId || "") !== groupId) return;
+    state.editingGroupId = "";
+    renderCanvas();
+  };
+
+  const openOperatorNoteDialog = (node) => {
+    const dlg = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    const titleEl = $("#aux-dialog-title");
+    if (!dlg || !body || !node) return;
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (body.dataset) body.dataset.runInspector = "";
+    if (titleEl) titleEl.textContent = "Log dismissed prompt / notification";
+    const blockName = node.label || node.id;
+    body.innerHTML = `
+      <form id="op-note-form" class="ic-form">
+        <p class="ic-muted">Step: <strong>${esc(blockName)}</strong></p>
+        <label class="ic-field">
+          <span>Prompt type</span>
+          <select id="op-note-kind" name="prompt_kind">
+            <option value="Notification">Notification</option>
+            <option value="Permission prompt">Permission prompt</option>
+            <option value="Onboarding / What's new">Onboarding / What's new</option>
+            <option value="Default-app prompt">Default-app prompt</option>
+            <option value="Session / Login prompt">Session / Login prompt</option>
+            <option value="Other">Other</option>
+          </select>
+        </label>
+        <label class="ic-field">
+          <span>Prompt or notification shown</span>
+          <input id="op-note-text" name="prompt_text" type="text" required maxlength="240" placeholder="e.g. Chrome notification prompt">
+        </label>
+        <label class="ic-field">
+          <span>Action taken to clear it</span>
+          <input id="op-note-action" name="action_taken" type="text" maxlength="240" value="Dismissed prompt on phone">
+        </label>
+        <p class="ic-muted">Saved as an operator-reported note (not independently observed by the runner).</p>
+        <div id="op-note-error" class="ic-form-error" role="alert" hidden></div>
+        <div class="ic-dialog-actions">
+          <button type="button" id="op-note-cancel" class="ic-pill">Cancel</button>
+          <button type="submit" id="op-note-submit" class="ic-pill ic-pill-run">Save note</button>
+        </div>
+      </form>
+    `;
+    if (!dlg.open) dlg.showModal();
+    $("#op-note-text")?.focus();
+    $("#op-note-cancel")?.addEventListener("click", () => dlg.close());
+    $("#op-note-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const promptKind = String($("#op-note-kind")?.value || "Notification").trim();
+      const promptText = String($("#op-note-text")?.value || "").trim();
+      const actionTaken = String($("#op-note-action")?.value || "").trim() || "Dismissed prompt on phone";
+      const errEl = $("#op-note-error");
+      if (!promptText) {
+        if (errEl) {
+          errEl.textContent = "Describe the prompt or notification that was shown.";
+          errEl.hidden = false;
+        }
+        $("#op-note-text")?.focus();
+        return;
+      }
+      const targetNode = (state.scenario.nodes || []).find((n) => n.id === node.id);
+      if (!targetNode) {
+        dlg.close();
+        return;
+      }
+      const note = {
+        id: "opn-" + Math.random().toString(36).slice(2, 10),
+        recorded_utc: new Date().toISOString(),
+        prompt_kind: promptKind,
+        prompt_text: promptText,
+        action_taken: actionTaken,
+        operator_reported: true,
+        independently_observed: false,
+      };
+      snapshotHistory();
+      if (!Array.isArray(targetNode.operator_notes)) targetNode.operator_notes = [];
+      targetNode.operator_notes.push(note);
+      dlg.close();
+      renderCanvas();
+      toast("Saved operator-reported note.");
+
+      const runId = String(state.activeRunId || state.lastRunId || "");
+      if (/^srun-[0-9a-f]{12}$/.test(runId) &&
+          Boolean(state.scenario?.id) &&
+          state.activeRun?.id === runId &&
+          state.activeRun?.scenario_id === state.scenario.id) {
+        api(`scenario-runs/${encodeURIComponent(runId)}/operator-note`, {
+          node_id: targetNode.id,
+          prompt_kind: note.prompt_kind,
+          prompt_text: note.prompt_text,
+          action_taken: note.action_taken,
+        }).then((saved) => {
+          if (saved && typeof saved === "object") {
+            if (saved.id) note.id = saved.id;
+            if (saved.recorded_utc) note.recorded_utc = saved.recorded_utc;
+          }
+        }).catch((err) => {
+          console.warn("Could not save operator note on run", runId, err);
+          toast("Note saved on plan (run record did not accept it).", true);
+        });
+      }
+    });
+  };
+
+  const openNodeContextMenu = (nodeId, clientX, clientY, nodeEl) => {
+    closeContextMenu();
+    const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+    if (!node) return;
+    const editable = !isMatchingRunOverlayActive();
+    contextMenuReturnFocus = (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected)
+      ? document.activeElement
+      : (nodeEl || null);
+    const menu = document.createElement("div");
+    menu.className = "ic-context-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Block actions");
+    menu.innerHTML =
+      `<button type="button" role="menuitem" data-ctx-action="dismiss-note">Log dismissed prompt / notification…</button>` +
+      `<button type="button" role="menuitem" data-ctx-action="edit">Edit block</button>` +
+      (editable
+        ? `<button type="button" role="menuitem" data-ctx-action="dup">Duplicate</button>` +
+          `<button type="button" role="menuitem" data-ctx-action="del">Delete</button>`
+        : "");
+    menu.style.left = `${clientX}px`;
+    menu.style.top = `${clientY}px`;
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(clientX, window.innerWidth - rect.width - pad));
+    const top = Math.max(pad, Math.min(clientY, window.innerHeight - rect.height - pad));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    activeContextMenu = menu;
+
+    menu.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ctx-action]");
+      if (!btn) return;
+      ev.stopPropagation();
+      const action = btn.dataset.ctxAction;
+      closeContextMenu();
+      if (action === "dismiss-note") {
+        openOperatorNoteDialog(node);
+      } else if (action === "edit") {
+        if (isMatchingRunOverlayActive() && state.activeRun?.nodes?.[node.id]) {
+          openExecNodePopover(node.id, nodeEl || $(`.ic-node[data-node-id="${CSS.escape(node.id)}"]`));
+        } else {
+          void openNodeConfig(node.id);
+        }
+      } else if (action === "dup") {
+        if (guardMatchingRunOverlayEdit("duplicate block")) return;
+        snapshotHistory();
+        const copy = structuredClone(node);
+        copy.id = "n-" + Math.random().toString(36).slice(2, 8);
+        delete copy.operator_notes;
+        copy.x += 36;
+        copy.y += 36;
+        state.scenario.nodes.push(copy);
+        state.selectedNodes = new Set([copy.id]);
+        state.selectedEdgeId = "";
+        renderCanvas();
+        void validateCurrentScenario(true);
+        void refreshNextCompat();
+      } else if (action === "del") {
+        if (guardMatchingRunOverlayEdit("delete block")) return;
+        snapshotHistory();
+        state.scenario.nodes = state.scenario.nodes.filter((n) => n.id !== node.id);
+        state.scenario.edges = state.scenario.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
+        state.selectedNodes.delete(node.id);
+        renderCanvas();
+        void validateCurrentScenario(true);
+        void refreshNextCompat();
+      }
+    });
+  };
+
   vp.addEventListener("click", event => {
+    const renameBtn = event.target.closest("[data-rename-group]");
+    if (renameBtn) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (guardMatchingRunOverlayEdit("rename group")) return;
+      const groupId = renameBtn.dataset.renameGroup || "";
+      if (!groupId) return;
+      state.editingGroupId = groupId;
+      renderCanvas();
+      const input = $(`.ic-group-title-input[data-group-title-input="${CSS.escape(groupId)}"]`);
+      input?.focus();
+      input?.select();
+      return;
+    }
     const button = event.target.closest("[data-assign-blueprint-role]");
     if (button) {
       event.stopPropagation();
@@ -157,12 +377,55 @@ export function bindBoardInteractions({
     settlePointerDrop(spawnActionNode(appId, actionId, pt.x - 75, pt.y - 20));
   });
 
+  vp.addEventListener("keydown", (e) => {
+    const input = e.target.closest(".ic-group-title-input[data-group-title-input]");
+    if (!input) return;
+    e.stopPropagation();
+    const groupId = input.dataset.groupTitleInput || "";
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitGroupRename(groupId, input.value);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cancelGroupRename(groupId);
+    }
+  });
+  vp.addEventListener("focusout", (e) => {
+    const input = e.target.closest?.(".ic-group-title-input[data-group-title-input]");
+    if (!input) return;
+    const movingToRenameBtn = Boolean(e.relatedTarget?.closest?.("[data-rename-group]"));
+    commitGroupRename(input.dataset.groupTitleInput || "", input.value, { render: !movingToRenameBtn });
+  });
+
+  const nodesContainer = $("#canvas-nodes") || $("#node-layer");
+  nodesContainer?.addEventListener("contextmenu", (e) => {
+    if (e.target.closest("input, textarea, select, [contenteditable='true']")) return;
+    const nodeEl = e.target.closest(".ic-node[data-node-id]");
+    if (!nodeEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openNodeContextMenu(nodeEl.dataset.nodeId, e.clientX, e.clientY, nodeEl);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (activeContextMenu && !e.target.closest?.(".ic-context-menu")) {
+      closeContextMenu();
+    }
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activeContextMenu) {
+      closeContextMenu({ restoreFocus: true });
+    }
+  });
+  vp.addEventListener("scroll", closeContextMenu, true);
+
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role]")) return;
+    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) return;
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) {
       return;
     }
+    closeContextMenu();
     closePopovers();
     if (!$("#node-card")?.hidden && isNodeCardDirty()) {
       requestCloseNodeCard();
@@ -430,7 +693,7 @@ export function bindBoardInteractions({
 
   // Double-click box -> contextual configuration card; double-click empty canvas -> quick action search
   vp.addEventListener("dblclick", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role], .ic-node-phone-picker")) {
+    if (e.target.closest("[data-assign-blueprint-role], .ic-node-phone-picker, [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) {
       e.stopPropagation();
       return;
     }
@@ -574,6 +837,7 @@ export function bindBoardInteractions({
 
   // Wheel Zoom
   vp.addEventListener("wheel", (e) => {
+    closeContextMenu();
     if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover")) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
@@ -585,6 +849,7 @@ export function bindBoardInteractions({
   }, { passive: false });
 
   window.addEventListener("resize", () => {
+    closeContextMenu();
     positionRunOverlayPill();
     if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
       positionExecNodePopover(null, state.execPopoverNodeId);

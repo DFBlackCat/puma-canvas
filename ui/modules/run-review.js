@@ -115,10 +115,10 @@ export function renderRunPlanReview(state, check, {
   let remaining = LIMIT;
   if (canOrder) {
     const simulated = state.config?.rehearsal_available === true;
-    rule = mode === "step" ? "The stepper offers one action at a time in this order. A link may skip an action."
+    rule = mode === "step" ? "The stepper offers one action at a time in this order. Link conditions may skip actions."
       : (mode === "repeat" ? "Each pass finishes before the next begins. " : "") +
-        "Each group finishes before the next starts. Independent actions on different phones may overlap; actions on one phone run one at a time. No start order is promised within a group." +
-        (simulated ? " This is an offline rehearsal plan, not physical timing." : "");
+        "Groups run in order. Actions on the same phone run sequentially; actions on different phones may overlap." +
+        (simulated ? " Offline rehearsal timing only." : "");
     const show = (list) => {
       const visible = list.slice(0, Math.max(0, remaining));
       remaining -= visible.length;
@@ -145,6 +145,6 @@ export function renderRunPlanReview(state, check, {
     esc(title) + '</strong>' + (counts ? " · " + esc(counts) : "") + (draft ? " · Unsaved draft" : "") +
     '</p>' + (targets ? '<ul class="ic-driver-checks" aria-label="Assigned phones">' + targets +
       '</ul>' : '<p>No phone assigned in this scope.</p>') +
-    '<h4>Order and dependencies</h4><p>' + esc(rule) + '</p>' + schedule +
+    '<h4>Planned actions</h4><p>' + esc(rule) + '</p>' + schedule +
     (total > LIMIT ? '<p>Showing the first ' + LIMIT + ' of ' + total + ' rows.</p>' : '') + '</section>';
 }

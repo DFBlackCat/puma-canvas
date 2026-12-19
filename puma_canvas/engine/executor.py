@@ -89,11 +89,19 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
         raise PermissionError(f"Physical runner dispatch blocked: ineligible device origin '{bad}'.")
     bench = None
     outer_bench = None
+    is_direct = config.get("direct_local_run") is True
+    if is_direct and config.get("normal_bench_sha256"):
+        raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
     if config.get("normal_bench_sha256"):
         from puma_canvas.normal_bench import check_compiled, is_v2_profile, load_profile, target_profile
         outer_bench = load_profile(wb.DATA, project=wb.PROJECT)
         bench = target_profile(outer_bench, config.get("device_id"))
         check_compiled(config, serial, bench)
+        from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
+        check_owned_dispatch(config, serial, 'executor')
+    elif is_direct:
+        if wb.PREVIEW_ONLY:
+            raise PermissionError("Direct local run is not available in Demo mode.")
         from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
         check_owned_dispatch(config, serial, 'executor')
     else:
@@ -132,22 +140,33 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
         except (OSError, sqlite3.Error):
             pass
 
-    from puma_canvas.normal_lifecycle import begin, finish
+    from puma_canvas.normal_lifecycle import begin, finish, retire_direct_marker
     serials = {serial}
+    direct_hw_sha = ""
     if bench and bench.get("hardware_serial_sha256"):
         serials.add("physical-asset:" + bench["hardware_serial_sha256"])
+    elif is_direct:
+        from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+        hw_sha = direct_hardware_sha256(target_did)
+        if not hw_sha:
+            raise PermissionError("Direct local run requires confirmed hardware serial identity.")
+        direct_hw_sha = hw_sha
+        serials.add("physical-asset:" + hw_sha)
     if receiving_id and receiving_id != target_did:
         serials.add(live_by_id[receiving_id].get("serial") or "")
     attempt = str(config.get("attempt_id") or output_dir.name)
     _srun_id = prov.get("scenario_run_id") or (config.get("owned_plan_dispatch") or {}).get("run")
     _owned_digest = (config.get("owned_plan_dispatch") or {}).get("digest")
     _allow_same_run = False
-    if outer_bench is not None and _srun_id and _owned_digest:
+    if is_direct and _srun_id and _owned_digest:
+        _allow_same_run = True
+    elif outer_bench is not None and _srun_id and _owned_digest:
         from puma_canvas.normal_bench import is_v2_profile
         _allow_same_run = bool(is_v2_profile(outer_bench))
     quarantine = begin(
         wb.DATA, serials, attempt,
-        scenario_run_id=_srun_id, owned_plan_digest=_owned_digest, allow_same_run=_allow_same_run,
+        scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
+        allow_same_run=_allow_same_run, direct_local_run=is_direct,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     script = output_dir / "node_runner.py"
@@ -202,8 +221,18 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
         with cancel_event.dispatch_lock:
             cancel_event.runner_directories.discard(output_dir)
     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    clean_exit = bool((bench or is_direct) and rc == 0 and not termination_reason and not cancel_event.is_set())
     finish(wb.DATA, quarantine, attempt, stage=termination_reason or "host_runner_returned",
-           clean_worker_exit=bool(bench and rc == 0 and not termination_reason and not cancel_event.is_set()))
+           clean_worker_exit=clean_exit)
+    if is_direct and clean_exit and _srun_id and _owned_digest and direct_hw_sha:
+        try:
+            retire_direct_marker(
+                wb.DATA, quarantine, attempt,
+                scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
+                hardware_sha256=direct_hw_sha,
+            )
+        except (OSError, ValueError, PermissionError):
+            pass
     return _RunnerCompletion(rc, log_text, termination_reason)
 
 

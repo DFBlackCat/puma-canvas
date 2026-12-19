@@ -86,7 +86,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                               fingerprint: str = "", exploratory_scope: str = "", exploratory_bindings=None,
                               devices=None, skip_live_check: bool = False,
                               confirmed_recipient_scopes=None, normal_bench_sha256="", planned_markers=None,
-                              owns_worker_tickets=False, normal_plan_digest="") -> None:
+                              owns_worker_tickets=False, normal_plan_digest="", direct_local_run: bool = False) -> None:
     from scenario_engine import (
         DispatchPrevented, _ACTIVE_SCENARIO_RUNS, _REAL_PHYSICAL_NODE_EXECUTOR, _SCENARIO_LOCK,
         _admit_dispatch, _apply_exploratory_policy, _assert_admitted_recipient, _capture_recording,
@@ -103,7 +103,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
     if exploratory_scope:
         current_fingerprint = scenario_fingerprint(scn, devs=devices, defs=defs)
         binding, _ = _grant_binding(scn, current_fingerprint, mode=mode, iterations=iterations,
-                                    selected_node_ids=selected_node_ids)
+                                    selected_node_ids=selected_node_ids, direct_local_run=direct_local_run)
         if binding != exploratory_scope:
             raise PermissionError("The exploratory execution scope changed before acquiring dispatch authority.")
     devs = devices
@@ -129,9 +129,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         if n["id"] not in active_id_set
     ]
     excluded_node_ids = [item["id"] for item in excluded_nodes]
+    if normal_bench_sha256 and direct_local_run:
+        raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
     exec_cls, exec_fn = _resolve_execution_channel_and_executor(
         active_nodes, devs or {}, node_executor=node_executor, skip_live_check=skip_live_check,
         normal_bench_sha256=normal_bench_sha256, plan_edges=active_edges,
+        normal_plan_digest=normal_plan_digest, direct_local_run=direct_local_run,
     )
     independent_reviewed_pair = False
     if normal_bench_sha256:
@@ -144,6 +147,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         if scope["profile_sha256"] != normal_bench_sha256:
             raise PermissionError("The exact supervised bench profile changed.")
         independent_reviewed_pair = "targets" in scope
+    elif direct_local_run:
+        from puma_canvas.normal_saved_plan import recheck_worker as current_owned_plan
+        if not normal_plan_digest:
+            raise PermissionError("No saved physical plan was reviewed for this worker.")
+        current_owned_plan(scn["id"], scn["revision"], expected=normal_plan_digest, direct_local_run=True)
     execution_channel = exec_cls["execution_channel"]
     if execution_channel == "synthetic" and (exec_fn is _default_node_executor or exec_fn is _REAL_PHYSICAL_NODE_EXECUTOR):
         raise PermissionError("Containment violation: synthetic execution cannot use physical runner.")
@@ -347,7 +355,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         with lock:
             if pol["delay_before_ms"] > 0:
                 cancel_event.wait(pol["delay_before_ms"] / 1000.0)
-            max_att = 1 if normal_bench_sha256 else pol["max_attempts"]
+            max_att = 1 if (normal_bench_sha256 or direct_local_run) else pol["max_attempts"]
             for action_iter in range(1, repeat_count + 1):
                 action_iter_id = f"{nid}:iter-{action_iter}"
                 if action_iter > 1:
@@ -454,6 +462,19 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             bind_compiled(cfg, normal_bench_sha256, wb.DATA, wb.PROJECT)
                             if independent_reviewed_pair:
                                 cfg["supervised_clock_scope"] = srun_id
+                        elif direct_local_run:
+                            current_owned_plan(scn["id"], scn["revision"], expected=normal_plan_digest, direct_local_run=True)
+                            cfg["direct_local_run"] = True
+                            cfg["appium"] = cfg.get("appium") or wb.APPIUM
+                            from puma_canvas.normal_owned_dispatch import direct_quarantine_status
+                            from puma_canvas.test_device_registry import require_current_pledge
+                            with wb.transaction() as db:
+                                require_current_pledge(db, did, serial=serial)
+                                if direct_quarantine_status(
+                                    wb.DATA, did, serial, db=db,
+                                    scenario_run_id=srun_id, owned_plan_digest=normal_plan_digest,
+                                )["quarantine_pending"]:
+                                    raise PermissionError("A selected test phone needs independent cleanup review before reuse.")
                         _assert_admitted_recipient((confirmed_recipient_scopes or {}).get(nid), cfg)
                         cfg["action_iteration"] = action_iter
                         cfg["action_iteration_total"] = repeat_count
@@ -501,7 +522,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 target_epoch_id=str(((devs or {}).get(target_did) or {}).get("active_epoch_id") or ""),
                                 output_key=node_out.name,
                             )
-                            if normal_bench_sha256 and admission.created:
+                            if (normal_bench_sha256 or direct_local_run) and admission.created:
                                 from puma_canvas.normal_owned_dispatch import issue as bind_owned_dispatch
                                 bind_owned_dispatch(db, run_id=srun_id, scenario_id=scn["id"], revision=scn["revision"],
                                     node_id=nid, receipt_id=admission.receipt_id, digest=normal_plan_digest,
@@ -1020,6 +1041,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             "node_repetition_outcomes": node_repetition_outcomes,
             "node_diagnostics": {nid: result["diagnostics"] for nid, result in node_results.items()
                                  if result.get("diagnostics")},
+            **({"direct_local_run": True} if direct_local_run else {}),
         }
         if independent_reviewed_pair:
             from .parallel_timing import compare_intervals

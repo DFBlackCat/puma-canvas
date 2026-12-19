@@ -49,6 +49,8 @@ CAPTURE_MAX_BYTES = 24 * 1024 * 1024
 
 SERVE = {
     "/": ("canvas.html", "text/html"),
+    "/help.html": ("help.html", "text/html"),
+    "/help": ("help.html", "text/html"),
     "/canvas.css": ("canvas.css", "text/css"),
     "/concept-shell.css": ("concept-shell.css", "text/css"),
     "/canvas.js": ("canvas.js", "text/javascript"),
@@ -188,12 +190,12 @@ class FarmHTTPServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, body: bytes, media: str, status: int = 200, filename: str = "", cache: str = "no-store",
-              *, receipt: dict | None = None) -> None:
+              *, receipt: dict | None = None, csp: str = CSP) -> None:
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
-        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         if receipt:
@@ -286,7 +288,17 @@ class Handler(BaseHTTPRequestHandler):
             if not file_path.is_file():
                 self._json({"error": "Asset not found."}, 404)
                 return
-            self._send(file_path.read_bytes(), media if media.startswith("image/") else f"{media}; charset=utf-8")
+            data = file_path.read_bytes()
+            if route in {"/help.html", "/help"}:
+                nonce = secrets.token_urlsafe(16)
+                html = data.decode("utf-8").replace("<script>", f'<script nonce="{nonce}">', 1)
+                help_csp = (
+                    f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                    "img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                )
+                self._send(html.encode("utf-8"), f"{media}; charset=utf-8", csp=help_csp)
+            else:
+                self._send(data, media if media.startswith("image/") else f"{media}; charset=utf-8")
             return
 
         if route == "/api/bootstrap":
@@ -461,7 +473,34 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith("/api/scenario-runs/"):
             parts = route.split("/")
             if len(parts) == 4:
-                self._json(scenario_engine.get_scenario_run(parts[3]))
+                run_obj = scenario_engine.get_scenario_run(parts[3])
+                notes = []
+                with wb.transaction() as db:
+                    has_tbl = db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scenario_run_operator_notes'"
+                    ).fetchone()
+                    if has_tbl:
+                        for nrow in db.execute(
+                            """SELECT id, scenario_run_id, node_id, prompt_kind, prompt_text,
+                                      action_taken, recorded_utc, operator_reported, independently_observed
+                                 FROM scenario_run_operator_notes
+                                WHERE scenario_run_id = ?
+                                ORDER BY recorded_utc ASC, rowid ASC""",
+                            (parts[3],),
+                        ).fetchall():
+                            notes.append({
+                                "id": nrow["id"],
+                                "scenario_run_id": nrow["scenario_run_id"],
+                                "node_id": nrow["node_id"],
+                                "prompt_kind": nrow["prompt_kind"],
+                                "prompt_text": nrow["prompt_text"],
+                                "action_taken": nrow["action_taken"],
+                                "recorded_utc": nrow["recorded_utc"],
+                                "operator_reported": True,
+                                "independently_observed": False,
+                            })
+                run_obj["operator_notes"] = notes
+                self._json(run_obj)
             elif len(parts) == 5 and parts[4] == "export.csv":
                 fname, data = export.make_scenario_run_csv(parts[3])
                 self._send(data, "text/csv; charset=utf-8", filename=fname)
@@ -1155,6 +1194,7 @@ class Handler(BaseHTTPRequestHandler):
                 body["scenario"], str(body.get("fingerprint") or ""),
                 mode=str(body.get("mode") or "complete"), iterations=int(body.get("iterations") or 1),
                 selected_node_ids=list(body.get("selected_node_ids") or []) or None,
+                direct_local_run=(body.get("direct_local_run") is True),
             )}, 201)
         elif route == "/api/scenarios/test/start":
             self._require_live("Physical device test")
@@ -1177,8 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(scenario_engine.abort_scenario_test(route.split("/")[3]))
         elif route == "/api/scenarios/execute":
             self._require_live("Execute scenario")
-            from puma_canvas.normal_admission import consume_execution_scope
-            bench_approval, owned_digest, scoped_permissions = consume_execution_scope(body)
+            from puma_canvas.normal_admission import consume_execution_scope_v2
+            bench_approval, owned_digest, scoped_permissions, direct_local_run = consume_execution_scope_v2(body)
             scn_payload = body.get("scenario") if isinstance(body.get("scenario"), dict) else body
             res = scenario_engine.start_scenario_execution(
                 scn_payload,
@@ -1191,6 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
                 exploratory_grant=str(body.get("exploratory_grant") or ""),
                 normal_bench_sha256=bench_approval, normal_plan_digest=owned_digest,
                 normal_device_permissions=scoped_permissions,
+                direct_local_run=direct_local_run,
                 marker_replay=body.get("marker_replay"),
             )
             self._json(res, 202)
@@ -1429,6 +1470,51 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith("/api/scenarios/") and route.endswith("/delete"):
             scenario_engine.delete_scenario(route.split("/")[3])
             self._json({"ok": True})
+        elif re.fullmatch(r"/api/scenario-runs/srun-[0-9a-f]{12}/operator-note", route):
+            if not isinstance(body, dict):
+                raise ValueError("Operator note request body must be a JSON object.")
+            srun_id = route.split("/")[3]
+            node_id = str(body.get("node_id") or "").strip()[:120]
+            prompt_kind = str(body.get("prompt_kind") or "").strip()[:120]
+            prompt_text = str(body.get("prompt_text") or "").strip()[:1000]
+            action_taken = str(body.get("action_taken") or "").strip()[:500]
+            if not (prompt_kind or prompt_text or action_taken):
+                raise ValueError("Provide prompt_kind, prompt_text, or action_taken for the operator note.")
+            note_id = f"opn-{secrets.token_hex(6)}"
+            recorded_utc = wb.now()
+            with wb.transaction() as db:
+                if not db.execute("SELECT 1 FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone():
+                    raise LookupError("Scenario run not found.")
+                db.execute("""CREATE TABLE IF NOT EXISTS scenario_run_operator_notes (
+                    id TEXT PRIMARY KEY,
+                    scenario_run_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL DEFAULT '',
+                    prompt_kind TEXT NOT NULL DEFAULT '',
+                    prompt_text TEXT NOT NULL DEFAULT '',
+                    action_taken TEXT NOT NULL DEFAULT '',
+                    recorded_utc TEXT NOT NULL,
+                    operator_reported INTEGER NOT NULL DEFAULT 1,
+                    independently_observed INTEGER NOT NULL DEFAULT 0,
+                    CHECK (operator_reported = 1 AND independently_observed = 0)
+                )""")
+                db.execute(
+                    """INSERT INTO scenario_run_operator_notes
+                       (id, scenario_run_id, node_id, prompt_kind, prompt_text, action_taken,
+                        recorded_utc, operator_reported, independently_observed)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)""",
+                    (note_id, srun_id, node_id, prompt_kind, prompt_text, action_taken, recorded_utc),
+                )
+            self._json({
+                "id": note_id,
+                "scenario_run_id": srun_id,
+                "node_id": node_id,
+                "prompt_kind": prompt_kind,
+                "prompt_text": prompt_text,
+                "action_taken": action_taken,
+                "recorded_utc": recorded_utc,
+                "operator_reported": True,
+                "independently_observed": False,
+            }, 201)
         elif re.fullmatch(r"/api/scenario-runs/[^/]+/phone-observations", route):
             import observations
             self._json(observations.append_phone_check(route.split("/")[3], body), 201)

@@ -208,11 +208,17 @@ export function createRecorderControls({ $, state, api, closePopovers, toast }) 
     if (demo) capture = "Saves manual notes locally, not phone activity or rehearsal results. Stop recording closes the log.";
     else if (preview) capture = "Preview saves manual notes locally, not phone activity. Rehearsal is unavailable. Stop recording closes the log.";
     $("#rec-capture-note").textContent = capture;
-    $("#rec-synthetic-note").textContent = preview
-      ? (demo ? "Demo" : "Preview") + " sets this label automatically. It does not check or redact what you enter. More detailed exports are optional."
-      : "Your declaration, not a filter. It enables more detailed synthetic exports; it does not check or redact what you record.";
-    $("#rec-synthetic").disabled = preview;
-    if (preview) $("#rec-synthetic").checked = true;
+    const syntheticNote = $("#rec-synthetic-note");
+    if (syntheticNote) {
+      syntheticNote.textContent = preview
+        ? (demo ? "Demo" : "Preview") + " sets this label automatically. It does not check or redact what you enter. More detailed exports are optional."
+        : "Your declaration, not a filter. It enables more detailed synthetic exports; it does not check or redact what you record.";
+    }
+    const syntheticToggle = $("#rec-synthetic");
+    if (syntheticToggle) {
+      syntheticToggle.disabled = preview;
+      if (preview) syntheticToggle.checked = true;
+    }
   }
 
   async function refreshRecordingSetupHistory() {
@@ -270,10 +276,11 @@ export function createRecorderControls({ $, state, api, closePopovers, toast }) 
     $("#rec-start-btn")?.addEventListener("click", async () => {
       try {
         const classification = $("#rec-synthetic");
-        state.recording = await api("recording-sessions", {
+        const startPayload = {
           name: $("#rec-name-input")?.value || "",
-          classification: classification?.checked && !classification.disabled ? "synthetic" : "",
-        });
+          classification: classification ? (classification.checked && !classification.disabled ? "synthetic" : "") : "",
+        };
+        state.recording = await api("recording-sessions", startPayload);
         if (classification) classification.checked = false;
         state.recActiveId = state.recording.id;
         state.recPanelOpen = true;
