@@ -80,11 +80,11 @@
   --ic-good-wash: #f0fdf4;
   --ic-good-tint: #dcfce7;
   --ic-good-border: #bbf7d0;
-  --ic-warn: #a24e07;
-  --ic-warn-ink: #92400e;
-  --ic-warn-wash: #fffbeb;
-  --ic-warn-tint: #fef3c7;
-  --ic-warn-border: #fde68a;
+  --ic-warn: #ea580c;
+  --ic-warn-ink: #c2410c;
+  --ic-warn-wash: #fff7ed;
+  --ic-warn-tint: #ffedd5;
+  --ic-warn-border: #fdba74;
   --ic-bad: #b91c1c;
   --ic-bad-ink: #991b1b;
   --ic-bad-wash: #fef2f2;
@@ -128,11 +128,11 @@
     --ic-good-wash: #142d26;
     --ic-good-tint: #1c392e;
     --ic-good-border: #337151;
-    --ic-warn: #ffc36b;
-    --ic-warn-ink: #ffd28a;
-    --ic-warn-wash: #302817;
-    --ic-warn-tint: #43341d;
-    --ic-warn-border: #806239;
+    --ic-warn: #fb923c;
+    --ic-warn-ink: #fdba74;
+    --ic-warn-wash: #331f10;
+    --ic-warn-tint: #472913;
+    --ic-warn-border: #9a3412;
     --ic-bad: #ff9ba1;
     --ic-bad-ink: #ffafb6;
     --ic-bad-wash: #351b26;
@@ -414,7 +414,7 @@ body {
 .ic-st-passed { background: var(--ic-good-tint); color: var(--ic-good-ink); }
 .ic-st-failed,
 .ic-st-error { background: var(--ic-bad-tint); color: var(--ic-bad-ink); }
-.ic-st-inconclusive { background: var(--ic-warn-tint); color: var(--ic-warn-ink); }
+.ic-st-inconclusive { background: var(--ic-warn-tint); color: var(--ic-warn-ink); border: 1px solid var(--ic-warn-border); }
 .ic-st-skipped { background: var(--ic-surface-muted); color: var(--ic-text-muted); border: 1px solid var(--ic-border); }
 .ic-st-cancelled { background: var(--ic-surface-muted); color: var(--ic-text-muted); }
 .ic-st-pending { background: var(--ic-surface-tint); color: var(--ic-text-subtle); border: 1px solid var(--ic-border); }
@@ -4279,15 +4279,25 @@ fieldset.ic-field > legend {
 }
 
 /* Action & Blueprint Card Execution Status */
-.ic-node.ic-exec-verified { border-left-color: var(--ic-verified-ink) !important; }
-.ic-node.ic-exec-green { border-left-color: var(--ic-good) !important; }
-.ic-node.ic-exec-returned { border-left-color: var(--ic-returned-ink) !important; }
-.ic-node.ic-exec-amber { border-left-color: var(--ic-warn-ink) !important; }
-.ic-node.ic-exec-red { border-left-color: var(--ic-bad) !important; }
+.ic-node.ic-exec-verified,
+.ic-node.ic-exec-green,
+.ic-node.ic-exec-returned {
+  border-left-color: var(--ic-good) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ic-good) 20%, transparent);
+}
+.ic-node.ic-exec-amber,
+.ic-node.ic-exec-review {
+  border-left-color: var(--ic-warn) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ic-warn) 22%, transparent);
+}
+.ic-node.ic-exec-red {
+  border-left-color: var(--ic-bad) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ic-bad) 20%, transparent);
+}
 .ic-node.ic-exec-muted { border-left-color: var(--ic-text-subtle) !important; }
 .ic-node.ic-exec-running {
   border-left-color: var(--ic-accent) !important;
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ic-accent) 22%, transparent);
 }
 
 .ic-node-exec-row {
@@ -4322,7 +4332,7 @@ fieldset.ic-field > legend {
 .ic-st-confirmed { background: var(--ic-good-tint); color: var(--ic-good-ink); border: 1px solid var(--ic-good-border); }
 .ic-st-rejected { background: var(--ic-bad-tint); color: var(--ic-bad-ink); border: 1px solid var(--ic-bad-border); }
 .ic-st-needs-review { background: var(--ic-warn-tint); color: var(--ic-warn-ink); border: 1px solid var(--ic-warn-border); }
-.ic-st-returned { background: var(--ic-returned-tint); color: var(--ic-returned-ink); border: 1px solid var(--ic-returned-border); }
+.ic-st-returned { background: var(--ic-good-tint); color: var(--ic-good-ink); border: 1px solid var(--ic-good-border); }
 .ic-st-completed { background: var(--ic-good-tint); color: var(--ic-good-ink); }
 
 .ic-bp-step-row.ic-bp-step-clickable {
@@ -6081,17 +6091,11 @@ fieldset.ic-field > legend {
   cursor: pointer;
 }
 
-.ic-bp-prog-seg-verified {
-  background: var(--ic-verified-ink);
-}
-
-.ic-bp-prog-seg-confirmed {
-  background: var(--ic-good);
-}
-
+.ic-bp-prog-seg-verified,
+.ic-bp-prog-seg-confirmed,
 .ic-bp-prog-seg-returned,
 .ic-bp-prog-seg-passed {
-  background: var(--ic-returned-ink);
+  background: var(--ic-good);
 }
 
 .ic-bp-prog-seg-running {
@@ -6601,7 +6605,7 @@ fieldset.ic-field > legend {
 .ic-exec-popover.tone-running::before { background: var(--ic-accent); }
 .ic-exec-popover.tone-verified::before { background: var(--ic-verified-ink); }
 .ic-exec-popover.tone-passed::before { background: var(--ic-good); }
-.ic-exec-popover.tone-returned::before { background: var(--ic-returned-ink); }
+.ic-exec-popover.tone-returned::before { background: var(--ic-good); }
 .ic-exec-popover.tone-review::before,
 .ic-exec-popover.tone-inconclusive::before { background: var(--ic-warn); }
 .ic-exec-popover.tone-failed::before,

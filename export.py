@@ -15,6 +15,7 @@ import evidence
 import farm_domain
 import run_review
 import workbench as wb
+from puma_canvas import timezones as canvas_tz
 
 VERSION = re.compile(r"\d+(?:[.-][0-9A-Za-z]+){0,12}\Z")
 CASE_ID = re.compile(r"(?:DDG|FILES|DIS|FF)-[A-Z0-9]{1,15}\Z")
@@ -99,27 +100,31 @@ def _comparison(row: dict) -> str:
 EXCEL_EPOCH = datetime(1899, 12, 30, tzinfo=timezone.utc)
 
 
-def _excel_serial(value: object) -> float | None:
-    """Return the Excel serial for a real timestamp, or None for textual placeholders."""
+def _excel_serial(value: object, tz_name: str = "UTC") -> float | None:
+    """Return the Excel serial for a real timestamp (converted to ``tz_name`` wall time), or None."""
     if isinstance(value, datetime):
         parsed = value
     else:
         text = str(value or "").strip()
         if not text or ":" not in text:
             return None
+        candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
         try:
-            parsed = datetime.fromisoformat(text)
+            parsed = datetime.fromisoformat(candidate)
         except ValueError:
             return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     else:
         parsed = parsed.astimezone(timezone.utc)
+    if tz_name and tz_name != "UTC":
+        converted, _, _ = canvas_tz.convert_utc_datetime(parsed, tz_name)
+        parsed = converted.replace(tzinfo=timezone.utc)
     delta = parsed - EXCEL_EPOCH
     return delta.days + delta.seconds / 86400 + delta.microseconds / 86_400_000_000
 
 
-def _typed_sheet(spec: dict) -> dict:
+def _typed_sheet(spec: dict, tz_name: str = "UTC") -> dict:
     """Apply the declared workbook type contract before any writer sees the rows.
 
     Declared time columns only receive real timestamps; placeholders stay text.
@@ -140,7 +145,7 @@ def _typed_sheet(spec: dict) -> dict:
                 and by_name.get(rule["when"]["column"]) in rule["when"]["in"]
                 for rule in date_fields
             )
-            serial = _excel_serial(value) if typed_date else None
+            serial = _excel_serial(value, tz_name=tz_name) if typed_date else None
             flags.append(serial is not None)
             if value is None or value == "":
                 cells.append(None)
@@ -382,12 +387,72 @@ def _sanitize_formula_text(value: object) -> object:
     return ("'" + value) if _FORMULA_PREFIX_RE.match(value) else value
 
 
-def _render_sheets_to_xlsx(sheets: list[dict]) -> bytes:
-    """Build the existing workbook projection natively, without Node or scratch files."""
+_CSV_TIMESTAMP_KEYS = frozenset({
+    "started_utc",
+    "ended_utc",
+    "screenshot_captured_utc",
+    "native_puma_utc",
+    "reviewed_utc",
+})
+
+
+def _clean_csv_text(value: object) -> str:
+    text = str(value or "")
+    text = re.sub(r"\r\n|\r|\n", " | ", text)
+    return _sanitize_formula_text(text)
+
+
+def _scenario_headers_for_tz(tz_name: str) -> list[tuple[str, str]]:
+    canonical = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    if canonical == "UTC":
+        return list(_SCENARIO_CSV_HEADERS)
+    out: list[tuple[str, str]] = []
+    for key, hdr in _SCENARIO_CSV_HEADERS:
+        if key in _CSV_TIMESTAMP_KEYS:
+            out.append((key, hdr.replace(" UTC", f" ({canonical})")))
+        else:
+            out.append((key, hdr))
+    return out
+
+
+def _status_badge_palette(value: object) -> tuple[str, str] | None:
+    """Traffic-light badge colours matching Canvas UI (green, orange, red, blue, slate)."""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    if raw in {
+        "passed", "pass", "all checks passed", "completed", "confirmed", "verified",
+        "independently verified", "activity_observed_completed", "activity_returned",
+        "returned", "match", "consistent", "none reported",
+    }:
+        return ("FFDCFCE7", "FF166534")
+    if raw in {
+        "needs review", "needs_review", "inconclusive", "review required",
+        "completed_with_review", "interrupted · review required", "interrupted",
+        "degraded", "partial", "blocked", "warning", "mismatch",
+        "uncertain_outcome", "awaiting review",
+    } or "review" in raw or "degraded" in raw or "inconclusive" in raw:
+        return ("FFFFEDD5", "FFC2410C")
+    if raw in {
+        "failed", "fail", "failed checks", "rejected", "contradicted", "error",
+        "corrupted", "hash_mismatch",
+    } or "fail" in raw or "contradict" in raw or "mismatch" in raw or "corrupt" in raw:
+        return ("FFFEE2E2", "FF991B1B")
+    if raw in {"running", "started", "in progress", "cancelling"}:
+        return ("FFDBEAFE", "FF1D4ED8")
+    if raw in {"skipped", "cancelled", "not attempted", "not checked", "not applicable", "pending", "queued", "unreported"}:
+        return ("FFF1F5F9", "FF475569")
+    return None
+
+
+def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
+    """Build a styled, print-ready multi-sheet Excel workbook without Node or scratch files."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.table import Table, TableStyleInfo
+
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
 
     def write_text(cell, value):
         if value is not None:
@@ -395,84 +460,184 @@ def _render_sheets_to_xlsx(sheets: list[dict]) -> bytes:
             # Explicit string cells preserve identifiers and never become Excel formulas.
             cell.data_type = "s"
 
-    font = Font(name="Aptos", size=11, color="FF152131")
-    title_font = Font(name="Aptos", size=17, bold=True, color="FFFFFFFF")
-    caption_font = Font(name="Aptos", size=11, color="FF164357")
-    header_font = Font(name="Aptos", size=11, bold=True, color="FFFFFFFF")
-    title_fill = PatternFill("solid", fgColor="FF162853")
-    caption_fill = PatternFill("solid", fgColor="FFE7F0F2")
-    header_fill = PatternFill("solid", fgColor="FF244688")
+    thin_side = Side(style="thin", color="FFE2E8F0")
+    header_bottom = Side(style="medium", color="FF0F172A")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=header_bottom)
+
+    font_name = "Segoe UI"
+    body_font = Font(name=font_name, size=10, color="FF0F172A")
+    key_font = Font(name=font_name, size=10, bold=True, color="FF1E293B")
+    title_font = Font(name=font_name, size=14, bold=True, color="FFFFFFFF")
+    caption_font = Font(name=font_name, size=10, italic=True, color="FF334155")
+    header_font = Font(name=font_name, size=10.5, bold=True, color="FFFFFFFF")
+
+    title_fill = PatternFill("solid", fgColor="FF0F172A")
+    caption_fill = PatternFill("solid", fgColor="FFEFF6FF")
+    header_fill = PatternFill("solid", fgColor="FF1E3A5F")
+    zebra_fill = PatternFill("solid", fgColor="FFF8FAFC")
+    white_fill = PatternFill("solid", fgColor="FFFFFFFF")
+    summary_key_fill = PatternFill("solid", fgColor="FFF1F5F9")
+
+    title_align = Alignment(horizontal="left", vertical="center", indent=1)
+    caption_align = Alignment(horizontal="left", vertical="center", indent=1, wrap_text=True)
+    header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
     date_align = Alignment(horizontal="left", vertical="center")
-    wrap_align = Alignment(wrap_text=True, vertical="center")
-    result_styles = {
-        "Passed": ("FFDAF2E5", "FF0A4C37"),
-        "All checks passed": ("FFDAF2E5", "FF0A4C37"),
-        "Failed": ("FFFAE4E4", "FF8F2833"),
-        "Failed checks": ("FFFAE4E4", "FF8F2833"),
-        "Needs review": ("FFFFF1D1", "FF70450C"),
+    num_align = Alignment(horizontal="right", vertical="center")
+    wrap_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    badge_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    status_columns = {
+        "Execution outcome",
+        "Outcome detail",
+        "Practitioner review",
+        "Independent verification",
+        "Result",
+        "Status",
+        "State",
+        "Evidence integrity",
     }
+    summary_status_keys = {
+        "Execution state",
+        "Verification status",
+        "Evidence integrity",
+        "Integrity exceptions",
+    }
+
+    def sheet_tab_color(name: str) -> str:
+        low = name.lower()
+        if "summary" in low:
+            return "1E3A8A"
+        if "activit" in low:
+            return "2563EB"
+        if "marker" in low:
+            return "0F766E"
+        return "475569"
 
     book = Workbook()
     book.remove(book.active)
     for sheet in sheets:
-        spec = _typed_sheet(sheet)
+        spec = _typed_sheet(sheet, tz_name=canonical_tz)
         ws = book.create_sheet(title=spec["name"][:31])
+        ws.sheet_properties.tabColor = sheet_tab_color(spec["name"])
         cols = spec["columns"]
         numbers = set(spec["numberColumns"])
         end = get_column_letter(len(cols))
-        wrap = spec.get("wrap")
         color_column = spec.get("colorColumn")
+        is_summary = spec["name"].lower() == "execution summary"
+
         ws.freeze_panes = "A5"
         ws.sheet_view.showGridLines = False
-        ws.row_dimensions[1].height = 24
-        ws.row_dimensions[2].height = 18
-        ws.row_dimensions[4].height = 18
-        # The previous renderer declared widths in pixels. Excel stores character units.
-        for idx, width in enumerate(spec["widths"], 1):
-            ws.column_dimensions[get_column_letter(idx)].width = max((width - 5) / 7, 8)
+        ws.row_dimensions[1].height = 30
+        ws.row_dimensions[2].height = 22
+        ws.row_dimensions[3].height = 8
+        ws.row_dimensions[4].height = 26
 
-        for number, value, row_font, row_fill in (
-            (1, spec.get("title") or f"PUMA Canvas / {spec['name'].upper()}", title_font, title_fill),
-            (2, spec["subtitle"], caption_font, caption_fill),
+        # Content-aware auto-fit widths (clamped 11..48 chars).
+        col_widths: list[float] = []
+        for col_idx, name in enumerate(cols):
+            max_len = len(str(name))
+            for row in spec["rows"]:
+                val = row[col_idx] if col_idx < len(row) else None
+                if val is None:
+                    continue
+                if isinstance(val, float) and col_idx < len(spec["dateCells"][0] if spec["dateCells"] else []) and name in set(spec["dateColumns"]):
+                    max_len = max(max_len, 24)
+                else:
+                    s = str(val)
+                    longest_line = max((len(part) for part in s.splitlines()), default=0)
+                    max_len = max(max_len, longest_line)
+            if is_summary and col_idx == 0:
+                col_widths.append(min(max(max_len + 4, 24), 40))
+            elif is_summary and col_idx == 1:
+                col_widths.append(min(max(max_len + 4, 42), 68))
+            else:
+                col_widths.append(min(max(max_len + 4, 11), 48))
+
+        for idx, width_chars in enumerate(col_widths, 1):
+            ws.column_dimensions[get_column_letter(idx)].width = width_chars
+
+        for number, value, row_font, row_fill, row_align in (
+            (1, spec.get("title") or f"PUMA Canvas · {spec['name']}", title_font, title_fill, title_align),
+            (2, spec["subtitle"], caption_font, caption_fill, caption_align),
         ):
             ws.merge_cells(f"A{number}:{end}{number}")
-            write_text(ws.cell(number, 1), value)
-            ws.cell(number, 1).font = row_font
-            ws.cell(number, 1).fill = row_fill
+            cell = ws.cell(number, 1)
+            write_text(cell, value)
+            cell.font = row_font
+            cell.fill = row_fill
+            cell.alignment = row_align
 
         for idx, name in enumerate(cols, 1):
             cell = ws.cell(4, idx)
             write_text(cell, name)
-            cell.font, cell.fill = header_font, header_fill
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_align
+            cell.border = header_border
 
-        for row_no, (values, dates) in enumerate(zip(spec["rows"], spec["dateCells"]), 5):
-            if wrap:
-                ws.row_dimensions[row_no].height = spec["rowHeight"]
+        for row_offset, (values, dates) in enumerate(zip(spec["rows"], spec["dateCells"])):
+            row_no = 5 + row_offset
+            row_fill = zebra_fill if row_offset % 2 == 1 else white_fill
+            est_lines = 1
+            row_key = str(values[0] or "") if is_summary and values else ""
 
             for col_no, (name, value, is_date) in enumerate(zip(cols, values, dates), 1):
                 cell = ws.cell(row_no, col_no)
-                cell.font = font
-                if wrap:
-                    cell.alignment = wrap_align
+                cell.font = body_font
+                cell.fill = row_fill
+                cell.border = cell_border
+                cell.alignment = wrap_align
+
                 if is_date:
                     cell.value = value
                     cell.number_format = "yyyy-mm-dd hh:mm:ss.000"
                     cell.alignment = date_align
-                elif name in numbers and not isinstance(value, str):
+                elif name in numbers and isinstance(value, (int, float)) and not isinstance(value, bool):
                     cell.value = value
+                    cell.number_format = "#,##0"
+                    cell.alignment = num_align
                 else:
                     write_text(cell, value)
                     cell.number_format = "@"
-                if name == color_column and value in result_styles:
-                    bg, fg = result_styles[value]
-                    cell.fill = PatternFill("solid", fgColor=bg)
-                    cell.font = Font(name="Aptos", size=11, bold=True, color=fg)
+                    if value is not None:
+                        s_val = str(value)
+                        w_chars = max(col_widths[col_no - 1] - 2, 10)
+                        for part in s_val.splitlines() or [""]:
+                            est_lines = max(est_lines, int((len(part) + w_chars - 1) // w_chars))
+                        est_lines = max(est_lines, s_val.count("\n") + 1)
+
+                if is_summary and col_no == 1:
+                    cell.fill = summary_key_fill
+                    cell.font = key_font
+                else:
+                    check_badge = (
+                        name == color_column
+                        or name in status_columns
+                        or (is_summary and col_no == 2 and row_key in summary_status_keys)
+                    )
+                    if check_badge and value is not None:
+                        pal = _status_badge_palette(value)
+                        if pal:
+                            bg, fg = pal
+                            cell.fill = PatternFill("solid", fgColor=bg)
+                            cell.font = Font(name=font_name, size=10, bold=True, color=fg)
+                            cell.alignment = badge_align if not is_summary else wrap_align
+
+            ws.row_dimensions[row_no].height = min(max(est_lines * 15 + 6, 21), 72)
 
         if spec["rows"]:
             table_name = "T_" + re.sub(r"[^A-Za-z0-9_]", "_", spec["name"]) + "Table"
             table = Table(displayName=table_name, ref=f"A4:{end}{4 + len(spec['rows'])}")
-            table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
+            table.tableStyleInfo = TableStyleInfo(name="TableStyleLight9", showRowStripes=False)
             ws.add_table(table)
+
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.print_title_rows = "1:4"
 
     output = io.BytesIO()
     book.save(output)
@@ -484,8 +649,10 @@ def make_workbook(
     run_id: str | None = None,
     run_ids: list[str] | None = None,
     allow_all_runs: bool = False,
+    tz_name: str = "UTC",
 ) -> bytes:
     """Render selected run(s) to an XLSX workbook, failing closed on empty or invalid selection."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     if run_id is not None and run_ids is not None:
         raise ValueError("Provide either run_id or run_ids, not both.")
     if allow_all_runs and (run_id is not None or run_ids is not None):
@@ -509,11 +676,12 @@ def make_workbook(
         runs = wb.all_run_details()
     else:
         raise ValueError("Explicit run_ids selection or allow_all_runs=True is required.")
-    return _render_sheets_to_xlsx(sheets_for(runs))
+    return _render_sheets_to_xlsx(sheets_for(runs), tz_name=canonical_tz)
 
 
-def make_device_workbook(device_id: str, epoch_id: str = "") -> bytes:
-    return _render_sheets_to_xlsx(device_workbook_sheets(device_id, epoch_id=epoch_id))
+def make_device_workbook(device_id: str, epoch_id: str = "", tz_name: str = "UTC") -> bytes:
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    return _render_sheets_to_xlsx(device_workbook_sheets(device_id, epoch_id=epoch_id), tz_name=canonical_tz)
 
 
 def _recorded_run_fields(run: dict) -> dict:
@@ -1338,16 +1506,18 @@ def _format_marker_cell(row: dict, markers_by_slot: dict[tuple[str, int, int], l
     return str(_sanitize_formula_text(_scrub_text(raw))) if isinstance(raw, str) and raw else ""
 
 
-def _scenario_csv_bytes_from_ctx(ctx: dict) -> bytes:
+def _scenario_csv_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    headers = _scenario_headers_for_tz(canonical_tz)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
-    writer.writerow([hdr for _, hdr in _SCENARIO_CSV_HEADERS])
+    writer.writerow([hdr for _, hdr in headers])
     markers_by_slot = ctx.get("markers_by_slot")
     for row in ctx["activity_rows"]:
         vals = []
-        for key, _ in _SCENARIO_CSV_HEADERS:
+        for key, _ in headers:
             if key == "planned_test_markers":
-                vals.append(_format_marker_cell(row, markers_by_slot))
+                vals.append(_clean_csv_text(_format_marker_cell(row, markers_by_slot)))
                 continue
             v = row.get(key)
             if isinstance(v, bool):
@@ -1356,16 +1526,19 @@ def _scenario_csv_bytes_from_ctx(ctx: dict) -> bytes:
                 vals.append("")
             elif isinstance(v, (int, float)):
                 vals.append(v)
+            elif key in _CSV_TIMESTAMP_KEYS and canonical_tz != "UTC":
+                vals.append(_clean_csv_text(canvas_tz.format_timestamp(str(v), canonical_tz)))
             else:
-                vals.append(_sanitize_formula_text(v))
+                vals.append(_clean_csv_text(v))
         writer.writerow(vals)
     return buf.getvalue().encode("utf-8-sig")
 
 
-def make_scenario_run_csv(srun_id: str) -> tuple[str, bytes]:
+def make_scenario_run_csv(srun_id: str, tz_name: str = "UTC") -> tuple[str, bytes]:
     """Export all activities, attempts, reviews, and exclusions for one scenario execution as CSV."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     ctx = _collect_scenario_run_export_context(srun_id)
-    return f"{ctx['stem']}-activities.csv", _scenario_csv_bytes_from_ctx(ctx)
+    return f"{ctx['stem']}-activities.csv", _scenario_csv_bytes_from_ctx(ctx, tz_name=canonical_tz)
 
 
 def _host_attempt_receipts(srun: dict) -> list[dict]:
@@ -1401,7 +1574,10 @@ def make_scenario_run_jsonl(srun_id: str) -> tuple[str, bytes]:
     return f"{ctx['stem']}-activities.jsonl", _scenario_jsonl_bytes_from_ctx(ctx)
 
 
-def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
+def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    headers = _scenario_headers_for_tz(canonical_tz)
+    date_headers = [hdr for key, hdr in headers if key in _CSV_TIMESTAMP_KEYS]
     srun = ctx["srun"]
     rc = srun.get("review_counts") or {}
     oc = srun.get("outcome_counts") or {}
@@ -1410,6 +1586,8 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     planned_markers = ctx.get("planned_test_markers") if isinstance(ctx.get("planned_test_markers"), dict) else None
     marker_entries = [m for m in (planned_markers or {}).get("entries") or [] if isinstance(m, dict)]
     markers_by_slot = ctx.get("markers_by_slot")
+    started_display = canvas_tz.format_timestamp(str(srun.get("started_at") or ""), canonical_tz)
+    ended_display = canvas_tz.format_timestamp(str(srun.get("ended_at") or ""), canonical_tz)
     summary_rows = [
         ("Execution ID", ctx["srun_id"]),
         ("Scenario", ctx["scenario_name"]),
@@ -1427,9 +1605,10 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         ("Execution state", "Interrupted · review required" if view else str(srun.get("state") or "")),
         ("Verification status", str(srun.get("verification_status") or "")),
         ("Review summary", str(srun.get("review_summary") or "")),
-        ("Started UTC", str(srun.get("started_at") or "")),
-        ("Ended UTC", str(srun.get("ended_at") or "")),
-        ("Timestamp source", "Host clock (UTC)"),
+        *([("Display timezone", canonical_tz)] if canonical_tz != "UTC" else []),
+        ("Started UTC" if canonical_tz == "UTC" else f"Started ({canonical_tz})", started_display),
+        ("Ended UTC" if canonical_tz == "UTC" else f"Ended ({canonical_tz})", ended_display),
+        ("Timestamp source", "Host clock (UTC)" if canonical_tz == "UTC" else f"Host clock (UTC, displayed in {canonical_tz})"),
         *([
             ("Interruption detected UTC", view["recovery_detected_at"]),
             ("Summary basis", "Host receipts only. Detection does not show when an action ended or whether it ran."),
@@ -1458,19 +1637,20 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         ("Corrupted / mismatched artefacts", int(integ["hash_mismatch_count"])),
         *([("Planned test markers", len(marker_entries))] if planned_markers else []),
     ]
+    tz_caption = "Host clock UTC" if canonical_tz == "UTC" else f"Displayed in {canonical_tz} · source Host clock UTC"
     sheets: list[dict] = [
         {
             "name": "Execution summary",
-            "subtitle": f"{ctx['scenario_name']} (r{ctx['scenario_revision']}) · {ctx['channel_label']}",
+            "subtitle": f"{ctx['scenario_name']} (r{ctx['scenario_revision']}) · {ctx['channel_label']} · {tz_caption}",
             "columns": ["Field", "Value"],
             "widths": [220, 420],
             "rows": [[_sanitize_formula_text(k), _sanitize_formula_text(v)] for k, v in summary_rows],
         },
         {
             "name": "Activities & attempts",
-            "subtitle": "Per-activity attempts, repetitions, practitioner reviews, and exclusions (Host clock UTC).",
-            "columns": [hdr for _, hdr in _SCENARIO_CSV_HEADERS],
-            "widths": [150] * len(_SCENARIO_CSV_HEADERS),
+            "subtitle": f"Per-activity attempts, repetitions, practitioner reviews, and exclusions ({tz_caption}).",
+            "columns": [hdr for _, hdr in headers],
+            "widths": [150] * len(headers),
             "numberColumns": [
                 "Revision",
                 "Sequence",
@@ -1481,13 +1661,13 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
                 "Runner duration (ms)",
                 "Artefacts",
             ],
-            "dateColumns": ["Started UTC", "Ended UTC", "Screenshot captured UTC", "Native PUMA UTC", "Reviewed UTC"],
+            "dateColumns": date_headers,
             "rows": [
                 [
                     _format_marker_cell(row, markers_by_slot) if k == "planned_test_markers"
                     else (("Yes" if row.get(k) else "No") if isinstance(row.get(k), bool)
                           else ("" if row.get(k) is None else (row.get(k) if isinstance(row.get(k), (int, float)) else _sanitize_formula_text(row.get(k)))))
-                    for k, _ in _SCENARIO_CSV_HEADERS
+                    for k, _ in headers
                 ]
                 for row in ctx["activity_rows"]
             ],
@@ -1531,13 +1711,14 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         })
     if ctx["native_runs"]:
         sheets.extend(sheets_for(ctx["native_runs"]))
-    return _render_sheets_to_xlsx(sheets)
+    return _render_sheets_to_xlsx(sheets, tz_name=canonical_tz)
 
 
-def make_scenario_run_workbook(srun_id: str) -> tuple[str, bytes]:
+def make_scenario_run_workbook(srun_id: str, tz_name: str = "UTC") -> tuple[str, bytes]:
     """Export one scenario execution as a multi-sheet XLSX workbook without requiring Recorder."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     ctx = _collect_scenario_run_export_context(srun_id)
-    return f"{ctx['stem']}-report.xlsx", _scenario_xlsx_bytes_from_ctx(ctx)
+    return f"{ctx['stem']}-report.xlsx", _scenario_xlsx_bytes_from_ctx(ctx, tz_name=canonical_tz)
 
 
 def _scenario_manifest_dict_from_ctx(ctx: dict) -> dict:
@@ -1647,7 +1828,8 @@ def _write_deterministic_zip(entries: list[tuple[str, bytes]]) -> bytes:
 
 def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xlsx: bool = True,
                               include_jsonl: bool = True, include_manifest: bool = True,
-                              include_artefacts: bool = True) -> list[tuple[str, bytes]]:
+                              include_artefacts: bool = True, tz_name: str = "UTC") -> list[tuple[str, bytes]]:
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     entries: list[tuple[str, bytes]] = []
     if include_manifest:
         manifest = _scenario_manifest_dict_from_ctx(ctx)
@@ -1656,7 +1838,7 @@ def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xl
         if include_artefacts:
             entries.append(("OPEN-FIRST.html", run_review.render(manifest)))
     if include_csv:
-        entries.append(("activities.csv", _scenario_csv_bytes_from_ctx(ctx)))
+        entries.append(("activities.csv", _scenario_csv_bytes_from_ctx(ctx, tz_name=canonical_tz)))
     if include_jsonl:
         entries.append(("activities.jsonl", _scenario_jsonl_bytes_from_ctx(ctx)))
         host_attempts = _host_attempt_receipts(ctx["srun"])
@@ -1670,7 +1852,7 @@ def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xl
                                ensure_ascii=False,allow_nan=False)+"\n" for check in checks]
             entries.append(("phone-observations.jsonl","".join(rows).encode("utf-8")))
     if include_xlsx:
-        entries.append(("execution-report.xlsx", _scenario_xlsx_bytes_from_ctx(ctx)))
+        entries.append(("execution-report.xlsx", _scenario_xlsx_bytes_from_ctx(ctx, tz_name=canonical_tz)))
     if include_artefacts:
         if ctx["rev_snapshot"] is not None:
             entries.append(("scenario-revision.json", json.dumps(ctx["rev_snapshot"], indent=2, ensure_ascii=False).encode("utf-8")))
@@ -1682,15 +1864,17 @@ def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xl
     return entries
 
 
-def make_scenario_run_evidence_package(srun_id: str) -> tuple[str, bytes]:
+def make_scenario_run_evidence_package(srun_id: str, tz_name: str = "UTC") -> tuple[str, bytes]:
     """Build a self-contained ZIP evidence package with SHA256SUMS.txt for one execution."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     ctx = _collect_scenario_run_export_context(srun_id)
-    entries = _package_entries_from_ctx(ctx)
+    entries = _package_entries_from_ctx(ctx, tz_name=canonical_tz)
     return f"{ctx['stem']}-evidence-package.zip", _write_deterministic_zip(entries)
 
 
-def make_scenario_run_export_bundle(srun_id: str, formats: list[str]) -> tuple[str, str, bytes]:
+def make_scenario_run_export_bundle(srun_id: str, formats: list[str], tz_name: str = "UTC") -> tuple[str, str, bytes]:
     """Export one selected execution in 1 requested format or a multi-format SHA-256 ZIP bundle."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     if not isinstance(formats, list) or not formats:
         raise ValueError("Select at least one export format.")
     deduped: list[str] = []
@@ -1705,19 +1889,19 @@ def make_scenario_run_export_bundle(srun_id: str, formats: list[str]) -> tuple[s
     if len(deduped) == 1:
         fmt = deduped[0]
         if fmt == "csv":
-            return f"{ctx['stem']}-activities.csv", "text/csv; charset=utf-8", _scenario_csv_bytes_from_ctx(ctx)
+            return f"{ctx['stem']}-activities.csv", "text/csv; charset=utf-8", _scenario_csv_bytes_from_ctx(ctx, tz_name=canonical_tz)
         if fmt == "jsonl":
             return f"{ctx['stem']}-activities.jsonl", "application/x-ndjson; charset=utf-8", _scenario_jsonl_bytes_from_ctx(ctx)
         if fmt == "xlsx":
             return (
                 f"{ctx['stem']}-report.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                _scenario_xlsx_bytes_from_ctx(ctx),
+                _scenario_xlsx_bytes_from_ctx(ctx, tz_name=canonical_tz),
             )
         if fmt == "manifest":
             manifest_bytes = json.dumps(_scenario_manifest_dict_from_ctx(ctx), indent=2, ensure_ascii=False).encode("utf-8")
             return f"{ctx['stem']}-manifest.json", "application/json; charset=utf-8", manifest_bytes
-        entries = _package_entries_from_ctx(ctx)
+        entries = _package_entries_from_ctx(ctx, tz_name=canonical_tz)
         return f"{ctx['stem']}-evidence-package.zip", "application/zip", _write_deterministic_zip(entries)
 
     has_pkg = "package" in deduped
@@ -1728,6 +1912,7 @@ def make_scenario_run_export_bundle(srun_id: str, formats: list[str]) -> tuple[s
         include_jsonl=has_pkg or ("jsonl" in deduped),
         include_manifest=has_pkg or ("manifest" in deduped),
         include_artefacts=has_pkg,
+        tz_name=canonical_tz,
     )
     return f"{ctx['stem']}-export-bundle.zip", "application/zip", _write_deterministic_zip(entries)
 

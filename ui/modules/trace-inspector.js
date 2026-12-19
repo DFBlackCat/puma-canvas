@@ -1,26 +1,57 @@
 // Trace presentation only. Planned inputs are not observations.
 import { esc } from "./text.js";
+import { getDisplayTimezone } from "./recording-clock.js";
+
+function datePartsInTz(date, tz) {
+  try {
+    const dtf = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    const parts = {};
+    for (const p of dtf.formatToParts(date)) parts[p.type] = p.value;
+    return parts;
+  } catch {
+    return null;
+  }
+}
 
 export function formatRunDateHuman(iso) {
   if (!iso) return "Unknown date";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
+  const tz = getDisplayTimezone();
   const now = new Date();
-  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
+  const yesterday = new Date(now.getTime() - 86400000);
+  const dp = datePartsInTz(d, tz);
+  const np = datePartsInTz(now, tz);
+  const yp = datePartsInTz(yesterday, tz);
+  if (dp && np && yp) {
+    const timeTxt = `${dp.hour}:${dp.minute}`;
+    const sameKey = (a, b) => a.year === b.year && a.month === b.month && a.day === b.day;
+    if (sameKey(dp, np)) return `Today, ${timeTxt}`;
+    if (sameKey(dp, yp)) return `Yesterday, ${timeTxt}`;
+    const dateTxt = d.toLocaleDateString("en-GB", { timeZone: tz, day: "numeric", month: "short", year: "numeric" });
+    return `${dateTxt}, ${timeTxt}`;
+  }
   const timeTxt = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (sameDay(d, now)) return `Today, ${timeTxt}`;
-  if (sameDay(d, yesterday)) return `Yesterday, ${timeTxt}`;
-  const dateTxt = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  return `${dateTxt}, ${timeTxt}`;
+  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${timeTxt}`;
 }
 
 export function formatRunDateFull(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  try {
+    return d.toLocaleDateString("en-GB", { timeZone: getDisplayTimezone(), day: "numeric", month: "long", year: "numeric" });
+  } catch {
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  }
 }
 
 export function renderIntendedActivityCard(node, run) {

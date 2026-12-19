@@ -20,15 +20,29 @@ TOOLBAR_JS = UI_DIR / "modules" / "toolbar-interactions.js"
 RUN_HISTORY_JS = UI_DIR / "modules" / "run-history.js"
 
 EXPECTED_CC0_MP3S = (
+    "blocked.mp3",
+    "cancel.mp3",
+    "check.mp3",
     "checkpoint.mp3",
+    "close.mp3",
     "complete.mp3",
     "connect.mp3",
+    "delete.mp3",
+    "disconnect.mp3",
     "drop.mp3",
     "error.mp3",
+    "info.mp3",
     "notification.mp3",
+    "open.mp3",
     "progress-step.mp3",
+    "redo.mp3",
+    "select.mp3",
+    "snap.mp3",
     "start.mp3",
     "stop.mp3",
+    "success.mp3",
+    "uncheck.mp3",
+    "undo.mp3",
     "warning.mp3",
 )
 
@@ -110,11 +124,21 @@ class TestWave7SoundEngineV2(unittest.TestCase):
         self.assertRegex(self.src, r"devices:\s*\{\s*enabled:\s*true,\s*volume:\s*0\.55\s*\}")
         self.assertRegex(self.src, r"execution:\s*\{\s*enabled:\s*true,\s*volume:\s*0\.60?\s*\}")
 
-    def test_all_ten_cc0_mp3_assets_kept_and_referenced(self) -> None:
+    def test_all_twenty_four_cc0_mp3_assets_kept_and_referenced(self) -> None:
         existing = {p.name for p in SOUNDS_DIR.glob("*.mp3")}
         self.assertEqual(existing, set(EXPECTED_CC0_MP3S))
         for name in EXPECTED_CC0_MP3S:
             self.assertIn(name, self.src, f"Missing CC0 asset reference: {name}")
+        # Verify valence mappings: positive, negative/low, and neutral cues
+        self.assertIn('apply: Object.freeze({ url: `${MP3_BASE}/success.mp3`', self.src)
+        self.assertIn('tick: Object.freeze({ url: `${MP3_BASE}/check.mp3`', self.src)
+        self.assertIn('untick: Object.freeze({ url: `${MP3_BASE}/uncheck.mp3`', self.src)
+        self.assertIn('delete: Object.freeze({ url: `${MP3_BASE}/delete.mp3`', self.src)
+        self.assertIn('blocked: Object.freeze({ url: `${MP3_BASE}/blocked.mp3`', self.src)
+        self.assertIn('disconnected: Object.freeze({ url: `${MP3_BASE}/disconnect.mp3`', self.src)
+        self.assertIn('snap_hover: Object.freeze({ url: `${MP3_BASE}/snap.mp3`', self.src)
+        self.assertIn('modal_open: Object.freeze({ url: `${MP3_BASE}/open.mp3`', self.src)
+        self.assertIn('modal_close: Object.freeze({ url: `${MP3_BASE}/close.mp3`', self.src)
 
     def test_categories_legacy_aliases_and_presets(self) -> None:
         for cat in ("ui", "flow", "devices", "execution"):

@@ -1272,11 +1272,11 @@ export function createRunControls({
     `;
     const pledgeAllBox = $("#qr-pledge-all-check");
     pledgeAllBox?.addEventListener("change", () => {
-      if (pledgeAllBox.checked) playSound("ui", "tick");
+      playSound("ui", pledgeAllBox.checked ? "tick" : "untick");
     });
     const driftCheckBox = $("#qr-drift-check");
     driftCheckBox?.addEventListener("change", () => {
-      if (driftCheckBox.checked) playSound("ui", "tick");
+      playSound("ui", driftCheckBox.checked ? "tick" : "untick");
     });
     for (const btn of body.querySelectorAll("[data-qr-open-defaults]")) {
       btn.onclick = () => {
@@ -1374,7 +1374,7 @@ export function createRunControls({
         if (typeof planDigest !== "string" || !/^[0-9a-f]{64}$/.test(planDigest)) {
           if (activeVal?.normal_run_readiness?.quick_run_blockers?.length ||
               activeVal?.normal_run_readiness?.quick_run_blocker_codes?.length) {
-            playSound("alerts", "warning");
+            playSound("execution", "blocked");
             showQuickRunBlockers(activeVal, context, planContext);
             return;
           }
@@ -1590,7 +1590,7 @@ export function createRunControls({
         openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context);
         return;
       }
-      playSound("alerts", "warning");
+      playSound("execution", "blocked");
       showQuickRunBlockers(val, context, planContext);
       return;
     }

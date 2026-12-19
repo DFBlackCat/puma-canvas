@@ -2,6 +2,7 @@ import { appVersionFindingHtml, esc, phoneDisplayName } from "/modules/text.js";
 import { appLogo, loadAppIconRegistry } from "/icons.js";
 import { mountSettingsDock } from "/modules/settings-dock.js";
 import { createReadinessPanel } from "/modules/readiness-panel.js";
+import { getDisplayTimezone, setDisplayTimezone, renderTimezoneOptionsHtml, formatPractitionerTimestamp } from "/modules/recording-clock.js";
 
 const SETUP_PROCEDURE = "docs/WINDOWS-NORMAL-ELIGIBILITY.md";
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -571,6 +572,12 @@ export function createWorkbenchSettings({
         <label for="settings-board-skin">Board colours</label>
         <select id="settings-board-skin"><option value="standard">Standard</option><option value="blueprint">Blueprint blue</option></select>
         <p class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</p>
+        <div class="ic-field" style="margin-top:10px;">
+          <label for="settings-tz-select">Display &amp; export timezone</label>
+          <input type="search" id="settings-tz-filter" placeholder="Filter timezones (e.g. London, New York, Tokyo)…" autocomplete="off">
+          <select id="settings-tz-select">${renderTimezoneOptionsHtml(getDisplayTimezone())}</select>
+          <small id="settings-tz-preview" class="ic-muted" role="status" aria-live="polite"></small>
+        </div>
       </section>
       <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
         <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
@@ -669,6 +676,28 @@ export function createWorkbenchSettings({
     const skin = $("#settings-board-skin");
     skin.value = $("#app").dataset.boardSkin || "standard";
     skin.onchange = () => applyBoardSkin(skin.value, true);
+    const tzFilter = $("#settings-tz-filter");
+    const tzSelect = $("#settings-tz-select");
+    const tzPreview = $("#settings-tz-preview");
+    const updateTzPreview = () => {
+      if (!tzPreview || !tzSelect) return;
+      const tz = tzSelect.value || getDisplayTimezone();
+      tzPreview.textContent = `Current time in ${tz}: ${formatPractitionerTimestamp(new Date().toISOString(), tz)} (canonical UTC is preserved inside manifests & JSONL).`;
+    };
+    if (tzFilter && tzSelect) {
+      tzFilter.oninput = () => {
+        const cur = tzSelect.value || getDisplayTimezone();
+        tzSelect.innerHTML = renderTimezoneOptionsHtml(cur, tzFilter.value);
+      };
+      tzSelect.onchange = () => {
+        const saved = setDisplayTimezone(tzSelect.value);
+        tzSelect.value = saved;
+        updateTzPreview();
+        renderCanvas();
+        toast(`Timezone set to ${saved}.`);
+      };
+      updateTzPreview();
+    }
     $("#settings-stage-review").onclick = (event) => {
       const guide = $("#settings-stage-guide");
       guide.hidden = !guide.hidden;

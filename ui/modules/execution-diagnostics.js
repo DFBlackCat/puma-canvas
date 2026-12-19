@@ -92,30 +92,30 @@ export function createExecutionDiagnostics({
     const shotAt = t.screenshot_captured_at || "";
     const shotProv = t.screenshot_timestamp_provenance_label || formatTimestampSource(t.screenshot_timestamp_provenance);
     const shotDisplay = shotAt
-      ? `${formatPractitionerTimestamp(shotAt, "UTC")} (${shotProv})`
+      ? `${formatPractitionerTimestamp(shotAt)} (${shotProv})`
       : "Not recorded";
 
     const rows = [
-      ["Execution started", formatPractitionerTimestamp(startedAt, "UTC"), startedAt],
-      ["Runner return / ended", formatPractitionerTimestamp(endedAt, "UTC"), endedAt],
+      ["Execution started", formatPractitionerTimestamp(startedAt), startedAt],
+      ["Runner return / ended", formatPractitionerTimestamp(endedAt), endedAt],
       ["Duration", formatTimingOrNotRecorded(totalMs), ""],
       ["Runner duration", formatTimingOrNotRecorded(t.runner_duration_ms), ""],
       ["Screenshot captured", shotDisplay, shotAt],
     ];
     if (t.native_puma_started_at || t.native_puma_ended_at) {
       const nativeVal = t.native_puma_started_at && t.native_puma_ended_at && t.native_puma_started_at !== t.native_puma_ended_at
-        ? `${formatPractitionerTimestamp(t.native_puma_started_at, "UTC")} -> ${formatPractitionerTimestamp(t.native_puma_ended_at, "UTC")}`
-        : formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at, "UTC");
+        ? `${formatPractitionerTimestamp(t.native_puma_started_at)} -> ${formatPractitionerTimestamp(t.native_puma_ended_at)}`
+        : formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at);
       rows.push(["Native PUMA timestamp", `${nativeVal} (Native PUMA recorded timestamp)`, t.native_puma_started_at || t.native_puma_ended_at]);
     }
     if (t.device_reported_at) {
-      rows.push(["Device-reported time", `${formatPractitionerTimestamp(t.device_reported_at, "UTC")} (Device-reported clock)`, t.device_reported_at]);
+      rows.push(["Device-reported time", `${formatPractitionerTimestamp(t.device_reported_at)} (Device-reported clock)`, t.device_reported_at]);
     }
     const otherArts = (Array.isArray(t.artifact_timestamps) ? t.artifact_timestamps : [])
       .filter((a) => a && a.kind !== "Screenshot" && a.captured_at);
     for (const art of otherArts.slice(0, 4)) {
       const provLbl = art.provenance_label || formatTimestampSource(art.provenance);
-      rows.push([`Artefact (${art.name})`, `${formatPractitionerTimestamp(art.captured_at, "UTC")} (${provLbl})`, art.captured_at]);
+      rows.push([`Artefact (${art.name})`, `${formatPractitionerTimestamp(art.captured_at)} (${provLbl})`, art.captured_at]);
     }
     rows.push(["Clock provenance", t.timestamp_source_label || formatTimestampSource(t.timestamp_source), ""]);
     if (t.attempt_id || t.run_id) {
@@ -163,21 +163,21 @@ export function createExecutionDiagnostics({
     }
     if (errorSummary) lines.push(`Failure reason: ${errorSummary}`);
     const t = timing || {};
-    lines.push(`Execution started: ${formatPractitionerTimestamp(t.started_at, "UTC")}`);
-    lines.push(`Runner return / ended: ${formatPractitionerTimestamp(t.ended_at, "UTC")}`);
+    lines.push(`Execution started: ${formatPractitionerTimestamp(t.started_at)}`);
+    lines.push(`Runner return / ended: ${formatPractitionerTimestamp(t.ended_at)}`);
     if (t.screenshot_captured_at) {
       const sProv = t.screenshot_timestamp_provenance_label || formatTimestampSource(t.screenshot_timestamp_provenance);
-      lines.push(`Screenshot captured: ${formatPractitionerTimestamp(t.screenshot_captured_at, "UTC")} (${sProv})`);
+      lines.push(`Screenshot captured: ${formatPractitionerTimestamp(t.screenshot_captured_at)} (${sProv})`);
     } else {
       lines.push("Screenshot captured: Not recorded");
     }
     if (t.native_puma_started_at || t.native_puma_ended_at) {
-      lines.push(`Native PUMA timestamp: ${formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at, "UTC")} (Native PUMA recorded timestamp)`);
+      lines.push(`Native PUMA timestamp: ${formatPractitionerTimestamp(t.native_puma_started_at || t.native_puma_ended_at)} (Native PUMA recorded timestamp)`);
     }
     const otherArtTs = (Array.isArray(t.artifact_timestamps) ? t.artifact_timestamps : [])
       .filter((a) => a && a.kind !== "Screenshot" && a.captured_at);
     for (const art of otherArtTs.slice(0, 4)) {
-      lines.push(`Artefact (${art.name}): ${formatPractitionerTimestamp(art.captured_at, "UTC")} (${art.provenance_label || formatTimestampSource(art.provenance)})`);
+      lines.push(`Artefact (${art.name}): ${formatPractitionerTimestamp(art.captured_at)} (${art.provenance_label || formatTimestampSource(art.provenance)})`);
     }
     const totalMs = t.total_elapsed_ms ?? legacyDiag?.duration_ms ?? null;
     const timingParts = [
@@ -251,7 +251,7 @@ export function createExecutionDiagnostics({
       : prOutcome === "contradicted" ? "ic-prov-bad"
       : prOutcome === "inconclusive" ? "ic-prov-warn"
       : "ic-prov-muted";
-    const prStamp = pr?.recorded_at ? ` · ${new Date(pr.recorded_at).toLocaleString()}` : "";
+    const prStamp = pr?.recorded_at ? ` · ${formatPractitionerTimestamp(pr.recorded_at)}` : "";
     const prActorNote = pr ? ` (${pr.actor || "practitioner"}${prStamp})` : "";
     const expObsTxt = rev?.expected_state_observed === true ? "Runner reported expected state"
       : rev?.expected_state_observed === false ? "Runner reported a different state"

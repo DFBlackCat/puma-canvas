@@ -1,0 +1,191 @@
+"""Wave 8 verification: traffic-light colours, offline IANA timezones, and beautified CSV/XLSX exports."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from pathlib import Path
+import shutil
+import os
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+from openpyxl import load_workbook
+
+_TMP_ROOT = tempfile.mkdtemp(prefix="puma_wave8_test_")
+os.environ.setdefault("PUMA_WORKBENCH_DATA", _TMP_ROOT)
+
+import check_package
+import export
+from puma_canvas import timezones as canvas_tz
+import server
+import workbench as wb
+from tests.test_wave1_exports_markers_ux22 import _build_physical_run_fixture
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CANVAS_CSS = REPO_ROOT / "ui" / "canvas.css"
+CONCEPT_CSS = REPO_ROOT / "ui" / "concept-shell.css"
+NOTICE_MD = REPO_ROOT / "ui" / "assets" / "sounds" / "NOTICE.md"
+
+
+class TestWave8TrafficLightAndSoundProvenance(unittest.TestCase):
+    def test_traffic_light_execution_colours(self) -> None:
+        css = CANVAS_CSS.read_text(encoding="utf-8")
+        concept = CONCEPT_CSS.read_text(encoding="utf-8")
+        self.assertIn("--ic-warn: #ea580c;", css)
+        self.assertIn("--ic-warn: #fb923c;", css)
+        self.assertIn(".ic-node.ic-exec-review", css)
+        self.assertIn(".ic-node.ic-exec-returned", css)
+        self.assertRegex(
+            css,
+            r"\.ic-bp-prog-seg-verified,\s*\.ic-bp-prog-seg-confirmed,\s*\.ic-bp-prog-seg-returned,\s*\.ic-bp-prog-seg-passed\s*\{\s*background:\s*var\(--ic-good\);",
+        )
+        self.assertRegex(
+            css,
+            r"\.ic-st-returned\s*\{[^}]*var\(--ic-good-tint\)[^}]*var\(--ic-good-ink\)",
+        )
+        self.assertIn(".ic-exec-popover.tone-returned::before { background: var(--ic-good); }", css)
+        self.assertIn("#plan-projection-content .ic-projection-card.ic-exec-returned", concept)
+        self.assertIn("#plan-projection-content .ic-projection-card.ic-exec-review", concept)
+
+    def test_notice_md_covers_all_24_soft_mp3s(self) -> None:
+        notice = NOTICE_MD.read_text(encoding="utf-8")
+        mp3_files = sorted(p.name for p in (REPO_ROOT / "ui" / "assets" / "sounds" / "soft").glob("*.mp3"))
+        self.assertEqual(len(mp3_files), 24)
+        for name in mp3_files:
+            self.assertIn(f"soft/{name}", notice)
+
+
+class TestWave8OfflineTimezones(unittest.TestCase):
+    def test_full_listing_and_uk_default(self) -> None:
+        self.assertEqual(canvas_tz.DEFAULT_TIMEZONE, "Europe/London")
+        items = canvas_tz.list_timezones()
+        self.assertGreaterEqual(len(items), 400)
+        self.assertEqual(items[0]["id"], "Europe/London")
+        self.assertEqual(items[1]["id"], "UTC")
+
+    def test_uk_winter_gmt_and_summer_bst_and_ny_dst(self) -> None:
+        winter = canvas_tz.format_timestamp("2026-12-19T06:34:31.123+00:00", "Europe/London")
+        self.assertEqual(winter, "2026-12-19 06:34:31.123 GMT (+00:00)")
+        summer = canvas_tz.format_timestamp("2026-07-19T06:34:31.456Z", "Europe/London")
+        self.assertEqual(summer, "2026-07-19 07:34:31.456 BST (+01:00)")
+        ny_summer = canvas_tz.format_timestamp("2026-07-19T12:00:00Z", "America/New_York")
+        self.assertIn("08:00:00.000", ny_summer)
+        self.assertIn("(-04:00)", ny_summer)
+        ny_winter = canvas_tz.format_timestamp("2026-12-19T12:00:00Z", "America/New_York")
+        self.assertIn("07:00:00.000", ny_winter)
+        self.assertIn("(-05:00)", ny_winter)
+
+    def test_invalid_timezone_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            canvas_tz.normalize_timezone("Mars/Olympus_Mons")
+
+    def test_api_timezones_endpoint(self) -> None:
+        from http.server import ThreadingHTTPServer
+        import threading
+        import urllib.request
+        import urllib.error
+
+        class _TestServer(ThreadingHTTPServer):
+            preview = True
+
+        httpd = _TestServer(("127.0.0.1", 0), server.Handler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/timezones", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(payload["default"], "Europe/London")
+            self.assertGreaterEqual(len(payload["timezones"]), 400)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class TestWave8BeautifiedExports(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="puma-wave8-exp-")
+        cls.fixture_dir = Path(cls._tmp.name) / "fixtures"
+        cls.fixture_dir.mkdir(parents=True, exist_ok=True)
+        wb.setup()
+        cls.fixture = _build_physical_run_fixture(
+            cls.fixture_dir,
+            srun_id="srun-wave8-001",
+            add_observation=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_beautified_xlsx_styles_tz_and_formula_safety(self) -> None:
+        _, xlsx_bytes = export.make_scenario_run_workbook(self.fixture["srun_id"], tz_name="Europe/London")
+        book = load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+        self.assertIn("Execution summary", book.sheetnames)
+        self.assertIn("Activities & attempts", book.sheetnames)
+
+        summary_ws = book["Execution summary"]
+        self.assertEqual(summary_ws.sheet_properties.tabColor.rgb[-6:], "1E3A8A")
+        self.assertEqual(summary_ws.page_setup.orientation, "landscape")
+        self.assertEqual(summary_ws.page_setup.fitToWidth, 1)
+        self.assertEqual(summary_ws.print_title_rows, "$1:$4")
+        self.assertEqual(summary_ws.cell(1, 1).font.name, "Segoe UI")
+        self.assertEqual(summary_ws.cell(5, 1).fill.fgColor.rgb[-6:], "F1F5F9")
+        summary_map = {summary_ws.cell(r, 1).value: summary_ws.cell(r, 2).value for r in range(5, summary_ws.max_row + 1)}
+        self.assertEqual(summary_map.get("Display timezone"), "Europe/London")
+        self.assertIn("GMT (+00:00)", str(summary_map.get("Started (Europe/London)")))
+        # Execution state "completed" gets green badge fill
+        exec_state_row = [r for r in range(5, summary_ws.max_row + 1) if summary_ws.cell(r, 1).value == "Execution state"][0]
+        self.assertEqual(summary_ws.cell(exec_state_row, 2).fill.fgColor.rgb[-6:], "DCFCE7")
+
+        act_ws = book["Activities & attempts"]
+        self.assertEqual(act_ws.sheet_properties.tabColor.rgb[-6:], "2563EB")
+        headers = [act_ws.cell(4, c).value for c in range(1, act_ws.max_column + 1)]
+        self.assertIn("Started (Europe/London)", headers)
+        # Non-uniform auto-fitted widths
+        widths = {act_ws.column_dimensions[col].width for col in act_ws.column_dimensions}
+        self.assertGreater(len(widths), 2)
+        # Check non-zero offset conversion (America/New_York: 01:00 UTC -> 20:00 prev day)
+        _, ny_bytes = export.make_scenario_run_workbook(self.fixture["srun_id"], tz_name="America/New_York")
+        ny_book = load_workbook(io.BytesIO(ny_bytes), data_only=False)
+        ny_ws = ny_book["Activities & attempts"]
+        ny_headers = [ny_ws.cell(4, c).value for c in range(1, ny_ws.max_column + 1)]
+        started_col = ny_headers.index("Started (America/New_York)") + 1
+        self.assertEqual(ny_ws.cell(5, started_col).value.hour, 20)
+        self.assertEqual(ny_ws.cell(5, started_col).value.day, 18)
+
+    def test_beautified_csv_tz_newlines_and_package_consistency(self) -> None:
+        _, csv_bytes = export.make_scenario_run_csv(self.fixture["srun_id"], tz_name="Europe/London")
+        self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"\r\n", csv_bytes)
+        text = csv_bytes.decode("utf-8-sig")
+        rows = list(csv.reader(io.StringIO(text)))
+        headers = rows[0]
+        self.assertEqual(headers[0], "Execution ID")
+        self.assertEqual(headers[-1], "Planned test markers")
+        self.assertIn("Started (Europe/London)", headers)
+        started_idx = headers.index("Started (Europe/London)")
+        self.assertEqual(rows[1][started_idx], "2026-12-19 01:00:00.000 GMT (+00:00)")
+        self.assertEqual(export._clean_csv_text("line 1\r\nline 2\n=SUM(A1)"), "line 1 | line 2 | =SUM(A1)")
+        self.assertEqual(export._clean_csv_text("=SUM(A1)\nline 2"), "'=SUM(A1) | line 2")
+
+        # Full package in Europe/London preserves canonical UTC in manifest/JSONL and passes check_package.
+        _, zip_bytes = export.make_scenario_run_evidence_package(self.fixture["srun_id"], tz_name="Europe/London")
+        receipt = check_package.check(zip_bytes, run_id=self.fixture["srun_id"])
+        self.assertEqual(receipt["status"], "consistent")
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            self.assertEqual(manifest["execution"]["started_at"], "2026-12-19T01:00:00.000Z")
+            pkg_csv = zf.read("activities.csv").decode("utf-8-sig")
+            self.assertIn("Started (Europe/London)", pkg_csv)
+            self.assertIn("2026-12-19 01:00:00.000 GMT (+00:00)", pkg_csv)
+
+
+if __name__ == "__main__":
+    unittest.main()

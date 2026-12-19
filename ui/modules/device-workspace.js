@@ -1,5 +1,6 @@
 import { esc, phoneDisplayName } from "/modules/text.js";
 import { appLogo } from "/icons.js";
+import { formatPractitionerTimestamp } from "/modules/recording-clock.js";
 
 export function createDeviceWorkspace({
   $, state, devModal, RECIPIENT_FIELDS, appFriendlyNameByPackage, appIdByPackage,
@@ -142,7 +143,7 @@ export function createDeviceWorkspace({
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Build</span><span class="ic-dev-kv-val"><code>${esc(obs.os_build || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "unknown")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Hardware / ADB serial</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
-            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? new Date(obs.last_seen).toLocaleString() : "Never observed")}</span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? formatPractitionerTimestamp(obs.last_seen) : "Never observed")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · period <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
           </div>
         </div>`;
@@ -609,7 +610,7 @@ export function createDeviceWorkspace({
               title = "Recipient updated";
               glyph = "✉";
             }
-            const stamp = ev.occurred_at ? new Date(ev.occurred_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "medium" }) : "";
+            const stamp = ev.occurred_at ? formatPractitionerTimestamp(ev.occurred_at) : "";
             const techObj = {
               activity_type: ev.activity_type,
               actor: ev.actor || "system",

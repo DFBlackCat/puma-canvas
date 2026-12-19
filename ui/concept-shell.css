@@ -168,15 +168,24 @@
 .ic-projection-card strong,.ic-projection-card .ic-projection-meta,.ic-projection-link { overflow-wrap:anywhere; }
 #plan-projection-content .ic-projection-card:hover { background-color:var(--studio-raise); }
 #plan-projection-content .ic-projection-card:focus-visible { outline:2px solid var(--studio-focus); outline-offset:2px; }
-#plan-projection-content .ic-projection-card.ic-exec-verified { border-left-color:var(--ic-verified-ink); }
+#plan-projection-content .ic-projection-card.ic-exec-verified,
 #plan-projection-content .ic-projection-card.ic-exec-green,
-#plan-projection-content .ic-projection-card.ic-exec-passed { border-left-color:var(--ic-good); }
-#plan-projection-content .ic-projection-card.ic-exec-returned { border-left-color:var(--ic-returned-ink); }
+#plan-projection-content .ic-projection-card.ic-exec-passed,
+#plan-projection-content .ic-projection-card.ic-exec-returned {
+  border-left-color:var(--ic-good);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--ic-good) 20%, transparent);
+}
 #plan-projection-content .ic-projection-card.ic-exec-amber,
 #plan-projection-content .ic-projection-card.ic-exec-inconclusive,
-#plan-projection-content .ic-projection-card.ic-exec-review { border-left-color:var(--ic-warn-ink); }
+#plan-projection-content .ic-projection-card.ic-exec-review {
+  border-left-color:var(--ic-warn);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--ic-warn) 22%, transparent);
+}
 #plan-projection-content .ic-projection-card.ic-exec-red,
-#plan-projection-content .ic-projection-card.ic-exec-failed { border-left-color:var(--ic-bad); }
+#plan-projection-content .ic-projection-card.ic-exec-failed {
+  border-left-color:var(--ic-bad);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--ic-bad) 20%, transparent);
+}
 #plan-projection-content .ic-projection-card.ic-exec-muted,
 #plan-projection-content .ic-projection-card.ic-exec-skipped,
 #plan-projection-content .ic-projection-card.ic-exec-cancelled { border-left-color:var(--ic-text-subtle); }

@@ -1,6 +1,7 @@
 import { esc } from "/modules/text.js";
 import { formatRunDateFull, formatRunDateHuman } from "/modules/trace-inspector.js";
 import { createPackageInspector } from "/modules/package-inspector.js";
+import { getDisplayTimezone, setDisplayTimezone, renderTimezoneOptionsHtml, formatPractitionerTimestamp } from "/modules/recording-clock.js";
 
 export function createRunHistory({
   $, $$, state, api, applyLoadedScenario, confirmUnsavedScenarioChanges, getCurrentPlanCheck, isScenarioDirty,
@@ -124,6 +125,7 @@ export function createRunHistory({
       },
     ];
 
+    const initialTz = getDisplayTimezone();
     body.innerHTML = `
       <div class="ic-export-opts">
         ${[options.at(-1), ...options.slice(0, -1)].map((o) => `
@@ -137,15 +139,43 @@ export function createRunHistory({
           </label>
         `).join("")}
       </div>
+      <div class="ic-field" style="margin:10px 0 6px;">
+        <label for="export-tz-select">Timestamp timezone (CSV &amp; Excel)</label>
+        <input type="search" id="export-tz-filter" placeholder="Filter timezones (e.g. London, UTC, New York)…" autocomplete="off">
+        <select id="export-tz-select">${renderTimezoneOptionsHtml(initialTz)}</select>
+        <small id="export-tz-preview" class="ic-muted"></small>
+        <label class="ic-field-inline" style="margin-top:4px;">
+          <input type="checkbox" id="export-tz-save-default" checked>
+          <span>Use this timezone as my default</span>
+        </label>
+      </div>
       <div class="ic-export-scope-note">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="flex-shrink:0;margin-top:2px;" aria-hidden="true">
           <path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5A5.5 5.5 0 0 0 8 2.5Zm0 3v3l2 1.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
         </svg>
-        <span>${isSyn ? "Simulation only. No phone activity is established." : "Original files may contain private information. Review them before sharing."} Only the selected run is exported.</span>
+        <span>${isSyn ? "Simulation only. No phone activity is established." : "Original files may contain private information. Review them before sharing."} Only the selected run is exported. Canonical UTC is preserved in manifest.json and JSONL.</span>
       </div>
       <div id="export-run-error" class="ic-form-error" role="alert" hidden></div>
       <button type="button" id="export-run-submit-btn" class="ic-pill ic-btn-primary-dark ic-export-submit">Export full package</button>
     `;
+
+    const exportTzFilter = $("#export-tz-filter", body);
+    const exportTzSelect = $("#export-tz-select", body);
+    const exportTzPreview = $("#export-tz-preview", body);
+    const updateExportTzPreview = () => {
+      if (!exportTzPreview || !exportTzSelect) return;
+      const tz = exportTzSelect.value || initialTz;
+      const sample = runMeta.started_at || new Date().toISOString();
+      exportTzPreview.textContent = `Preview: ${formatPractitionerTimestamp(sample, tz)}`;
+    };
+    if (exportTzFilter && exportTzSelect) {
+      exportTzFilter.oninput = () => {
+        const cur = exportTzSelect.value || initialTz;
+        exportTzSelect.innerHTML = renderTimezoneOptionsHtml(cur, exportTzFilter.value);
+      };
+      exportTzSelect.onchange = updateExportTzPreview;
+      updateExportTzPreview();
+    }
 
     const clearExportErr = () => {
       const errEl = $("#export-run-error", body);
@@ -182,6 +212,10 @@ export function createRunHistory({
       const btn = $("#export-run-submit-btn", body);
       btn.disabled = true;
       btn.textContent = "Preparing export…";
+      const selectedTz = $("#export-tz-select", body)?.value || getDisplayTimezone();
+      if ($("#export-tz-save-default", body)?.checked) {
+        setDisplayTimezone(selectedTz);
+      }
       try {
         const resp = await fetch(`/api/scenario-runs/${encodeURIComponent(runMeta.id)}/export`, {
           method: "POST",
@@ -189,7 +223,12 @@ export function createRunHistory({
             "Content-Type": "application/json",
             "X-PUMA-Token": state.config.token || "",
           },
-          body: JSON.stringify({ formats, scenario_id:runMeta.scenario_id, revision:runMeta.scenario_revision }),
+          body: JSON.stringify({
+            formats,
+            scenario_id: runMeta.scenario_id,
+            revision: runMeta.scenario_revision,
+            timezone: selectedTz,
+          }),
         });
         if (!resp.ok) {
           const errPayload = await resp.json().catch(() => ({}));

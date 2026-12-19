@@ -1840,6 +1840,7 @@ function deleteSelected() {
     state.scenario.edges = state.scenario.edges.filter((e) => !state.selectedNodes.has(e.from) && !state.selectedNodes.has(e.to));
     state.selectedNodes.clear();
   }
+  playSound("ui", "delete");
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();

@@ -30,6 +30,7 @@ import integration_hub
 import location_provider
 import presentation_catalog
 from puma_canvas.app_artwork import read_asset as read_app_artwork
+from puma_canvas import timezones as canvas_tz
 
 import preview_seed
 import scenario_engine
@@ -357,6 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/jobs": wb.jobs,
             "/api/appium": wb.appium_health,
             "/api/fixtures": farm_domain.list_fixtures,
+            "/api/timezones": lambda: {"default": canvas_tz.DEFAULT_TIMEZONE, "timezones": canvas_tz.list_timezones()},
         }
         if route in getters:
             self._json(getters[route]())
@@ -502,13 +504,15 @@ class Handler(BaseHTTPRequestHandler):
                 run_obj["operator_notes"] = notes
                 self._json(run_obj)
             elif len(parts) == 5 and parts[4] == "export.csv":
-                fname, data = export.make_scenario_run_csv(parts[3])
+                tz_name = str(query.get("tz") or "UTC")
+                fname, data = export.make_scenario_run_csv(parts[3], tz_name=tz_name)
                 self._send(data, "text/csv; charset=utf-8", filename=fname)
             elif len(parts) == 5 and parts[4] == "export.jsonl":
                 fname, data = export.make_scenario_run_jsonl(parts[3])
                 self._send(data, "application/x-ndjson; charset=utf-8", filename=fname)
             elif len(parts) == 5 and parts[4] == "export.xlsx":
-                fname, data = export.make_scenario_run_workbook(parts[3])
+                tz_name = str(query.get("tz") or "UTC")
+                fname, data = export.make_scenario_run_workbook(parts[3], tz_name=tz_name)
                 self._send(
                     data,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -522,7 +526,8 @@ class Handler(BaseHTTPRequestHandler):
                     filename=fname,
                 )
             elif len(parts) == 5 and parts[4] == "export-package.zip":
-                fname, data = export.make_scenario_run_evidence_package(parts[3])
+                tz_name = str(query.get("tz") or "UTC")
+                fname, data = export.make_scenario_run_evidence_package(parts[3], tz_name=tz_name)
                 self._send(data, "application/zip", filename=fname)
             else:
                 self._json({"error": "Execution action not found."}, 404)
@@ -597,10 +602,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"console": wb.console(route.split("/")[-1])})
         elif route == "/api/export.xlsx" or route.startswith("/api/export.xlsx/"):
             run_id = route.split("/")[-1] if route.startswith("/api/export.xlsx/") else None
+            tz_name = str(query.get("tz") or "UTC")
             wb_bytes = (
-                export.make_workbook(run_id=run_id)
+                export.make_workbook(run_id=run_id, tz_name=tz_name)
                 if run_id is not None
-                else export.make_workbook(allow_all_runs=True)
+                else export.make_workbook(allow_all_runs=True, tz_name=tz_name)
             )
             self._send(wb_bytes,
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -609,7 +615,8 @@ class Handler(BaseHTTPRequestHandler):
             tail = route.split("/")[-1]
             if tail.endswith(".xlsx"):
                 dev_id = tail[:-5]
-                self._send(export.make_device_workbook(dev_id, epoch_id=str(query.get("epoch_id") or "")),
+                tz_name = str(query.get("tz") or "UTC")
+                self._send(export.make_device_workbook(dev_id, epoch_id=str(query.get("epoch_id") or ""), tz_name=tz_name),
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            filename=f"PUMA-device-{dev_id[:10]}.xlsx")
             elif tail.endswith(".json"):
@@ -1633,7 +1640,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Export request body must be a JSON object.")
             formats = body.get("formats")
-            fname, mime, data = export.make_scenario_run_export_bundle(parts[3], formats)
+            tz_name = body.get("timezone", "UTC")
+            fname, mime, data = export.make_scenario_run_export_bundle(parts[3], formats, tz_name=tz_name)
             receipt = None
             if any(fmt.lower().strip() == "package" for fmt in formats):
                 # Re-open the actual finished bytes through a separate, read-only implementation.

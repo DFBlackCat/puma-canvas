@@ -45,51 +45,73 @@
 
   const MP3_BASE = "/assets/sounds/soft";
   const ALL_MP3_URLS = Object.freeze([
+    `${MP3_BASE}/blocked.mp3`,
+    `${MP3_BASE}/cancel.mp3`,
+    `${MP3_BASE}/check.mp3`,
     `${MP3_BASE}/checkpoint.mp3`,
+    `${MP3_BASE}/close.mp3`,
     `${MP3_BASE}/complete.mp3`,
     `${MP3_BASE}/connect.mp3`,
+    `${MP3_BASE}/delete.mp3`,
+    `${MP3_BASE}/disconnect.mp3`,
     `${MP3_BASE}/drop.mp3`,
     `${MP3_BASE}/error.mp3`,
+    `${MP3_BASE}/info.mp3`,
     `${MP3_BASE}/notification.mp3`,
+    `${MP3_BASE}/open.mp3`,
     `${MP3_BASE}/progress-step.mp3`,
+    `${MP3_BASE}/redo.mp3`,
+    `${MP3_BASE}/select.mp3`,
+    `${MP3_BASE}/snap.mp3`,
     `${MP3_BASE}/start.mp3`,
     `${MP3_BASE}/stop.mp3`,
+    `${MP3_BASE}/success.mp3`,
+    `${MP3_BASE}/uncheck.mp3`,
+    `${MP3_BASE}/undo.mp3`,
     `${MP3_BASE}/warning.mp3`,
   ]);
 
+  // Mapped verbatim to uisfx.com Soft CC0 cues by valence:
+  // positive -> bright/affirming, negative/low -> dampened/descending, neutral -> crisp/even.
   const CUES = Object.freeze({
     ui: Object.freeze({
-      group: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 523.25, f2: 659.25, ms: 38 }), gain: 0.7 }),
-      phone_pick: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 620, f2: 780, ms: 22 }), gain: 0.65 }),
-      apply: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 660, f2: 880, ms: 26 }), gain: 0.6 }),
-      undo: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 587.33, f2: 440, ms: 32 }), gain: 0.6 }),
-      redo: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 440, f2: 587.33, ms: 32 }), gain: 0.6 }),
-      modal_open: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 528, f2: 704, ms: 35 }), gain: 0.55 }),
-      tick: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 820, f2: 1046.5, ms: 18 }), gain: 0.5 }),
-      note_logged: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.15, gain: 0.60 }),
+      group: Object.freeze({ url: `${MP3_BASE}/select.mp3`, rate: 1.06, gain: 0.72, synth: Object.freeze({ wave: "triangle", f1: 523.25, f2: 659.25, ms: 38 }) }),
+      phone_pick: Object.freeze({ url: `${MP3_BASE}/select.mp3`, rate: 1.0, gain: 0.70, synth: Object.freeze({ wave: "triangle", f1: 620, f2: 780, ms: 22 }) }),
+      apply: Object.freeze({ url: `${MP3_BASE}/success.mp3`, rate: 1.0, gain: 0.72, synth: Object.freeze({ wave: "sine", f1: 660, f2: 880, ms: 26 }) }),
+      undo: Object.freeze({ url: `${MP3_BASE}/undo.mp3`, rate: 1.0, gain: 0.72, synth: Object.freeze({ wave: "triangle", f1: 587.33, f2: 440, ms: 32 }) }),
+      redo: Object.freeze({ url: `${MP3_BASE}/redo.mp3`, rate: 1.0, gain: 0.70, synth: Object.freeze({ wave: "triangle", f1: 440, f2: 587.33, ms: 32 }) }),
+      delete: Object.freeze({ url: `${MP3_BASE}/delete.mp3`, rate: 1.0, gain: 0.74, synth: Object.freeze({ wave: "triangle", f1: 420, f2: 260, ms: 40 }) }),
+      cancel: Object.freeze({ url: `${MP3_BASE}/cancel.mp3`, rate: 1.0, gain: 0.72, synth: Object.freeze({ wave: "triangle", f1: 390, f2: 280, ms: 35 }) }),
+      modal_open: Object.freeze({ url: `${MP3_BASE}/open.mp3`, rate: 1.0, gain: 0.58, synth: Object.freeze({ wave: "sine", f1: 528, f2: 704, ms: 35 }) }),
+      modal_close: Object.freeze({ url: `${MP3_BASE}/close.mp3`, rate: 1.0, gain: 0.55, synth: Object.freeze({ wave: "sine", f1: 640, f2: 480, ms: 30 }) }),
+      info: Object.freeze({ url: `${MP3_BASE}/info.mp3`, rate: 1.0, gain: 0.65, synth: Object.freeze({ wave: "sine", f1: 580, f2: 580, ms: 28 }) }),
+      tick: Object.freeze({ url: `${MP3_BASE}/check.mp3`, rate: 1.0, gain: 0.68, synth: Object.freeze({ wave: "sine", f1: 820, f2: 1046.5, ms: 18 }) }),
+      untick: Object.freeze({ url: `${MP3_BASE}/uncheck.mp3`, rate: 1.0, gain: 0.66, synth: Object.freeze({ wave: "sine", f1: 680, f2: 460, ms: 18 }) }),
+      note_logged: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.06, gain: 0.68 }),
     }),
     flow: Object.freeze({
-      snap_hover: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 740, f2: 880, ms: 16 }), gain: 0.38, cooldownMs: 180 }),
-      place_action: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 1.02, gain: 0.85 }),
-      place_blueprint: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 0.90, gain: 0.88 }),
+      snap_hover: Object.freeze({ url: `${MP3_BASE}/snap.mp3`, rate: 1.0, gain: 0.44, cooldownMs: 180, synth: Object.freeze({ wave: "sine", f1: 740, f2: 880, ms: 16 }) }),
+      place_action: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 1.0, gain: 0.85 }),
+      place_blueprint: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 0.94, gain: 0.88 }),
       connect: Object.freeze({ url: `${MP3_BASE}/connect.mp3`, rate: 1.0, gain: 0.85 }),
       save: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.0, gain: 0.85 }),
     }),
     devices: Object.freeze({
-      connected: Object.freeze({ url: `${MP3_BASE}/connect.mp3`, rate: 1.10, gain: 0.82 }),
-      disconnected: Object.freeze({ url: `${MP3_BASE}/stop.mp3`, rate: 0.86, lowpass: 1400, gain: 0.80 }),
-      hold_cleared: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.12, gain: 0.82 }),
+      connected: Object.freeze({ url: `${MP3_BASE}/connect.mp3`, rate: 1.06, gain: 0.82 }),
+      disconnected: Object.freeze({ url: `${MP3_BASE}/disconnect.mp3`, rate: 1.0, gain: 0.82 }),
+      hold_cleared: Object.freeze({ url: `${MP3_BASE}/success.mp3`, rate: 1.0, gain: 0.82 }),
     }),
     execution: Object.freeze({
       start: Object.freeze({ url: `${MP3_BASE}/start.mp3`, rate: 1.0, gain: 0.85 }),
-      step_start: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 0.92, gain: 0.45 }),
-      step: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 1.04, gain: 0.75 }),
-      blueprint_complete: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.08, gain: 0.82 }),
+      step_start: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 0.94, gain: 0.45 }),
+      step: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 1.0, gain: 0.72 }),
+      blueprint_complete: Object.freeze({ url: `${MP3_BASE}/success.mp3`, rate: 1.0, gain: 0.84 }),
       checkpoint: Object.freeze({ url: `${MP3_BASE}/notification.mp3`, rate: 1.0, gain: 0.85 }),
       review: Object.freeze({ url: `${MP3_BASE}/notification.mp3`, rate: 1.0, gain: 0.85 }),
       complete: Object.freeze({ url: `${MP3_BASE}/complete.mp3`, rate: 1.0, gain: 0.9 }),
       stop: Object.freeze({ url: `${MP3_BASE}/stop.mp3`, rate: 1.0, gain: 0.85, cooldownMs: 350 }),
-      export_ready: Object.freeze({ url: `${MP3_BASE}/complete.mp3`, rate: 1.10, gain: 0.85 }),
+      blocked: Object.freeze({ url: `${MP3_BASE}/blocked.mp3`, rate: 1.0, gain: 0.86, priority: "alert", cooldownMs: 250 }),
+      export_ready: Object.freeze({ url: `${MP3_BASE}/complete.mp3`, rate: 1.06, gain: 0.85 }),
       warning: Object.freeze({ url: `${MP3_BASE}/warning.mp3`, rate: 1.0, gain: 0.85, priority: "alert" }),
       error: Object.freeze({ url: `${MP3_BASE}/error.mp3`, rate: 1.0, gain: 0.9, priority: "alert", cooldownMs: 350 }),
     }),
@@ -543,7 +565,7 @@
 
     applyGains();
 
-    if (cue.synth) {
+    if (!cue.url && cue.synth) {
       return playSynthCue(ctx, cue, cat, force);
     }
 
@@ -552,17 +574,21 @@
       if (scheduleBuffer(ctx, cached, cue, cat, force)) {
         return true;
       }
-      return playWithHtmlAudio(cue, cat, force);
+      return playWithHtmlAudio(cue, cat, force) || Boolean(cue.synth && playSynthCue(ctx, cue, cat, force));
     }
 
     loadCueBuffer(ctx, cue.url)
       .then((buffer) => {
         if (!scheduleBuffer(ctx, buffer, cue, cat, force)) {
-          playWithHtmlAudio(cue, cat, force);
+          if (!playWithHtmlAudio(cue, cat, force) && cue.synth) {
+            playSynthCue(ctx, cue, cat, force);
+          }
         }
       })
       .catch(() => {
-        playWithHtmlAudio(cue, cat, force);
+        if (!playWithHtmlAudio(cue, cat, force) && cue.synth) {
+          playSynthCue(ctx, cue, cat, force);
+        }
       });
 
     return true;
