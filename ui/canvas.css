@@ -628,7 +628,7 @@ body {
 }
 
 .ic-more-wrap {
-  position: static;
+  position: relative;
 }
 
 .ic-popover {
@@ -666,7 +666,6 @@ body {
   max-width: min(320px, calc(100vw - 24px));
   max-height: calc(100dvh - 80px);
   padding: 8px;
-  display: flex;
   flex-direction: column;
   gap: 4px;
   overflow-x: hidden;
@@ -674,6 +673,11 @@ body {
   border-radius: 12px;
   border-color: var(--ic-border);
   box-shadow: var(--studio-shadow, 0 12px 32px rgba(24, 24, 27, 0.14));
+}
+
+#more-popover:not([hidden]),
+.ic-more-menu:not([hidden]) {
+  display: flex;
 }
 
 #more-popover .ic-menu-item,
