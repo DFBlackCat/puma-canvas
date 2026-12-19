@@ -8,8 +8,23 @@ export function bindDialogInteractions({
   renderDeviceControl, runScenario, scheduleValidation, snapshotHistory, spawnControlNode, toast,
   validateCurrentScenario, watchCompatibility
 }) {
+  // Clear inline save status when defaults/profile controls change.
+  const clearSaveStatus = (target) => {
+    const id = target?.id || "";
+    if (id.startsWith("def-")) {
+      const el = $("#defaults-save-status");
+      if (el) el.textContent = "";
+    } else if (id.startsWith("prof-")) {
+      const el = $("#profile-save-status");
+      if (el) el.textContent = "";
+    }
+  };
+  $("#aux-dialog-body").addEventListener("input", (e) => {
+    clearSaveStatus(e.target);
+  });
   // Aux dialog Evolution / Validation / Integrations / Step Execution / Profiles actions
   $("#aux-dialog-body").addEventListener("change", (e) => {
+    clearSaveStatus(e.target);
     const iconSlot = e.target?.id && $(`[data-app-icon-for="${CSS.escape(e.target.id)}"]`);
     if (iconSlot) iconSlot.innerHTML = appLogo(e.target.value, 16);
     if (e.target.id === "prof-dev" || e.target.id === "prof-app") {
@@ -246,12 +261,15 @@ export function bindDialogInteractions({
           : await api(`integrations/${encodeURIComponent(aid)}/regression`, { device_id: did, mode: "offline" });
         if (!reg || !panel?.isConnected) return;
         const statuses = reg.batch_results?.map((row) => ({ ...row, test_status: row.status })) || reg.action_statuses || [];
+        const appActions = state.apps?.[aid]?.actions || [];
         const rowsHtml = statuses.map((st) => {
-          const badgeCls = st.test_status === "passed" ? "ic-st-tested" : (st.test_status === "failed" ? "ic-st-error" : "ic-st-configured");
+          const badgeCls = st.test_status === "passed" ? "ic-st-tested" : (st.test_status === "failed" ? "ic-st-failed" : "ic-st-configured");
           const expTag = st.exploratory && st.test_status === "passed" ? " (exploratory)" : "";
           const errDet = st.exception_type ? ` — <code>${esc(st.exception_type)}: ${esc(st.exception_message || "")}</code>` : "";
           const shotLink = st.screenshot_url ? ` <a href="${esc(st.screenshot_url)}" target="_blank">Screenshot</a>` : "";
-          return `<div class="ic-issue-row"><span><code>${esc(st.action_id)}</code> · ${esc(st.reason)}${errDet}${shotLink}</span>` +
+          const action = appActions.find((a) => a.id === st.action_id);
+          const actionLabel = action?.label || st.action_id;
+          return `<div class="ic-issue-row"><span><strong>${esc(actionLabel)}</strong> · ${esc(st.reason)}${errDet}${shotLink}</span>` +
             `<span class="ic-badge-pill ${badgeCls}">${esc(st.test_status)}${esc(expTag)}</span></div>`;
         }).join("");
         panel.innerHTML = `<div class="ic-layer-card"><div class="ic-layer-head"><strong>${esc(reg.name)}</strong>` +
@@ -272,8 +290,9 @@ export function bindDialogInteractions({
         const alias = ($("#reg-dev-alias")?.value || "").trim();
         const serial = ($("#reg-dev-serial")?.value || "").trim();
         const model = ($("#reg-dev-model")?.value || "").trim() || alias;
-        if (!alias || !serial) { toast("Enter phone label and serial.", true); return; }
-        const res = await api("devices", { alias, serial, model, platform: "android", form_factor: "physical" });
+        const platform = $("#reg-dev-platform")?.value || "android";
+        if (!alias || !serial) { toast(platform === "ios" ? "Enter phone label and UDID." : "Enter phone label and ADB serial.", true); return; }
+        const res = await api("devices", { alias, serial, model, platform, form_factor: "physical" });
         const dev = res.device;
         await refreshBootstrapCatalog();
         const assignNid = e.target.dataset.assignNode;
@@ -368,6 +387,9 @@ export function bindDialogInteractions({
             session: $("#def-int-session")?.value || "stop",
           },
         };
+        const defStatus = $("#defaults-save-status");
+        if (defStatus) defStatus.textContent = "✓ Defaults applied";
+        playSound("flow", "save");
         toast("Applied scenario defaults.");
         renderCanvas();
         void validateCurrentScenario(true);
@@ -386,6 +408,9 @@ export function bindDialogInteractions({
             writes_authorized: $("#prof-writes").checked ? "true" : "false",
           },
         });
+        const profStatus = $("#profile-save-status");
+        if (profStatus) profStatus.textContent = "✓ Profile saved";
+        playSound("flow", "save");
         toast(`Saved ${state.apps[aid].name} profile cleanly.`);
         void validateCurrentScenario(true);
       } else if (e.target.id === "evo-generate-btn") {

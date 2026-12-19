@@ -57,9 +57,14 @@ def direct_hardware_sha256(device_id, *, db=None):
     return hashlib.sha256(hw.encode("utf-8")).hexdigest()
 
 
-def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_run_id=None, owned_plan_digest=None):
+def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_run_id=None, owned_plan_digest=None,
+                             active_child_attempt=None):
     """Fail-closed quarantine status check for a registered physical phone without a bench profile."""
-    from puma_canvas.normal_lifecycle import direct_step_ready_to_continue, review_status
+    from puma_canvas.normal_lifecycle import (
+        direct_child_attempt_active,
+        direct_step_ready_to_continue,
+        review_status,
+    )
     if not serial:
         return {"state": "missing_serial", "quarantine_pending": True, "reuse_authorized": False}
     hw_sha = direct_hardware_sha256(device_id, db=db)
@@ -67,12 +72,18 @@ def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_r
         return {"state": "hardware_identity_missing", "quarantine_pending": True, "reuse_authorized": False}
     try:
         status = review_status(data_dir, serial=serial, hardware_sha256=hw_sha)
-        if (status.get("quarantine_pending") and scenario_run_id and owned_plan_digest
-                and direct_step_ready_to_continue(
+        if status.get("quarantine_pending") and scenario_run_id and owned_plan_digest:
+            if (active_child_attempt and direct_child_attempt_active(
+                    data_dir, serial=serial, hardware_sha256=hw_sha,
+                    attempt=active_child_attempt, scenario_run_id=scenario_run_id,
+                    owned_plan_digest=owned_plan_digest,
+                )):
+                return {**status, "state": "direct_active_attempt", "quarantine_pending": False}
+            if direct_step_ready_to_continue(
                     data_dir, serial=serial, hardware_sha256=hw_sha,
                     scenario_run_id=scenario_run_id, owned_plan_digest=owned_plan_digest,
-                )):
-            return {**status, "state": "direct_same_run_ready", "quarantine_pending": False}
+                ):
+                return {**status, "state": "direct_same_run_ready", "quarantine_pending": False}
         return status
     except (ValueError, OSError, PermissionError, TypeError):
         return {"state": "conflicting_or_unreadable", "quarantine_pending": True, "reuse_authorized": False}
@@ -151,6 +162,7 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
             row = db.execute("""
                 SELECT r.id,r.scenario_id,r.scenario_revision,r.state,r.ended_at,r.validation_json,
                        a.node_id,a.actor_device_id,a.execution_channel,a.finished_at,a.disposition,a.recovered_at,
+                       a.output_key,
                        d.saved_digest,d.compiled_effect,d.activity_admitted_utc,c.claim_digest,c.session_digest
                   FROM canvas_owned_dispatch d
                   JOIN canvas_execution_receipts a ON a.receipt_id=d.receipt_id
@@ -196,11 +208,17 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
                         or os.environ.get("PUMA_NORMAL_PROBE_USB")
                         or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
                     raise OwnedPlanChanged("Direct local run is unavailable under a discovery-only or bench-pinned launch.")
+                active_child_attempt = (
+                    row["output_key"]
+                    if phase in {"child_start", "before_session", "session_opened", "before_navigation", "admit_action"}
+                    else None
+                )
                 if direct_quarantine_status(
                     wb.DATA, row["actor_device_id"], serial, db=db,
                     scenario_run_id=proof["run"], owned_plan_digest=proof["digest"],
+                    active_child_attempt=active_child_attempt,
                 )["quarantine_pending"]:
-                    raise OwnedPlanChanged("A selected test phone needs independent cleanup review before reuse.")
+                    raise OwnedPlanChanged("Check the previous run's cleanup status on this phone before starting another run.")
             else:
                 raise OwnedPlanChanged(ERROR)
             live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"],

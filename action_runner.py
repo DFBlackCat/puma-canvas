@@ -784,6 +784,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         require_owned_transport()
         return check_owned_dispatch(config, device, phase, step=step, claim=owned_claim, session_id=reviewed_sid)
     action_returned_normally = False
+    direct_step_completed_cleanly = False
     scoped_bench = config.pop("_private_normal_bench_context", None)
 
     teardown = "not_required_no_preparation"
@@ -1229,6 +1230,12 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             row.get("status") == "PASS" and row.get("outcome_status") in {"activity_returned","activity_observed_completed"}
             for row in scenarios.values()
         ))
+        direct_step_completed_cleanly = (len(scenarios) == 1 and all(
+            row.get("status") in {"PASS", "INCONCLUSIVE"}
+            and row.get("outcome_status") in {"activity_returned", "activity_observed_completed"}
+            and not row.get("error")
+            for row in scenarios.values()
+        ))
         return 0
     finally:
         root_logger.removeHandler(gtl_handler)
@@ -1306,7 +1313,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         owned_plan_digest=_digest,
                         session_id_sha256=hashlib.sha256(reviewed_sid.encode("utf-8")).hexdigest(),
                         quit_returned=quit_returned,
-                        action_returned_normally=action_returned_normally,
+                        action_returned_normally=direct_step_completed_cleanly,
                         session_absent_verified=session_absent_verified,
                     )
             except Exception as exc:

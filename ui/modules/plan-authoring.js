@@ -45,6 +45,14 @@ export function createPlanAuthoring({
     const laneRole = !leaveRolesBlank ? assignedLaneRole(state.scenario,laneDeviceId) : null;
     if (!leaveRolesBlank && laneDeviceId !== undefined && bpObj.roles?.[0]) {
       roleBindings[bpObj.roles[0].id] = laneDeviceId;
+    } else if (!leaveRolesBlank && bpObj.roles?.length === 1 && state.defaultDeviceId) {
+      const onlyRole = bpObj.roles[0];
+      const defaultDev = (state.devices || []).find((d) => d.id === state.defaultDeviceId);
+      const rolePlat = String(onlyRole?.platform || "").toLowerCase();
+      const devPlat = String(defaultDev?.platform || "").toLowerCase();
+      if (defaultDev && (!rolePlat || rolePlat === "any" || !devPlat || rolePlat === devPlat)) {
+        roleBindings[onlyRole.id] = defaultDev.id;
+      }
     }
     const paramValues = {};
     for (const p of (bpObj.exposed_params || [])) {
@@ -95,7 +103,8 @@ export function createPlanAuthoring({
     }
     state.selectedNodes = new Set([nid]);
     renderCanvas();
-    playSound("interface", "place");
+    playSound("flow", "place_blueprint");
+    if (connectFromId) playSound("flow", "connect");
     scheduleValidation(40);
     void refreshNextCompat();
     return node;
@@ -157,7 +166,7 @@ export function createPlanAuthoring({
     state.scenario.edges.push({ id: "e-" + Math.random().toString(36).slice(2, 7), from: nid, to: target.id, condition: "always" });
     state.selectedNodes = new Set([nid]);
     renderCanvas();
-    playSound("interface", "place");
+    playSound("flow", "place_action");
     void validateCurrentScenario(true);
   }
 
@@ -216,7 +225,8 @@ export function createPlanAuthoring({
     state.selectedNodes = new Set([nid]);
     state.selectedEdgeId = "";
     renderCanvas();
-    playSound("interface", "place");
+    playSound("flow", "place_action");
+    if (connectFromId) playSound("flow", "connect");
     void validateCurrentScenario(true);
     void refreshNextCompat();
     return node;

@@ -9,6 +9,14 @@ export function createNodeEditor({
   openExportBlueprintModal, originBadge, positionInspectorPopover, requestCloseNodeCard,
   revealEditedNode, syncMagicVarDisplay, syncNodeCardDirtyIndicator
 }) {
+  function showAuxDialog() {
+    const dlg = $("#aux-dialog");
+    if (!dlg) return null;
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
+    return dlg;
+  }
+
   function getBlueprintParamMeta(p, snap) {
     const pm = p?.presentation || {};
     let choices = (Array.isArray(p?.choices) && p.choices.length ? p.choices : (Array.isArray(pm.choices) ? pm.choices : [])) || [];
@@ -244,7 +252,7 @@ export function createNodeEditor({
         <p class="ic-inspector-help">Choose the test phone and edit the inputs for this copy. The library blueprint stays unchanged.</p>
         ${bpSuggestionList}
         ${bpIssueBanner}
-        ${needsWriteAuth ? `<div class="ic-sc-safety-bar"><span>Internal write actions require authorisation.</span><button type="button" id="bp-card-auth-writes-btn" class="ic-btn-xs">Authorise writes</button></div>` : ""}
+        ${needsWriteAuth ? `<div class="ic-sc-safety-bar"><span>Some actions inside this blueprint change data or send messages.</span><button type="button" id="bp-card-auth-writes-btn" class="ic-btn-xs">Allow for this plan</button></div>` : ""}
         <div class="ic-bp-card-section">
           <div class="ic-bp-card-section-title">Phones for this group</div>
           <div class="ic-sc-token-rows">${rolesHtml || `<div class="ic-muted">No external roles declared.</div>`}</div>
@@ -281,7 +289,7 @@ export function createNodeEditor({
         </details>
       </div>
       <div class="ic-sc-actions">
-        <span id="sc-foot-status" class="ic-sc-foot-note">${bp.instance_mode === "independent" ? "Unlinked snapshot" : `Pinned v${esc(ver)} · r${rev} · ${(bp.content_hash || "").slice(0, 8)}`}</span>
+        <span id="sc-foot-status" class="ic-sc-foot-note">${bp.instance_mode === "independent" ? "Unlinked snapshot" : `Blueprint v${esc(ver)} (rev ${rev})`}</span>
         <div class="ic-sc-actions-right">
           <button type="button" id="node-cancel-btn" class="ic-btn-xs">Cancel</button>
           <button type="submit" class="ic-pill ic-pill-run">Apply</button>
@@ -589,7 +597,7 @@ export function createNodeEditor({
           `<span id="sc-subgrp-badge" class="ic-subgrp-badge ${missingMatchCount ? "ic-subgrp-warn" : "ic-subgrp-ok"}">${missingMatchCount ? `${missingMatchCount} missing` : "Matched"}</span>` +
           `</summary>` +
           `<div class="ic-sc-subgrp-hint">` +
-          `<span>Use the exact labels shown in Google Maps. Matching a label does not confirm the route was taken.</span>` +
+          `<span>Use the exact place names shown in Google Maps.</span>` +
           `<button type="button" id="sc-match-endpoints-btn" class="ic-btn-xs">Match endpoints</button>` +
           `</div>` +
           `<div class="ic-sc-token-rows">` + routeMatchNames.map(renderExtraRow).join("") + `</div>` +
@@ -751,7 +759,7 @@ export function createNodeEditor({
           `<span>time(s), wait</span>` +
           `<span class="ic-sc-token-wrap" data-field-wrap="repeat_delay_ms"><input type="number" class="ic-sc-token-input" min="0" step="250" inputmode="numeric" name="repeat_delay_ms" value="${esc(String(curDelay))}" aria-label="Delay between repetitions (ms)"></span>` +
           `<span>ms between repetitions.</span>` +
-          `</div><div class="ic-muted">Intentional repetitions (1–50). Distinct from failure retries (<code>max_attempts</code>), which only re-run pre-activity errors.</div>` +
+          `</div><div class="ic-muted">Repeats this step 1–50 times. Separate from failure retries.</div>` +
           `</div>${removeBtn}</div>`;
       }
       if (key === "on_failure") {
@@ -899,7 +907,7 @@ export function createNodeEditor({
         <div id="sc-acct-strip-wrap">${buildAccountStripHtml(resolved)}</div>
         <div id="sc-recip-warn-wrap">${buildRecipWarningHtml(resolved)}</div>
         ${contactsDatalist}
-        ${needsWriteAuth ? `<div class="ic-sc-safety-bar" id="sc-write-auth-bar"><span>Writes to test recipients require authorisation.</span><button type="button" id="sc-auth-writes-btn" class="ic-btn-xs">Authorise writes</button></div><input type="hidden" id="sc-write-auth-hidden" name="sess:writes_authorized" value="">` : ""}
+        ${needsWriteAuth ? `<div class="ic-sc-safety-bar" id="sc-write-auth-bar"><span>Sending to test recipients needs permission for this plan.</span><button type="button" id="sc-auth-writes-btn" class="ic-btn-xs">Allow sending</button></div><input type="hidden" id="sc-write-auth-hidden" name="sess:writes_authorized" value="">` : ""}
         ${primaryHtml}
         ${identitySessHtml ? `<div class="ic-sc-token-rows">${identitySessHtml}</div>` : ""}
         ${requiredSessHtml ? `<div class="ic-sc-req-sess">${requiredSessHtml}</div>` : ""}
@@ -1183,7 +1191,7 @@ export function createNodeEditor({
       }).join("");
     };
 
-    opop.innerHTML = `<input type="search" id="ovr-picker-search" class="ic-ovr-search" placeholder="Search settings to override..." aria-label="Search settings to override"><div id="ovr-picker-list"></div>`;
+    opop.innerHTML = `<input type="search" id="ovr-picker-search" class="ic-ovr-search" placeholder="Search settings to override…" aria-label="Search settings to override"><div id="ovr-picker-list"></div>`;
     renderList("");
     $("#ovr-picker-search", opop)?.addEventListener("input", (ev) => renderList(ev.target.value));
     opop.onclick = (ev) => {
@@ -1243,7 +1251,7 @@ export function createNodeEditor({
       rows.push([pm.display_name || f.label, val + (pm.unit ? ` ${pm.unit}` : ""), s]);
     }
 
-    $("#aux-dialog-title").textContent = `${node.label} — Inherited & Effective Settings`;
+    $("#aux-dialog-title").textContent = `${node.label} — Inherited and effective settings`;
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-muted">All effective values evaluated across scenario defaults, device/app profiles, and explicit action overrides.</p>
       <table class="ic-inh-table">
@@ -1254,10 +1262,10 @@ export function createNodeEditor({
         <button type="button" id="inh-edit-defaults-btn" class="ic-btn-xs">Edit scenario &amp; profile defaults</button>
       </div>
     `;
-    $("#aux-dialog").showModal();
+    showAuxDialog();
     $("#inh-edit-defaults-btn")?.addEventListener("click", () => {
       closeNodeCard();
-      void openDefaultsModal();
+      void openDefaultsModal("", "", { backLabel: "Back to step settings", onBack: () => openInheritedSettingsModal(nodeId) });
     });
   }
 
@@ -1270,7 +1278,7 @@ export function createNodeEditor({
       const stepRows = (snap.steps || []).map((st, idx) =>
         `<tr><td>${idx + 1}</td><td>${esc(st.label || st.action_id)}</td><td><span class="ic-with-logo">${appLogo(st.app_id, 14)}<code>${esc(st.app_id)}.${esc(st.action_id)}</code></span></td><td>${esc(st.role_id || "primary")}</td></tr>`
       ).join("");
-      $("#aux-dialog-title").textContent = `${node.label} — Blueprint Specification`;
+      $("#aux-dialog-title").textContent = `${node.label} — Blueprint specification`;
       $("#aux-dialog-body").innerHTML = `
         <div class="ic-field"><label>Blueprint provenance &amp; version pinning</label>
           <div>Blueprint ID: <code>${esc(bp.blueprint_id || snap.id || "—")}</code> · Instance mode: <code>${esc(bp.instance_mode || "linked")}</code></div>
@@ -1285,7 +1293,7 @@ export function createNodeEditor({
           <button type="button" id="bp-tech-export-btn" class="ic-pill">Export PUMABP1 / JSON</button>
         </div>
       `;
-      $("#aux-dialog").showModal();
+      showAuxDialog();
       $("#bp-tech-export-btn")?.addEventListener("click", () => {
         void openExportBlueprintModal(bp.blueprint_id || snap.id, bp.revision || 0);
       });
@@ -1302,7 +1310,7 @@ export function createNodeEditor({
       return `<tr><td><code>${esc(f.name)}</code></td><td>${esc(f.kind)}${f.required ? " *" : ""}</td><td>${esc(pm.category || "behavioural")} / ${esc(pm.placement || "primary")}</td><td><code>${esc(f.default ?? "—")}</code></td></tr>`;
     }).join("");
 
-    $("#aux-dialog-title").textContent = `${node.label} — Technical Information`;
+    $("#aux-dialog-title").textContent = `${node.label} — Technical information`;
     $("#aux-dialog-body").innerHTML = `
       <div class="ic-field"><label>Implementation</label>
         <div>Module: <code>${esc(app?.module || "—")}.${esc(app?.class_name || "")}</code></div>
@@ -1319,7 +1327,7 @@ export function createNodeEditor({
       ${fieldRows ? `<div class="ic-field"><label>Parameter schema</label><table class="ic-inh-table"><thead><tr><th>Python arg</th><th>Type</th><th>Presentation</th><th>Default</th></tr></thead><tbody>${fieldRows}</tbody></table></div>` : ""}
       ${node.advanced?.notes ? `<div class="ic-field"><label>Selector / execution notes</label><pre class="ic-log-pre" style="max-height:140px;">${esc(node.advanced.notes)}</pre></div>` : ""}
     `;
-    $("#aux-dialog").showModal();
+    showAuxDialog();
   }
 
   function openCardMoreMenu(anchorEl, nodeId) {

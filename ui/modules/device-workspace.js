@@ -126,7 +126,7 @@ export function createDeviceWorkspace({
           </div>
           <div class="ic-field">
             <label for="dev-ov-notes">Operational notes</label>
-            <textarea id="dev-ov-notes" data-ov-field="notes" rows="2" maxlength="1200" placeholder="Non-secret bench setup notes...">${esc(ov.notes)}</textarea>
+            <textarea id="dev-ov-notes" data-ov-field="notes" rows="2" maxlength="1200" placeholder="Non-secret bench setup notes…">${esc(ov.notes)}</textarea>
           </div>
         </div>
 
@@ -143,7 +143,7 @@ export function createDeviceWorkspace({
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "unknown")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Hardware / ADB serial</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? new Date(obs.last_seen).toLocaleString() : "Never observed")}</span></div>
-            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · epoch <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · period <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
           </div>
         </div>`;
     } else if (devModal.tab === "accounts") {
@@ -198,7 +198,7 @@ export function createDeviceWorkspace({
               `</div>` +
             `</div>`;
           }).join("")
-        : `<p class="ic-muted">No test accounts configured for this device epoch yet.</p>`;
+        : `<p class="ic-muted">No test accounts added for this phone yet.</p>`;
 
       const editPkg = editingAcct?.app_package || "";
       const pkgSelectOpts = `<option value="">Select application package…</option>` +
@@ -308,9 +308,8 @@ export function createDeviceWorkspace({
           <h3>Applications</h3>
           <span class="ic-muted" style="font-size:12px;">${userAppsCount} user application${userAppsCount === 1 ? "" : "s"}</span>
         </div>
-        <p class="ic-muted">Saved app details only. The catalogue does not qualify this phone for a run.</p>
         <div class="ic-field" style="margin-bottom:8px;">
-          <input id="dev-app-search" type="search" value="${esc(devModal.appSearch)}" placeholder="Search applications..." aria-label="Search device applications">
+          <input id="dev-app-search" type="search" value="${esc(devModal.appSearch)}" placeholder="Search applications…" aria-label="Search device applications">
         </div>
         <div class="ic-dev-filter-bar">
           <div class="ic-dev-filter-pills" role="group" aria-label="Filter applications">
@@ -402,7 +401,7 @@ export function createDeviceWorkspace({
       ).join("");
 
       const quickAcctHtml = (!accounts.length || devModal.showQuickRecipAccount) ? `
-        <form id="dev-quick-acct-form" class="ic-dev-section-card" style="background:#fafafa;">
+        <form id="dev-quick-acct-form" class="ic-dev-section-card ic-dev-readonly-card">
           <div class="ic-dev-section-head">
             <h3>Quick-create owner account</h3>
             ${accounts.length ? `<button type="button" class="ic-btn-xs" data-recip-hide-quick-acct>Cancel</button>` : ""}
@@ -441,7 +440,7 @@ export function createDeviceWorkspace({
           </div>
         </div>
         <div class="ic-field">
-          <input id="dev-recip-search" type="search" value="${esc(devModal.recipSearch)}" placeholder="Search known recipients..." aria-label="Search known recipients">
+          <input id="dev-recip-search" type="search" value="${esc(devModal.recipSearch)}" placeholder="Search known recipients…" aria-label="Search known recipients">
         </div>
         <div class="ic-dev-section-card">
           <div class="ic-dev-section-head"><h3>Known recipients (${filteredRecips.length})</h3></div>
@@ -569,7 +568,7 @@ export function createDeviceWorkspace({
       const epochs = ws.epochs || [];
       const activeEp = epochs.find((ep) => ep.id === (ws.selected_epoch_id || ws.active_epoch_id));
       const epochSelect = epochs.length > 1
-        ? `<div class="ic-field" style="margin-bottom:8px;"><label for="dev-hist-epoch">Lifecycle epoch</label><select id="dev-hist-epoch">${epochs.map((ep) =>
+        ? `<div class="ic-field" style="margin-bottom:8px;"><label for="dev-hist-epoch">Profile period</label><select id="dev-hist-epoch">${epochs.map((ep) =>
             `<option value="${esc(ep.id)}"${ep.id === ws.selected_epoch_id ? " selected" : ""}>${esc(ep.label)}${ep.is_active ? " (active)" : ""}</option>`
           ).join("")}</select></div>`
         : "";
@@ -601,7 +600,7 @@ export function createDeviceWorkspace({
                 desc = `Updated default timeouts, evidence, or interruption settings for ${devDisplay}.`;
               }
             } else if (ev.activity_type === "device_reset") {
-              title = "Lifecycle epoch started";
+              title = "New profile period started (after phone reset)";
               glyph = "↺";
             } else if (ev.activity_type === "account_saved" || /account/i.test(desc)) {
               title = "Test account configured";
@@ -628,7 +627,7 @@ export function createDeviceWorkspace({
               `<details class="ic-hist-tech"><summary>Technical details</summary><pre>${esc(JSON.stringify(techObj, null, 2))}</pre></details>` +
             `</div>`;
           }).join("") + `</div>`
-        : `<p class="ic-muted">No profile, inventory, account, recipient, or epoch events recorded yet.</p>`;
+        : `<p class="ic-muted">No profile, inventory, account, recipient, or profile period events recorded yet.</p>`;
 
       panelHtml = `
         ${epochSelect}
@@ -666,7 +665,7 @@ export function createDeviceWorkspace({
         <div class="ic-dev-panel" role="tabpanel">${panelHtml}</div>
       </div>
       <div class="ic-dev-modal-foot">
-        <span id="dev-modal-foot-note" class="ic-muted">${devModal.dirty ? "Overview & defaults have unsaved changes" : (ws.is_historical_epoch ? "Viewing historical lifecycle epoch · Accounts & recipients save immediately" : "Accounts & recipients save immediately · Overview & defaults saved")}</span>
+        <span id="dev-modal-foot-note" class="ic-muted">${devModal.dirty ? "Overview & defaults have unsaved changes" : (ws.is_historical_epoch ? "Viewing past profile period · Accounts & recipients save immediately" : "Accounts & recipients save immediately · Overview & defaults saved")}</span>
         <div style="display:flex;gap:8px;align-items:center;">
           <button type="button" class="ic-pill" data-dev-close>Close</button>
           <button type="button" id="dev-save-profile-btn" class="ic-pill ic-pill-run"${devModal.dirty ? "" : " disabled"}>Save overview &amp; defaults</button>
@@ -734,7 +733,7 @@ export function createDeviceWorkspace({
         <div class="ic-dev-head-id">
           <div class="ic-dev-head-copy">
             <div class="ic-dev-head-title-row">
-              <h2 id="dev-modal-title">Test Personas</h2>
+              <h2 id="dev-modal-title">Test personas</h2>
               <span class="ic-dev-badge">${personas.length} configured</span>
             </div>
             <div class="ic-dev-head-sub">Reusable synthetic identities (Alice, Bob, Charlie) with optional non-secret per-app handles.</div>
@@ -770,7 +769,7 @@ export function createDeviceWorkspace({
           </div>
           <div class="ic-field">
             <label for="per-form-notes">Notes</label>
-            <textarea id="per-form-notes" name="notes" rows="2" maxlength="1200" placeholder="Synthetic test persona description...">${esc(editing?.notes || "")}</textarea>
+            <textarea id="per-form-notes" name="notes" rows="2" maxlength="1200" placeholder="Synthetic test persona description…">${esc(editing?.notes || "")}</textarea>
           </div>
           <div class="ic-field">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">

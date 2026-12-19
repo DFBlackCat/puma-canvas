@@ -42,7 +42,7 @@ def _stage_v2_launch_inputs(data, contents, digest, item):
         hw = entry.get("hardware_serial_sha256")
         if (not isinstance(tid, str) or not DIGEST.fullmatch(tid)
                 or not isinstance(hw, str) or not DIGEST.fullmatch(hw) or tid != hw):
-            raise ValueError("v2 target_id must equal its 64-hex hardware_serial_sha256.")
+            raise ValueError("The bench target ID must match its 64-character hardware identity hash.")
         port = entry.get("appium_port")
         sys_port = entry.get("system_port")
         pid = entry.get("appium_pid")
@@ -77,19 +77,19 @@ def _stage_v2_launch_inputs(data, contents, digest, item):
             or params["ReviewedBenchProfileSha256"] != digest("normal-bench-profile.json")):
         raise ValueError("The launch scope and review digest do not match the v2 package.")
     if "ReviewedProbeUsbSerial" in params and params["ReviewedProbeUsbSerial"] not in usb_targets:
-        raise ValueError("ReviewedProbeUsbSerial does not match any reviewed v2 USB target.")
+        raise ValueError("The supplied USB phone serial does not match any reviewed bench target.")
     if "ReviewedProbeWifiEndpoint" in params:
         ep = params["ReviewedProbeWifiEndpoint"]
         if ep not in wifi_targets:
-            raise ValueError("ReviewedProbeWifiEndpoint does not match any reviewed v2 Wi-Fi target.")
+            raise ValueError("The supplied Wi-Fi endpoint does not match any reviewed bench target.")
         if "ReviewedProbeHardwareSerial" in params:
             hw_sha = hashlib.sha256(str(params["ReviewedProbeHardwareSerial"]).encode()).hexdigest()
             if hw_sha != wifi_targets[ep]:
-                raise ValueError("ReviewedProbeHardwareSerial does not match the reviewed v2 Wi-Fi target.")
+                raise ValueError("The supplied hardware serial does not match the reviewed Wi-Fi bench target.")
     elif "ReviewedProbeHardwareSerial" in params:
         hw_sha = hashlib.sha256(str(params["ReviewedProbeHardwareSerial"]).encode()).hexdigest()
         if hw_sha not in set(usb_targets.values()) | set(wifi_targets.values()):
-            raise ValueError("ReviewedProbeHardwareSerial does not match any reviewed v2 target.")
+            raise ValueError("The supplied hardware serial does not match any reviewed bench target.")
     return params
 
 

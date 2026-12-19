@@ -995,6 +995,52 @@ class Handler(BaseHTTPRequestHandler):
             self._json(wb.devices() if reviewed else wb.discover_devices())
         elif route == "/api/devices":
             self._json(farm_domain.register_device(body), 201)
+        elif re.fullmatch(r"/api/devices/[0-9a-f]{64}/clear-direct-hold", route):
+            self._require_live("Clear Quick Run phone hold")
+            dev_id = route.split("/")[3]
+            if not isinstance(body, dict) or body.get("confirm") is not True:
+                raise ValueError("Confirm that you have checked this phone before clearing the hold.")
+            if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+                raise PermissionError("Strict bench holds cannot be cleared through Quick Run.")
+            from puma_canvas.normal_bench import load_profile as _load_bench
+            try:
+                _active_bench = _load_bench(wb.DATA, project=wb.PROJECT)
+            except PermissionError:
+                _active_bench = None
+            if _active_bench is not None:
+                raise PermissionError("Strict bench holds cannot be cleared through Quick Run.")
+            dev = next((d for d in wb.devices() if d.get("id") == dev_id), None)
+            if not dev:
+                raise LookupError("Phone not found.")
+            if dev.get("is_synthetic") or dev.get("device_origin") != "physical":
+                raise PermissionError("Only registered physical test phones have Quick Run holds.")
+            from device_ownership import DeviceBusy
+            from puma_canvas.normal_lifecycle import clear_direct_cleanup_hold
+            from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+            with wb.transaction() as db:
+                db.execute("BEGIN IMMEDIATE")
+                active_run = db.execute(
+                    """SELECT r.id FROM scenario_runs r
+                       JOIN scenario_node_runs n ON n.scenario_run_id = r.id
+                       WHERE r.state IN ('running', 'cancelling') AND n.device_id = ?
+                       LIMIT 1""",
+                    (dev_id,),
+                ).fetchone()
+                if active_run:
+                    raise wb.ConflictError("Cannot clear the hold while a run involving this phone is still active.")
+                hw_sha = direct_hardware_sha256(dev_id, db=db)
+                if not hw_sha:
+                    raise PermissionError("This phone has no confirmed hardware identity. Re-scan it in Phones first.")
+                try:
+                    cleared = clear_direct_cleanup_hold(
+                        wb.DATA,
+                        serial=dev.get("serial") or "",
+                        hardware_sha256=hw_sha,
+                        reason=str(body.get("reason") or ""),
+                    )
+                except DeviceBusy as err:
+                    raise wb.ConflictError(str(err)) from err
+            self._json({"cleared": True, "device_id": dev_id, **cleared})
         elif route.startswith("/api/devices/"):
             parts = route.split("/")
             dev_id = parts[3] if len(parts) >= 4 else ""

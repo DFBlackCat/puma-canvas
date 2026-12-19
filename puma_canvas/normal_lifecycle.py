@@ -317,6 +317,112 @@ def retire_direct_marker(profile, keys, attempt_id, *, scenario_run_id, owned_pl
         return True
 
 
+def direct_child_attempt_active(profile, *, serial, hardware_sha256, attempt, scenario_run_id, owned_plan_digest) -> bool:
+    """Return True iff both endpoint and asset markers match this exact active direct attempt with no return row yet."""
+    import re
+    if (not isinstance(serial, str) or not serial
+            or not isinstance(hardware_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", hardware_sha256)
+            or not isinstance(attempt, str) or not attempt.strip()
+            or not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)):
+        return False
+    try:
+        keys = _keys([serial, "physical-asset:" + hardware_sha256])
+        if len(keys) != 2:
+            return False
+        folder = quarantine_root(profile) / "normal-lifecycle"
+        for key in keys:
+            marker_path = folder / (key + ".pending")
+            if not marker_path.is_file():
+                return False
+            obj, _, _ = _read_marker(marker_path, key)
+            if (obj.get("direct_local_run") is not True
+                    or obj.get("attempt") != attempt
+                    or obj.get("scenario_run_id") != scenario_run_id
+                    or obj.get("owned_plan_digest") != owned_plan_digest
+                    or obj.get("hardware_sha256") != hardware_sha256
+                    or obj.get("stage") != "host_admitted_runner"
+                    or not isinstance(obj.get("keys"), list)
+                    or sorted(obj["keys"]) != keys):
+                return False
+            rows = [
+                json.loads(line)
+                for line in _read_small(folder / (key + ".jsonl"), 1_048_576).splitlines()
+                if line.strip()
+            ]
+            att_rows = [row for row in rows if isinstance(row, dict) and row.get("attempt") == attempt]
+            if (not att_rows
+                    or not rows
+                    or rows[-1].get("attempt") != attempt
+                    or any(row.get("stage") != "host_admitted_runner" for row in att_rows)):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, PermissionError):
+        return False
+
+
+def clear_direct_cleanup_hold(profile, *, serial, hardware_sha256, reason=""):
+    """Clear non-bench Quick Run hold markers after operator acknowledgement, appending an audit event first."""
+    import re
+    if (not isinstance(serial, str) or not serial
+            or not isinstance(hardware_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", hardware_sha256)):
+        raise ValueError("An exact enrolled test phone is required.")
+    if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+        raise PermissionError("Strict bench holds cannot be cleared through Quick Run.")
+    loaded_bench = None
+    try:
+        from puma_canvas.normal_bench import load_profile
+        import workbench as _wb
+        loaded_bench = load_profile(profile, project=_wb.PROJECT)
+    except PermissionError:
+        loaded_bench = None
+    except Exception:
+        loaded_bench = None
+    if loaded_bench is not None:
+        raise PermissionError("Strict bench holds cannot be cleared through Quick Run.")
+    keys = _keys([serial, "physical-asset:" + hardware_sha256])
+    folder = quarantine_root(profile) / "normal-lifecycle"
+    now = datetime.now(timezone.utc).isoformat()
+    clean_reason = str(reason or "").strip()[:300] or "Operator acknowledged phone state"
+    with _held_claims(folder / "locks", keys):
+        pending_entries = []
+        for key in keys:
+            marker_path = folder / (key + ".pending")
+            if not marker_path.exists():
+                continue
+            try:
+                raw = _read_small(marker_path, 8192)
+                obj = json.loads(raw)
+            except (OSError, ValueError, TypeError) as error:
+                raise ValueError("An existing hold marker is unreadable; refusing to clear it automatically.") from error
+            if not isinstance(obj, dict):
+                raise ValueError("An existing hold marker is invalid; refusing to clear it automatically.")
+            if (obj.get("bench_profile_sha256")
+                    or obj.get("normal_bench_sha256")
+                    or obj.get("strict_bench") is True):
+                raise PermissionError("Strict bench holds cannot be cleared through Quick Run.")
+            prev_attempt = str(obj.get("attempt") or "")
+            pending_entries.append((key, marker_path, prev_attempt))
+        for key, marker_path, prev_attempt in pending_entries:
+            _write(folder / (key + ".jsonl"), {
+                "attempt": prev_attempt,
+                "device_sha256": key,
+                "time": now,
+                "stage": "direct_hold_cleared_by_operator",
+                "reason": clean_reason,
+                "operator_reported": True,
+                "independently_observed": False,
+            })
+        for _, marker_path, _ in pending_entries:
+            marker_path.unlink()
+    return {
+        "cleared_keys": len(pending_entries),
+        "serial_sha256": _keys([serial])[0],
+        "hardware_sha256": hardware_sha256,
+        "cleared_utc": now,
+    }
+
+
 def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_digest, attempt_id, marker,
                           direct_local_run=False):
     import re
@@ -410,13 +516,14 @@ def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_dige
     hw_sha = (explicit_assets[0].split(":", 1)[1]
               if len(explicit_assets) == 1 and re.fullmatch(r"physical-asset:[a-f0-9]{64}", explicit_assets[0])
               else None)
+    bench_token = os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256", "") if not direct_local_run else ""
     with _held_claims(folder / "locks", keys):
         marker = lambda k: folder / (k + ".pending")
         existing = [key for key in keys if marker(key).exists()]
         now = datetime.now(timezone.utc).isoformat()
         if existing:
             if not allow_same_run:
-                raise DeviceBusy("A previous physical lifecycle has no independent cleanup receipt. Reconcile the test phone before another run.")
+                raise DeviceBusy("This phone is on hold because an earlier run has no verified cleanup record. Check the phone before running again.")
             prev_attempt, prev_shas, verified_hw = _verify_same_run_step(
                 folder, keys, serials,
                 scenario_run_id=scenario_run_id,
@@ -431,6 +538,7 @@ def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_dige
                     "device_sha256": key,
                     "time": now,
                     "stage": "host_admitted_runner",
+                    "direct_local_run": bool(direct_local_run),
                     "scenario_run_id": scenario_run_id,
                     "owned_plan_digest": owned_plan_digest,
                     "hardware_sha256": verified_hw,
@@ -438,6 +546,9 @@ def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_dige
                     "previous_attempt": prev_attempt,
                     "previous_marker_sha256": prev_shas[key],
                 }
+                if bench_token:
+                    item["strict_bench"] = True
+                    item["bench_profile_sha256"] = bench_token
                 _replace_marker(marker(key), item)
                 _write(folder / (key + ".jsonl"), item)
             return keys
@@ -447,7 +558,16 @@ def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_dige
         ):
             raise ValueError("Same-run lifecycle requires an exact scenario_run_id and owned_plan_digest.")
         for key in keys:
-            item = {"attempt": attempt_id, "device_sha256": key, "time": now, "stage": "host_admitted_runner"}
+            item = {
+                "attempt": attempt_id,
+                "device_sha256": key,
+                "time": now,
+                "stage": "host_admitted_runner",
+                "direct_local_run": bool(direct_local_run),
+            }
+            if bench_token:
+                item["strict_bench"] = True
+                item["bench_profile_sha256"] = bench_token
             if scenario_run_id is not None:
                 item["scenario_run_id"] = scenario_run_id
             if owned_plan_digest is not None:

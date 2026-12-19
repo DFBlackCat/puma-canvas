@@ -89,7 +89,7 @@ export function createPackageInspector({ $, esc }) {
           <div id="package-attempt-result" role="status"></div>
           ${data.attempts.length < 2 ? "" : `<details><summary>Export several attempts from this run</summary>
             <p>Choose up to 24 attempts. Clock alignment was not checked. Each attempt keeps its own ledger order; there is no shared chronology.</p>
-            <div>${data.attempts.map((item, index) => `<label class="ic-field"><input type="checkbox" data-stream-index="${index}"> ${index+1}. ${esc(item.app)} · ${esc(item.action)} · ${esc(item.role)}</label>`).join("")}</div>
+            <div>${data.attempts.map((item, index) => `<label class="ic-field-inline"><input type="checkbox" data-stream-index="${index}"><span>${index+1}. ${esc(item.app)} · ${esc(item.action)} · ${esc(item.role)}</span></label>`).join("")}</div>
             <button id="package-export-streams" type="button" class="ic-pill" disabled>Download selected attempts .pumax</button>
           </details>`}
           </section>`;
@@ -214,7 +214,8 @@ export function createPackageInspector({ $, esc }) {
         setBusy(false);
       }
     };
-    dlg.showModal();
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
   }
   return { receiptHtml, bindDigestCopy, openPackageCheck };
 }

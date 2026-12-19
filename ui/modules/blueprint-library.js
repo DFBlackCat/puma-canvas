@@ -7,6 +7,14 @@ export function createBlueprintLibrary({
   renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
   snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast
 }) {
+  function showAuxDialog() {
+    const dlg = $("#aux-dialog");
+    if (!dlg) return null;
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
+    return dlg;
+  }
+
   async function refreshBlueprintLibrary() {
     try {
       const lib = await api("blueprints");
@@ -184,7 +192,7 @@ export function createBlueprintLibrary({
       $("#savebp-newbook-toggle").textContent = open ? "+ New book" : "Cancel new book";
       if (!open) $("#savebp-newbook-name").focus();
     };
-    $("#aux-dialog").showModal();
+    showAuxDialog();
     if ($("#savebp-extract-all-btn")) {
       $("#savebp-extract-all-btn").onclick = () => {
         state.selectedNodes.clear();
@@ -401,7 +409,7 @@ export function createBlueprintLibrary({
       <div class="ic-field"><label>Book name *</label><input id="book-modal-name" type="text" value="${esc(isEdit ? book.name : "")}" placeholder="e.g. Firefox"></div>
       <div class="ic-field"><label>Parent book / library location</label><select id="book-modal-parent">${renderBookOptionsHtml(initParent, isEdit ? book.id : "")}</select></div>
       <div class="ic-field"><label>Book icons (up to 4 app or custom marks)</label><div id="book-modal-icons"></div></div>
-      <div class="ic-field"><label>Description</label><textarea id="book-modal-desc" rows="2" placeholder="Optional note about what goes in this book...">${esc(isEdit ? (book.description || "") : "")}</textarea></div>
+      <div class="ic-field"><label>Description</label><textarea id="book-modal-desc" rows="2" placeholder="Optional note about what goes in this book…">${esc(isEdit ? (book.description || "") : "")}</textarea></div>
       <div class="ic-dialog-actions" style="justify-content:${isEdit ? "space-between" : "flex-end"};">
         ${isEdit ? `<button type="button" id="book-modal-export-btn" class="ic-pill">Download book JSON</button>` : ""}
         ${isEdit ? `<button type="button" id="book-modal-del-btn" class="ic-btn-xs ic-btn-danger">Delete book</button>` : ""}
@@ -409,7 +417,7 @@ export function createBlueprintLibrary({
       </div>
     `;
     const iconState = mountIconSlotPicker($("#book-modal-icons"), initIcons);
-    $("#aux-dialog").showModal();
+    showAuxDialog();
     $("#book-modal-name").focus();
     $("#book-modal-save-btn").onclick = async () => {
       const name = String($("#book-modal-name").value || "").trim();
@@ -515,7 +523,7 @@ export function createBlueprintLibrary({
       ` }
     `;
     const iconState = starter ? null : mountIconSlotPicker($("#insp-bp-icons"), initIcons);
-    $("#aux-dialog").showModal();
+    showAuxDialog();
 
     if (!starter) {
     $("#insp-bp-save-btn").onclick = async () => {
@@ -547,9 +555,9 @@ export function createBlueprintLibrary({
         toast(err.message, true);
       }
     };
-    $("#insp-bp-trials-btn").onclick = () => openBlueprintTrialPreview(bp);
+    $("#insp-bp-trials-btn").onclick = () => openBlueprintTrialPreview(bp, { onBack: () => void openInspectBlueprintModal(bp.id, { starter }) });
     $("#insp-bp-exp-btn").onclick = () => {
-      void openExportBlueprintModal(bp.id, 0);
+      void openExportBlueprintModal(bp.id, 0, { onBack: () => void openInspectBlueprintModal(bp.id, { starter }) });
     };
     }
     $("#insp-bp-place-btn").onclick = () => {
@@ -578,21 +586,23 @@ export function createBlueprintLibrary({
     };
   }
 
-  function openBlueprintTrialPreview(bp) {
+  function openBlueprintTrialPreview(bp, { onBack } = {}) {
     const dialog = $("#aux-dialog");
     const roles = bp.roles || [], params = bp.exposed_params || [];
     const choices = '<option value="">Choose a test phone</option>' +
       state.devices.map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
     $("#aux-dialog-title").textContent = "Preview two trial rows";
-    $("#aux-dialog-body").innerHTML = `<p>Check two explicit rows against this saved revision. No campaign or run is created.</p>
+    $("#aux-dialog-body").innerHTML = `${typeof onBack === "function" ? '<div style="margin-bottom:8px;"><button type="button" id="trial-preview-back-btn" class="ic-btn-xs">← Back to blueprint</button></div>' : ""}
+      <p>Check two explicit rows against this saved revision. No campaign or run is created.</p>
       <p><strong>${esc(bp.name)}</strong> · revision ${esc(bp.revision)}</p>
-      <label for="trial-preview-seed">Seed</label><input id="trial-preview-seed" type="number" min="0" max="2147483647" value="1">
+      <div class="ic-field"><label for="trial-preview-seed">Seed</label><input id="trial-preview-seed" type="number" min="0" max="2147483647" value="1"></div>
       ${[1,2].map(index=>`<fieldset class="ic-field"><legend>Trial ${index}</legend>
         ${roles.map((r,i) => `<label for="trial-r-${index}-${i}">${esc(r.label || r.id)}</label><select id="trial-r-${index}-${i}">${choices}</select>`).join("")}
         ${params.map((x,i) => `<label for="trial-p-${index}-${i}">${esc(x.label || x.name)}</label><input id="trial-p-${index}-${i}" value="${esc(x.default ?? "")}">`).join("")}</fieldset>`).join("")}
       <button type="button" id="trial-preview-submit" class="ic-pill">Check these rows</button>
       <p id="trial-preview-status" role="status"></p><ol id="trial-preview-rows"></ol>
       ${state.config?.preview ? '<button type="button" id="trial-preview-stage" class="ic-pill" hidden>Save paused rehearsal queue</button>' : ""}`;
+    if (typeof onBack === "function") $("#trial-preview-back-btn").onclick = onBack;
     const status = $("#trial-preview-status"), rows = $("#trial-preview-rows"), submit = $("#trial-preview-submit");
     const stageButton = $("#trial-preview-stage");
     const clear = () => {
@@ -728,13 +738,14 @@ export function createBlueprintLibrary({
     } catch (err) { if (view.isConnected) view.textContent = err.message; }
   }
 
-  async function openExportBlueprintModal(bpId, revision = 0) {
+  async function openExportBlueprintModal(bpId, revision = 0, { onBack } = {}) {
     try {
       const data = await api(`blueprints/${encodeURIComponent(bpId)}/export${revision ? `?revision=${revision}` : ""}`);
       const jsonTxt = JSON.stringify(data.package, null, 2);
       $("#aux-dialog-title").textContent = `Export blueprint — ${data.package.blueprint.name}`;
       $("#aux-dialog-body").innerHTML = `
-        <p class="ic-muted">Portable PUMA Blueprint (<code>${esc(data.package.format || data.package.schema || "puma-blueprint-v1")}</code>). Embedded secrets and <code>writes_authorized</code> flags are stripped on export.</p>
+        ${typeof onBack === "function" ? `<div style="margin-bottom:8px;"><button type="button" id="exp-bp-back-btn" class="ic-btn-xs">← Back to blueprint</button></div>` : ""}
+        <p class="ic-muted">Portable PUMA Blueprint (<code>${esc(data.package.format || data.package.schema || "puma-blueprint-v1")}</code>). Secrets and write permissions are removed on export.</p>
         <div class="ic-field"><label>Portable blueprint string (Factorio-style)</label>
           <textarea id="exp-bp-string" class="ic-bp-string-box" rows="3" readonly>${esc(data.blueprint_string)}</textarea>
         </div>
@@ -744,7 +755,8 @@ export function createBlueprintLibrary({
         </div>
         <details class="ic-step-details"><summary>JSON package preview</summary><pre class="ic-log-pre" style="max-height:220px;">${esc(jsonTxt)}</pre></details>
       `;
-      $("#aux-dialog").showModal();
+      showAuxDialog();
+      if (typeof onBack === "function") $("#exp-bp-back-btn").onclick = onBack;
       $("#exp-bp-copy-btn").onclick = async () => {
         try { await navigator.clipboard.writeText(data.blueprint_string); } catch { /* ok */ }
         toast("Copied PUMABP1 blueprint string.");
@@ -768,7 +780,7 @@ export function createBlueprintLibrary({
       <p class="ic-muted">Paste a blueprint string, or select a Blueprint or book JSON file. A book is checked and previewed before it is added. No import runs anything.</p>
       <section class="ic-form-section">
         <div class="ic-field"><label>Target blueprint book</label><select id="imp-bp-book">${bookOpts}</select></div>
-        <div class="ic-field"><label>Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:... or { &quot;schema&quot;: &quot;puma-blueprint-v1&quot;, ... }"></textarea></div>
+        <div class="ic-field"><label>Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:… or { &quot;schema&quot;: &quot;puma-blueprint-v1&quot;, … }"></textarea></div>
         <div class="ic-field"><label>Or load .json file</label><input id="imp-bp-file" type="file" accept=".json,application/json"></div>
         <div id="imp-bp-warn" class="ic-fail-banner" hidden></div>
         <div id="imp-book-review" aria-live="polite"></div>
@@ -777,7 +789,7 @@ export function createBlueprintLibrary({
         </div>
       </section>
     `;
-    $("#aux-dialog").showModal();
+    showAuxDialog();
     const input = $("#imp-bp-payload");
     const destination = $("#imp-bp-book");
     const bookReview = $("#imp-book-review");
@@ -838,7 +850,7 @@ export function createBlueprintLibrary({
         await refreshBlueprintLibrary();
         switchInventoryTab("blueprints");
         $("#aux-dialog").close();
-        const extra = res.stripped_authorisations ? " (stripped embedded writes_authorized for safety review)" : "";
+        const extra = res.stripped_authorisations ? " (write permissions cleared on import)" : "";
         toast(`Imported blueprint '${res.blueprint.name}'${extra}.`);
       } catch (err) {
         const wb = $("#imp-bp-warn");
@@ -871,7 +883,7 @@ export function createBlueprintLibrary({
           ${diff.has_update ? `<button type="button" id="bp-diff-upgrade" class="ic-pill ic-pill-run">Upgrade to v${esc(diff.latest_version)}</button>` : ""}
         </div>
       `;
-      $("#aux-dialog").showModal();
+      showAuxDialog();
       $("#bp-diff-cancel").onclick = () => $("#aux-dialog").close();
       $("#bp-diff-upgrade")?.addEventListener("click", async () => {
         try {

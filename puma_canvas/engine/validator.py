@@ -384,11 +384,11 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             session_fields = action_catalog.session_fields_for_action(app_def, node["action_id"])
             if any(f["name"] == "writes_authorized" for f in session_fields):
                 if resolved_session.get("writes_authorized", "").lower() != "true":
-                    auth_fix = {"kind": "authorize_writes", "node_id": vis_nid, "device_id": did, "app_id": app_def["id"], "label": "Authorize writes"}
+                    auth_fix = {"kind": "authorize_writes", "node_id": vis_nid, "device_id": did, "app_id": app_def["id"], "label": "Allow data changes"}
                     node_fixes.setdefault(vis_nid, auth_fix)
                     exp_fixes.setdefault(nid, auth_fix)
-                    exp_badges.setdefault(nid, "Auth writes")
-                    raise ValueError(f"{app_def['name']} requires 'writes_authorized = true' in account profile or scenario defaults.")
+                    exp_badges.setdefault(nid, "Allow data changes")
+                    raise ValueError(f"{app_def['name']} sends messages or changes app data. Turn this on in Defaults and profiles.")
             if session_fields or resolved_session:
                 action_catalog.validate_session({**app_def, "session_fields": session_fields}, resolved_session, allow_vars=True)
             if reason := (rconf.get("recipient_check") or {}).get("error"):
@@ -469,7 +469,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         if not online:
             msg = f"Phone '{dev['alias']}' is {dev.get('state', 'offline')} (used by {len(used_nodes)} action{'s' if len(used_nodes) != 1 else ''})."
             detail = f"Phone state: {dev.get('state', 'offline')} (used by {len(used_nodes)} actions)."
-            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Discover ADB"}
+            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Find connected phones"}
             item = {"node_id": "", "device_id": did, "message": msg, "display_message": detail, "fix": fix_obj}
             (op_errors if require_live_devices else op_warnings).append(item)
             for u in used_nodes:
@@ -482,7 +482,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             dev = target_devs[did]
             msg = f"Phone '{dev['alias']}' has unresolved identity ambiguity. Reconcile before execution."
             detail = "Device identity is ambiguous. Reconcile it before execution."
-            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Reconcile identity"}
+            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Match phone"}
             op_errors.append({"node_id": "", "device_id": did, "message": msg, "display_message": detail, "fix": fix_obj})
         origins = {did: _derive_device_origin(dev) for did, dev in target_devs.items()}
         for did, orig in origins.items():
@@ -574,7 +574,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     ]
     if ios_nodes:
         msg_ios = action_catalog.IOS_HOST_MESSAGE
-        fix_ios = {"kind": "focus_inventory", "label": "iOS environment unavailable"}
+        fix_ios = {"kind": "ios_host_guidance", "label": "View iOS requirements"}
         (op_errors if require_live_devices else op_warnings).append({"node_id": "", "message": msg_ios, "fix": fix_ios})
         for n in ios_nodes:
             note = (defs.get(n.get("app_id") or "") or {}).get("device_note") or ""
@@ -597,8 +597,9 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         except PermissionError as error:
             if profile_configured:
                 supervised_refusal = str(error)
+    from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
     for did in physical_targets:
-        entry = {"node_id":"", "device_id":did, "message":supervised_refusal or "Driver session is not qualified on this build.",
+        entry = {"node_id":"", "device_id":did, "message":supervised_refusal or QUALIFICATION_PLACEHOLDER_ERROR,
                  "fix":{"kind":"recheck_appium","label":"Review transport readiness"}}
         if not supervised_bench:
             (op_errors if require_live_devices else op_warnings).append(entry)
@@ -616,7 +617,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             cleanup_by_device[did] = {"state":result["state"], "quarantine_pending":result["quarantine_pending"]}
             if result["quarantine_pending"]:
                 entry = {"node_id":"", "device_id":did,
-                         "message":"Previous run needs independent cleanup review before reuse.",
+                         "message":"Check the previous run's cleanup status on this phone before starting another run.",
                          "fix":{"kind":"focus_inventory","label":"Review test phone"}}
                 (op_errors if require_live_devices else op_warnings).append(entry)
     elif not profile_configured and physical_targets and not wb.PREVIEW_ONLY and not local_binding_review:

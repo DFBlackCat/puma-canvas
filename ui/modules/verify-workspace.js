@@ -24,7 +24,7 @@ export function openVerifyWorkspace({ $, api }) {
   const body = $("#aux-dialog-body");
   dialog.classList.remove("ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
   body.dataset.runInspector = "";
-  $("#aux-dialog-title").textContent = "Verify & Compare";
+  $("#aux-dialog-title").textContent = "Verify and compare";
   body.innerHTML = `
     <section id="typed-verification-view" aria-label="Typed record comparison">
       <p>Compare explicit expectations with decoder rows for one test specimen. Use typed JSON or an explicit CSV/TSV/JSON mapping. A Canvas run or .pumax is not automatically treated as ground truth.</p>

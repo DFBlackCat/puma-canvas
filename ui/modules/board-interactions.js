@@ -13,6 +13,7 @@ export function bindBoardInteractions({
   const vp = $("#canvas-viewport");
   let activeContextMenu = null;
   let contextMenuReturnFocus = null;
+  let lastSnapHoverNodeId = "";
   const closeContextMenu = ({ restoreFocus = false } = {}) => {
     if (activeContextMenu) {
       activeContextMenu.remove();
@@ -34,6 +35,7 @@ export function bindBoardInteractions({
     if (grp && trimmed && trimmed !== prev) {
       snapshotHistory();
       grp.name = trimmed;
+      playSound("ui", "group");
     }
     if (render) renderCanvas();
   };
@@ -119,6 +121,7 @@ export function bindBoardInteractions({
       targetNode.operator_notes.push(note);
       dlg.close();
       renderCanvas();
+      playSound("ui", "note_logged");
       toast("Saved operator-reported note.");
 
       const runId = String(state.activeRunId || state.lastRunId || "");
@@ -262,6 +265,7 @@ export function bindBoardInteractions({
     pointerState.snapTarget = null;
     for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
     if (lanePlacementView()) {
+      lastSnapHoverNodeId = "";
       hint.hidden = true;
       const lane = dropLane(e);
       clearLaneHighlights();
@@ -289,6 +293,12 @@ export function bindBoardInteractions({
             y: yTaken ? sel.y + 92 : sel.y,
             reason: compat?.reason || (blocked ? "Incompatible direct successor." : `Snap & connect after ${sel.label}`),
           };
+          if (blocked) {
+            lastSnapHoverNodeId = "";
+          } else if (lastSnapHoverNodeId !== sel.id) {
+            lastSnapHoverNodeId = sel.id;
+            playSound("flow", "snap_hover");
+          }
           const selEl = $(`.ic-node[data-node-id="${CSS.escape(sel.id)}"]`);
           selEl?.classList.add(blocked ? "ic-snap-blocked" : "ic-snap-ready");
           hint.textContent = blocked ? `Cannot connect: ${compat.reason}` : `Snap & connect after ${sel.label}`;
@@ -301,6 +311,7 @@ export function bindBoardInteractions({
         }
       }
     }
+    lastSnapHoverNodeId = "";
     hint.hidden = true;
   });
   vp.addEventListener("dragleave", (e) => {
@@ -309,6 +320,7 @@ export function bindBoardInteractions({
       return;
     }
     if (e.target === vp) {
+      lastSnapHoverNodeId = "";
       pointerState.snapTarget = null;
       $("#snap-hint").hidden = true;
       for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
@@ -327,6 +339,7 @@ export function bindBoardInteractions({
     }
     const rawAct = e.dataTransfer.getData("application/x-puma-action");
     const rawBp = e.dataTransfer.getData("application/x-puma-blueprint");
+    lastSnapHoverNodeId = "";
     $("#snap-hint").hidden = true;
     clearLaneHighlights();
     for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
@@ -826,6 +839,7 @@ export function bindBoardInteractions({
     $("#quick-device-pop").hidden = true;
     pointerState.quickDeviceNodeId = "";
     pointerState.quickDeviceBpRoleId = "";
+    if (node) playSound("ui", "phone_pick");
     renderCanvas();
     const restoreTarget = bpRoleId
       ? ($(`.ic-node[data-node-id="${CSS.escape(nodeId)}"] button[data-assign-blueprint-role="${CSS.escape(bpRoleId)}"]`) || $(`.ic-node[data-node-id="${CSS.escape(nodeId)}"]`))

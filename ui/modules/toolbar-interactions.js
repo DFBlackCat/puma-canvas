@@ -1,30 +1,19 @@
 import { esc, phoneDisplayName } from "/modules/text.js";
 
 function describeDiscoveryResult(records) {
-  // The existing discovery route returns device records, not raw ADB output.
-  // Never equate these entries with a count of distinct physical handsets.
-  const transports = new Set(["USB ADB", "Wireless ADB", "adb"]);
   const seen = new Set();
-  const counts = { adb: 0, emulator: 0, other: 0 };
+  let connectedCount = 0;
   for (const device of records) {
     if (device.state !== "device" || device.is_synthetic || device.recorded_device_kind === "synthetic") continue;
-    const type = device.recorded_device_kind === "emulator" ? "emulator"
-      : device.origin_provenance === "adb_discovery" && transports.has(device.transport) ? "adb" : "other";
-    // Count a repeated endpoint once, but don't associate different transports or use model names as identity.
-    const identifier = (type !== "other" && device.serial) || device.id;
+    const identifier = device.serial || device.id;
     if (identifier) {
-      const key = JSON.stringify([type, identifier]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (seen.has(identifier)) continue;
+      seen.add(identifier);
     }
-    ++counts[type];
+    ++connectedCount;
   }
-  const part = (count, name) => count ? count + " " + name + (count === 1 ? "" : "s") : "";
-  const parts = [part(counts.adb, "ADB endpoint"), part(counts.emulator, "emulator"),
-    counts.other ? counts.other + (counts.other === 1 ? " other online entry" : " other online entries") : ""].filter(Boolean);
-  if (!parts.length) return "Scan complete. No online endpoints are listed.";
-  return "Scan complete: " + new Intl.ListFormat("en", {type: "conjunction"}).format(parts) +
-    ". These are online entries, not a physical handset count.";
+  if (!connectedCount) return "No connected phones found";
+  return `Scan complete: ${connectedCount} connected phone${connectedCount === 1 ? "" : "s"}`;
 }
 
 export const toolbarPopupSelector = ".ic-workbench-header .ic-popover, .ic-board-tools .ic-popover";
@@ -269,7 +258,16 @@ export function bindToolbarInteractions({
       if (!Array.isArray(records)) throw new Error("The workstation did not return a device list.");
       state.devices = records;
       await refreshDevicesAndReconciliations();
-      showScanResult(describeDiscoveryResult(records));
+      const onlinePhysical = (state.devices || []).filter((d) =>
+        d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && d.recorded_device_kind !== "emulator"
+      );
+      if (!state.defaultDeviceId && !(state.pendingReconciliations || []).length && onlinePhysical.length === 1) {
+        state.defaultDeviceId = onlinePhysical[0].id;
+        renderDeviceControl();
+        renderCanvas();
+      }
+      if (onlinePhysical.length > 0) playSound("devices", "connected");
+      showScanResult(describeDiscoveryResult(state.devices));
     } catch (err) {
       const reason = err?.message?.trim() || "Check the workstation’s ADB setup.";
       const stop = /[.!?]$/.test(reason) ? "" : ".";
@@ -443,12 +441,45 @@ export function bindToolbarInteractions({
   });
   $("#cancel-btn").addEventListener("click", async () => {
     if (!state.activeRunId) return;
+    const cancelBtn = $("#cancel-btn");
+    const overlayStopBtn = $("#run-overlay-stop-btn");
+    const prevRunState = state.activeRun?.state;
+    const prevCancelText = cancelBtn ? cancelBtn.textContent : "Stop";
+    const prevOverlayText = overlayStopBtn ? overlayStopBtn.textContent : "Stop";
+    if (cancelBtn) {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = "Stopping…";
+    }
+    if (overlayStopBtn) {
+      overlayStopBtn.disabled = true;
+      overlayStopBtn.textContent = "Stopping…";
+    }
+    if (state.activeRun && state.activeRun.state === "running") {
+      state.activeRun = { ...state.activeRun, state: "cancelling" };
+    }
+    renderCanvas();
     try {
       state.activeRun = await api(`scenario-runs/${encodeURIComponent(state.activeRunId)}/cancel`, {});
       playSound("execution", "stop");
       toast("Stop acknowledged. In-flight activity may require review.");
     } catch (err) {
+      if (state.activeRun && prevRunState === "running" && state.activeRun.state === "cancelling") {
+        state.activeRun = { ...state.activeRun, state: prevRunState };
+      }
       toast(err.message, true);
+    } finally {
+      const stillCancelling = state.activeRun && ["cancelling", "cancelled"].includes(state.activeRun.state);
+      if (!stillCancelling) {
+        if (cancelBtn) {
+          cancelBtn.disabled = false;
+          cancelBtn.textContent = prevCancelText || "Stop";
+        }
+        if (overlayStopBtn) {
+          overlayStopBtn.disabled = false;
+          overlayStopBtn.textContent = prevOverlayText || "Stop";
+        }
+      }
+      renderCanvas();
     }
   });
   $("#logs-btn").addEventListener("click", () => void openRunHistory());

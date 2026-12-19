@@ -1,6 +1,6 @@
 """Describe why the saved Normal plan can or cannot reach its existing admission path."""
 
-QUALIFICATION_PLACEHOLDER_ERROR = "Driver session is not qualified on this build."
+QUALIFICATION_PLACEHOLDER_ERROR = "No locked bench profile is attached (Quick Run is available when Appium is ready)."
 
 _QUICK_RUN_BLOCKER_LABELS = {
     "offline": "Selected phone is offline or not connected.",
@@ -49,7 +49,7 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             add("appium_not_found","Appium not found by this setup","The local Appium server did not answer and no Appium launcher was found on PATH.","review_setup")
     missing_pledges = [did for did in physical_targets if pledges.get(did) != "recorded"]
     if missing_pledges:
-        add("pledge_required","Confirm the selected test phone","Confirm the dedicated test phone pledge in Phones before running.","review_phones")
+        add("pledge_required","Confirm the selected test phone","Confirm in Phones that this phone is dedicated to testing.","review_phones")
     has_hw_missing = any(cleanup.get(did,{}).get("state") == "hardware_identity_missing" for did in physical_targets)
     has_cleanup = any(
         cleanup.get(did,{}).get("quarantine_pending") and cleanup.get(did,{}).get("state") != "hardware_identity_missing"
@@ -58,7 +58,7 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
     if has_hw_missing:
         add("hardware_identity_missing","Phone hardware identity missing",_QUICK_RUN_BLOCKER_LABELS["hardware_identity_missing"],"review_phones")
     if has_cleanup:
-        add("cleanup_required","Previous run needs cleanup review","The pending run block cannot be bypassed by retrying, changing the app version or choosing another profile.","review_cleanup")
+        add("cleanup_required","Phone on hold from previous run","An earlier run on this phone did not close cleanly. Clear the hold after checking the phone.","review_cleanup")
     if not online:
         add("offline","Selected phone not ready","Check the actual registered connection and the saved phone assignment.","review_phones")
     versions = [row for row in pins if row.get("status")=="version_mismatch"]
@@ -93,22 +93,24 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
     for item in (extra_blockers or ()):
         add_blocker(item)
     for err in (errors or ()):
-        if err.get("code") == "version_drift":
+        err_code = err.get("code")
+        if err_code == "version_drift":
             continue
         msg = str(err.get("message") or "")
+        msg_low = msg.lower()
         if msg == QUALIFICATION_PLACEHOLDER_ERROR:
             continue
-        if "Appium" in msg and any(k in b.lower() for b in quick_blockers for k in ("appium",)):
+        if (err_code in {"appium_not_ready", "appium_unreachable", "appium_not_found"} or "appium" in msg_low) and any("appium" in b.lower() for b in quick_blockers):
             continue
-        if ("offline" in msg.lower() or "unauthorized" in msg.lower()) and any("offline" in b.lower() for b in quick_blockers):
+        if (err_code == "offline" or "offline" in msg_low or "unauthorized" in msg_low) and any("offline" in b.lower() for b in quick_blockers):
             continue
-        if "not observed" in msg and _QUICK_RUN_BLOCKER_LABELS["missing_app"] in quick_blockers:
+        if (err_code == "missing_app" or "not observed" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["missing_app"] in quick_blockers:
             continue
-        if "iOS" in msg and _QUICK_RUN_BLOCKER_LABELS["ios_host"] in quick_blockers:
+        if (err_code == "ios_host" or "iOS" in msg) and _QUICK_RUN_BLOCKER_LABELS["ios_host"] in quick_blockers:
             continue
-        if "unresolved identity ambiguity" in msg and _QUICK_RUN_BLOCKER_LABELS["reconciliation_pending"] in quick_blockers:
+        if (err_code == "reconciliation_pending" or "unresolved identity ambiguity" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["reconciliation_pending"] in quick_blockers:
             continue
-        if "cleanup review" in msg and _QUICK_RUN_BLOCKER_LABELS["cleanup_required"] in quick_blockers:
+        if (err_code == "cleanup_required" or "cleanup review" in msg_low or "cleanup status" in msg_low or "on hold from previous run" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["cleanup_required"] in quick_blockers:
             continue
         if msg:
             add_blocker(msg)
@@ -130,7 +132,7 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
         if quick_available:
             by_code.insert(0, {"code":"quick_run_ready","title":"Quick Run ready","detail":"Connected Android phone and Appium are ready. Click Run to confirm and start.","action":"review_run"})
         else:
-            by_code.insert(0, {"code":"unreviewed","title":"Live scope not reviewed","detail":"No reviewed bench profile is attached to this Normal launch. Quick Run is available for pledged local Android test phones when Appium is ready.","action":"review_setup"})
+            by_code.insert(0, {"code":"unreviewed","title":"Quick Run mode","detail":"No locked bench profile is attached. You can run directly on confirmed Android test phones when Appium is ready.","action":"review_setup"})
     elif not reviewed:
         by_code.insert(0, {"code":"scope_refused","title":"Reviewed scope does not match","detail":rejected or "The exact plan or reviewed launch evidence could not be verified.","action":"review_setup"})
     allowed = (logical_valid and drift_only and reviewed and exploratory_chrome and not by_code and bool(versions)

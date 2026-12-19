@@ -202,10 +202,25 @@ export function createWorkbenchSettings({
     </ol>`;
   }
 
+  function showAuxModal(dlg = $("#aux-dialog")) {
+    if (!dlg) return;
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function hasStrictBench() {
+    const val = state.lastValidation;
+    return Boolean(
+      val?.normal_bench_sha256 ||
+      val?.normal_run_readiness?.strict_bench_configured ||
+      (val?.layers?.operational?.devices || []).some(d => d.transport_qualification === "supervised_bench")
+    );
+  }
+
   function openQuickGuide() {
     $("#aux-dialog-title").textContent = "Quick guide";
     $("#aux-dialog-body").innerHTML = quickGuideHtml();
-    $("#aux-dialog").showModal();
+    showAuxModal();
   }
 
   function showStartupRuntimeReview(pre) {
@@ -337,7 +352,7 @@ export function createWorkbenchSettings({
     `;
     bindCleanupEvidence(scope);
     $("#back-to-cleanup-run").onclick = returnToRun;
-    if (!dlg.open) dlg.showModal();
+    showAuxModal(dlg);
     $("#settings-cleanup-before").focus();
   }
 
@@ -376,7 +391,7 @@ export function createWorkbenchSettings({
           $(`#device-list [data-pick-device="${CSS.escape(targets[0].id)}"]`)?.focus();
         }
       };
-      dlg.showModal();
+      showAuxModal(dlg);
       $("#guided-run-return").focus();
       return;
     }
@@ -516,7 +531,7 @@ export function createWorkbenchSettings({
         if (current(request)) check.disabled = false;
       }
     };
-    dlg.showModal();
+    showAuxModal(dlg);
     (paired ? $("#guided-run-return") : $(first)).focus();
   }
 
@@ -601,8 +616,7 @@ export function createWorkbenchSettings({
               "Keep the original paired file from ComposeObservation. Required only to download launch inputs.")}
           </fieldset>`).join("")}
           <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup requirements</button>
-          <label class="ic-evidence-field"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"> I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.
-            <span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></label>
+          <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
           <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download reviewed launch profile</button>
           <p>Use this profile from the intended dedicated Windows Canvas installation without editing its files. Starting a run still requires separate approval.</p>
           <div role="status" id="settings-normal-result"></div>
@@ -610,12 +624,20 @@ export function createWorkbenchSettings({
       </section>
       <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
         <h3 id="settings-section-cleanup" tabindex="-1">Test phone cleanup</h3>
-        <p>After an interrupted or completed physical run, the phone stays blocked until cleanup is reviewed independently. A runner return does not prove cleanup.</p>
+        <p>After an interrupted or completed physical run, the phone stays on hold until cleanup is reviewed.</p>
+        ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field" style="margin-bottom:8px;">
+          <label for="settings-direct-hold-device">Quick Run hold</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="settings-direct-hold-device">${registeredChoices}</select>
+            <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Clear Quick Run hold</button>
+          </div>
+          <p id="settings-direct-hold-result" class="ic-muted" role="status" aria-live="polite"></p>
+        </div>` : ""}
         <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Review cleanup records</button>
         <div id="settings-cleanup-fields" hidden>
           <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
           ${cleanupEvidenceFields(registeredChoices, false)}
-          <p>Checking files does not clear a hold. See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
+          <p>See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
         </div>
       </section>`}
       <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
@@ -625,7 +647,7 @@ export function createWorkbenchSettings({
           <li><strong>iOS:</strong> The action catalogue is included. This build has not been tested on an iPhone.</li>
           <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> pins <code>26.47.00</code>; Google Maps <code>26.49.00</code> fails <code>home_state</code> detection.</li>
           <li><strong>Motorola Android 13 Settings &amp; messaging:</strong> Verify app version pins and test accounts locally before relying on automation.</li>
-          <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. Recorded runner return is not independent verification, and this build has not qualified simultaneous handset use.</li>
+          <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. This build has not qualified simultaneous handset use.</li>
         </ul>
       </section>
       <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
@@ -756,6 +778,33 @@ export function createWorkbenchSettings({
       $("#settings-normal-check").onclick = () => reviewSetup(false);
       $("#settings-normal-generate").onclick = () => reviewSetup(true);
     }
+    if ($("#settings-clear-direct-hold-btn")) {
+      $("#settings-clear-direct-hold-btn").onclick = async () => {
+        const btn = $("#settings-clear-direct-hold-btn");
+        const did = $("#settings-direct-hold-device")?.value || "";
+        const out = $("#settings-direct-hold-result");
+        if (!did) {
+          if (out) out.textContent = "Choose a registered physical phone first.";
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await api(`devices/${encodeURIComponent(did)}/clear-direct-hold`, {
+            confirm: true,
+            reason: "Operator confirmed phone state in Settings",
+          });
+          if (out) out.textContent = "Quick Run hold cleared.";
+          toast("Quick Run hold cleared.");
+          state.lastValidation = null;
+          void validateCurrentScenario(true);
+        } catch (err) {
+          if (out) out.textContent = err.message || "Could not clear Quick Run hold.";
+          toast(err.message || "Could not clear Quick Run hold.", true);
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      };
+    }
     if ($("#settings-cleanup-open")) {
       $("#settings-cleanup-open").onclick = (event) => {
         const fields = $("#settings-cleanup-fields");
@@ -766,7 +815,7 @@ export function createWorkbenchSettings({
     }
     if (cfg.runtime_preflight) showVersionComparison(cfg.runtime_preflight);
     settingsDock = mountSettingsDock(dlg);
-    if (!dlg.open) dlg.showModal();
+    showAuxModal(dlg);
     settingsDock.focus();
   }
 
@@ -782,7 +831,7 @@ export function createWorkbenchSettings({
       if (snapshot === scenarioDirtyFingerprint()) back();
       else { dlg.close(); toast("The plan changed. Check the current draft again."); }
     };
-    if (!dlg.open) dlg.showModal();
+    showAuxModal(dlg);
     $("#binding-review-back").focus();
     try {
       const report = await api("scenarios/preview-bindings", state.scenario);
@@ -818,17 +867,35 @@ export function createWorkbenchSettings({
   const { showValidationDialog, openTestDevicePledge } = createReadinessPanel({ $, esc, state, api, validateCurrentScenario, reviewPlannedBindings });
 
   function openRegisterDeviceModal(assignNodeId = "") {
-    $("#aux-dialog-title").textContent = "Register offline or bench handset";
+    $("#aux-dialog-title").textContent = "Add offline phone";
     $("#aux-dialog-body").innerHTML = `
-      <p class="ic-muted">Add a target phone record so multi-device scenarios can be authored offline before ADB connection.</p>
-      <div class="ic-field"><label>Phone label / alias *</label><input id="reg-dev-alias" type="text" placeholder="e.g. Moto G32 (Bench A)"></div>
-      <div class="ic-field"><label>ADB serial / identifier *</label><input id="reg-dev-serial" type="text" placeholder="e.g. ZY22G00001"></div>
-      <div class="ic-field"><label>Model</label><input id="reg-dev-model" type="text" placeholder="e.g. Moto G32"></div>
+      <p class="ic-muted">Add a target phone record so multi-device plans can be built offline before connecting.</p>
+      <div class="ic-field"><label for="reg-dev-platform">Platform</label>
+        <select id="reg-dev-platform">
+          <option value="android" selected>Android</option>
+          <option value="ios">iOS</option>
+        </select>
+      </div>
+      <div class="ic-field"><label for="reg-dev-alias">Phone label / alias *</label><input id="reg-dev-alias" type="text" placeholder="e.g. Moto G32 (Bench A)"></div>
+      <div class="ic-field"><label id="reg-dev-serial-label" for="reg-dev-serial">ADB serial number *</label><input id="reg-dev-serial" type="text" placeholder="e.g. ZY22G00001"></div>
+      <div class="ic-field"><label for="reg-dev-model">Model</label><input id="reg-dev-model" type="text" placeholder="e.g. Moto G32"></div>
       <div class="ic-dialog-actions">
-        <button type="button" id="reg-dev-save-btn" data-assign-node="${esc(assignNodeId)}" class="ic-pill ic-pill-run">Register phone</button>
+        <button type="button" id="reg-dev-save-btn" data-assign-node="${esc(assignNodeId)}" class="ic-pill ic-pill-run">Add phone</button>
       </div>
     `;
-    $("#aux-dialog").showModal();
+    const platSel = $("#reg-dev-platform");
+    const serialLbl = $("#reg-dev-serial-label");
+    const serialInp = $("#reg-dev-serial");
+    const modelInp = $("#reg-dev-model");
+    const aliasInp = $("#reg-dev-alias");
+    platSel?.addEventListener("change", () => {
+      const isIos = platSel.value === "ios";
+      if (serialLbl) serialLbl.textContent = isIos ? "iOS UDID *" : "ADB serial number *";
+      if (serialInp) serialInp.placeholder = isIos ? "e.g. 00008110-001234567890001E" : "e.g. ZY22G00001";
+      if (modelInp) modelInp.placeholder = isIos ? "e.g. iPhone 14" : "e.g. Moto G32";
+      if (aliasInp) aliasInp.placeholder = isIos ? "e.g. iPhone 14 (Bench B)" : "e.g. Moto G32 (Bench A)";
+    });
+    showAuxModal();
   }
 
   async function applyFix(fix) {
@@ -854,12 +921,27 @@ export function createWorkbenchSettings({
       }
     } else if (fix.kind === "register_device") {
       openRegisterDeviceModal(fix.node_id || "");
+    } else if (fix.kind === "ios_host_guidance") {
+      const dlg = $("#aux-dialog");
+      $("#aux-dialog-title").textContent = "iOS requires a macOS host";
+      $("#aux-dialog-body").innerHTML = `
+        <p>iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
+        <div class="ic-dialog-actions">
+          <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
+          <button type="button" id="ios-guide-export" class="ic-pill ic-pill-run">Export portable plan (.json)</button>
+        </div>`;
+      $("#ios-guide-close").onclick = () => dlg.close();
+      $("#ios-guide-export").onclick = () => {
+        dlg.close();
+        ($("#export-portable-btn") || $("#export-json-btn"))?.click();
+      };
+      showAuxModal(dlg);
     } else if (fix.kind === "authorize_writes") {
       snapshotHistory();
       state.scenario.defaults = { ...(state.scenario.defaults || {}), writes_authorized: true };
       renderCanvas();
       await validateCurrentScenario(true);
-      toast("Authorised synthetic writes for this scenario.");
+      toast("Allowed actions that send messages or change app data for this scenario.");
     } else if (fix.kind === "edit_profile") {
       await openDefaultsModal(fix.device_id, fix.app_id);
     } else if (fix.kind === "discover_devices") {
@@ -899,10 +981,10 @@ export function createWorkbenchSettings({
     const did = deviceId || state.defaultDeviceId || state.devices[0]?.id || "";
     const dialog = $("#aux-dialog");
     const body = $("#aux-dialog-body");
-    $("#aux-dialog-title").textContent = "Applications & Integrations";
+    $("#aux-dialog-title").textContent = "Applications and integrations";
     body.innerHTML = '<p class="ic-muted" id="int-loading" role="status">Loading saved application records…</p>';
     const pending = $("#int-loading");
-    if (!dialog.open) dialog.showModal();
+    showAuxModal(dialog);
 
     let disc;
     let loadError = "";
@@ -1052,12 +1134,12 @@ export function createWorkbenchSettings({
             <select id="int-test-scope">
               <option value="scenario">Actions used in current scenario</option>
               <option value="single">Single action</option>
-              <option value="all_eligible">All eligible actions (safe read-only unless authorised)</option>
+              <option value="all_eligible">All eligible actions (safe read-only unless allowed)</option>
             </select>
           </div>
           <div class="ic-field" id="int-test-action-wrap" hidden><label>Target action</label><select id="int-test-action">${actOpts}</select></div>
           <label class="ic-field-inline"><input id="int-allow-drift" type="checkbox"> Allow exploratory testing on drifted build (retains pin)</label>
-          <label class="ic-field-inline"><input id="int-confirm-artefacts" type="checkbox"> Authorise device state changes, synthetic artefacts &amp; writes</label>
+          <label class="ic-field-inline"><input id="int-confirm-artefacts" type="checkbox"> Allow device state changes, test artefacts, and outbound writes</label>
           <div class="ic-dialog-actions">
             <button type="button" id="int-run-reg-btn" class="ic-btn-xs">Check contract &amp; drift</button>
             <button type="button" id="int-run-compat-btn" class="ic-pill ic-pill-run">Run compatibility test</button>
@@ -1073,7 +1155,7 @@ export function createWorkbenchSettings({
         <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="discover" aria-pressed="${tab === "discover"}">Phone apps</button>
         <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="import" aria-pressed="${tab === "import"}">Import / Export</button>
         <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="upstream" aria-pressed="false">Upstream updates</button>
-        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="regression" aria-pressed="${tab === "regression"}">Version &amp; Regression</button>
+        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="regression" aria-pressed="${tab === "regression"}">Version and regression</button>
       </div>
       <div data-int-panel="discover"${tab === "discover" ? "" : " hidden"}>${renderDiscover()}</div>
       <div data-int-panel="import"${tab === "import" ? "" : " hidden"}>${renderBundles()}</div>

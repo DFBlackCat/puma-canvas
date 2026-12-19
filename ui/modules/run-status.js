@@ -152,11 +152,9 @@ export function createRunStatus({
     if (!cancelBtn) return;
     const activeSt = state.activeRun?.state || "";
     const isActivelyRunning = Boolean(state.activeRunId && ["running", "cancelling"].includes(activeSt));
-    const overlayShown = Boolean(state.activeRun && !$("#run-overlay-pill")?.hidden);
     cancelBtn.textContent = activeSt === "cancelling" ? "Stopping…" : "Stop";
     cancelBtn.disabled = activeSt === "cancelling";
-    // Prefer single Stop control in the floating execution overlay when visible; expose toolbar Stop only if overlay is closed.
-    cancelBtn.hidden = !isActivelyRunning || overlayShown;
+    cancelBtn.hidden = !isActivelyRunning;
   }
 
   function normalRunStatus(v) {

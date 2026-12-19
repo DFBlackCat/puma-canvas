@@ -152,7 +152,7 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
             raise PermissionError("Direct local run requires confirmed hardware serial identity.")
         direct_hw_sha = hw_sha
         serials.add("physical-asset:" + hw_sha)
-    if receiving_id and receiving_id != target_did:
+    if not is_direct and receiving_id and receiving_id != target_did:
         serials.add(live_by_id[receiving_id].get("serial") or "")
     attempt = str(config.get("attempt_id") or output_dir.name)
     _srun_id = prov.get("scenario_run_id") or (config.get("owned_plan_dispatch") or {}).get("run")

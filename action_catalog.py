@@ -26,7 +26,7 @@ LABELS = {
     "query": "Search query", "peer_display": "Recipient display name", "chat": "Recipient / chat",
     "own_display": "Signed-in test account display name", "own_username": "Signed-in test username",
     "peer_username": "Approved recipient username", "approved_username": "Approved recipient username",
-    "writes_authorized": "Authorize writes to the approved test recipient",
+    "writes_authorized": "Allow sending to approved test contacts",
 }
 REQUIRES_TARGET = re.compile(r"^(send|reply|forward|share|call|invite|start_voice|start_video)_")
 TARGETS = {"conversation", "recipient", "recipients", "receiver", "to", "to_chat", "chat_name",
@@ -521,8 +521,8 @@ def _disabled_apps() -> set[str]:
 
 
 IOS_HOST_MESSAGE = (
-    "iOS execution needs macOS, Xcode and WebDriverAgent. "
-    "This workspace has no iOS execution environment."
+    "iOS actions can be planned here, but live iOS runs require a macOS host "
+    "with Xcode and Appium XCUITest (WebDriverAgent)."
 )
 
 _IOS_TITLES = {"AppleMaps": "Apple Maps", "AppStore": "App Store"}

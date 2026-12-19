@@ -35,7 +35,7 @@
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
       --radius: 10px;
       --sidebar-w: 280px;
-      --font-sans: "Aptos", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
     }
 
@@ -1150,7 +1150,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         <div class="grid-2">
           <div class="card">
             <h4>Actions</h4>
-            <p>Single automated app operations (for example, opening a URL in Chrome or reading brightness in Settings). Use the <em>Actions</em> tab on the left to filter by platform (Android / iOS), origin (Native / Custom), or search by keyword.</p>
+            <p>Single automated app operations (for example, opening a URL in Chrome or reading brightness in Settings). Use the <em>Actions</em> tab on the left to filter by platform (Android / iOS), origin (Native / Custom), or search by keyword. iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
           </div>
           <div class="card">
             <h4>Built-in Blueprints</h4>
@@ -1186,7 +1186,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         <ul>
           <li><strong>Inline phone selection:</strong> Click the phone badge on any card to choose a connected phone right on the block. Changing one card’s direct phone choice affects only that card.</li>
           <li><strong>Reusable Phone roles:</strong> Open <em>Phones → Phone roles</em> to name roles such as <em>Sender</em> or <em>Browser phone</em>. When you export a <strong>Portable plan</strong>, phone roles stay in the file while your local phone serials are cleared so someone else can bind their own phones cleanly.</li>
-          <li><strong>Consistent visual identity:</strong> Each app gets a persistent color (saved locally in your browser under <code>puma_canvas_app_colors_v1</code>). Chrome, Firefox, Settings, and other apps keep the same accent color across cards and across saved plans.</li>
+          <li><strong>Consistent visual identity:</strong> Each app gets a persistent colour (saved locally in your browser under <code>puma_canvas_app_colors_v1</code>). Chrome, Firefox, Settings, and other apps keep the same accent colour across cards and across saved plans.</li>
         </ul>
 
         <h3>Group steps with <em>Select group</em></h3>
@@ -1241,6 +1241,10 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         </div>
 
         <p>
+          <strong>Sound cues (Studio Soft):</strong> Click <strong>Sound</strong> in the top-right header to pick a preset (<em>Studio Soft</em>, <em>Runs &amp; alerts</em>, or <em>Mute all</em>), adjust master volume, or toggle individual offline categories: <strong>Subtle UI clicks</strong>, <strong>Flow &amp; connections</strong>, <strong>Phone events</strong>, and <strong>Runs &amp; alerts</strong>. All audio assets are bundled offline.
+        </p>
+
+        <p>
           <strong>Useful shortcuts:</strong>
           <span class="kbd">Ctrl</span>+<span class="kbd">S</span> Save ·
           <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> Undo ·
@@ -1266,7 +1270,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
           <li><strong>Test-phone confirmation:</strong> Verifies you have marked each physical device as a dedicated test phone (and have not mixed physical phones with synthetic simulation fixtures in the same plan).</li>
           <li><strong>Required inputs &amp; phone assignments:</strong> Confirms every card has its required fields filled in and a phone selected (no unassigned roles such as <em>Browser phone</em>).</li>
           <li><strong>App version drift:</strong> Compares the app version installed on the phone against the version pinned by PUMA.</li>
-          <li><strong>Previous cleanup hold:</strong> Checks whether the phone has an unresolved cleanup review from an earlier interrupted or uncertain run.</li>
+          <li><strong>Previous cleanup hold:</strong> Checks whether the phone has an unresolved cleanup review from an earlier interrupted or uncertain run. After confirming the handset is clean and idle, use <strong>Phone checked — clear hold</strong> directly in the check panel or run review.</li>
         </ul>
 
         <h3>Handling app version drift</h3>
@@ -1454,9 +1458,9 @@ appium --address 127.0.0.1 --port 4725</code></pre>
                 <td>Either select <strong>Continue with installed app version</strong> to run with the current version recorded clearly as exploratory, or switch to a phone with the pinned version installed.</td>
               </tr>
               <tr>
-                <td><code>Previous run needs cleanup review</code><br><span class="check-line">(or <em>Previous run needs independent cleanup review before reuse.</em>)</span></td>
+                <td><code>Phone on hold from previous run</code><br><span class="check-line">(or <em>Previous run needs cleanup review.</em>)</span></td>
                 <td>An earlier run on this phone ended with uncertain cleanup, so Canvas placed a hold on reusing the device.</td>
-                <td>Open <em>Run records</em> and inspect the previous run on that phone. Verify the phone has no stray Appium session or leftover app state before starting a new run. Do not hand-edit internal manifest or quarantine files.</td>
+                <td>Open <em>Run records</em> and inspect the previous run on that phone. Verify the phone has no stray Appium session or leftover app state, then click <strong>Phone checked — clear hold</strong> to clear the hold for future runs. Do not hand-edit internal manifest or quarantine files.</td>
               </tr>
               <tr>
                 <td><code>Phone offline</code></td>

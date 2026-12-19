@@ -302,7 +302,7 @@ export function createActionCatalogue({
         html.push(
           `<button type="button" class="ic-bp-tile ic-bp-tile-new" id="new-book-tile-btn" title="Create empty blueprint book">` +
           `<span style="font-size:18px;font-weight:600;line-height:1;">+</span>` +
-          `<div class="ic-bp-tile-name" style="color:#52525b;">New book</div>` +
+          `<div class="ic-bp-tile-name">New book</div>` +
           `</button>`
         );
       }
@@ -377,8 +377,8 @@ export function createActionCatalogue({
     if (searchInput) {
       const curBook = isBp ? (state.blueprintBooks || []).find((b) => b.id === state.currentBookId) : null;
       searchInput.placeholder = isBp
-        ? (curBook ? `Search within ${curBook.name}...` : "Search blueprints...")
-        : (scopedApp ? `Search within ${inventoryAppName(scopedApp)}...` : plat === "ios" ? "Search iOS apps or actions..." : plat === "android" ? "Search Android apps or actions..." : "Search all apps or actions...");
+        ? (curBook ? `Search within ${curBook.name}…` : "Search blueprints…")
+        : (scopedApp ? `Search within ${inventoryAppName(scopedApp)}…` : plat === "ios" ? "Search iOS apps or actions…" : plat === "android" ? "Search Android apps or actions…" : "Search all apps or actions…");
       searchInput.setAttribute("aria-label", isBp ? "Search blueprints" : "Search apps or actions");
       const tabVal = isBp ? (state.bpSearch || "") : (state.actSearch || "");
       if (searchInput.value !== tabVal) searchInput.value = tabVal;

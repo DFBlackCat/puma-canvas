@@ -1,36 +1,119 @@
 "use strict";
 
 (function installPumaSound(global) {
-  const STORAGE_KEY = "puma.canvas.sound.v1";
-  const CATEGORIES = ["interface", "execution", "alerts"];
+  const STORAGE_KEY = "puma.canvas.sound.v2";
+  const CATEGORIES = ["ui", "flow", "devices", "execution"];
+  const CATEGORY_ALIASES = Object.freeze({
+    interface: "flow",
+    alerts: "execution",
+  });
+  const CATEGORY_META = Object.freeze({
+    ui: Object.freeze({ label: "Subtle UI clicks" }),
+    flow: Object.freeze({ label: "Flow & connections", legacy: "interface" }),
+    devices: Object.freeze({ label: "Phone events" }),
+    execution: Object.freeze({ label: "Runs & alerts", legacy: "alerts" }),
+  });
+
   const DEFAULT_SETTINGS = {
-    muted: true,
-    masterVolume: 0.5,
-    alerts: { enabled: true, volume: 0.7 },
-    execution: { enabled: true, volume: 0.55 },
-    interface: { enabled: false, volume: 0.4 },
+    muted: false,
+    masterVolume: 0.50,
+    ui: { enabled: true, volume: 0.35 },
+    flow: { enabled: true, volume: 0.45 },
+    devices: { enabled: true, volume: 0.55 },
+    execution: { enabled: true, volume: 0.60 },
   };
 
-  const CUES = Object.freeze({
-    interface: Object.freeze({
-      place: Object.freeze({ url: "/assets/sounds/soft/drop.mp3", gain: 0.85 }),
-      connect: Object.freeze({ url: "/assets/sounds/soft/connect.mp3", gain: 0.85 }),
-      save: Object.freeze({ url: "/assets/sounds/soft/checkpoint.mp3", gain: 0.85 }),
+  const PRESETS = Object.freeze({
+    studio: Object.freeze({
+      muted: false,
+      ui: true,
+      flow: true,
+      devices: true,
+      execution: true,
     }),
     execution: Object.freeze({
-      start: Object.freeze({ url: "/assets/sounds/soft/start.mp3", gain: 0.85 }),
-      step: Object.freeze({ url: "/assets/sounds/soft/progress-step.mp3", gain: 0.75 }),
-      complete: Object.freeze({ url: "/assets/sounds/soft/complete.mp3", gain: 0.9 }),
-      review: Object.freeze({ url: "/assets/sounds/soft/notification.mp3", gain: 0.85 }),
-      stop: Object.freeze({ url: "/assets/sounds/soft/stop.mp3", gain: 0.85 }),
+      muted: false,
+      ui: false,
+      flow: false,
+      devices: true,
+      execution: true,
     }),
-    alerts: Object.freeze({
-      error: Object.freeze({ url: "/assets/sounds/soft/error.mp3", gain: 0.9 }),
-      warning: Object.freeze({ url: "/assets/sounds/soft/warning.mp3", gain: 0.85 }),
+    mute: Object.freeze({
+      muted: true,
     }),
   });
 
-  const PREVIEW_EVENT = { interface: "place", execution: "step", alerts: "warning" };
+  const MP3_BASE = "/assets/sounds/soft";
+  const ALL_MP3_URLS = Object.freeze([
+    `${MP3_BASE}/checkpoint.mp3`,
+    `${MP3_BASE}/complete.mp3`,
+    `${MP3_BASE}/connect.mp3`,
+    `${MP3_BASE}/drop.mp3`,
+    `${MP3_BASE}/error.mp3`,
+    `${MP3_BASE}/notification.mp3`,
+    `${MP3_BASE}/progress-step.mp3`,
+    `${MP3_BASE}/start.mp3`,
+    `${MP3_BASE}/stop.mp3`,
+    `${MP3_BASE}/warning.mp3`,
+  ]);
+
+  const CUES = Object.freeze({
+    ui: Object.freeze({
+      group: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 523.25, f2: 659.25, ms: 38 }), gain: 0.7 }),
+      phone_pick: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 620, f2: 780, ms: 22 }), gain: 0.65 }),
+      apply: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 660, f2: 880, ms: 26 }), gain: 0.6 }),
+      undo: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 587.33, f2: 440, ms: 32 }), gain: 0.6 }),
+      redo: Object.freeze({ synth: Object.freeze({ wave: "triangle", f1: 440, f2: 587.33, ms: 32 }), gain: 0.6 }),
+      modal_open: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 528, f2: 704, ms: 35 }), gain: 0.55 }),
+      tick: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 820, f2: 1046.5, ms: 18 }), gain: 0.5 }),
+      note_logged: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.15, gain: 0.60 }),
+    }),
+    flow: Object.freeze({
+      snap_hover: Object.freeze({ synth: Object.freeze({ wave: "sine", f1: 740, f2: 880, ms: 16 }), gain: 0.38, cooldownMs: 180 }),
+      place_action: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 1.02, gain: 0.85 }),
+      place_blueprint: Object.freeze({ url: `${MP3_BASE}/drop.mp3`, rate: 0.90, gain: 0.88 }),
+      connect: Object.freeze({ url: `${MP3_BASE}/connect.mp3`, rate: 1.0, gain: 0.85 }),
+      save: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.0, gain: 0.85 }),
+    }),
+    devices: Object.freeze({
+      connected: Object.freeze({ url: `${MP3_BASE}/connect.mp3`, rate: 1.10, gain: 0.82 }),
+      disconnected: Object.freeze({ url: `${MP3_BASE}/stop.mp3`, rate: 0.86, lowpass: 1400, gain: 0.80 }),
+      hold_cleared: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.12, gain: 0.82 }),
+    }),
+    execution: Object.freeze({
+      start: Object.freeze({ url: `${MP3_BASE}/start.mp3`, rate: 1.0, gain: 0.85 }),
+      step_start: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 0.92, gain: 0.45 }),
+      step: Object.freeze({ url: `${MP3_BASE}/progress-step.mp3`, rate: 1.04, gain: 0.75 }),
+      blueprint_complete: Object.freeze({ url: `${MP3_BASE}/checkpoint.mp3`, rate: 1.08, gain: 0.82 }),
+      checkpoint: Object.freeze({ url: `${MP3_BASE}/notification.mp3`, rate: 1.0, gain: 0.85 }),
+      review: Object.freeze({ url: `${MP3_BASE}/notification.mp3`, rate: 1.0, gain: 0.85 }),
+      complete: Object.freeze({ url: `${MP3_BASE}/complete.mp3`, rate: 1.0, gain: 0.9 }),
+      stop: Object.freeze({ url: `${MP3_BASE}/stop.mp3`, rate: 1.0, gain: 0.85, cooldownMs: 350 }),
+      export_ready: Object.freeze({ url: `${MP3_BASE}/complete.mp3`, rate: 1.10, gain: 0.85 }),
+      warning: Object.freeze({ url: `${MP3_BASE}/warning.mp3`, rate: 1.0, gain: 0.85, priority: "alert" }),
+      error: Object.freeze({ url: `${MP3_BASE}/error.mp3`, rate: 1.0, gain: 0.9, priority: "alert", cooldownMs: 350 }),
+    }),
+  });
+
+  const EVENT_ALIASES = Object.freeze({
+    "interface.place": Object.freeze({ category: "flow", event: "place_action" }),
+    "interface.connect": Object.freeze({ category: "flow", event: "connect" }),
+    "interface.save": Object.freeze({ category: "flow", event: "save" }),
+    "alerts.warning": Object.freeze({ category: "execution", event: "warning" }),
+    "alerts.error": Object.freeze({ category: "execution", event: "error" }),
+  });
+
+  const PREVIEW_EVENT = Object.freeze({
+    ui: "apply",
+    flow: "connect",
+    devices: "connected",
+    execution: "step",
+    interface: "place",
+    alerts: "warning",
+  });
+
+  const DEFAULT_COOLDOWN_MS = 60;
+  const ERROR_SUPPRESSION_AFTER_WARN_MS = 250;
 
   let settings = normalizeSettings(readStoredSettings());
   let audioContext = null;
@@ -38,9 +121,38 @@
   let categoryGains = {};
   let reducedMotion = false;
   let motionQuery = null;
+  let unlockListenersAttached = false;
+  let preloadStarted = false;
+  let lastWarningOrReviewMs = -Infinity;
+  const lastCuePlayedMs = new Map();
   const decodedBuffers = new Map();
   const pendingLoads = new Map();
   const listeners = new Set();
+
+  function resolveCategory(category) {
+    const raw = String(category || "").trim().toLowerCase();
+    if (CATEGORIES.includes(raw)) return raw;
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_ALIASES, raw)) {
+      return CATEGORY_ALIASES[raw];
+    }
+    return "";
+  }
+
+  function resolveCue(category, event) {
+    const rawCat = String(category || "").trim().toLowerCase();
+    const rawEvt = String(event || "").trim();
+    const aliasKey = `${rawCat}.${rawEvt}`;
+    if (Object.prototype.hasOwnProperty.call(EVENT_ALIASES, aliasKey)) {
+      const target = EVENT_ALIASES[aliasKey];
+      const cue = CUES[target.category] && CUES[target.category][target.event];
+      if (cue) return { category: target.category, event: target.event, cue };
+    }
+    const cat = resolveCategory(rawCat);
+    if (!cat) return null;
+    const cue = CUES[cat] && CUES[cat][rawEvt];
+    if (!cue) return null;
+    return { category: cat, event: rawEvt, cue };
+  }
 
   function readStoredSettings() {
     try {
@@ -65,7 +177,10 @@
     };
     for (const category of CATEGORIES) {
       const fallback = DEFAULT_SETTINGS[category];
-      const current = source[category] && typeof source[category] === "object" ? source[category] : {};
+      const legacyKey = CATEGORY_META[category].legacy;
+      const current = source[category] && typeof source[category] === "object"
+        ? source[category]
+        : (legacyKey && source[legacyKey] && typeof source[legacyKey] === "object" ? source[legacyKey] : {});
       out[category] = {
         enabled: typeof current.enabled === "boolean" ? current.enabled : fallback.enabled,
         volume: clampVolume(current.volume !== undefined ? current.volume : fallback.volume),
@@ -78,9 +193,13 @@
     return {
       muted: settings.muted,
       masterVolume: settings.masterVolume,
-      alerts: { ...settings.alerts },
+      ui: { ...settings.ui },
+      flow: { ...settings.flow },
+      devices: { ...settings.devices },
       execution: { ...settings.execution },
-      interface: { ...settings.interface },
+      // Legacy aliases kept in sync for backward compatibility.
+      interface: { ...settings.flow },
+      alerts: { ...settings.execution },
     };
   }
 
@@ -99,6 +218,7 @@
     try {
       if (global.localStorage) global.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
+      notifyListeners();
       return;
     }
     notifyListeners();
@@ -140,14 +260,14 @@
     try {
       masterGain.gain.cancelScheduledValues(now);
       masterGain.gain.setValueAtTime(masterGain.gain.value, now);
-      masterGain.gain.linearRampToValueAtTime(masterTarget, now + 0.05);
+      masterGain.gain.linearRampToValueAtTime(masterTarget, now + 0.04);
       for (const category of CATEGORIES) {
         const gain = categoryGains[category];
         if (!gain) continue;
         const target = settings[category].enabled ? clampVolume(settings[category].volume) : 0;
         gain.gain.cancelScheduledValues(now);
         gain.gain.setValueAtTime(gain.gain.value, now);
-        gain.gain.linearRampToValueAtTime(target, now + 0.05);
+        gain.gain.linearRampToValueAtTime(target, now + 0.04);
       }
     } catch {
       return;
@@ -231,18 +351,109 @@
     return promise;
   }
 
+  function preloadAllBuffers(ctx) {
+    if (preloadStarted || !ctx) return;
+    preloadStarted = true;
+    for (const url of ALL_MP3_URLS) {
+      loadCueBuffer(ctx, url).catch(() => undefined);
+    }
+  }
+
+  function nowMs() {
+    if (global.performance && typeof global.performance.now === "function") {
+      return global.performance.now();
+    }
+    return Date.now();
+  }
+
+  function shouldAllowCue(cat, key, cue, force) {
+    if (force) return true;
+    if (settings.muted || !settings[cat] || !settings[cat].enabled) return false;
+    const t = nowMs();
+    const cueId = `${cat}.${key}`;
+    if (cueId === "execution.error" && t - lastWarningOrReviewMs < ERROR_SUPPRESSION_AFTER_WARN_MS) {
+      return false;
+    }
+    const cooldown = Number(cue.cooldownMs) > 0 ? Number(cue.cooldownMs) : DEFAULT_COOLDOWN_MS;
+    const last = lastCuePlayedMs.get(cueId);
+    if (last !== undefined && t - last < cooldown) {
+      return false;
+    }
+    lastCuePlayedMs.set(cueId, t);
+    if (cueId === "execution.warning" || cueId === "execution.review" || cueId === "execution.checkpoint") {
+      lastWarningOrReviewMs = t;
+    }
+    return true;
+  }
+
+  function motionGainScale() {
+    return reducedMotion ? 0.75 : 1;
+  }
+
+  function playSynthCue(ctx, cue, cat, force) {
+    const spec = cue.synth;
+    if (!spec || typeof ctx.createOscillator !== "function") return false;
+    try {
+      const now = ctx.currentTime;
+      const dur = Math.max(0.012, Number(spec.ms || 24) / 1000);
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      const scale = motionGainScale();
+      const peak = Math.max(0.001, Math.min(0.95, clampVolume(cue.gain) * scale));
+      osc.type = spec.wave || "sine";
+      osc.frequency.setValueAtTime(Math.max(40, Number(spec.f1 || 520)), now);
+      if (spec.f2 && spec.f2 !== spec.f1) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, Number(spec.f2)), now + dur * 0.85);
+      }
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.exponentialRampToValueAtTime(peak, now + Math.min(0.005, dur * 0.25));
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      osc.connect(env);
+      let previewGain = null;
+      if (force && (settings.muted || !settings[cat].enabled)) {
+        previewGain = ctx.createGain();
+        previewGain.gain.value = clampVolume(settings.masterVolume) * clampVolume(settings[cat].volume);
+        env.connect(previewGain);
+        previewGain.connect(ctx.destination);
+      } else {
+        const dest = categoryGains[cat];
+        if (!dest) return false;
+        env.connect(dest);
+      }
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          env.disconnect();
+          if (previewGain) previewGain.disconnect();
+        } catch {
+          return;
+        }
+      };
+      osc.start(now);
+      osc.stop(now + dur + 0.005);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function playWithHtmlAudio(cue, cat, force) {
-    if (typeof global.Audio !== "function") return false;
-    if (!force && (settings.muted || !settings[cat].enabled || (reducedMotion && cat === "interface"))) {
+    if (!cue.url || typeof global.Audio !== "function") return false;
+    if (!force && (settings.muted || !settings[cat].enabled)) {
       return false;
     }
     const masterVol = force ? clampVolume(settings.masterVolume) : settings.muted ? 0 : clampVolume(settings.masterVolume);
     const catVol = force ? clampVolume(settings[cat].volume) : settings[cat].enabled ? clampVolume(settings[cat].volume) : 0;
-    const scale = reducedMotion ? 0.7 : 1;
+    const scale = motionGainScale();
     const volume = Math.max(0, Math.min(1, masterVol * catVol * clampVolume(cue.gain) * scale));
     try {
       const audio = new global.Audio(cue.url);
       audio.volume = volume;
+      if (cue.rate && Number.isFinite(cue.rate)) {
+        try { audio.playbackRate = cue.rate; } catch { /* ignore */ }
+      }
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === "function") {
         playPromise.catch(() => undefined);
@@ -254,44 +465,52 @@
   }
 
   function scheduleBuffer(ctx, buffer, cue, cat, force) {
-    if (!force && (settings.muted || !settings[cat].enabled || (reducedMotion && cat === "interface"))) {
+    if (!force && (settings.muted || !settings[cat].enabled)) {
       return false;
     }
     try {
       const source = ctx.createBufferSource();
       const cueGain = ctx.createGain();
-      const scale = reducedMotion ? 0.7 : 1;
+      const scale = motionGainScale();
       source.buffer = buffer;
+      if (cue.rate && Number.isFinite(cue.rate)) {
+        try { source.playbackRate.value = cue.rate; } catch { /* ignore */ }
+      }
       cueGain.gain.value = clampVolume(cue.gain) * scale;
-      source.connect(cueGain);
 
+      let filter = null;
+      if (cue.lowpass && Number.isFinite(cue.lowpass) && typeof ctx.createBiquadFilter === "function") {
+        filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = Number(cue.lowpass);
+        source.connect(filter);
+        filter.connect(cueGain);
+      } else {
+        source.connect(cueGain);
+      }
+
+      let previewGain = null;
       if (force && (settings.muted || !settings[cat].enabled)) {
-        const previewGain = ctx.createGain();
+        previewGain = ctx.createGain();
         previewGain.gain.value = clampVolume(settings.masterVolume) * clampVolume(settings[cat].volume);
         cueGain.connect(previewGain);
         previewGain.connect(ctx.destination);
-        source.onended = () => {
-          try {
-            source.disconnect();
-            cueGain.disconnect();
-            previewGain.disconnect();
-          } catch {
-            return;
-          }
-        };
       } else {
         const dest = categoryGains[cat];
         if (!dest) return false;
         cueGain.connect(dest);
-        source.onended = () => {
-          try {
-            source.disconnect();
-            cueGain.disconnect();
-          } catch {
-            return;
-          }
-        };
       }
+
+      source.onended = () => {
+        try {
+          source.disconnect();
+          if (filter) filter.disconnect();
+          cueGain.disconnect();
+          if (previewGain) previewGain.disconnect();
+        } catch {
+          return;
+        }
+      };
 
       source.start(0);
       return true;
@@ -301,12 +520,10 @@
   }
 
   function playCue(category, event, force) {
-    const cat = String(category || "");
-    const key = String(event || "");
-    if (!CATEGORIES.includes(cat)) return false;
-    const cue = CUES[cat] && CUES[cat][key];
-    if (!cue) return false;
-    if (!force && (settings.muted || !settings[cat].enabled || (reducedMotion && cat === "interface"))) {
+    const resolved = resolveCue(category, event);
+    if (!resolved) return false;
+    const { category: cat, event: key, cue } = resolved;
+    if (!shouldAllowCue(cat, key, cue, force)) {
       return false;
     }
 
@@ -325,6 +542,10 @@
     }
 
     applyGains();
+
+    if (cue.synth) {
+      return playSynthCue(ctx, cue, cat, force);
+    }
 
     const cached = decodedBuffers.get(cue.url);
     if (cached) {
@@ -352,10 +573,8 @@
   }
 
   function getCueUrl(category, event) {
-    const cat = String(category || "");
-    const key = String(event || "");
-    const cue = CUES[cat] && CUES[cat][key];
-    return cue ? cue.url : null;
+    const resolved = resolveCue(category, event);
+    return resolved && resolved.cue.url ? resolved.cue.url : null;
   }
 
   function getCueManifest() {
@@ -370,32 +589,98 @@
     return Object.freeze(out);
   }
 
+  function getActivePreset() {
+    if (settings.muted) return "mute";
+    if (settings.ui.enabled && settings.flow.enabled && settings.devices.enabled && settings.execution.enabled) {
+      return "studio";
+    }
+    if (!settings.ui.enabled && !settings.flow.enabled && settings.devices.enabled && settings.execution.enabled) {
+      return "execution";
+    }
+    return "custom";
+  }
+
+  function applyPreset(name) {
+    const key = String(name || "").trim().toLowerCase();
+    const preset = PRESETS[key];
+    if (!preset) return null;
+    if (typeof preset.muted === "boolean") settings.muted = preset.muted;
+    for (const category of CATEGORIES) {
+      if (typeof preset[category] === "boolean") {
+        settings[category].enabled = preset[category];
+      }
+    }
+    persistSettings();
+    applyGains();
+    return cloneSettings();
+  }
+
+  function removeUnlockListeners() {
+    if (!unlockListenersAttached) return;
+    unlockListenersAttached = false;
+    try {
+      global.removeEventListener("click", handleUnlockGesture, true);
+      global.removeEventListener("pointerup", handleUnlockGesture, true);
+      global.removeEventListener("keydown", handleUnlockGesture, true);
+    } catch {
+      return;
+    }
+  }
+
+  function handleUnlockGesture() {
+    api.unlock();
+    if (audioContext && audioContext.state === "running") {
+      removeUnlockListeners();
+    }
+  }
+
   const api = {
-    version: "1.0.0",
+    version: "2.0.0",
     storageKey: STORAGE_KEY,
     assetsSource: "uisfx.com/soft",
     categories: CATEGORIES.slice(),
+    categoryMeta: CATEGORY_META,
+    categoryAliases: CATEGORY_ALIASES,
+    presets: Object.keys(PRESETS),
     events: {
-      interface: Object.keys(CUES.interface),
+      ui: Object.keys(CUES.ui),
+      flow: Object.keys(CUES.flow),
+      devices: Object.keys(CUES.devices),
       execution: Object.keys(CUES.execution),
-      alerts: Object.keys(CUES.alerts),
+      interface: ["place", "connect", "save"],
+      alerts: ["warning", "error"],
     },
     cueManifest: CUES,
     getCueManifest,
     getCueUrl,
+    getSettings: cloneSettings,
     get settings() {
       return cloneSettings();
     },
     get reducedMotion() {
       return reducedMotion;
     },
+    getActivePreset,
+    applyPreset,
     isSupported() {
       return Boolean(global.AudioContext || global.webkitAudioContext || typeof global.Audio === "function");
     },
     play,
     preview(category) {
-      const cat = CATEGORIES.includes(category) ? category : "interface";
-      const played = playCue(cat, PREVIEW_EVENT[cat], true);
+      const raw = String(category || "").trim().toLowerCase();
+      if (raw === "alerts") {
+        const played = playCue("alerts", "warning", true);
+        applyGains();
+        return played;
+      }
+      if (raw === "interface") {
+        const played = playCue("interface", "place", true);
+        applyGains();
+        return played;
+      }
+      const cat = resolveCategory(raw) || "flow";
+      const evt = PREVIEW_EVENT[cat] || "connect";
+      const played = playCue(cat, evt, true);
       applyGains();
       return played;
     },
@@ -412,18 +697,20 @@
       return settings.masterVolume;
     },
     setCategoryEnabled(category, value) {
-      if (!CATEGORIES.includes(category)) return false;
-      settings[category].enabled = Boolean(value);
+      const cat = resolveCategory(category);
+      if (!cat) return false;
+      settings[cat].enabled = Boolean(value);
       persistSettings();
       applyGains();
-      return settings[category].enabled;
+      return settings[cat].enabled;
     },
     setCategoryVolume(category, value) {
-      if (!CATEGORIES.includes(category)) return false;
-      settings[category].volume = clampVolume(value);
+      const cat = resolveCategory(category);
+      if (!cat) return false;
+      settings[cat].volume = clampVolume(value);
       persistSettings();
       applyGains();
-      return settings[category].volume;
+      return settings[cat].volume;
     },
     setReducedMotion(value) {
       reducedMotion = Boolean(value);
@@ -449,10 +736,21 @@
     unlock() {
       const ctx = ensureContext();
       if (!ctx) return false;
+      preloadAllBuffers(ctx);
+      if (ctx.state === "running") {
+        removeUnlockListeners();
+        return true;
+      }
       if (ctx.state === "suspended") {
         try {
           const resume = ctx.resume();
-          if (resume && typeof resume.catch === "function") resume.catch(() => undefined);
+          if (resume && typeof resume.then === "function") {
+            resume.then(() => {
+              if (audioContext && audioContext.state === "running") {
+                removeUnlockListeners();
+              }
+            }).catch(() => undefined);
+          }
         } catch {
           return false;
         }
@@ -478,14 +776,14 @@
   }
 
   function initUnlockOnGesture() {
-    const unlock = () => {
-      api.unlock();
-    };
+    if (unlockListenersAttached) return;
+    unlockListenersAttached = true;
     try {
-      global.addEventListener("pointerdown", unlock, { once: true, passive: true });
-      global.addEventListener("keydown", unlock, { once: true });
+      global.addEventListener("click", handleUnlockGesture, { capture: true, passive: true });
+      global.addEventListener("pointerup", handleUnlockGesture, { capture: true, passive: true });
+      global.addEventListener("keydown", handleUnlockGesture, { capture: true });
     } catch {
-      return;
+      unlockListenersAttached = false;
     }
   }
 

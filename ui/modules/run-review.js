@@ -59,13 +59,13 @@ export function renderRunPlanReview(state, check, {
     if (selected) return "Readiness not checked for this selection.";
     const checked = checkedPhones.get(id);
     if (!checked) return "No device check for this assignment.";
-    let transport = "Driver session not established.";
-    if (checked.transport_qualification === "not_qualified") transport = "Driver session not qualified.";
-    if (checked.transport_qualification === "supervised_bench") transport = "Transport matched the reviewed setup in this check.";
+    let transport = "No locked bench profile";
+    if (checked.transport_qualification === "not_qualified") transport = "No locked bench profile";
+    if (checked.transport_qualification === "supervised_bench") transport = "Matched the locked bench profile in this check.";
     if (checked.transport_qualification === "not_applicable" && checked.origin === "synthetic") transport = "No phone driver used.";
     const note = [transport];
-    if (checked.test_device_pledge === "not_current") note.push("Test phone pledge needs review.");
-    if (checked.cleanup_review?.quarantine_pending) note.push("Cleanup review required before reuse.");
+    if (checked.test_device_pledge === "not_current") note.push("Test phone confirmation needed.");
+    if (checked.cleanup_review?.quarantine_pending) note.push("Phone on hold until previous run cleanup is checked.");
     return note.join(" ");
   };
   const targets = [...targetRows.entries()].map(([id, usage]) =>

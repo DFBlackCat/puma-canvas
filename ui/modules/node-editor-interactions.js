@@ -211,6 +211,7 @@ export function bindNodeEditorInteractions({
       const afterApply = form._afterApplyCallback;
       const restoreFoc = Boolean(form._restoreFocusOnApply);
       closeNodeCard({ restoreFocus: restoreFoc && typeof afterApply !== "function", afterApplying: typeof afterApply !== "function" });
+      playSound?.("ui", "apply");
       renderCanvas();
       void validateCurrentScenario(true);
       void refreshNextCompat();
@@ -401,6 +402,7 @@ export function bindNodeEditorInteractions({
     const afterApply = form._afterApplyCallback;
     const restoreFoc = Boolean(form._restoreFocusOnApply);
     closeNodeCard({ restoreFocus: restoreFoc && typeof afterApply !== "function", afterApplying: typeof afterApply !== "function" });
+    playSound?.("ui", "apply");
     renderCanvas();
     void validateCurrentScenario(true);
     void refreshNextCompat();
@@ -470,7 +472,7 @@ export function bindNodeEditorInteractions({
           }
           const senderMarks = draft.follow_up_scope?.sender_indicators_available?.length;
           const scopeNote = senderMarks
-            ? "The installed catalogue can check marks on the sender’s screen. Those marks are not a separate check on the other phone."
+            ? "Checks delivery/read marks shown on the sender's screen."
             : "There is no receiver check qualified for this draft.";
           threadResult.innerHTML = "<p><strong>Draft checklist only</strong> · No steps added to Canvas. Text stays here until you exit.</p><p>" +
             esc(scopeNote) + "</p><p>This thread drafts text only. The separate Send media action uses a gallery index, not a stable attachment identity.</p><ol>" + rows + '</ol><button type="button" id="thread-place" class="ic-pill">Add editable draft to Canvas</button>';
@@ -552,7 +554,8 @@ export function bindNodeEditorInteractions({
           button.disabled = false;
         }
       };
-      dlg.showModal();
+      dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+      if (!dlg.open) dlg.showModal();
       $("#reply-contact-label").focus();
       return;
     }
@@ -725,7 +728,7 @@ export function bindNodeEditorInteractions({
       state.scenario.defaults = { ...(state.scenario.defaults || {}), writes_authorized: true };
       e.target.closest(".ic-sc-safety-bar")?.remove();
       scheduleValidation(20);
-      toast("Authorised scenario synthetic writes.");
+      toast("Allowed data-changing actions for this plan.");
       return;
     }
     if (e.target.id === "sc-auth-writes-btn") {

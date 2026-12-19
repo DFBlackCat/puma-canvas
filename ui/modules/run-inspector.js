@@ -85,6 +85,7 @@ export function createRunInspector({
               receipt_id:receipt.receipt_id,role:check.role,device_id:check.device_id,epoch_id:check.epoch_id,
               subject_sha256:check.subject_sha256,previous_id:check.previous_id,outcome:v("outcome"),observer:v("observer"),
               observed_at:v("observed_at"),what:v("what"),reference:v("reference"),reason:v("reason")});
+            playSound("ui", "note_logged");
             await refresh();
           }catch(err){form.querySelector("[role=alert]").textContent=err.message;submit.disabled=false;}
         });
@@ -314,6 +315,18 @@ export function createRunInspector({
       openRunExportModal(run);
     });
     headRight.append(exportBtn);
+    if (isRunning) {
+      const stopRunBtn = document.createElement("button");
+      stopRunBtn.type = "button";
+      stopRunBtn.id = "exec-stop-run-btn";
+      stopRunBtn.className = "ic-pill ic-pill-danger";
+      stopRunBtn.textContent = run.state === "cancelling" ? "Stopping…" : "Stop";
+      stopRunBtn.disabled = run.state === "cancelling";
+      stopRunBtn.addEventListener("click", () => {
+        $("#cancel-btn")?.click();
+      });
+      headRight.append(stopRunBtn);
+    }
     head.append(headRight);
     shell.append(head);
 

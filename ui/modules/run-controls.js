@@ -25,6 +25,12 @@ export function createRunControls({
             d.transport_qualification === "supervised_bench" && d.test_device_pledge === "recorded"));
     syncAuthoringCheck(passed ? val : null, passed ? snapshot : "");
   }
+  function showAuxModal(dlg = $("#aux-dialog")) {
+    if (!dlg) return;
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
+  }
+
   function openStepRunConfirmDialog(exploratoryFingerprint = "", checkedFingerprint = "", phones = [], planReview = "", effectsHtml = "") {
     if (state.config?.preview) {
       toast("Preview mode disables physical device execution (connect handsets & Appium in live mode).", true);
@@ -34,7 +40,7 @@ export function createRunControls({
     $("#aux-dialog-body").innerHTML = `
       ${scopedPhoneList(phones)}
       ${planReview}
-      <p>You choose when to dispatch each checked step. A runner result is not an independent phone observation.</p>
+      <p>You choose when to dispatch each checked step.</p>
       ${effectsHtml}
       ${exploratoryFingerprint ? "<p><strong>Exploratory version drift:</strong> the original scenario runs without promoting compatibility verification.</p>" : ""}
       <label class="ic-field-inline"><input type="checkbox" id="test-confirm-real"> I confirm the assigned handsets &amp; accounts are authorised and may generate real artefacts.</label>
@@ -42,7 +48,7 @@ export function createRunControls({
         <button type="button" id="test-begin-btn" data-checked-fingerprint="${esc(checkedFingerprint)}" class="ic-pill ic-pill-run" data-exploratory-fingerprint="${esc(exploratoryFingerprint)}">Start step-through run</button>
       </div>
     `;
-    $("#aux-dialog").showModal();
+    showAuxModal();
   }
 
   async function loadStepOperatorReview(result, target) {
@@ -240,18 +246,23 @@ export function createRunControls({
     `;
     const reviewTarget = $("#step-operator-review");
     if (reviewTarget) void loadStepOperatorReview(res, reviewTarget);
-    $("#aux-dialog").showModal();
+    showAuxModal();
   }
 
-  async function openDefaultsModal(prefDev = "", prefApp = "") {
+  async function openDefaultsModal(prefDev = "", prefApp = "", opts = {}) {
     const def = state.scenario.defaults || {};
     const ipol = def.interruption_policy || {};
     const devId = prefDev || state.defaultDeviceId;
     const appId = prefApp || state.selectedAppId;
     const devsOpts = state.devices.map((d) => `<option value="${esc(d.id)}"${d.id === devId ? " selected" : ""}>${esc(runPhoneLabel(d))}</option>`).join("");
     const appsOpts = state.appIds.map((aid) => `<option value="${esc(aid)}"${aid === appId ? " selected" : ""}>${esc(state.apps[aid].name)}</option>`).join("");
-    $("#aux-dialog-title").textContent = "Defaults & profiles";
+    const hasBack = typeof opts.onBack === "function";
+    const backBtnHtml = hasBack
+      ? `<button type="button" id="defaults-back-btn" class="ic-btn-xs">← ${esc(opts.backLabel || "Back")}</button>`
+      : "";
+    $("#aux-dialog-title").textContent = "Defaults and profiles";
     $("#aux-dialog-body").innerHTML = `
+      ${hasBack ? `<div style="margin-bottom:10px;">${backBtnHtml}</div>` : ""}
       <p class="ic-muted">Individual actions inherit these values unless an action overrides them.</p>
       <section class="ic-form-section">
         <h3>Scenario defaults</h3>
@@ -268,32 +279,36 @@ export function createRunControls({
         </div>
         <label class="ic-switch"><span>Capture screenshots</span><input id="def-shot" type="checkbox"${def.capture_screenshot !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
         <label class="ic-switch"><span>Record GTL logs</span><input id="def-gtl" type="checkbox"${def.record_gtl !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
-        <label class="ic-switch"><span>Enforce pinned app versions</span><input id="def-ver" type="checkbox"${def.require_app_version !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
-        <label class="ic-switch"><span>Authorise synthetic writes</span><input id="def-writes" type="checkbox"${def.writes_authorized ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <label class="ic-switch"><span>Require tested app versions</span><input id="def-ver" type="checkbox"${def.require_app_version !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <label class="ic-switch"><span>Allow actions that send messages or change app data</span><input id="def-writes" type="checkbox"${def.writes_authorized ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <p class="ic-muted">Only needed for apps that send outbound messages or modify account data, such as Discord or WhatsApp.</p>
         <details class="ic-step-details ic-disclosure">
           <summary>Interruption handling policy</summary>
           <div class="ic-details-inner">
-            <p class="ic-muted">Runtime prompts and modals. Permission dialogs are never granted automatically.</p>
+            <p class="ic-muted">Runtime prompts and modals. Permission prompts are never granted automatically.</p>
             <div class="ic-field"><label>Default-app / link prompts</label>
-              <select id="def-int-default-app"><option value="dismiss"${(ipol.default_app || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Cancel / Not now)</option><option value="stop"${ipol.default_app === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+              <select id="def-int-default-app"><option value="dismiss"${(ipol.default_app || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Cancel / Not now)</option><option value="stop"${ipol.default_app === "stop" ? " selected" : ""}>Stop run</option></select>
             </div>
             <div class="ic-field"><label>Notification prompts</label>
-              <select id="def-int-notifications"><option value="dismiss"${(ipol.notifications || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Not now / Don't allow)</option><option value="deny"${ipol.notifications === "deny" ? " selected" : ""}>Deny notifications</option><option value="stop"${ipol.notifications === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+              <select id="def-int-notifications"><option value="dismiss"${(ipol.notifications || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Not now / Don't allow)</option><option value="deny"${ipol.notifications === "deny" ? " selected" : ""}>Deny notifications</option><option value="stop"${ipol.notifications === "stop" ? " selected" : ""}>Stop run</option></select>
             </div>
-            <div class="ic-field"><label>OS permission dialogs (never blindly granted)</label>
-              <select id="def-int-permissions"><option value="stop"${(ipol.permissions || "stop") === "stop" ? " selected" : ""}>Stop with diagnostic (Recommended)</option><option value="deny"${ipol.permissions === "deny" ? " selected" : ""}>Deny (Decline)</option><option value="manual"${ipol.permissions === "manual" ? " selected" : ""}>Pause for operator review</option></select>
+            <div class="ic-field"><label>Android permission prompts</label>
+              <select id="def-int-permissions"><option value="stop"${(ipol.permissions || "stop") === "stop" ? " selected" : ""}>Stop run (Recommended)</option><option value="deny"${ipol.permissions === "deny" ? " selected" : ""}>Deny (Decline)</option><option value="manual"${ipol.permissions === "manual" ? " selected" : ""}>Pause for operator review</option></select>
             </div>
             <div class="ic-field"><label>What's new &amp; onboarding prompts</label>
-              <select id="def-int-onboarding"><option value="dismiss"${(ipol.onboarding || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Skip / Close)</option><option value="stop"${ipol.onboarding === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+              <select id="def-int-onboarding"><option value="dismiss"${(ipol.onboarding || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Skip / Close)</option><option value="stop"${ipol.onboarding === "stop" ? " selected" : ""}>Stop run</option></select>
             </div>
             <div class="ic-field"><label>Session expiry / verification prompts</label>
-              <select id="def-int-session"><option value="stop"${(ipol.session || "stop") === "stop" ? " selected" : ""}>Stop with diagnostic</option><option value="manual"${ipol.session === "manual" ? " selected" : ""}>Pause for operator handling</option></select>
+              <select id="def-int-session"><option value="stop"${(ipol.session || "stop") === "stop" ? " selected" : ""}>Stop run</option><option value="manual"${ipol.session === "manual" ? " selected" : ""}>Pause for operator handling</option></select>
             </div>
-            <div class="ic-dialog-actions"><button type="button" id="int-reg-manage-btn" class="ic-btn-xs">View versioned registry rules &amp; rollbacks</button></div>
+            <div class="ic-dialog-actions"><button type="button" id="int-reg-manage-btn" class="ic-btn-xs">Manage saved pop-up rules</button></div>
             <div id="int-reg-list"></div>
           </div>
         </details>
-        <div class="ic-dialog-actions"><button type="button" id="save-defaults-btn" class="ic-pill ic-pill-run">Apply defaults</button></div>
+        <div class="ic-dialog-actions">
+          <span id="defaults-save-status" class="ic-muted" role="status" aria-live="polite" style="margin-right:auto;"></span>
+          <button type="button" id="save-defaults-btn" class="ic-pill ic-pill-run">Apply defaults</button>
+        </div>
       </section>
       <section class="ic-form-section">
         <h3>Device &amp; application profile</h3>
@@ -302,11 +317,28 @@ export function createRunControls({
         <div class="ic-field"><label>Signed-in username</label><input id="prof-acct" type="text" placeholder="Test account username"></div>
         <div class="ic-field"><label>Display name</label><input id="prof-disp" type="text" placeholder="Test account display name"></div>
         <div class="ic-field"><label>Approved test contacts</label><textarea id="prof-contacts" rows="2" placeholder="One contact per line"></textarea></div>
-        <label class="ic-switch"><span>Authorise writes for approved contacts</span><input id="prof-writes" type="checkbox"><span class="ic-switch-ui" aria-hidden="true"></span></label>
-        <div class="ic-dialog-actions"><button type="button" id="save-profile-btn" class="ic-pill">Save profile</button></div>
+        <label class="ic-switch"><span>Allow sending to approved test contacts</span><input id="prof-writes" type="checkbox"><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <div class="ic-dialog-actions">
+          <span id="profile-save-status" class="ic-muted" role="status" aria-live="polite" style="margin-right:auto;"></span>
+          <button type="button" id="save-profile-btn" class="ic-pill">Save profile</button>
+        </div>
       </section>
     `;
-    $("#aux-dialog").showModal();
+    const backBtn = $("#defaults-back-btn");
+    if (backBtn && hasBack) {
+      backBtn.onclick = () => {
+        $("#aux-dialog").close();
+        opts.onBack();
+      };
+    }
+    showAuxModal();
+    if (opts.focusId === "def-ver") {
+      const target = $("#def-ver");
+      if (target) {
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+        target.focus({ preventScroll: true });
+      }
+    }
     void loadProfileIntoModal();
   }
 
@@ -317,10 +349,10 @@ export function createRunControls({
     if (!did || !pkg) return;
     try {
       const p = await api(`app-profile/${encodeURIComponent(did)}/${encodeURIComponent(pkg)}`);
-      $("#prof-acct").value = p.account || "";
-      $("#prof-disp").value = p.display || "";
-      $("#prof-contacts").value = p.contacts || "";
-      $("#prof-writes").checked = p.writes_authorized === true || String(p.writes_authorized || "").toLowerCase() === "true";
+      if ($("#prof-acct")) $("#prof-acct").value = p.account || "";
+      if ($("#prof-disp")) $("#prof-disp").value = p.display || "";
+      if ($("#prof-contacts")) $("#prof-contacts").value = p.contacts || "";
+      if ($("#prof-writes")) $("#prof-writes").checked = p.writes_authorized === true || String(p.writes_authorized || "").toLowerCase() === "true";
     } catch { /* empty profile */ }
   }
 
@@ -354,7 +386,7 @@ export function createRunControls({
       void runScenario(selectedIds, val.fingerprint);
     };
     $("#drift-setup-btn").onclick = () => openRunSetup("settings-normal-open");
-    $("#aux-dialog").showModal();
+    showAuxModal();
   }
 
   function openRunSetup(section) {
@@ -641,7 +673,7 @@ export function createRunControls({
       }
     };
     $("#run-readiness-recheck").onclick = recheck;
-    backToPlan(); dlg.showModal();
+    backToPlan(); showAuxModal(dlg);
     ($("#run-readiness-repair") || $("#run-readiness-recheck")).focus();
     return true;
   }
@@ -677,7 +709,7 @@ export function createRunControls({
       if (!batch.result) {
         if (panel?.isConnected) panel.textContent = batch.error || "The batch requires review.";
         playSound("execution", "review");
-        toast(batch.error || "Compatibility batch requires review.", true);
+        toast(batch.error || "Compatibility batch requires review.");
         return null;
       }
       if (!panel?.isConnected) toast("Compatibility batch " + batch.state.replace("_", " ") + ".");
@@ -772,13 +804,14 @@ export function createRunControls({
     else if (info.blockers.length)
       explanation = "The saved plan is outside the actions covered by this driver setup.";
     else
-      explanation = "The saved actions match the shape this setup can review. A driver response is not an observed phone result.";
+      explanation = "The saved actions match the shape this setup can review.";
     return `<section id="saved-owned-plan-scope" aria-label="Saved run scope"><strong>Saved run scope</strong>
       <p>Revision ${Number(info.revision)} · ${steps} ${steps === 1 ? "step" : "steps"} · ${links} ${links === 1 ? "link" : "links"}. ${explanation}</p></section>`;
   }
 
   function confirmPhysicalRun(plan, mode, selectedIds, iterations, drift, phones, planReview, checked) {
     const dlg = $("#aux-dialog");
+    if (dlg.open) dlg.close();
     dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
     const scope = mode === "selected" ? selectedIds.length + " selected steps"
       : (mode === "repeat" ? "Full plan × " + iterations : "Full plan");
@@ -800,7 +833,7 @@ export function createRunControls({
       dlg.addEventListener("close", () => resolve(accepted), { once: true });
       $("#cancel-live-btn").onclick = () => dlg.close();
       $("#confirm-live-btn").onclick = () => { accepted = true; dlg.close(); };
-      dlg.showModal();
+      showAuxModal(dlg);
       $("#cancel-live-btn").focus();
     });
   }
@@ -843,7 +876,7 @@ export function createRunControls({
       },
       ios_host: {
         title: "iOS requires a macOS host",
-        next: "Run iOS plans from a macOS machine with Xcode and Appium XCUITest.",
+        next: "iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.",
       },
       missing_app: {
         title: "Required app is missing",
@@ -919,6 +952,25 @@ export function createRunControls({
     return { title: label, next: "Check your connected phone, Appium, and plan inputs, then try again." };
   }
 
+  function normalizeQuickRunBlockerCode(code) {
+    const key = String(code || "").trim();
+    const lower = key.toLowerCase();
+    const exact = new Set([
+      "offline", "appium_not_ready", "appium_unreachable", "appium_not_found",
+      "cleanup_required", "hardware_identity_missing", "ios_host", "missing_app",
+      "unscanned", "reconciliation_pending", "identity_unresolved", "pending_reconciliation",
+      "origin_invalid", "mixed_origins", "mixed_targets", "discovery_only",
+      "validation_error", "pledge_required", "recording_active", "manual_activity",
+    ]);
+    if (exact.has(key)) return key;
+    if (lower.includes("hardware serial") || lower.includes("hardware identity")) return "hardware_identity_missing";
+    if (lower.includes("cleanup review") || lower.includes("cleanup hold")) return "cleanup_required";
+    if (lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return "ios_host";
+    if (lower.includes("not been scanned") || lower.includes("unscanned")) return "unscanned";
+    if (lower.includes("offline") || lower.includes("not connected")) return "offline";
+    return key;
+  }
+
   function collectQuickRunPhones(plan, val) {
     const byId = new Map();
     const ensure = (id) => {
@@ -967,6 +1019,7 @@ export function createRunControls({
     $("#run-btn").hidden = true;
     $("#run-mode-btn").hidden = true;
     $("#logs-btn").hidden = false;
+    $("#cancel-btn").hidden = !["running", "cancelling"].includes(srun.state);
     renderCanvas();
     playSound("execution", "start");
     startRunPolling();
@@ -980,7 +1033,9 @@ export function createRunControls({
     const appiumUrl = readiness.appium_url || "";
     const blockerCodes = Array.isArray(readiness.quick_run_blocker_codes) ? readiness.quick_run_blocker_codes : [];
     const blockers = Array.isArray(readiness.quick_run_blockers) ? readiness.quick_run_blockers : [];
-    const items = (blockerCodes.length ? blockerCodes : blockers).map(code => quickRunBlockerInfo(code, appiumUrl));
+    const rawList = blockerCodes.length ? blockerCodes : blockers;
+    const codeSet = new Set(rawList.map(normalizeQuickRunBlockerCode));
+    const items = rawList.map(code => quickRunBlockerInfo(code, appiumUrl));
     const draftFixes = (val?.errors || []).map(err => ({ err, repair: exactDraftRepair(err) })).filter(x => x.repair);
     if (!items.length && draftFixes.length) {
       for (const { repair } of draftFixes) {
@@ -1001,22 +1056,102 @@ export function createRunControls({
         next: "Verify a phone is connected via USB ADB and Appium is running.",
       });
     }
-    $("#aux-dialog-title").textContent = "Can't run on real phones yet";
+    const planForPhones = planContext?.plan || state.scenario;
+    const heldPhones = (codeSet.has("cleanup_required") && !hasStrictBenchProfile(val))
+      ? (() => {
+          const opDevices = val?.layers?.operational?.devices || [];
+          const flagged = opDevices.filter(d =>
+            d.cleanup_review?.quarantine_pending === true ||
+            d.cleanup_review?.state === "needs_independent_cleanup_review"
+          );
+          const ids = flagged.length
+            ? flagged.map(d => d.device_id)
+            : collectQuickRunPhones(planForPhones, val).map(p => p.device_id);
+          return [...new Set(ids.filter(Boolean))].map(id => {
+            const dev = state.devices.find(d => d.id === id);
+            return { id, label: dev ? runPhoneLabel(dev) : `Phone · ID …${String(id).slice(-6)}` };
+          });
+        })()
+      : [];
+    const showScanBtn = codeSet.has("offline") || codeSet.has("unscanned") || codeSet.has("hardware_identity_missing");
+    const showIosExportBtn = codeSet.has("ios_host");
+    const quickActionButtons = [
+      ...heldPhones.map(p =>
+        `<button type="button" class="ic-btn-xs" data-qr-clear-hold="${esc(p.id)}">Phone checked — clear hold${heldPhones.length > 1 ? ` (${esc(p.label)})` : ""}</button>`
+      ),
+      showScanBtn ? `<button type="button" id="qr-scan-phones-btn" class="ic-btn-xs">Scan connected phones</button>` : "",
+      showIosExportBtn ? `<button type="button" id="qr-export-portable-btn" class="ic-btn-xs">Export portable plan (.json)</button>` : "",
+    ].filter(Boolean).join(" ");
+    $("#aux-dialog-title").textContent = "Cannot start run yet";
     body.innerHTML = `
       <div class="ic-quick-run-banner">
-        <strong>Fix ${items.length === 1 ? "this item" : `these ${items.length} items`} to run on real phones</strong>
+        <strong>Fix ${items.length === 1 ? "this item" : `${items.length} items`} before running</strong>
         ${appiumUrl ? `<span class="ic-muted">Appium URL: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
       <ul class="ic-quick-run-checklist">
         ${items.map(item => `<li><strong>${esc(item.title)}</strong><div class="ic-muted">${esc(item.next)}</div></li>`).join("")}
       </ul>
-      <p class="ic-muted">Need setup steps? <a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a></p>
+      ${quickActionButtons ? `<div class="ic-quick-run-discover-actions" style="margin-bottom:10px;">${quickActionButtons}</div>` : ""}
+      <p id="qr-blockers-status" class="ic-muted" role="status" aria-live="polite"></p>
+      <p class="ic-muted">Need setup steps? <a href="/help.html" target="_blank" rel="noopener">Open help guide</a></p>
       <div class="ic-dialog-actions">
         <button type="button" id="qr-blockers-close" class="ic-pill">Return to plan</button>
         ${draftFixes.length ? `<button type="button" id="qr-blockers-fix" class="ic-pill">${esc(draftFixes[0].repair.mapping ? "Open device field" : "Open input")}</button>` : ""}
         <button type="button" id="qr-blockers-recheck" class="ic-pill ic-pill-run">Check again</button>
       </div>
     `;
+    const statusEl = $("#qr-blockers-status");
+    const rerunScope = () => planContext?.selectedIds?.length ? planContext.selectedIds : null;
+    for (const btn of body.querySelectorAll("[data-qr-clear-hold]")) {
+      btn.onclick = async () => {
+        const did = btn.dataset.qrClearHold;
+        btn.disabled = true;
+        if (statusEl) statusEl.textContent = "Clearing hold…";
+        try {
+          await api(`devices/${encodeURIComponent(did)}/clear-direct-hold`, {
+            confirm: true,
+            reason: "Operator confirmed phone state in Quick Run",
+          });
+          playSound("devices", "hold_cleared");
+          dlg.close();
+          void runScenario(rerunScope());
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err?.message || "Could not clear hold.";
+          toast(err?.message || "Could not clear hold.", true);
+          if (btn.isConnected) btn.disabled = false;
+        }
+      };
+    }
+    if ($("#qr-scan-phones-btn")) {
+      $("#qr-scan-phones-btn").onclick = async () => {
+        const btn = $("#qr-scan-phones-btn");
+        btn.disabled = true;
+        if (statusEl) statusEl.textContent = "Scanning connected phones…";
+        try {
+          const scanned = await api("discover", {});
+          if (Array.isArray(scanned)) state.devices = scanned;
+          else {
+            const refreshed = await api("devices");
+            if (Array.isArray(refreshed)) state.devices = refreshed;
+          }
+          const recs = await api("reconciliations?status=pending").catch(() => null);
+          if (Array.isArray(recs)) state.pendingReconciliations = recs;
+          renderCanvas();
+          dlg.close();
+          void runScenario(rerunScope());
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err?.message || "Could not scan connected phones.";
+          toast(err?.message || "Could not scan connected phones.", true);
+          if (btn.isConnected) btn.disabled = false;
+        }
+      };
+    }
+    if ($("#qr-export-portable-btn")) {
+      $("#qr-export-portable-btn").onclick = () => {
+        dlg.close();
+        ($("#export-portable-btn") || $("#export-json-btn"))?.click();
+      };
+    }
     $("#qr-blockers-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
     if ($("#qr-blockers-fix")) {
       $("#qr-blockers-fix").onclick = () => {
@@ -1028,9 +1163,9 @@ export function createRunControls({
     }
     $("#qr-blockers-recheck").onclick = () => {
       dlg.close();
-      void runScenario(planContext?.selectedIds?.length ? planContext.selectedIds : null);
+      void runScenario(rerunScope());
     };
-    if (!dlg.open) dlg.showModal();
+    showAuxModal(dlg);
     $("#qr-blockers-recheck").focus();
   }
 
@@ -1042,9 +1177,21 @@ export function createRunControls({
     const missingPledges = Array.isArray(readiness.quick_run_missing_pledges)
       ? readiness.quick_run_missing_pledges.filter(Boolean)
       : [];
+    const missingSet = new Set(missingPledges);
     const quickRunDrift = Boolean(readiness.quick_run_drift);
     const isDirty = !plan.id || isScenarioDirty();
     const phones = collectQuickRunPhones(plan, val);
+    for (const devId of missingPledges) {
+      if (!phones.some(p => p.device_id === devId)) {
+        const dev = state.devices.find(d => d.id === devId) || null;
+        phones.push({
+          device_id: devId,
+          device: dev,
+          label: dev ? runPhoneLabel(dev) : `Phone · ID …${String(devId).slice(-6)}`,
+          roles: [],
+        });
+      }
+    }
     const scopeLabel = mode === "selected"
       ? `${selectedIds.length} selected ${selectedIds.length === 1 ? "step" : "steps"}`
       : (mode === "repeat" ? `Full plan × ${iterations}` : "Full plan");
@@ -1055,59 +1202,67 @@ export function createRunControls({
     const driftErrors = quickRunDrift && !driftRows.length
       ? (val.errors || []).filter(e => e.code === "version_drift" || String(e.message || "").startsWith("Version drift on "))
       : [];
-    const pledgeChecksHtml = missingPledges.map(devId => {
-      const dev = state.devices.find(d => d.id === devId);
-      const label = dev ? runPhoneLabel(dev) : `Phone · ID …${String(devId).slice(-6)}`;
-      const needsSerialInput = !dev?.serial;
-      return `<div class="ic-quick-run-inline-check">
-        <label class="ic-field-inline">
-          <input type="checkbox" data-qr-pledge-check="${esc(devId)}">
-          <span>I confirm <strong>${esc(label)}</strong> is a dedicated test phone (<code>TEST DEVICE ONLY</code>).</span>
-        </label>
-        ${needsSerialInput ? `<div class="ic-field"><label>Exact ADB serial for ${esc(label)}</label><input type="text" data-qr-pledge-serial="${esc(devId)}" autocomplete="off" placeholder="Enter exact device serial"></div>` : ""}
-      </div>`;
-    }).join("");
+    const phonesHtml = phones.length
+      ? `<section class="ic-check-section" aria-label="Phones in this run">
+          <h3>Phones in this run</h3>
+          <ul class="ic-driver-checks">${phones.map(p => {
+            const dev = p.device;
+            const needsConfirm = missingSet.has(p.device_id);
+            const needsSerialInput = needsConfirm && !dev?.serial;
+            const meta = [p.roles.join(" · "), dev?.serial || "", dev?.transport || ""].filter(Boolean).join(" · ");
+            const badge = needsConfirm
+              ? `<span class="ic-badge-pill ic-st-stale">Confirm below</span>`
+              : `<span class="ic-badge-pill ic-st-tested">Confirmed</span>`;
+            return `<li>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span><strong>${esc(p.label)}</strong>${meta ? ` <span class="ic-muted">${esc(meta)}</span>` : ""}</span>
+                ${badge}
+              </div>
+              ${needsSerialInput ? `<div class="ic-field"><label>ADB serial number for ${esc(p.label)}</label><input type="text" data-qr-pledge-serial="${esc(p.device_id)}" autocomplete="off" placeholder="Enter exact device serial"></div>` : ""}
+            </li>`;
+          }).join("")}</ul>
+          ${missingPledges.length ? `<label class="ic-quick-run-inline-check">
+            <input type="checkbox" id="qr-pledge-all-check">
+            <span>I confirm the phones listed above are dedicated test phones.</span>
+          </label>` : ""}
+        </section>`
+      : "";
     const driftSummary = driftRows.length
       ? driftRows.map(r => `<li><strong>${esc(r.app || r.app_id)}</strong>: installed <code>${esc(r.recorded_version || "unknown")}</code> vs pinned <code>${esc(r.pinned_version || "unknown")}</code></li>`).join("")
       : driftErrors.map(e => `<li>${esc(e.display_message || e.message || "App version differs from pin")}</li>`).join("");
     const driftCheckHtml = quickRunDrift ? `
-      <div class="ic-quick-run-inline-check">
-        <p><strong>Version drift detected</strong> — both the installed and pinned versions are saved in run evidence.</p>
-        ${driftSummary ? `<ul>${driftSummary}</ul>` : ""}
-        <label class="ic-field-inline">
-          <input type="checkbox" id="qr-drift-check">
-          <span>Run anyway with the installed app version(s) for this run.</span>
-        </label>
-      </div>` : "";
-    const checklistHtml = (pledgeChecksHtml || driftCheckHtml)
-      ? `<section class="ic-quick-run-checklist" aria-label="Before starting">${pledgeChecksHtml}${driftCheckHtml}</section>`
-      : "";
-    const phonesHtml = phones.length
-      ? `<section class="ic-check-section" aria-label="Assigned phones"><h3>Assigned phones</h3><ul class="ic-driver-checks">${phones.map(p =>
-          `<li><strong>${esc(p.label)}</strong>${p.roles.length ? ` <span>${esc(p.roles.join(" · "))}</span>` : ""}</li>`
-        ).join("")}</ul></section>`
-      : "";
-    const primaryLabel = isDirty ? "Save & Run on real phones" : "Run on real phones";
-    $("#aux-dialog-title").textContent = "Run on real phones";
+      <section class="ic-quick-run-checklist" aria-label="Version drift">
+        <div class="ic-quick-run-inline-check" style="flex-direction:column;align-items:stretch;cursor:default;">
+          <div><strong>Version drift detected</strong> — both the installed and pinned versions are saved in run evidence.</div>
+          ${driftSummary ? `<ul>${driftSummary}</ul>` : ""}
+          <label class="ic-field-inline">
+            <input type="checkbox" id="qr-drift-check">
+            <span>Run anyway with the installed app version(s) for this run.</span>
+          </label>
+        </div>
+      </section>` : "";
+    const primaryLabel = isDirty ? "Save and start run" : "Start run";
+    $("#aux-dialog-title").textContent = "Confirm phone run";
     body.innerHTML = `
       <div class="ic-quick-run-banner">
+        <span class="ic-badge-pill ic-st-tested">Ready to run</span>
         <strong>${esc(plan.name || "Untitled plan")}</strong>
         <span>${plan.id ? `rev ${Number(plan.revision)}` : "Unsaved draft"}${plan.id && isDirty ? " · unsaved changes" : ""} · ${esc(scopeLabel)}</span>
         ${appiumUrl ? `<span class="ic-muted">Appium: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
       ${phonesHtml}
-      ${checklistHtml}
+      ${driftCheckHtml}
       ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
       ${renderBlueprintPlanReview(plan, val, mode === "selected" ? selectedIds : null)}
       ${renderCleanAppVersionSection(val, pinPhoneLabel, { liveCheck: true })}
       <section class="ic-quick-run-discover" aria-label="Things you can configure">
         <h3>Things you can configure</h3>
-        <ul>
-          <li><button type="button" class="ic-btn-xs" data-qr-open-defaults>Defaults &amp; profiles</button> — screenshots, GTL logs, timeouts, interruption policies</li>
-          <li><button type="button" class="ic-btn-xs" data-qr-open-defaults>Version pinning</button> — enforce or review pinned app versions</li>
-          <li><a href="/help.html#strict-bench" target="_blank" rel="noopener">Strict bench profiles</a> — optional locked JSON profile for repeatable lab runs</li>
-          <li><a href="/help.html" target="_blank" rel="noopener">Help guide</a> — ADB, Appium, running plans</li>
-        </ul>
+        <div class="ic-quick-run-discover-actions">
+          <button type="button" class="ic-btn-xs" data-qr-open-defaults="all">Defaults and profiles</button>
+          <button type="button" class="ic-btn-xs" data-qr-open-defaults="version-pin">Version pinning</button>
+          <a href="/help.html#strict-bench" target="_blank" rel="noopener">Strict bench profiles</a>
+          <a href="/help.html" target="_blank" rel="noopener">Help guide</a>
+        </div>
       </section>
       <p id="qr-status" class="ic-muted" role="status" aria-live="polite"></p>
       <div class="ic-dialog-actions">
@@ -1115,10 +1270,22 @@ export function createRunControls({
         <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run">${esc(primaryLabel)}</button>
       </div>
     `;
+    const pledgeAllBox = $("#qr-pledge-all-check");
+    pledgeAllBox?.addEventListener("change", () => {
+      if (pledgeAllBox.checked) playSound("ui", "tick");
+    });
+    const driftCheckBox = $("#qr-drift-check");
+    driftCheckBox?.addEventListener("change", () => {
+      if (driftCheckBox.checked) playSound("ui", "tick");
+    });
     for (const btn of body.querySelectorAll("[data-qr-open-defaults]")) {
       btn.onclick = () => {
         dlg.close();
-        void openDefaultsModal();
+        void openDefaultsModal("", "", {
+          focusId: btn.dataset.qrOpenDefaults === "version-pin" ? "def-ver" : "",
+          backLabel: "Back to Run",
+          onBack: () => { void runScenario(mode === "selected" ? selectedIds : null); },
+        });
       };
     }
     const cancelBtn = $("#qr-cancel-btn");
@@ -1127,19 +1294,20 @@ export function createRunControls({
     cancelBtn.onclick = () => dlg.close();
     runBtn.onclick = async () => {
       if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
-      for (const devId of missingPledges) {
-        const box = body.querySelector(`[data-qr-pledge-check="${CSS.escape(devId)}"]`);
-        if (!box?.checked) {
-          statusEl.textContent = "Confirm each test phone checkbox before starting.";
-          box?.focus();
+      if (missingPledges.length) {
+        if (!pledgeAllBox?.checked) {
+          statusEl.textContent = "Confirm that the listed phones are dedicated test phones before starting.";
+          pledgeAllBox?.focus();
           return;
         }
-        const dev = state.devices.find(d => d.id === devId);
-        const serialInput = body.querySelector(`[data-qr-pledge-serial="${CSS.escape(devId)}"]`);
-        if (!dev?.serial && !String(serialInput?.value || "").trim()) {
-          statusEl.textContent = "Enter the exact ADB serial for each phone being confirmed.";
-          serialInput?.focus();
-          return;
+        for (const devId of missingPledges) {
+          const dev = state.devices.find(d => d.id === devId);
+          const serialInput = body.querySelector(`[data-qr-pledge-serial="${CSS.escape(devId)}"]`);
+          if (!dev?.serial && !String(serialInput?.value || "").trim()) {
+            statusEl.textContent = "Enter the ADB serial number for each phone being confirmed.";
+            serialInput?.focus();
+            return;
+          }
         }
       }
       if (quickRunDrift) {
@@ -1238,7 +1406,7 @@ export function createRunControls({
           owned_plan_digest: planDigest,
         };
         const approval = await api("scenarios/normal-approval", request);
-        statusEl.textContent = "Starting run on real phones…";
+        statusEl.textContent = "Starting run…";
         const srun = await api("scenarios/execute", { ...request, normal_approval: approval.approval });
         dlg.close();
         if (srun.scenario_id !== activePlan.id || Number(srun.scenario_revision) !== Number(activePlan.revision)) {
@@ -1257,7 +1425,8 @@ export function createRunControls({
         if (cancelBtn.isConnected) cancelBtn.disabled = false;
       }
     };
-    if (!dlg.open) dlg.showModal();
+    playSound("ui", "modal_open");
+    showAuxModal(dlg);
     runBtn.focus();
   }
 
@@ -1290,12 +1459,11 @@ export function createRunControls({
         dlg.close();
         void openNodeConfig(manual.id);
       };
-      dlg.showModal();
+      showAuxModal(dlg);
       $("#run-review-manual").focus();
       return;
     }
     if (!state.config?.preview && detectScenarioTargetMix().isMixed) {
-      playSound("alerts", "warning");
       toast("This workflow mixes Demo fixtures and other device records. Review the assigned phones.", true);
       return;
     }
@@ -1320,7 +1488,7 @@ export function createRunControls({
         $("#aux-dialog").close();
         $("#run-btn")?.focus();
       };
-      $("#aux-dialog").showModal();
+      showAuxModal($("#aux-dialog"));
       $("#return-unsaved-run").focus();
     };
     const sourceDraft = state.scenario;
@@ -1337,7 +1505,7 @@ export function createRunControls({
       $("#aux-dialog-body").innerHTML = html +
         '<div class="ic-dialog-actions"><button id="run-readiness-close" type="button" class="ic-pill">Return to plan</button></div>';
       $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
-      dlg.showModal();
+      showAuxModal(dlg);
       $("#run-readiness-close").focus();
     };
     const mode = state.config.rehearsal_available ? "complete" : (state.runMode || "complete");
@@ -1379,7 +1547,7 @@ export function createRunControls({
             <button type="button" id="run-include-prereqs-btn" data-expanded-ids="${esc(JSON.stringify(sub.expanded_node_ids || []))}" class="ic-pill ic-pill-run">Include prerequisites and review</button>
           </div>
         `;
-        $("#aux-dialog").showModal();
+        showAuxModal($("#aux-dialog"));
         return;
       }
       if (structuralOnly) {

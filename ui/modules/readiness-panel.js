@@ -162,8 +162,8 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
     const driverCards = (op.devices || []).map(d => `<li><strong>${esc(reviewedPhone(d.device_id))}</strong>
       <span>${d.receiving_only ? "Receiving phone · no steps run on this phone" : (d.online ? "Phone has a connected record" : "Phone not connected in the record")}</span>
       <span>${esc(serverLabels[d.server_status] || "Host status not checked")}${d.server_version ? " · " + esc(d.server_version) : ""}</span>${d.transport_qualification === "not_qualified" ? "<span>Driver session not qualified</span>" : ""}
-      ${d.recorded_device_kind === "physical" ? (d.test_device_pledge === "recorded" ? "<span>Test phone pledge recorded</span>" : `<button type="button" class="ic-btn-xs" data-pledge-phone="${esc(d.device_id)}">Review test phone pledge</button>`) : ""}
-      ${d.has_saved_test_device_pledge ? `<button type="button" class="ic-btn-xs" data-remove-pledge-phone="${esc(d.device_id)}">Remove test phone pledge</button>` : ""}</li>`).join("");
+      ${d.recorded_device_kind === "physical" ? (d.test_device_pledge === "recorded" ? "<span>Test phone confirmed</span>" : `<button type="button" class="ic-btn-xs" data-pledge-phone="${esc(d.device_id)}">Confirm test phone</button>`) : ""}
+      ${d.has_saved_test_device_pledge ? `<button type="button" class="ic-btn-xs" data-remove-pledge-phone="${esc(d.device_id)}">Remove confirmation</button>` : ""}</li>`).join("");
 
     const appPins = op.recorded_app_pins || [];
     const incompatible = appPins.some(item => ["version_mismatch", "outside_provider_scope"].includes(item.status));
@@ -227,17 +227,19 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
   }
 
   function openTestDevicePledge(deviceId, guided = null) {
-    $("#aux-dialog-title").textContent = "Confirm a dedicated test phone";
+    $("#aux-dialog-title").textContent = "Confirm test phone";
     $("#aux-dialog-body").innerHTML = `
       ${guided ? `<p><strong>${esc(guided.label)}</strong></p>` : ""}
-      <p>This records the operator’s pledge against the latest phone discovery. It does not start a driver or qualify the connection.</p>
-      <label for="test-pledge-id">Exact phone identifier from your discovery record</label>
-      <input id="test-pledge-id" type="text" autocomplete="off" aria-describedby="test-pledge-id-error">
-      <small id="test-pledge-id-error" class="ic-evidence-error" hidden></small>
-      <label><input id="test-pledge-consent" type="checkbox" aria-describedby="test-pledge-consent-error"> TEST DEVICE ONLY</label>
+      <p>Confirm this phone using the ADB serial number from your latest scan.</p>
+      <div class="ic-field">
+        <label for="test-pledge-id">ADB serial number</label>
+        <input id="test-pledge-id" type="text" autocomplete="off" aria-describedby="test-pledge-id-error">
+        <small id="test-pledge-id-error" class="ic-evidence-error" hidden></small>
+      </div>
+      <label class="ic-field-inline"><input id="test-pledge-consent" type="checkbox" aria-describedby="test-pledge-consent-error"><span>This is a dedicated test phone</span></label>
       <small id="test-pledge-consent-error" class="ic-evidence-error" hidden></small>
       <div class="ic-dialog-actions"><button type="button" class="ic-pill" id="test-pledge-cancel">${guided ? "Back to run review" : "Cancel"}</button>
-      <button type="button" class="ic-pill ic-pill-run" id="test-pledge-save">Record pledge</button></div>
+      <button type="button" class="ic-pill ic-pill-run" id="test-pledge-save">Confirm test phone</button></div>
       <p id="test-pledge-result" role="status"></p>`;
     $("#test-pledge-cancel").onclick = () => guided ? guided.recheck() : $("#aux-dialog").close();
     const identifier = $("#test-pledge-id"), consent = $("#test-pledge-consent");
@@ -255,8 +257,8 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       const button = $("#test-pledge-save");
       if (guided && !guided.current()) { guided.recheck(); return; }
       const missingId = !identifier.value.trim(), missingConsent = !consent.checked;
-      setError(identifier, missingId ? "Enter this phone’s exact identifier as recorded at discovery." : "");
-      setError(consent, missingConsent ? "Confirm TEST DEVICE ONLY before recording the pledge." : "");
+      setError(identifier, missingId ? "Enter this phone’s ADB serial number from the latest scan." : "");
+      setError(consent, missingConsent ? "Tick the box to confirm this is a dedicated test phone." : "");
       if (missingId || missingConsent) { (missingId ? identifier : consent).focus(); return; }
       button.disabled = true;
       try {
@@ -269,12 +271,12 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         }
         state.lastValidation = null;
         try { await validateCurrentScenario(true); } catch { /* the saved pledge is independent of this refresh */ }
-        if (result.isConnected) result.textContent = "Pledge recorded.";
+        if (result.isConnected) result.textContent = "Test phone confirmed.";
       } catch (error) {
         if (result.isConnected) {
           result.textContent = error.message;
           if (String(error.message).includes("exact phone identifier")) {
-            setError(identifier, "Use the exact identifier for this phone, not one from a different connection.");
+            setError(identifier, "Use the exact ADB serial number for this phone, not one from a different connection.");
             identifier.focus();
           }
         }
@@ -284,11 +286,11 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
   }
 
   function openRemovePledge(deviceId) {
-    $("#aux-dialog-title").textContent = "Remove a test phone pledge";
+    $("#aux-dialog-title").textContent = "Remove test phone confirmation";
     $("#aux-dialog-body").innerHTML = `
-      <p>This removes the recorded test-only pledge for this phone. It does not change the phone or remove past records.</p>
+      <p>Remove the saved test-phone confirmation for this device?</p>
       <div class="ic-dialog-actions"><button type="button" id="pledge-remove-cancel" class="ic-pill">Cancel</button>
-      <button type="button" id="pledge-remove-confirm" class="ic-pill ic-pill-danger">Remove pledge</button></div>
+      <button type="button" id="pledge-remove-confirm" class="ic-pill ic-pill-danger">Remove confirmation</button></div>
       <p id="pledge-remove-result" role="status"></p>`;
     $("#pledge-remove-cancel").onclick = () => $("#aux-dialog").close();
     $("#pledge-remove-cancel").focus();
@@ -300,7 +302,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         await api(`devices/${encodeURIComponent(deviceId)}/revoke-test-device-pledge`, {confirm:true});
         state.lastValidation = null;
         try { await validateCurrentScenario(true); } catch { /* the recorded action already succeeded */ }
-        if (result.isConnected) result.textContent = "Test phone pledge removed. Earlier records are unchanged.";
+        if (result.isConnected) result.textContent = "Test phone confirmation removed.";
       } catch (error) {
         if (result.isConnected) result.textContent = error.message;
         if (button.isConnected) button.disabled = false;

@@ -4,7 +4,7 @@ import { createPackageInspector } from "/modules/package-inspector.js";
 
 export function createRunHistory({
   $, $$, state, api, applyLoadedScenario, confirmUnsavedScenarioChanges, getCurrentPlanCheck, isScenarioDirty,
-  openExecutionInspector, openTrialQueues, toast, validateCurrentScenario
+  openExecutionInspector, openTrialQueues, playSound, toast, validateCurrentScenario
 }) {
   async function refreshRunsSummaryBadge() {
     const badge = $("#runs-review-badge");
@@ -217,8 +217,10 @@ export function createRunHistory({
           bindDigestCopy(body);
           $("#receipt-close").onclick = () => dlg.close();
           $("#receipt-close").focus();
+          playSound?.("execution", "export_ready");
         } else {
           dlg.close();
+          playSound?.("execution", "export_ready");
           toast(`Prepared ${fname}.`);
         }
       } catch (err) {

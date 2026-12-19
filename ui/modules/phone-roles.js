@@ -108,6 +108,8 @@ export function openPlanRoles({$, state, closePopovers, guardMatchingRunOverlayE
     state.lastValidation = null; dlg.close(); renderCanvas(); scheduleValidation(0);
     toast("Roles applied to this draft. Saved runs are unchanged.");
   };
-  draw(); dlg.showModal();
+  draw();
+  dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+  if (!dlg.open) dlg.showModal();
   (roles.length ? $("#plan-role-rows input") : $("#plan-role-add")).focus();
 }

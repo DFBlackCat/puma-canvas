@@ -197,7 +197,8 @@ export function createManualActivity({ $, state, api, closePopovers, closeNodeCa
         : `[data-projection-node="${CSS.escape(node.id)}"][data-projection-lane="${CSS.escape(projectionLane)}"]`;
       $(focus)?.focus({ preventScroll: true });
     }, {once:true});
-    dlg.showModal();
+    dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (!dlg.open) dlg.showModal();
     if (allowed()) report.focus(); else fields[0].focus();
   };
 }
@@ -220,7 +221,7 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
       <label class="ic-field">Fresh state SHA-256<input data-bv-sha required pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
       <label class="ic-field">Active device epoch ID<input data-bv-epoch required maxlength="120"></label>
       <label class="ic-field">Note<textarea data-bv-note rows="2" maxlength="2000"></textarea></label>
-      <button type="submit" class="ic-pill ic-pill-run">Verify &amp; authorize resume</button>
+      <button type="submit" class="ic-pill ic-pill-run">Verify and authorise resume</button>
     </form>` : ""}
     <p role="status" data-bv-status></p>
     <button type="button" class="ic-pill ic-pill-run" data-bv-resume hidden>Resume remaining steps</button>

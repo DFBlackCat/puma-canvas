@@ -29,17 +29,18 @@
         tile.height = size.y;
         const ctx = tile.getContext("2d");
         if (ctx) {
-          ctx.fillStyle = "#f4f6f8";
+          const isDark = Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+          ctx.fillStyle = isDark ? "#151e2e" : "#f4f6f8";
           ctx.fillRect(0, 0, size.x, size.y);
-          ctx.strokeStyle = "#e2e8f0";
+          ctx.strokeStyle = isDark ? "#243248" : "#e2e8f0";
           ctx.lineWidth = 1;
           ctx.strokeRect(0.5, 0.5, size.x - 1, size.y - 1);
-          ctx.strokeStyle = "#edf2f7";
+          ctx.strokeStyle = isDark ? "#1b2638" : "#edf2f7";
           for (let g = 64; g < size.x; g += 64) {
             ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, size.y); ctx.stroke();
             ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(size.x, g); ctx.stroke();
           }
-          ctx.fillStyle = "#94a3b8";
+          ctx.fillStyle = isDark ? "#8fa1b8" : "#94a3b8";
           ctx.font = "10px system-ui, sans-serif";
           ctx.fillText(`z${coords.z} (${coords.x},${coords.y})`, 8, 16);
         }
@@ -126,7 +127,7 @@
     bodyEl.innerHTML = `
       <p class="ic-lp-hint">${esc(modeHint)}</p>
       <div class="ic-lp-search-row">
-        <input id="lp-search-input" type="search" value="${esc(manualText)}" placeholder="Search place, landmark, or address..." aria-label="Search location">
+        <input id="lp-search-input" type="search" value="${esc(manualText)}" placeholder="Search place, landmark, or address…" aria-label="Search location">
         <button id="lp-search-btn" type="button" class="ic-btn-xs">Search</button>
       </div>
       <div id="lp-fallback-banner" class="ic-lp-fallback" hidden></div>
@@ -365,7 +366,7 @@
       }
     };
 
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
     dlg.oncancel = () => cleanup();
 
     // Load provider config + mount Leaflet cleanly inside shown modal

@@ -218,7 +218,7 @@ def _validate_target_serial(target_serial, hardware_sha256):
             raise ValueError("Target Wi-Fi endpoint is invalid.")
     else:
         if sha256(target_serial.encode("utf-8")).hexdigest() != hardware_sha256:
-            raise ValueError("USB target serial does not match hardware_serial_sha256.")
+            raise ValueError("The USB phone serial does not match the recorded hardware identity.")
 
 
 def _single_process(pid, port=4723):
@@ -292,7 +292,7 @@ def _load_v2_profile(data, *, project, now=None, token, source, raw):
         hw = entry["hardware_serial_sha256"]
         if (not isinstance(tid, str) or not DIGEST.fullmatch(tid)
                 or not isinstance(hw, str) or not DIGEST.fullmatch(hw) or tid != hw):
-            raise ValueError("v2 target_id must equal its 64-hex hardware_serial_sha256.")
+            raise ValueError("The bench target ID must match its 64-character hardware identity hash.")
         if not _nonempty_clean_str(entry["target_epoch"]):
             raise ValueError("v2 target_epoch is required.")
         _validate_target_serial(entry["target_serial"], hw)
@@ -439,7 +439,7 @@ def check_v2_targets(targets):
         if type(pid) is not int or not 1 <= pid <= 2**31 - 1:
             raise PermissionError("v2 bench requires a valid appium_pid.")
         if target.get("target_id") != target.get("hardware_serial_sha256"):
-            raise PermissionError("v2 bench target_id must equal hardware_serial_sha256.")
+            raise PermissionError("The bench target ID must match its recorded hardware identity hash.")
         for key in _UNIQUE_TARGET_KEYS:
             value = target.get(key)
             if not value or value in seen[key]:
@@ -452,16 +452,16 @@ def _targets_map(bench):
     if isinstance(raw_targets, dict) and raw_targets:
         for did, target in raw_targets.items():
             if not isinstance(target, dict) or target.get("target_id") != did:
-                raise PermissionError("v2 bench targets map key must equal target_id.")
+                raise PermissionError("Each bench target entry must be keyed by its matching phone ID.")
         return raw_targets
     if isinstance(raw_targets, list) and raw_targets:
         mapping = {}
         for target in raw_targets:
             if not isinstance(target, dict) or not target.get("target_id"):
-                raise PermissionError("v2 bench target entry missing target_id.")
+                raise PermissionError("A bench target entry is missing its phone ID.")
             did = target["target_id"]
             if did in mapping:
-                raise PermissionError("v2 bench requires pairwise distinct independently reviewed target_id values.")
+                raise PermissionError("Each bench target must have a distinct reviewed phone ID.")
             mapping[did] = target
         return mapping
     if bench.get("target_id"):

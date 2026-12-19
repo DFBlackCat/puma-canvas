@@ -109,7 +109,7 @@ export function createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamer
       return;
     }
     bar.innerHTML =
-      `<span>Unapplied action configuration edits. Apply changes or discard them before closing?</span>` +
+      `<span>You have unapplied changes. Apply or discard them?</span>` +
       `<div class="ic-node-dirty-actions">` +
         `<button type="button" id="node-dirty-keep-btn" class="ic-btn-xs">Keep editing</button>` +
         `<button type="button" id="node-dirty-discard-btn" class="ic-btn-xs ic-pill-danger">Discard edits</button>` +
@@ -364,7 +364,7 @@ export function createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamer
     const profileTokens = (varInfo.context_variables || []).filter((c) => c.source_group === "profile");
     const hasRecipientSuggestions = suggestions.length > 0 && RECIPIENT_FIELDS.has(bareName);
     if (inhAvail?.available || profileTokens.length || hasRecipientSuggestions) {
-      html += `<div class="ic-var-sec-title">Inherited Profile Value</div>`;
+      html += `<div class="ic-var-sec-title">Inherited profile value</div>`;
       if (inhAvail?.available) {
         html += `<button type="button" class="ic-var-item" data-vp-restore-inherited="${esc(inhAvail.preview || "")}" title="${esc(inhAvail.source_label || "Inherited profile default")}">` +
           `<div class="ic-var-item-top"><strong>↳ Restore inherited (${esc(inhAvail.preview)})</strong><span class="ic-var-type">${esc(inhAvail.source_label || "Inherited")}</span></div>` +
@@ -394,7 +394,7 @@ export function createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamer
     const peerVars = varInfo.connected_device_variables || [];
     if (peerVars.length && scenAvail) {
       const sortedPeers = [...peerVars].sort((a, b) => Number(b.is_other_device) - Number(a.is_other_device));
-      html += `<div class="ic-var-sec-title">Connected Devices &amp; Personas</div>`;
+      html += `<div class="ic-var-sec-title">Connected phones and personas</div>`;
       for (const pv of sortedPeers) {
         const compat = clientTypeCompatible(pv.type || "string", fieldKind, true);
         const statusBadge = pv.online ? "Online" : "Offline";
@@ -409,7 +409,7 @@ export function createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamer
     // 3. Magic Variables — Upstream Action Outputs
     const ups = varInfo.upstream_outputs || [];
     const unavailUps = varInfo.unavailable_upstream || [];
-    html += `<div class="ic-var-sec-title">Magic Variables — Upstream Action Outputs</div>`;
+    html += `<div class="ic-var-sec-title">Upstream step outputs</div>`;
     const fileInputNote = fieldName.startsWith("in:") ? varInfo.file_input_notes?.[bareName] : "";
     if (fileInputNote) html += `<p class="ic-muted" data-exact-file-note>${esc(fileInputNote)}</p>`;
     const fileRestriction = output => {
@@ -518,13 +518,13 @@ export function createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamer
         return s;
       };
       if (bpAvail) {
-        html += `<div class="ic-var-sec-title">Blueprint Parameters</div>` +
+        html += `<div class="ic-var-sec-title">Blueprint parameters</div>` +
           `<button type="button" class="ic-var-item" data-vp-token="bp_in.${esc(bareName)}">` +
             `<div class="ic-var-item-top"><strong>Expose as blueprint input</strong><span class="ic-var-type">Blueprint</span></div>` +
             `<div class="ic-muted">Insert <code>{{bp_in.${esc(bareName)}}}</code></div>` +
           `</button>`;
       }
-      html += renderVarGroup("Scenario / Blueprint Parameters &amp; Context", scenVars, "Scenario");
+      html += renderVarGroup("Scenario and blueprint parameters", scenVars, "Scenario");
       html += renderVarGroup("Generated values", genVars, "Generated");
     }
 

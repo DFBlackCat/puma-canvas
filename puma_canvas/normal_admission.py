@@ -91,7 +91,7 @@ def describe_request(payload):
             target = target_profile(bench, did)
             if review_status(wb.DATA, serial=target["target_serial"],
                              hardware_sha256=target["hardware_serial_sha256"])["quarantine_pending"]:
-                raise PermissionError("A selected test phone needs independent cleanup review before it can be reused.")
+                raise PermissionError("Check the previous run's cleanup status on this phone before starting another run.")
     elif direct_local_run:
         if (os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
                 or os.environ.get("PUMA_NORMAL_PROBE_USB")
@@ -124,9 +124,9 @@ def describe_request(payload):
             if phone.get("state") != "device":
                 raise PermissionError(f"Phone '{phone.get('alias', did)}' is offline or unavailable.")
             if engine._pending_reconciliations_for_devices({did: phone}):
-                raise PermissionError(f"Phone '{phone.get('alias', did)}' has unresolved identity ambiguity.")
+                raise PermissionError(f"Connect '{phone.get('alias', did)}' via USB and select Find connected phones to verify it before running.")
             if direct_quarantine_status(wb.DATA, did, phone.get("serial") or "")["quarantine_pending"]:
-                raise PermissionError("A selected test phone needs independent cleanup review before it can be reused.")
+                raise PermissionError("Check the previous run's cleanup status on this phone before starting another run.")
         health = wb.appium_health()
         if not health.get("ready"):
             raise PermissionError(f"Appium is not ready on {wb.APPIUM}.")
