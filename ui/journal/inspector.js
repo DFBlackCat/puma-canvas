@@ -560,7 +560,13 @@ export function renderInspector(opts = {}) {
         </div>` : ""}
         <div class="ov-kv-row">
           <span class="ov-kv-key">Timestamp</span>
-          <span class="ov-kv-val is-ts" style="white-space:nowrap;font-variant-numeric:tabular-nums;"${startRaw ? ` title="${esc(startRaw)}"` : ""}>${startFormatted ? `${esc(startFormatted)}${durFormatted ? ` <span class="ov-kv-muted">(${esc(durFormatted)})</span>` : ""}` : renderNull("none recorded", esc)}</span>
+          <span class="ov-kv-val is-ts"${startRaw ? ` title="${esc(startRaw)}"` : ""}>${startFormatted ? (() => {
+            const sp = startFormatted.indexOf(" ");
+            const parts = sp > 0
+              ? [startFormatted.slice(0, sp), startFormatted.slice(sp + 1)]
+              : [startFormatted];
+            return `${parts.map((pt) => `<span class="ov-ts-part">${esc(pt)}</span>`).join("")}${durFormatted ? `<span class="ov-ts-part ov-kv-muted">(${esc(durFormatted)})</span>` : ""}`;
+          })() : renderNull("none recorded", esc)}</span>
         </div>
         ${sameAction || !intendedText || !attemptedText ? `
         <div class="ov-kv-row">

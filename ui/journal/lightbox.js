@@ -189,6 +189,9 @@ function normaliseEvItem(ev) {
       downloadUrl: "",
       text: "",
       sha256: "",
+      run_id: "",
+      head: "",
+      valid: null,
       byteSize: null,
       isImage: false,
       isText: false,
@@ -197,9 +200,31 @@ function normaliseEvItem(ev) {
   const path = String(ev.path || "").trim();
   const url = String(ev.url || "").trim();
   const downloadUrl = String(ev.downloadUrl || ev.download_url || "").trim();
-  const filename = String(ev.filename || ev.name || (path || url).split(/[\\/]/).pop() || ev.label || "Evidence").trim();
-  const label = String(ev.label || filename || "Evidence").trim();
   const kind = String(ev.kind || "file").trim().toLowerCase();
+  const run_id = String(ev.run_id || "").trim();
+  const head = String(ev.head || "").trim();
+  const valid = typeof ev.valid === "boolean" ? ev.valid : null;
+  let derivedName = String(ev.filename || ev.name || "").trim();
+  if (!derivedName) {
+    if (path) {
+      derivedName = path.split(/[\\/]/).pop() || "";
+    } else if (kind === "gtl") {
+      derivedName = "GTL log";
+    } else if (kind === "run") {
+      derivedName = run_id ? `Run ${run_id.slice(0, 8)}…` : "Run record";
+    } else if (kind === "ledger") {
+      derivedName = head ? `Ledger ${head.slice(0, 8)}…` : "Ledger proof";
+    } else if (ev.label) {
+      derivedName = String(ev.label).trim();
+    } else if (url) {
+      const urlBase = stripQueryAndHash(url).split(/[\\/]/).pop() || "";
+      derivedName = urlBase && !/^\d+$/.test(urlBase)
+        ? urlBase
+        : detectFriendlyType({ kind, path, url });
+    }
+  }
+  const filename = derivedName || "Evidence";
+  const label = String(ev.label || filename || "Evidence").trim();
   const text = String(ev.text || ev.excerpt || ev.preview || "");
   const sha256 = String(ev.sha256 || "").trim();
   const rawSize = ev.byte_size ?? ev.byteSize ?? ev.size_bytes ?? ev.size;
@@ -216,7 +241,7 @@ function normaliseEvItem(ev) {
   const isText = typeof ev.isText === "boolean"
     ? (ev.isText || (!isImage && hasTextExt))
     : (!isImage && (Boolean(text) || kind.includes("gtl") || kind.includes("log") || kind.includes("xml") || kind.includes("text") || kind.includes("json") || hasTextExt));
-  return { kind, path, filename, label, url, downloadUrl, text, sha256, byteSize, isImage, isText };
+  return { kind, path, filename, label, url, downloadUrl, text, sha256, run_id, head, valid, byteSize, isImage, isText };
 }
 
 function defaultGetEvidenceList(entry) {
@@ -846,7 +871,10 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-img-wrap) {
   position: relative;
   flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
   min-height: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -862,12 +890,19 @@ function injectLightboxStylesOnce() {
   transform-origin: center center;
 }
 .ov-lightbox-backdrop .ov-lightbox-stage .ov-lightbox-img.is-fit {
+  width: auto;
+  height: auto;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.22);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
+}
+.ov-lightbox-backdrop .ov-lightbox-stage .ov-lightbox-img.is-loading {
+  opacity: 0;
+  border-color: transparent;
+  box-shadow: none;
 }
 :where(.ov-lightbox-stage-dims) {
   position: absolute;
@@ -1318,6 +1353,9 @@ export function createEvidenceLightbox({
           <dt>Type</dt>
           <dd>${safeEsc(typeLabel)}</dd>
           ${pathText ? `<dt>Path</dt><dd>${safeEsc(pathText)}</dd>` : ""}
+          ${ev.run_id ? `<dt>Run ID</dt><dd>${safeEsc(ev.run_id)}</dd>` : ""}
+          ${ev.head ? `<dt>Ledger head</dt><dd>${safeEsc(ev.head)}</dd>` : ""}
+          ${ev.valid !== null && ev.valid !== undefined ? `<dt>Integrity</dt><dd>${ev.valid ? "Valid" : "Invalid"}</dd>` : ""}
           ${sizeText ? `<dt>Size</dt><dd>${safeEsc(sizeText)}</dd>` : ""}
           ${shaText ? `<dt>SHA-256</dt><dd>${safeEsc(shaText)}</dd>` : ""}
         </dl>
@@ -1565,7 +1603,7 @@ export function createEvidenceLightbox({
       const dimsHtml = `<span class="ov-lightbox-stage-dims" hidden></span>`;
       const mediaHtml = `
         <div class="ov-lightbox-img-wrap">
-          <img class="ov-lightbox-img is-fit" src="${safeEsc(imgUrl)}" alt="${safeEsc(ev.label || filename)}" draggable="false" />
+          <img class="ov-lightbox-img is-fit is-loading" src="${safeEsc(imgUrl)}" alt="${safeEsc(ev.label || filename)}" draggable="false" />
         </div>
         ${zoomBarHtml}
         ${dimsHtml}
@@ -1679,15 +1717,24 @@ export function createEvidenceLightbox({
       const img = dialogEl.querySelector(".ov-lightbox-img");
       const dims = dialogEl.querySelector(".ov-lightbox-stage-dims");
       if (img) {
-        img.addEventListener("load", () => {
-          if (reqId !== lightboxReqSeq || !lightboxOpen) return;
+        const markImgLoaded = () => {
+          img.classList.remove("is-loading");
           if (dims && img.naturalWidth && img.naturalHeight) {
             dims.textContent = `${img.naturalWidth}×${img.naturalHeight}`;
             dims.hidden = false;
           }
-        }, { once: true });
+        };
+        if (img.complete && img.naturalWidth > 0) {
+          markImgLoaded();
+        } else {
+          img.addEventListener("load", () => {
+            if (reqId !== lightboxReqSeq || !lightboxOpen) return;
+            markImgLoaded();
+          }, { once: true });
+        }
         img.addEventListener("error", () => {
           if (reqId !== lightboxReqSeq || !lightboxOpen) return;
+          img.classList.remove("is-loading");
           if (wrap) {
             wrap.innerHTML = renderMetadataCardHtml(ev, dlUrl, canVerify, "Image could not be loaded (file missing or unreadable).");
           }

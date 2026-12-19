@@ -3854,11 +3854,14 @@ export function createJournalWorkspace({
         const nextId = row.dataset.ovRow;
         jState.focusedEntryId = nextId;
         jState.inspMoreOpen = false;
-        renderGrid();
+        mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
+          const isMatch = tr.dataset.ovRow === nextId;
+          tr.classList.toggle("is-focused", isMatch);
+          tr.setAttribute("tabindex", isMatch ? "0" : "-1");
+          tr.setAttribute("aria-selected", isMatch ? "true" : "false");
+        });
+        row.focus?.({ preventScroll: true });
         if (jState.inspectorOpen) renderInspector();
-        if (nextId) {
-          requestAnimationFrame(() => mount.querySelector(`[data-ov-row="${CSS.escape(nextId)}"]`)?.focus?.({ preventScroll: true }));
-        }
       }
     });
 

@@ -3436,10 +3436,18 @@
   overflow-wrap: anywhere;
 }
 .ov-kv-val.is-ts {
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 6px;
+  white-space: normal;
+  word-break: normal;
   font-variant-numeric: tabular-nums;
   font-family: var(--ov-font-mono);
   font-size: 12px;
+}
+.ov-ts-part {
+  white-space: nowrap;
 }
 .ov-insp-more-wrap {
   position: relative;
