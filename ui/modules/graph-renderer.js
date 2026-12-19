@@ -4,6 +4,7 @@ import {assignedLaneRole} from "/modules/phone-roles.js";
 import { blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
 import { evaluateLongRunningState, buildLongRunPromptHtml } from "/modules/run-overlay.js";
+import { computePlanSequence } from "/modules/plan-sequence.js";
 
 // Rendering and camera share the editor state but never change the saved graph.
 export function createGraphRenderer({
@@ -80,7 +81,7 @@ export function createGraphRenderer({
   }
 
   function renderBlueprintCanvasNode(n, commonMeta) {
-    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true } = commonMeta;
+    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true, stageNumber = 0 } = commonMeta;
     const densityCls = density === "technical" ? " ic-node-technical" : (density === "compact" ? " ic-node-compact" : " ic-node-detailed");
     const bp = n.blueprint || {};
     const snap = bp.pinned_snapshot || {};
@@ -479,11 +480,14 @@ export function createGraphRenderer({
       ? `<div class="ic-bp-pills">${density !== "compact" ? `${rolePills.join("")}${paramPills.join("")}` : ""}${updatePill}</div>`
       : "";
     const opNoteBadge = renderOperatorNoteBadge(n);
+    const stagePillHtml = stageNumber > 0
+      ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
+      : "";
     return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
       `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
       `<div class="ic-bp-head">` +
       `<div class="ic-bp-title-block">${headIconHtml}` +
-      `<div><div class="ic-node-title">${esc(n.label)}</div>` +
+      `<div><div class="ic-node-title">${stagePillHtml}${esc(n.label)}</div>` +
       `<div class="ic-bp-submeta">${esc(submetaText)}</div></div></div>` +
       `<button type="button" class="ic-bp-toggle-btn" data-bp-toggle="${esc(n.id)}" title="${expanded ? "Collapse blueprint" : "Expand internal actions"}">${expanded ? (density === "compact" ? "Hide" : "Hide steps") : (density === "compact" ? "Show" : "Show steps")}</button>` +
       `</div>` +
@@ -933,6 +937,85 @@ export function createGraphRenderer({
     return { accentCls: "", rowHtml: "", isRunning: false };
   }
 
+  function compactNodePayload(node) {
+    if (!node) return "";
+    const candidates = [];
+    if (node.kind === "blueprint") {
+      const vals = node.blueprint?.param_values || {};
+      for (const v of Object.values(vals)) {
+        if (v !== null && v !== undefined && String(v).trim()) candidates.push(String(v).trim());
+      }
+    } else if (manualActivity(node)) {
+      if (String(node.inputs?.instruction || "").trim()) candidates.push(String(node.inputs.instruction).trim());
+      if (String(node.inputs?.application || "").trim()) candidates.push(String(node.inputs.application).trim());
+    } else {
+      const inp = node.inputs || {};
+      for (const key of ["url", "follow_up_url", "message", "text", "body", "recipient", "to", "chat_name", "query", "subject"]) {
+        if (String(inp[key] ?? "").trim()) candidates.push(String(inp[key]).trim());
+      }
+      if (!candidates.length) {
+        for (const v of Object.values(inp)) {
+          if (typeof v === "string" && v.trim()) candidates.push(v.trim());
+        }
+      }
+    }
+    if (!candidates.length) return "";
+    const first = candidates[0].replace(/\s+/g, " ");
+    return first.length > 42 ? `${first.slice(0, 41)}…` : first;
+  }
+
+  function delayPillHtml(node) {
+    const ms = Number(node?.timing?.delay_before_ms || 0);
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const sec = ms >= 1000 ? `${Math.round(ms / 100) / 10}s` : `${Math.round(ms)}ms`;
+    return `<span class="ic-delay-pill" title="Wait ${sec} before starting">+${esc(sec)} wait</span>`;
+  }
+
+  function drawTimelineConnectors() {
+    const board = $(".ic-timeline-board");
+    const svg = $(".ic-timeline-links");
+    if (!board || !svg || typeof board.getBoundingClientRect !== "function") return;
+    const raw = svg.dataset?.edges || "";
+    if (!raw) {
+      svg.innerHTML = "";
+      return;
+    }
+    let edges = [];
+    try { edges = JSON.parse(raw); } catch { return; }
+    if (!Array.isArray(edges) || !edges.length) {
+      svg.innerHTML = "";
+      return;
+    }
+    const boardRect = board.getBoundingClientRect();
+    const w = Math.max(1, Math.round(board.scrollWidth || boardRect.width));
+    const h = Math.max(1, Math.round(board.scrollHeight || boardRect.height));
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+    const cardEls = new Map();
+    for (const el of $$(".ic-projection-card[data-projection-node]", board)) {
+      const nid = el.dataset?.projectionNode;
+      if (nid && !cardEls.has(nid)) cardEls.set(nid, el);
+    }
+    const paths = [];
+    for (const edge of edges) {
+      const fromEl = cardEls.get(edge.from);
+      const toEl = cardEls.get(edge.to);
+      if (!fromEl || !toEl) continue;
+      const r1 = fromEl.getBoundingClientRect();
+      const r2 = toEl.getBoundingClientRect();
+      const x1 = r1.right - boardRect.left;
+      const y1 = r1.top - boardRect.top + r1.height / 2;
+      const x2 = r2.left - boardRect.left;
+      const y2 = r2.top - boardRect.top + r2.height / 2;
+      const dx = Math.max(28, Math.abs(x2 - x1) * 0.45);
+      const stroke = /^#[a-f0-9]{6}$/i.test(edge.color || "") ? edge.color : "#64748b";
+      const cls = edge.crossTrack ? "ic-timeline-link-path is-cross-track" : "ic-timeline-link-path";
+      paths.push(`<path class="${cls}" d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" style="stroke:${stroke}"></path>`);
+    }
+    svg.innerHTML = paths.join("");
+  }
+
   function renderPlanProjection() {
     const panel = $("#plan-projection");
     const nodes = state.scenario.nodes || [];
@@ -940,9 +1023,18 @@ export function createGraphRenderer({
     const roster = state.devices || [];
     const devices = new Map(roster.map(phone => [phone.id, phone]));
     const labels = new Map(roster.map(phone => {
-      const role = assignedLaneRole(state.scenario,phone.id);
-      return [phone.id,(role ? role.label + " · " : "") + phoneDisplayName(phone, roster)];
+      const role = assignedLaneRole(state.scenario, phone.id);
+      return [phone.id, (role ? role.label + " · " : "") + phoneDisplayName(phone, roster)];
     }));
+    const shortLabels = new Map(roster.map(phone => {
+      const role = assignedLaneRole(state.scenario, phone.id);
+      const full = phoneDisplayName(phone, roster);
+      return [phone.id, role ? role.label : (full.length > 22 ? full.slice(0, 21) + "…" : full)];
+    }));
+    const colorOfPhone = (id) => {
+      const raw = devices.get(id)?.color || "";
+      return /^#[a-f0-9]{6}$/i.test(raw) ? raw : "#64748b";
+    };
     const ids = [...new Set(nodes.flatMap(projectionPhones))];
     if (planProjection === "lanes" && ids.length < 2) planProjection = "";
     if (ids.length >= 2 && projectionChoice === null && !phoneDefaultUsed &&
@@ -954,16 +1046,35 @@ export function createGraphRenderer({
       button.setAttribute("aria-pressed", String(button.dataset.planView === planProjection));
       if (button.dataset.planView === "lanes") {
         button.setAttribute("aria-disabled", String(ids.length < 2));
-        button.title = ids.length < 2 ? "Assign steps to two phones to see their lanes" : "See assignments grouped by phone";
+        button.title = ids.length < 2 ? "Assign steps to two phones to see their lanes" : "See sequential multi-phone timeline";
       }
     }
     panel.hidden = !planProjection;
     panel.dataset.view = planProjection;
     const lanes = planProjection === "lanes";
-    if (!lanes || !ids.includes(state.phoneLanePlacement) || !devices.has(state.phoneLanePlacement)) state.phoneLanePlacement = "";
+    if (!lanes || !ids.includes(state.phoneLanePlacement) || !devices.has(state.phoneLanePlacement)) {
+      state.phoneLanePlacement = "";
+      state.phoneLaneChainFrom = "";
+    }
+    const chainNode = state.phoneLaneChainFrom ? nodes.find((n) => n.id === state.phoneLaneChainFrom) : null;
+    const showExecOnProjection = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
+    const seq = computePlanSequence(nodes, edges, showExecOnProjection ? state.activeRun : null, projectionPhones);
+    const orderedIds = [];
+    for (const n of seq.orderedNodes) {
+      for (const pid of projectionPhones(n)) {
+        if (!orderedIds.includes(pid)) orderedIds.push(pid);
+      }
+    }
+    for (const pid of ids) {
+      if (!orderedIds.includes(pid)) orderedIds.push(pid);
+    }
+    const chainStage = chainNode ? (seq.byNode[chainNode.id]?.stageNumber || 1) : 0;
     $("#phone-lane-placement").hidden = !state.phoneLanePlacement;
     $("#phone-lane-placement-text").textContent = state.phoneLanePlacement
-      ? `Next step goes to ${labels.get(state.phoneLanePlacement)}. Choose an action or blueprint.` : "";
+      ? (chainNode
+          ? `Next step goes to ${labels.get(state.phoneLanePlacement)} after S${chainStage} · ${chainNode.label}. Choose an action or blueprint.`
+          : `Next step goes to ${labels.get(state.phoneLanePlacement)}. Choose an action or blueprint.`)
+      : "";
     $("#canvas-stage").inert = Boolean(planProjection);
     const viewport = $("#canvas-viewport");
     viewport.classList.toggle("ic-projecting", Boolean(planProjection));
@@ -973,7 +1084,6 @@ export function createGraphRenderer({
     if (emptyBoard) viewport.setAttribute("aria-describedby", "board-caption");
     else viewport.removeAttribute("aria-describedby");
     if (panel.hidden) { projectionSignature = ""; return; }
-    const showExecOnProjection = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
     const nodeExecSig = nodes.map(n => {
       if (showExecOnProjection) {
         if (n.kind === "blueprint") {
@@ -994,63 +1104,191 @@ export function createGraphRenderer({
       state.activeRun?.state || "",
       state.activeTest?.id || "",
       state.activeTest?.status || "",
-      nodes.map(n => [n.id, n.label, n.kind, n.app_id || "", n.inputs?.application || "", n.repeat?.count || 1, n.repeat?.delay_ms || 0, projectionPhones(n)]),
+      nodes.map(n => [n.id, n.label, n.kind, n.app_id || "", n.inputs?.application || "", n.inputs?.url || "", n.inputs?.message || "", n.timing?.delay_before_ms || 0, n.repeat?.count || 1, n.repeat?.delay_ms || 0, n.x, n.y, projectionPhones(n)]),
       nodeExecSig,
       edges,
       [...labels],
       roster.map(d => [d.id, d.color, recordedPhoneStatus(d)]),
       state.phoneLanePlacement,
+      state.phoneLaneChainFrom,
     ]);
     if (signature === projectionSignature) return;
     projectionSignature = signature;
     $("#plan-projection-title").textContent = lanes ? "Phone Lanes" : "Step Stack";
     $("#plan-projection-note").textContent = lanes
-      ? "The same plan, grouped by assigned phone. Links show dependencies, not timings. See Run review for planned order. An observation on the receiving phone is separate."
-      : "The same cards in board order, not execution order. See Run review for the planned order and dependencies.";
-    const nodeNames = new Map(nodes.map(n=>[n.id,n.label]));
-    const list = (entries, lane) => "<ol>" + entries.map(n => {
-      const related = edges.filter(e=>e.to===n.id).map(e=>nodeNames.get(e.from) || e.from);
-      const other = Boolean(lane && lane === n.target_device_id);
-      const phones = projectionPhones(n).map(id => labels.get(id) || id);
+      ? "Sequential multi-phone timeline — columns are execution stages (same column runs in parallel; next column runs after). Use + Next to chain turns across phones."
+      : "Inherited execution order grouped by stage. Cards in the same stage may run concurrently on different phones.";
+
+    const predSummaryText = (n, laneId) => {
+      const meta = seq.byNode[n.id];
+      const preds = meta?.predecessors || [];
+      if (!preds.length) return "";
+      const parts = preds.map((p) => {
+        const pPhone = p.fromPhones?.[0] || "";
+        const pName = pPhone ? (shortLabels.get(pPhone) || labels.get(pPhone) || "Phone") : "Unassigned";
+        const cond = p.condition && p.condition !== "always" ? ` (${p.condition === "on_success" ? "if returned" : "if failed"})` : "";
+        return pPhone && laneId && pPhone === laneId
+          ? `S${p.fromStage}${cond}`
+          : `S${p.fromStage} · ${pName}${cond}`;
+      });
+      return `↳ After ${parts.join(", ")}`;
+    };
+
+    const renderCardHtml = (n, laneId, { showChainBar = false } = {}) => {
+      const meta = seq.byNode[n.id] || { stageNumber: 1, perPhoneStep: {}, globalOrder: 1 };
+      const other = Boolean(laneId && laneId === n.target_device_id);
+      const nodePhones = projectionPhones(n);
+      const primaryPhoneId = laneId || nodePhones[0] || "";
+      const phoneColor = primaryPhoneId ? colorOfPhone(primaryPhoneId) : "#94a3b8";
+      const phones = nodePhones.map(id => labels.get(id) || id);
       const device = other ? "Receiving phone · observation not established" : phones.join(" · ") || "No phone assigned";
       const manual = manualActivity(n);
       const manualApp = String(n.inputs?.application || "").trim();
       const app = manual ? (manualApp ? "Manual · " + manualApp : "Manual activity") : n.app_id && state.apps[n.app_id] ? inventoryAppName(state.apps[n.app_id]) : "";
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
-      const cardStyle = appColor ? ` style="--app-color:${esc(appColor)};"` : "";
+      const payload = compactNodePayload(n);
+      const delayHtml = delayPillHtml(n);
+      const phoneStepNum = primaryPhoneId && meta.perPhoneStep?.[primaryPhoneId];
+      const badgesHtml = `<span class="ic-projection-badges">` +
+        `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
+        (phoneStepNum ? `<span class="ic-phone-step-num" title="Step ${phoneStepNum} on this phone">#${phoneStepNum}</span>` : "") +
+        delayHtml +
+        `</span>`;
+      const styleParts = [`--card-phone-color:${phoneColor}`];
+      if (appColor) styleParts.push(`--app-color:${esc(appColor)}`);
+      const cardStyle = ` style="${styleParts.join(";")}"`;
       const exec = renderProjectionExec(n, showExecOnProjection);
       const accentCls = exec.accentCls ? ` ${exec.accentCls}` : "";
       const sliverHtml = exec.isRunning
         ? `<span class="ic-node-run-sliver" aria-hidden="true"><span class="ic-node-run-sliver-bar"></span></span>`
         : "";
-      return `<li><button class="ic-projection-card${accentCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(lane)}"${cardStyle}>` +
+      const predText = predSummaryText(n, laneId);
+      const chainBtns = showChainBar && !showExecOnProjection && primaryPhoneId
+        ? orderedIds.filter((pid) => devices.has(pid)).slice(0, 3).map((pid) => {
+            const isSame = pid === primaryPhoneId;
+            const targetLabel = isSame ? "this phone" : (shortLabels.get(pid) || "phone");
+            const dotColor = colorOfPhone(pid);
+            return `<button type="button" class="ic-chain-btn" data-chain-next-from="${esc(n.id)}" data-chain-next-phone="${esc(pid)}" title="Chain a new step after this one on ${esc(labels.get(pid) || targetLabel)}">` +
+              `<span class="ic-chain-dot" style="background:${dotColor}" aria-hidden="true"></span>+ Next on ${esc(targetLabel)}</button>`;
+          }).join("")
+        : "";
+      const chainBarHtml = chainBtns ? `<div class="ic-chain-bar">${chainBtns}</div>` : "";
+      return `<li><button class="ic-projection-card${accentCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${cardStyle}>` +
         `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
           ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
-        `<strong>${esc(n.label)}</strong><span class="ic-projection-meta">${esc([app, device].filter(Boolean).join(" · "))}</span>` +
+        badgesHtml +
+        `<strong>${esc(n.label)}</strong>` +
+        `<span class="ic-projection-meta"><span class="ic-proj-phone-dot" style="background:${phoneColor}" aria-hidden="true"></span>${esc([app, device].filter(Boolean).join(" · "))}</span>` +
+        (payload ? `<span class="ic-projection-payload">${esc(payload)}</span>` : "") +
         exec.rowHtml +
         sliverHtml +
         `</button>` +
-        (related.length ? `<span class="ic-projection-link">Linked from ${esc(related.join(", "))}</span>` : "") + "</li>";
-    }).join("") + "</ol>";
-    $("#plan-projection-content").innerHTML = !nodes.length ? "<p>No cards on this plan yet.</p>" : lanes
-      ? ids.map(id => {
+        (predText ? `<span class="ic-projection-link">${esc(predText)}</span>` : "") +
+        chainBarHtml +
+        `</li>`;
+    };
+
+    if (!nodes.length) {
+      $("#plan-projection-content").innerHTML = "<p>No cards on this plan yet.</p>";
+      return;
+    }
+
+    if (lanes) {
+      const stageCount = Math.max(1, seq.stages.length);
+      const colTemplate = `minmax(188px, 212px) repeat(${stageCount + 1}, minmax(220px, 1fr))`;
+      const edgeLinks = edges.map((e) => {
+        const fromInfo = seq.byNode[e.from];
+        const toInfo = seq.byNode[e.to];
+        if (!fromInfo || !toInfo) return null;
+        const fromPhone = fromInfo.phones?.[0] || "";
+        const toPhone = toInfo.phones?.[0] || "";
+        return {
+          from: e.from,
+          to: e.to,
+          color: fromPhone ? colorOfPhone(fromPhone) : "#64748b",
+          crossTrack: Boolean(fromPhone && toPhone && fromPhone !== toPhone),
+        };
+      }).filter(Boolean);
+
+      const rulerHtml = `<div class="ic-timeline-ruler" style="grid-template-columns:${colTemplate}">` +
+        `<div class="ic-timeline-corner">Tracks</div>` +
+        seq.stages.map((st) => {
+          const playhead = st.index === seq.activeStageIndex;
+          const parTxt = st.isParallel ? " · parallel" : "";
+          return `<div class="ic-timeline-stage-head${playhead ? " is-playhead" : ""}" data-stage-head="${st.index}">` +
+            `<span>Stage ${st.number}${st.inCycle ? " (loop)" : ""}</span>` +
+            `<small>${playhead ? "Running now" : `${st.nodes.length} step${st.nodes.length === 1 ? "" : "s"}${parTxt}`}</small></div>`;
+        }).join("") +
+        `<div class="ic-timeline-stage-head is-add-stage"><span>+ Next stage</span><small>Drop to chain</small></div>` +
+        `</div>`;
+
+      const tracksHtml = orderedIds.map((id) => {
         const phone = devices.get(id);
         const name = labels.get(id) || id;
-        const color = /^#[a-f0-9]{6}$/i.test(phone?.color || "") ? phone.color : "#64748b";
-        return `<section class="ic-phone-lane"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color}">
-          <div class="ic-phone-lane-head"><h3><span class="ic-phone-lane-dot" aria-hidden="true"></span>${esc(name)}</h3>
-            <span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>
-            ${phone ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
-              : '<span class="ic-muted">Phone no longer registered</span>'}
-          </div>
-          <div class="ic-phone-lane-body">${list(nodes.filter(n => projectionPhones(n).includes(id)), id)}
-            ${phone ? '<div class="ic-phone-lane-drop" aria-hidden="true">Drop an action or blueprint here</div>' : ""}
-          </div>
-        </section>`;
-      }).join("")
-        + (nodes.some(n=>!projectionPhones(n).length) ? "<section><h3>Not assigned</h3>"+list(nodes.filter(n=>!projectionPhones(n).length),"")+"</section>" : "")
-      : list(nodes,"");
+        const color = colorOfPhone(id);
+        const cells = [];
+        for (let sIdx = 0; sIdx < stageCount; sIdx++) {
+          const cellNodes = (seq.stages[sIdx]?.nodes || []).filter((n) => projectionPhones(n).includes(id));
+          const isPlayhead = sIdx === seq.activeStageIndex;
+          cells.push(
+            `<div class="ic-timeline-cell${isPlayhead ? " is-playhead" : ""}" data-phone-lane="${esc(id)}" data-stage-col="${sIdx}">` +
+              (cellNodes.length
+                ? `<ol>${cellNodes.map((n) => renderCardHtml(n, id, { showChainBar: true })).join("")}</ol>`
+                : `<div class="ic-timeline-cell-empty" aria-hidden="true"></div>`) +
+            `</div>`
+          );
+        }
+        cells.push(
+          `<div class="ic-timeline-cell is-next-slot" data-phone-lane="${esc(id)}" data-stage-col="${stageCount}">` +
+            (phone ? `<div class="ic-phone-lane-drop" aria-hidden="true">Drop here to chain next</div>` : "") +
+          `</div>`
+        );
+        return `<section class="ic-phone-lane ic-timeline-track"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color};grid-template-columns:${colTemplate}">` +
+          `<div class="ic-phone-lane-head">` +
+            `<h3><span class="ic-phone-lane-dot" aria-hidden="true"></span><span>${esc(name)}</span></h3>` +
+            `<span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>` +
+            (phone
+              ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
+              : `<span class="ic-muted">Phone no longer registered</span>`) +
+          `</div>` +
+          cells.join("") +
+        `</section>`;
+      }).join("");
+
+      const unassigned = nodes.filter((n) => !projectionPhones(n).length);
+      const unassignedHtml = unassigned.length
+        ? `<section class="ic-stage-group"><h3>Not assigned</h3><ol>${unassigned.map((n) => renderCardHtml(n, "", { showChainBar: false })).join("")}</ol></section>`
+        : "";
+
+      $("#plan-projection-content").innerHTML =
+        `<div class="ic-timeline-scroll"><div class="ic-timeline-board">` +
+          `<svg class="ic-timeline-links" aria-hidden="true" data-edges="${esc(JSON.stringify(edgeLinks))}"></svg>` +
+          rulerHtml +
+          tracksHtml +
+        `</div></div>` +
+        unassignedHtml;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => drawTimelineConnectors());
+      } else {
+        drawTimelineConnectors();
+      }
+      return;
+    }
+
+    // Step Stack: grouped cleanly by inherited execution stage.
+    $("#plan-projection-content").innerHTML = seq.stages.map((st) => {
+      const playhead = st.index === seq.activeStageIndex;
+      const metaLabel = st.inCycle
+        ? "Dependency loop"
+        : playhead
+          ? "Running now"
+          : (st.isParallel ? "Runs in parallel on different phones" : "Sequential step");
+      return `<section class="ic-stage-group${playhead ? " is-playhead" : ""}">` +
+        `<h3 class="ic-stage-group-head"><span class="ic-stage-pill">Stage ${st.number}</span><span class="ic-muted">${esc(metaLabel)}</span></h3>` +
+        `<ol>${st.nodes.map((n) => renderCardHtml(n, "", { showChainBar: false })).join("")}</ol>` +
+        `</section>`;
+    }).join("");
   }
 
   function renderCanvas() {
@@ -1103,6 +1341,7 @@ export function createGraphRenderer({
     // Render Nodes
     const nodeLayer = $("#node-layer");
     const showExecOnCanvas = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
+    const canvasSeq = computePlanSequence(state.scenario.nodes, state.scenario.edges, showExecOnCanvas ? state.activeRun : null, projectionPhones);
     const versions = state.config?.preview ? [] : (state.lastValidation?.layers?.operational?.saved_app_versions || []);
     const versionKey = (did, app) => JSON.stringify([did, app]);
     const versionByTarget = new Map(versions.map(row => [versionKey(row.device_id, row.app_id), row]));
@@ -1122,8 +1361,12 @@ export function createGraphRenderer({
       const issues = state.nodeIssues?.[n.id] || [];
       const incompleteCls = issues.length ? " ic-node-incomplete" : "";
       const stInfo = state.lastValidation?.node_states?.[n.id];
+      const stageNumber = canvasSeq.byNode[n.id]?.stageNumber || 0;
+      const stagePillHtml = stageNumber > 0
+        ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
+        : "";
       if (n.kind === "blueprint") {
-        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas });
+        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas, stageNumber });
       }
       const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
@@ -1136,7 +1379,7 @@ export function createGraphRenderer({
         return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}" tabindex="0"
           data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
-          `<div class="ic-node-head"><div class="ic-node-title">${esc(n.label)}</div></div>` +
+          `<div class="ic-node-head">${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div></div>` +
           `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
           opNoteBadge +
@@ -1269,7 +1512,7 @@ export function createGraphRenderer({
       const compactHeadIcon = (density === "compact" && appIcon) ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
       return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
-        `<div class="ic-node-head">${compactHeadIcon}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
+        `<div class="ic-node-head">${compactHeadIcon}${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
         `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
         `<button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
         summaryHtml +

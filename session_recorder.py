@@ -20,6 +20,7 @@ from typing import Any
 import observations
 import workbench as wb
 from execution_ledger import AppendOnlyLedger, verify_ledger
+from puma_canvas import timezones as canvas_tz
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS canvas_recording_sessions (
@@ -1421,16 +1422,50 @@ def session_unresolved_json(session_id: str) -> tuple[str, bytes]:
     ).encode("utf-8")
 
 
-def session_csv(session_id: str, *, mode: str = "minimised", authorised: bool = False) -> tuple[str, bytes]:
+def _clean_recorder_csv(value: Any) -> str:
+    text = _spreadsheet_cell(value)
+    return re.sub(r"\r\n|\r|\n", " | ", text)
+
+
+def _recorder_status_palette(value: Any) -> tuple[str, str] | None:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    if raw in {"passed", "pass", "ok", "completed", "confirmed", "verified", "published", "returned", "consistent"}:
+        return ("#DCFCE7", "#166534")
+    if "review" in raw or "degraded" in raw or "inconclusive" in raw or raw in {"warning", "pending", "partial"}:
+        return ("#FFEDD5", "#C2410C")
+    if "fail" in raw or "error" in raw or "reject" in raw or "contradict" in raw or "corrupt" in raw:
+        return ("#FEE2E2", "#991B1B")
+    if raw in {"running", "active", "in progress"}:
+        return ("#DBEAFE", "#1D4ED8")
+    return None
+
+
+def session_csv(session_id: str, *, mode: str = "minimised", authorised: bool = False, tz_name: str = "UTC") -> tuple[str, bytes]:
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     session = _export_session(session_id, mode, authorised)
     synthetic = mode == "synthetic"
     projection = export_projection(session)
+    columns = [*PRIMARY_COLUMNS, *PROVENANCE_COLUMNS]
+    headers = [
+        (f"Time ({canonical_tz})" if col == "Time" and canonical_tz != "UTC"
+         else f"Recorded at ({canonical_tz})" if col == "Recorded at" and canonical_tz != "UTC"
+         else col)
+        for col in columns
+    ]
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n")
-    writer.writerow([*PRIMARY_COLUMNS, *PROVENANCE_COLUMNS])
+    writer.writerow(headers)
     for item in projection["audit"]:
         values = [*_primary_activity(item), *_audit_activity(item, synthetic=synthetic)]
-        writer.writerow([_spreadsheet_cell(value) for value in values])
+        out_row = []
+        for col, value in zip(columns, values, strict=True):
+            if col in {"Time", "Recorded at"} and value:
+                out_row.append(_clean_recorder_csv(canvas_tz.format_timestamp(str(value), canonical_tz)))
+            else:
+                out_row.append(_clean_recorder_csv(value))
+        writer.writerow(out_row)
     return _export_name(session, ".csv"), buffer.getvalue().encode("utf-8-sig")
 
 
@@ -1450,71 +1485,193 @@ def session_jsonl(session_id: str, *, mode: str = "minimised", authorised: bool 
     return _export_name(session, ".jsonl"), "".join(lines).encode("utf-8")
 
 
-def session_xlsx(session_id: str, *, mode: str = "minimised", authorised: bool = False) -> tuple[str, bytes]:
+def session_xlsx(session_id: str, *, mode: str = "minimised", authorised: bool = False, tz_name: str = "UTC") -> tuple[str, bytes]:
     try:
         import xlsxwriter
     except ImportError as err:
         raise ValueError("Install the Canvas requirements to enable XLSX export.") from err
 
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     session = _export_session(session_id, mode, authorised)
     synthetic = mode == "synthetic"
     projection = export_projection(session)
+    tz_label = "Host clock UTC" if canonical_tz == "UTC" else f"Displayed in {canonical_tz} · source Host clock UTC"
+    time_headers = [
+        (f"Time ({canonical_tz})" if col == "Time" and canonical_tz != "UTC"
+         else f"Recorded at ({canonical_tz})" if col == "Recorded at" and canonical_tz != "UTC"
+         else col)
+        for col in PRIMARY_COLUMNS
+    ]
+    audit_headers = [
+        (f"Time ({canonical_tz})" if col == "Time" and canonical_tz != "UTC"
+         else f"Recorded at ({canonical_tz})" if col == "Recorded at" and canonical_tz != "UTC"
+         else col)
+        for col in (PRIMARY_COLUMNS + PROVENANCE_COLUMNS)
+    ]
     buffer = io.BytesIO()
     options = {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}
     with xlsxwriter.Workbook(buffer, options) as workbook:
-        header = workbook.add_format({"bold": True, "bg_color": "#253C60", "font_color": "#FFFFFF",
-                                      "valign": "vcenter"})
-        body = workbook.add_format({"text_wrap": True, "valign": "top"})
+        font_name = "Segoe UI"
+        title_fmt = workbook.add_format({
+            "font_name": font_name, "font_size": 14, "bold": True,
+            "bg_color": "#0F172A", "font_color": "#FFFFFF", "valign": "vcenter", "indent": 1,
+        })
+        sub_fmt = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "italic": True,
+            "bg_color": "#EFF6FF", "font_color": "#334155", "valign": "vcenter", "indent": 1,
+            "bottom": 2, "bottom_color": "#2563EB",
+        })
+        header_fmt = workbook.add_format({
+            "font_name": font_name, "font_size": 10.5, "bold": True,
+            "bg_color": "#1E3A5F", "font_color": "#FFFFFF", "valign": "vcenter", "text_wrap": True,
+            "border": 1, "border_color": "#CBD5E1", "bottom": 2, "bottom_color": "#0F172A",
+        })
+        header_sec_fmt = workbook.add_format({
+            "font_name": font_name, "font_size": 10.5, "bold": True,
+            "bg_color": "#334155", "font_color": "#FFFFFF", "valign": "vcenter", "text_wrap": True,
+            "border": 1, "border_color": "#CBD5E1", "bottom": 2, "bottom_color": "#0F172A",
+        })
+        body_even = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "text_wrap": True, "valign": "vcenter",
+            "bg_color": "#FFFFFF", "font_color": "#0F172A", "border": 1, "border_color": "#CBD5E1",
+        })
+        body_odd = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "text_wrap": True, "valign": "vcenter",
+            "bg_color": "#F8FAFC", "font_color": "#0F172A", "border": 1, "border_color": "#CBD5E1",
+        })
+        key_fmt = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "bold": True, "valign": "vcenter",
+            "bg_color": "#F1F5F9", "font_color": "#1E293B", "border": 1, "border_color": "#CBD5E1",
+        })
+        num_even = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "valign": "vcenter", "num_format": "#,##0",
+            "bg_color": "#FFFFFF", "font_color": "#0F172A", "border": 1, "border_color": "#CBD5E1",
+        })
+        num_odd = workbook.add_format({
+            "font_name": font_name, "font_size": 10, "valign": "vcenter", "num_format": "#,##0",
+            "bg_color": "#F8FAFC", "font_color": "#0F172A", "border": 1, "border_color": "#CBD5E1",
+        })
+        badge_cache: dict[tuple[str, str], Any] = {}
+        badge_cols = {"Outcome", "Execution outcome", "Provenance status", "Status"}
+        status_info_keys = {"Status", "Provenance status"}
 
-        def write_sheet(name, columns, widths, rows, typed=None):
+        def get_badge_fmt(bg: str, fg: str):
+            key = (bg, fg)
+            if key not in badge_cache:
+                badge_cache[key] = workbook.add_format({
+                    "font_name": font_name, "font_size": 10, "bold": True,
+                    "bg_color": bg, "font_color": fg, "align": "center", "valign": "vcenter",
+                    "text_wrap": True, "border": 1, "border_color": "#CBD5E1",
+                })
+            return badge_cache[key]
+
+        def tab_color(name: str) -> str:
+            low = name.lower()
+            if "activity" in low:
+                return "#2563EB"
+            if "session" in low:
+                return "#1E3A8A"
+            if "device" in low:
+                return "#0F766E"
+            return "#475569"
+
+        def write_sheet(name, columns, widths, rows, *, subtitle="", typed=None, split_primary=0, is_kv=False):
             sheet = workbook.add_worksheet(name)
+            sheet.set_tab_color(tab_color(name))
             sheet.hide_gridlines(2)
-            sheet.set_row(0, 24)
-            sheet.freeze_panes(1, 0)
-            sheet.write_row(0, 0, columns, header)
+            sheet.set_landscape()
+            sheet.set_paper(9)
+            sheet.fit_to_pages(1, 0)
+            sheet.repeat_rows(0, 3)
+            sheet.set_row(0, 30)
+            sheet.set_row(1, 22)
+            sheet.set_row(2, 8)
+            sheet.set_row(3, 28)
+            sheet.freeze_panes(4, 0)
+            last_col = len(columns) - 1
+            sheet.merge_range(0, 0, 0, last_col, f"PUMA Canvas · {name}", title_fmt)
+            sheet.merge_range(1, 0, 1, last_col, subtitle or tz_label, sub_fmt)
+            for col_idx, col_name in enumerate(columns):
+                h_fmt = header_sec_fmt if (split_primary and col_idx >= split_primary) else header_fmt
+                sheet.write(3, col_idx, col_name, h_fmt)
             for index, width in enumerate(widths):
-                sheet.set_column(index, index, width, body)
-            count = 0
-            for count, values in enumerate(rows, 1):
+                w = max(width, 27) if ("Time" in columns[index] or "Recorded at" in columns[index]) else width
+                sheet.set_column(index, index, w)
+            row_count = 0
+            for idx, values in enumerate(rows):
+                r_no = 4 + idx
+                row_count = idx + 1
+                base_fmt = body_odd if idx % 2 == 1 else body_even
+                num_fmt = num_odd if idx % 2 == 1 else num_even
+                row_key = str(values[0] or "") if is_kv and values else ""
                 for col, value in enumerate(values):
+                    col_name = columns[col]
+                    cell_fmt = key_fmt if (is_kv and col == 0) else base_fmt
+                    if col_name in badge_cols or (is_kv and col == 1 and row_key in status_info_keys):
+                        pal = _recorder_status_palette(value)
+                        if pal:
+                            cell_fmt = get_badge_fmt(*pal)
                     if value is None:
+                        sheet.write_blank(r_no, col, None, cell_fmt)
                         continue
-                    kind = (typed or {}).get(columns[col])
-                    # Only columns with a declared scalar type reach typed cells.
+                    kind = (typed or {}).get(col_name)
                     if kind == "boolean" and isinstance(value, bool):
-                        sheet.write_boolean(count, col, value)
+                        sheet.write_boolean(r_no, col, value, cell_fmt)
                     elif kind == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
-                        sheet.write_number(count, col, value)
+                        sheet.write_number(r_no, col, value, num_fmt)
                     elif isinstance(value, bool):
-                        sheet.write_string(count, col, "yes" if value else "no")
+                        sheet.write_string(r_no, col, "yes" if value else "no", cell_fmt)
+                    elif (col_name.startswith("Time") or col_name.startswith("Recorded at")) and value:
+                        sheet.write_string(r_no, col, canvas_tz.format_timestamp(str(value), canonical_tz), cell_fmt)
                     else:
-                        sheet.write_string(count, col, str(value))
-            sheet.autofilter(0, 0, count, len(columns) - 1)
+                        sheet.write_string(r_no, col, _spreadsheet_cell(value), cell_fmt)
+                sheet.set_row(r_no, 22)
+            if row_count:
+                sheet.autofilter(3, 0, 3 + row_count, last_col)
 
-        write_sheet("Activity Record", PRIMARY_COLUMNS, [30, 20, 24, 28, 52, 22, 32],
-                    map(_primary_activity, projection["current"]))
-        write_sheet("Session Information", ["Field", "Value"], [25, 82], [
-            ("Session", _export_text(session["name"])), ("Status", session["status"]),
-            ("Started", session["started_at"]), ("Stopped", session["stopped_at"]),
-            ("Time standard", "UTC (ISO 8601); original source time and offset in Audit History"),
-            ("Session ID", session["id"]),
-            ("Projection version", str(EXPORT_PROJECTION_VERSION)),
-            ("Provenance status", session["provenance"]["status"]),
-            ("Evidence limits", "On-device artefact verification requires supporting evidence. Operator amendments retain the original in Audit History."),
-            ("Parameters", (
-                "Authorised synthetic action parameters; credential and identity fields remain excluded."
-                if synthetic else "Account identities, free-text action payloads and URLs are excluded from automated parameters."
-            )),
-        ])
+        write_sheet(
+            "Activity Record", time_headers, [28, 22, 24, 30, 52, 16, 26],
+            map(_primary_activity, projection["current"]),
+            subtitle=f"{_export_text(session['name'])} · {tz_label}",
+        )
+        write_sheet(
+            "Session Information", ["Field", "Value"], [28, 82], [
+                ("Session", _export_text(session["name"])),
+                ("Status", session["status"]),
+                ("Started", canvas_tz.format_timestamp(str(session["started_at"] or ""), canonical_tz)),
+                ("Stopped", canvas_tz.format_timestamp(str(session["stopped_at"] or ""), canonical_tz)),
+                ("Display timezone", canonical_tz),
+                ("Time standard", f"{tz_label}; original source time and offset retained in Audit History"),
+                ("Session ID", session["id"]),
+                ("Projection version", str(EXPORT_PROJECTION_VERSION)),
+                ("Provenance status", session["provenance"]["status"]),
+                ("Evidence limits", "On-device artefact verification requires supporting evidence. Operator amendments retain the original in Audit History."),
+                ("Parameters", (
+                    "Authorised synthetic action parameters; credential and identity fields remain excluded."
+                    if synthetic else "Account identities, free-text action payloads and URLs are excluded from automated parameters."
+                )),
+            ],
+            subtitle=f"Session summary and provenance metadata · {tz_label}",
+            is_kv=True,
+        )
         seen = dict.fromkeys(
             (_export_text(r["device_label"]), r["device_id"], _export_text(r["application"]), r["app_package"],
              r["app_version"], r["supported_version"]) for r in projection["audit"]
         )
-        write_sheet("Devices and Applications", ["Device", "Device ID", "Application", "Package", "Observed version",
-                                                 "Supported version"], [25, 24, 28, 34, 24, 24], seen)
-        write_sheet("Audit History", PRIMARY_COLUMNS + PROVENANCE_COLUMNS,
-                    [30, 20, 24, 28, 42, 15, 28] + [24] * (len(PROVENANCE_COLUMNS) - 1) + [55],
-                    ([*_primary_activity(item), *_audit_activity(item, synthetic=synthetic)]
-                     for item in projection["audit"]),
-                    typed=_TYPED_AUDIT_COLUMNS)
+        write_sheet(
+            "Devices and Applications",
+            ["Device", "Device ID", "Application", "Package", "Observed version", "Supported version"],
+            [26, 24, 28, 34, 24, 24],
+            seen,
+            subtitle="Recorded handsets, packages, and app versions in this session.",
+        )
+        write_sheet(
+            "Audit History", audit_headers,
+            [28, 22, 24, 30, 44, 16, 26] + [24] * (len(PROVENANCE_COLUMNS) - 1) + [55],
+            ([*_primary_activity(item), *_audit_activity(item, synthetic=synthetic)]
+             for item in projection["audit"]),
+            subtitle=f"Complete append-only audit trail including amendments and provenance · {tz_label}",
+            typed=_TYPED_AUDIT_COLUMNS,
+            split_primary=len(PRIMARY_COLUMNS),
+        )
     return _export_name(session, ".xlsx"), buffer.getvalue()

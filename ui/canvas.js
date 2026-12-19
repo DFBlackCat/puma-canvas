@@ -21,6 +21,7 @@ import { bindBoardInteractions } from "/modules/board-interactions.js";
 import { createNodeEditor } from "/modules/node-editor.js";
 import { createBlueprintLibrary } from "/modules/blueprint-library.js";
 import { createGraphRenderer } from "/modules/graph-renderer.js";
+import { computePlanSequence } from "/modules/plan-sequence.js";
 "use strict";
 
 import { appLogo, inferUniqueAppIcons, libraryIconOptions, loadAppIconRegistry, renderIconSlotGrid, setAppPackages } from "/icons.js";
@@ -103,6 +104,7 @@ const state = {
   selectedEdgeId: "",
   editingGroupId: "",
   selectGroupMode: false,
+  phoneLaneChainFrom: "",
   activeRunId: "",
   lastRunId: "",
   activeRun: null,
@@ -429,7 +431,7 @@ function lanePlacementView() {
   return $("#plan-projection")?.dataset.view === "lanes";
 }
 
-function placePhoneLaneItem(phoneId, item, { point, keyboard = false } = {}) {
+function placePhoneLaneItem(phoneId, item, { point, keyboard = false, connectFromId = "" } = {}) {
   const guard = () => {
     if (!lanePlacementView() || guardMatchingRunOverlayEdit("add a lane step")) return false;
     if (!phoneId) {
@@ -454,11 +456,13 @@ function placePhoneLaneItem(phoneId, item, { point, keyboard = false } = {}) {
     const board = $("#canvas-viewport").getBoundingClientRect();
     const offset = (state.scenario.nodes.length % 5) * 24;
     const pos = point || screenToCanvas(board.left + board.width * .42 + offset, board.top + board.height * .42 + offset);
+    const chainFrom = connectFromId || state.phoneLaneChainFrom || "";
     state.phoneLanePlacement = "";
+    state.phoneLaneChainFrom = "";
     const opts = { laneDeviceId: phoneId };
     const node = blueprint
-      ? spawnBlueprintNode(blueprint, pos.x, pos.y, "", opts)
-      : spawnActionNode(item.appId, item.actionId, pos.x, pos.y, "", null, opts);
+      ? spawnBlueprintNode(blueprint, pos.x, pos.y, chainFrom, opts)
+      : spawnActionNode(item.appId, item.actionId, pos.x, pos.y, chainFrom, null, opts);
     settlePointerDrop(node);
     if (node && keyboard) {
       $(`[data-projection-node="${CSS.escape(node.id)}"][data-projection-lane="${CSS.escape(phoneId)}"]`)?.focus();
@@ -1153,57 +1157,80 @@ function autoArrange() {
   const nodes = state.scenario.nodes;
   if (!nodes.length) return;
   snapshotHistory();
-  const indeg = Object.fromEntries(nodes.map((n) => [n.id, 0]));
-  const adj = Object.fromEntries(nodes.map((n) => [n.id, []]));
-  for (const e of state.scenario.edges) {
-    if (adj[e.from] && e.to in indeg) {
-      adj[e.from].push(e.to);
-      indeg[e.to]++;
+  const density = typeof effectiveNodeDensity === "function" ? effectiveNodeDensity() : "detailed";
+  const vGap = density === "technical" ? 56 : (density === "compact" ? 32 : 42);
+  const hGap = density === "technical" ? 84 : 68;
+  const measureNode = (n) => {
+    const el = $(`.ic-node[data-node-id="${CSS.escape(n.id)}"]`);
+    const fallbackW = n.kind === "blueprint"
+      ? (n.blueprint?.expanded ? (density === "technical" ? 360 : 310) : 250)
+      : (density === "technical" ? 280 : 200);
+    const fallbackH = n.kind === "blueprint"
+      ? (n.blueprint?.expanded ? (density === "technical" ? 280 : 220) : (density === "technical" ? 156 : 112))
+      : (density === "technical" ? 176 : 96);
+    return { w: el?.offsetWidth || fallbackW, h: el?.offsetHeight || fallbackH };
+  };
+  const nodePhones = (n) => n.kind === "blueprint"
+    ? [...new Set(Object.values(n.blueprint?.role_bindings || {}).filter(Boolean))]
+    : [...new Set([n.device_id, n.target_device_id].filter(Boolean))];
+  const seq = computePlanSequence(nodes, state.scenario.edges, null, nodePhones);
+  const distinctPhones = [...new Set(nodes.flatMap(nodePhones))];
+  if (distinctPhones.length >= 2) {
+    // Multi-phone DaVinci-style layout: Phone rows (y) × Topological Stage columns (x).
+    const rowKeys = [...distinctPhones];
+    if (nodes.some((n) => !nodePhones(n).length)) rowKeys.push("__unassigned__");
+    const colWidths = new Map();
+    const rowHeights = new Map();
+    const cellStack = new Map();
+    for (const n of seq.orderedNodes) {
+      const col = seq.byNode[n.id]?.stageIndex ?? 0;
+      const pid = nodePhones(n)[0] || "__unassigned__";
+      const { w, h } = measureNode(n);
+      const cellKey = `${pid}::${col}`;
+      if (!cellStack.has(cellKey)) cellStack.set(cellKey, []);
+      cellStack.get(cellKey).push({ n, w, h });
+      colWidths.set(col, Math.max(colWidths.get(col) || (density === "technical" ? 280 : 220), w));
     }
-  }
-  const layer = {};
-  let q = nodes.filter((n) => indeg[n.id] === 0).map((n) => n.id);
-  let col = 0;
-  const seen = new Set();
-  while (q.length) {
-    const next = [];
-    q.forEach((id, row) => {
-      seen.add(id);
-      layer[id] = { col, row };
-      for (const nxt of adj[id]) {
-        indeg[nxt]--;
-        if (indeg[nxt] === 0) next.push(nxt);
+    for (const [cellKey, items] of cellStack.entries()) {
+      const pid = cellKey.split("::")[0];
+      const totalH = items.reduce((acc, it) => acc + it.h, 0) + Math.max(0, items.length - 1) * 18;
+      rowHeights.set(pid, Math.max(rowHeights.get(pid) || 120, totalH));
+    }
+    const stageCount = Math.max(1, seq.stages.length);
+    const colX = new Map();
+    let curX = 90;
+    for (let c = 0; c < stageCount; c++) {
+      colX.set(c, curX);
+      curX += (colWidths.get(c) || (density === "technical" ? 280 : 220)) + hGap;
+    }
+    let curY = 130;
+    for (const pid of rowKeys) {
+      for (let c = 0; c < stageCount; c++) {
+        const items = cellStack.get(`${pid}::${c}`) || [];
+        let stackY = curY;
+        for (const it of items) {
+          it.n.x = colX.get(c);
+          it.n.y = stackY;
+          stackY += it.h + 18;
+        }
       }
-    });
-    q = next;
-    col++;
+      curY += (rowHeights.get(pid) || 120) + vGap;
+    }
+    renderCanvas();
+    return;
   }
   const cols = new Map();
-  let extraRow = 0;
-  for (const n of nodes) {
-    const pos = layer[n.id] || { col, row: extraRow++ };
-    if (!cols.has(pos.col)) cols.set(pos.col, []);
-    cols.get(pos.col).push({ node: n, row: pos.row });
+  for (const n of seq.orderedNodes) {
+    const col = seq.byNode[n.id]?.stageIndex ?? 0;
+    if (!cols.has(col)) cols.set(col, []);
+    cols.get(col).push(n);
   }
-  const colNums = Array.from(cols.keys()).sort((a, b) => a - b);
-  const density = typeof effectiveNodeDensity === "function" ? effectiveNodeDensity() : "detailed";
-  const vGap = density === "technical" ? 52 : (density === "compact" ? 28 : 36);
-  const hGap = density === "technical" ? 80 : 64;
   let curX = 90;
-  for (const c of colNums) {
-    const entries = cols.get(c).sort((a, b) => a.row - b.row);
+  for (const c of Array.from(cols.keys()).sort((a, b) => a - b)) {
     let maxW = density === "technical" ? 280 : 210;
     let curY = 130;
-    for (const { node: n } of entries) {
-      const el = $(`.ic-node[data-node-id="${CSS.escape(n.id)}"]`);
-      const fallbackW = n.kind === "blueprint"
-        ? (n.blueprint?.expanded ? (density === "technical" ? 360 : 310) : 250)
-        : (density === "technical" ? 280 : 200);
-      const fallbackH = n.kind === "blueprint"
-        ? (n.blueprint?.expanded ? (density === "technical" ? 280 : 220) : (density === "technical" ? 156 : 112))
-        : (density === "technical" ? 176 : 96);
-      const w = el?.offsetWidth || fallbackW;
-      const h = el?.offsetHeight || fallbackH;
+    for (const n of cols.get(c)) {
+      const { w, h } = measureNode(n);
       maxW = Math.max(maxW, w);
       n.x = curX;
       n.y = curY;

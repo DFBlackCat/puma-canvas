@@ -1,4 +1,5 @@
 import { esc } from "/modules/text.js";
+import { computePlanSequence } from "/modules/plan-sequence.js";
 
 // Board pointer and wheel listeners share one gesture state with inventory.
 export function bindBoardInteractions({
@@ -254,7 +255,7 @@ export function bindBoardInteractions({
       if (quickBtn.dataset.quickDevice) openQuickDevicePicker(quickBtn.dataset.quickDevice, quickBtn);
     }
   });
-  const dropLane = event => event.target.closest("[data-phone-lane]");
+  const dropLane = event => event.target.closest("section[data-phone-lane]");
   const clearLaneHighlights = () => $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
   vp.addEventListener("dragover", (e) => {
     const isActionDrag = e.dataTransfer.types.includes("application/x-puma-action");
@@ -367,8 +368,24 @@ export function bindBoardInteractions({
         toast("That item could not be added.");
         return;
       }
+      const laneId = lane.dataset.phoneLane;
+      const stageCell = e.target.closest("[data-stage-col]");
+      let connectFromId = state.phoneLaneChainFrom || "";
+      if (!connectFromId && stageCell) {
+        const dropCol = Number(stageCell.dataset.stageCol);
+        const seq = computePlanSequence(state.scenario.nodes || [], state.scenario.edges || [], null, (n) =>
+          n.kind === "blueprint"
+            ? [...new Set(Object.values(n.blueprint?.role_bindings || {}).filter(Boolean))]
+            : [...new Set([n.device_id, n.target_device_id].filter(Boolean))]
+        );
+        const priorOnPhone = seq.orderedNodes.filter((n) => {
+          const info = seq.byNode[n.id];
+          return info && info.phones.includes(laneId) && info.stageIndex < dropCol;
+        });
+        if (priorOnPhone.length) connectFromId = priorOnPhone[priorOnPhone.length - 1].id;
+      }
       const point = screenToCanvas(e.clientX - 86, e.clientY - 24);
-      placePhoneLaneItem(lane.dataset.phoneLane, item, { point });
+      placePhoneLaneItem(laneId, item, { point, connectFromId });
       return;
     }
     if (snap?.blocked) {

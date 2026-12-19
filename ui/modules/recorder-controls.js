@@ -1,7 +1,7 @@
 import { esc } from "/modules/text.js";
 import { bindToolbarPopup } from "/modules/toolbar-interactions.js";
 import { renderRecorderPanel as renderRecordingPanel } from "/modules/recorder-panel.js";
-import { localDateTimeValue, parseRecordedTimestamp, recordedTimestampNow, recordedTimestampPrefill } from "/modules/recording-clock.js";
+import { getDisplayTimezone, localDateTimeValue, parseRecordedTimestamp, recordedTimestampNow, recordedTimestampPrefill } from "/modules/recording-clock.js";
 
 export function createRecorderControls({ $, state, api, closePopovers, toast }) {
   const MANUAL_DEVICE_KEY = "puma-canvas-manual-device";
@@ -241,12 +241,14 @@ export function createRecorderControls({ $, state, api, closePopovers, toast }) 
 
   async function exportRecording(format, synthetic = false) {
     if (!state.recording?.id) return;
+    const tz = getDisplayTimezone();
     const options = synthetic ? {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-PUMA-Token": state.config?.token || "" },
-      body: JSON.stringify({ mode: "synthetic", authorised: true }),
+      body: JSON.stringify({ mode: "synthetic", authorised: true, timezone: tz }),
     } : undefined;
-    const resp = await fetch(`/api/recording-sessions/${encodeURIComponent(state.recording.id)}/export.${format}`, options);
+    const qs = synthetic ? "" : `?tz=${encodeURIComponent(tz)}`;
+    const resp = await fetch(`/api/recording-sessions/${encodeURIComponent(state.recording.id)}/export.${format}${qs}`, options);
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}));
       throw new Error(body.error || "Could not export the activity record.");

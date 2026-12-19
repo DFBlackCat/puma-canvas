@@ -90,6 +90,7 @@ SERVE = {
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
+    "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
     "/upstream-updates.js": ("upstream-updates.js", "text/javascript"),
     "/pickers.js": ("pickers.js", "text/javascript"),
     "/uisfx-soft.js": ("uisfx-soft.js", "text/javascript"),
@@ -381,13 +382,15 @@ class Handler(BaseHTTPRequestHandler):
             filename, payload = session_recorder.session_unresolved_json(route.split("/")[3])
             self._send(payload, "application/json; charset=utf-8", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.xlsx"):
-            filename, payload = session_recorder.session_xlsx(route.split("/")[3])
+            tz_name = str(query.get("tz") or "UTC")
+            filename, payload = session_recorder.session_xlsx(route.split("/")[3], tz_name=tz_name)
             self._send(payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.jsonl"):
             filename, payload = session_recorder.session_jsonl(route.split("/")[3])
             self._send(payload, "application/x-ndjson; charset=utf-8", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.csv"):
-            filename, payload = session_recorder.session_csv(route.split("/")[3])
+            tz_name = str(query.get("tz") or "UTC")
+            filename, payload = session_recorder.session_csv(route.split("/")[3], tz_name=tz_name)
             self._send(payload, "text/csv; charset=utf-8", filename=filename)
         elif route.startswith("/api/recording-sessions/"):
             self._json(session_recorder.get_session(route.split("/")[3]))
@@ -1115,9 +1118,10 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("mode") != "synthetic" or body.get("authorised") is not True:
                 raise PermissionError("Synthetic export requires mode=synthetic and authorised=true.")
             session_id = route.split("/")[3]
+            tz_name = str(body.get("timezone") or "UTC")
             if route.endswith("/export.xlsx"):
                 filename, payload = session_recorder.session_xlsx(
-                    session_id, mode="synthetic", authorised=True,
+                    session_id, mode="synthetic", authorised=True, tz_name=tz_name,
                 )
                 media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             elif route.endswith("/export.jsonl"):
@@ -1127,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
                 media = "application/x-ndjson; charset=utf-8"
             else:
                 filename, payload = session_recorder.session_csv(
-                    session_id, mode="synthetic", authorised=True,
+                    session_id, mode="synthetic", authorised=True, tz_name=tz_name,
                 )
                 media = "text/csv; charset=utf-8"
             self._send(payload, media, filename=filename)
@@ -1709,11 +1713,12 @@ class Handler(BaseHTTPRequestHandler):
             has_run_ids = "run_ids" in body and body.get("run_ids") is not None
             if all_runs and has_run_ids:
                 raise ValueError("Provide either run_ids or all_runs=true, not both.")
+            tz_name = str(body.get("timezone") or "UTC")
             if all_runs:
-                wb_bytes = export.make_workbook(allow_all_runs=True)
+                wb_bytes = export.make_workbook(allow_all_runs=True, tz_name=tz_name)
                 fname = "PUMA-all-runs.xlsx"
             elif has_run_ids:
-                wb_bytes = export.make_workbook(run_ids=body.get("run_ids"))
+                wb_bytes = export.make_workbook(run_ids=body.get("run_ids"), tz_name=tz_name)
                 fname = "PUMA-selected-runs.xlsx"
             else:
                 raise ValueError("Provide a non-empty run_ids list, or explicitly set all_runs=true.")

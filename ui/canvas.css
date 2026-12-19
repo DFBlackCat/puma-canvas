@@ -3474,6 +3474,26 @@ fieldset.ic-field > legend {
 .ic-node-blueprint.ic-node-bp-expanded {
   min-width: 264px;
   max-width: 340px;
+  z-index: 4;
+}
+.ic-node-blueprint.ic-node-bp-expanded:hover,
+.ic-node-blueprint.ic-node-bp-expanded.ic-selected {
+  z-index: 5;
+}
+.ic-node-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 0 5px;
+  margin-inline-end: 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  vertical-align: middle;
+  background: color-mix(in srgb, var(--ic-accent) 14%, var(--ic-surface-muted));
+  color: var(--ic-accent-ink, var(--ic-accent));
+  border: 1px solid color-mix(in srgb, var(--ic-accent) 26%, transparent);
 }
 
 .ic-node-blueprint.ic-node-technical {
@@ -7739,6 +7759,12 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-top: 3px;
+}
+.ic-bp-step-row .ic-drift-pill {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  border-radius: 6px;
 }
 
 /* Quick Run modal */

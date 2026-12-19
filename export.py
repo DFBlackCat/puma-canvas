@@ -435,9 +435,11 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
     if not raw:
         return None
     if raw in {
-        "passed", "pass", "all checks passed", "completed", "confirmed", "verified",
+        "passed", "pass", "ok", "all checks passed", "all checks confirmed", "completed",
+        "confirmed", "confirmed_passed", "verified", "verified_passed",
         "independently verified", "activity_observed_completed", "activity_returned",
-        "returned", "match", "consistent", "none reported",
+        "returned", "returned_unconfirmed", "returned (unconfirmed)",
+        "runner_report_recorded", "match", "consistent", "none reported",
     }:
         return ("FFDCFCE7", "FF166534")
     if raw in {
@@ -454,7 +456,10 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
         return ("FFFEE2E2", "FF991B1B")
     if raw in {"running", "started", "in progress", "cancelling"}:
         return ("FFDBEAFE", "FF1D4ED8")
-    if raw in {"skipped", "cancelled", "not attempted", "not checked", "not applicable", "pending", "queued", "unreported"}:
+    if raw in {
+        "skipped", "cancelled", "not attempted", "not checked", "not applicable",
+        "not reviewed", "not recorded", "pending", "queued", "unreported",
+    }:
         return ("FFF1F5F9", "FF475569")
     return None
 
@@ -464,7 +469,6 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
-    from openpyxl.worksheet.table import Table, TableStyleInfo
 
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
 
@@ -474,10 +478,12 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
             # Explicit string cells preserve identifiers and never become Excel formulas.
             cell.data_type = "s"
 
-    thin_side = Side(style="thin", color="FFE2E8F0")
+    thin_side = Side(style="thin", color="FFCBD5E1")
     header_bottom = Side(style="medium", color="FF0F172A")
+    caption_bottom = Side(style="medium", color="FF2563EB")
     cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
     header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=header_bottom)
+    caption_border = Border(bottom=caption_bottom)
 
     font_name = "Segoe UI"
     body_font = Font(name=font_name, size=10, color="FF0F172A")
@@ -489,6 +495,7 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
     title_fill = PatternFill("solid", fgColor="FF0F172A")
     caption_fill = PatternFill("solid", fgColor="FFEFF6FF")
     header_fill = PatternFill("solid", fgColor="FF1E3A5F")
+    header_fill_secondary = PatternFill("solid", fgColor="FF334155")
     zebra_fill = PatternFill("solid", fgColor="FFF8FAFC")
     white_fill = PatternFill("solid", fgColor="FFFFFFFF")
     summary_key_fill = PatternFill("solid", fgColor="FFF1F5F9")
@@ -510,6 +517,11 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
         "Status",
         "State",
         "Evidence integrity",
+        "Execution",
+        "Verification",
+        "Outcome",
+        "Comparison",
+        "Integrity",
     }
     summary_status_keys = {
         "Execution state",
@@ -536,57 +548,66 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
         ws.sheet_properties.tabColor = sheet_tab_color(spec["name"])
         cols = spec["columns"]
         numbers = set(spec["numberColumns"])
+        date_col_set = set(spec["dateColumns"])
         end = get_column_letter(len(cols))
         color_column = spec.get("colorColumn")
         is_summary = spec["name"].lower() == "execution summary"
+        is_activities = spec["name"].lower() == "activities & attempts"
 
         ws.freeze_panes = "A5"
         ws.sheet_view.showGridLines = False
-        ws.row_dimensions[1].height = 30
-        ws.row_dimensions[2].height = 22
+        ws.row_dimensions[1].height = 32
+        ws.row_dimensions[2].height = 24
         ws.row_dimensions[3].height = 8
-        ws.row_dimensions[4].height = 26
+        ws.row_dimensions[4].height = 28
 
-        # Content-aware auto-fit widths (clamped 11..48 chars).
+        # Content-aware auto-fit widths with guaranteed room for full date/time values (no ######).
         col_widths: list[float] = []
         for col_idx, name in enumerate(cols):
             max_len = len(str(name))
+            is_date_col = name in date_col_set
             for row in spec["rows"]:
                 val = row[col_idx] if col_idx < len(row) else None
                 if val is None:
                     continue
-                if isinstance(val, float) and col_idx < len(spec["dateCells"][0] if spec["dateCells"] else []) and name in set(spec["dateColumns"]):
-                    max_len = max(max_len, 24)
+                if is_date_col:
+                    max_len = max(max_len, 27)
                 else:
                     s = str(val)
                     longest_line = max((len(part) for part in s.splitlines()), default=0)
                     max_len = max(max_len, longest_line)
-            if is_summary and col_idx == 0:
-                col_widths.append(min(max(max_len + 4, 24), 40))
+            if is_date_col:
+                col_widths.append(min(max(max_len + 2, 27), 36))
+            elif is_summary and col_idx == 0:
+                col_widths.append(min(max(max_len + 4, 26), 42))
             elif is_summary and col_idx == 1:
-                col_widths.append(min(max(max_len + 4, 42), 68))
+                col_widths.append(min(max(max_len + 4, 48), 76))
             else:
-                col_widths.append(min(max(max_len + 4, 11), 48))
+                col_widths.append(min(max(max_len + 4, 12), 52))
 
         for idx, width_chars in enumerate(col_widths, 1):
             ws.column_dimensions[get_column_letter(idx)].width = width_chars
 
-        for number, value, row_font, row_fill, row_align in (
-            (1, spec.get("title") or f"PUMA Canvas · {spec['name']}", title_font, title_fill, title_align),
-            (2, spec["subtitle"], caption_font, caption_fill, caption_align),
+        for number, value, row_font, row_fill, row_align, row_border in (
+            (1, spec.get("title") or f"PUMA Canvas · {spec['name']}", title_font, title_fill, title_align, None),
+            (2, spec["subtitle"], caption_font, caption_fill, caption_align, caption_border),
         ):
+            for col_idx in range(1, len(cols) + 1):
+                bc = ws.cell(number, col_idx)
+                bc.fill = row_fill
+                if row_border is not None:
+                    bc.border = row_border
             ws.merge_cells(f"A{number}:{end}{number}")
             cell = ws.cell(number, 1)
             write_text(cell, value)
             cell.font = row_font
-            cell.fill = row_fill
             cell.alignment = row_align
 
         for idx, name in enumerate(cols, 1):
             cell = ws.cell(4, idx)
             write_text(cell, name)
             cell.font = header_font
-            cell.fill = header_fill
+            cell.fill = header_fill_secondary if (is_activities and idx > 11) else header_fill
             cell.alignment = header_align
             cell.border = header_border
 
@@ -638,13 +659,12 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
                             cell.font = Font(name=font_name, size=10, bold=True, color=fg)
                             cell.alignment = badge_align if not is_summary else wrap_align
 
-            ws.row_dimensions[row_no].height = min(max(est_lines * 15 + 6, 21), 72)
+            ws.row_dimensions[row_no].height = min(max(est_lines * 15 + 6, 22), 78)
 
+        # Autofilter preserves 100% of custom cell fills, borders, and status badges
+        # (unlike TableStyleLight9 which overrides custom Excel formatting).
         if spec["rows"]:
-            table_name = "T_" + re.sub(r"[^A-Za-z0-9_]", "_", spec["name"]) + "Table"
-            table = Table(displayName=table_name, ref=f"A4:{end}{4 + len(spec['rows'])}")
-            table.tableStyleInfo = TableStyleInfo(name="TableStyleLight9", showRowStripes=False)
-            ws.add_table(table)
+            ws.auto_filter.ref = f"A4:{end}{4 + len(spec['rows'])}"
 
         ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
         ws.page_setup.paperSize = ws.PAPERSIZE_A4
@@ -1565,6 +1585,21 @@ def _format_marker_cell(row: dict, markers_by_slot: dict[tuple[str, int, int], l
     return str(_sanitize_formula_text(_scrub_text(raw))) if isinstance(raw, str) and raw else ""
 
 
+def _format_csv_timestamp(raw_val: object, canonical_tz: str) -> str:
+    raw = str(raw_val or "").strip()
+    if not raw:
+        return ""
+    if canonical_tz != "UTC":
+        return canvas_tz.format_timestamp(raw, canonical_tz)
+    candidate = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return raw
+    converted, _, _ = canvas_tz.convert_utc_datetime(parsed, "UTC")
+    return f"{converted.strftime('%d/%m/%Y %H:%M:%S')}.{converted.microsecond // 1000:03d} UTC"
+
+
 def _scenario_csv_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
     headers = _scenario_headers_for_tz(canonical_tz)
@@ -1585,8 +1620,8 @@ def _scenario_csv_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
                 vals.append("")
             elif isinstance(v, (int, float)):
                 vals.append(v)
-            elif key in _CSV_TIMESTAMP_KEYS and canonical_tz != "UTC":
-                vals.append(_clean_csv_text(canvas_tz.format_timestamp(str(v), canonical_tz)))
+            elif key in _CSV_TIMESTAMP_KEYS and str(v).strip():
+                vals.append(_clean_csv_text(_format_csv_timestamp(v, canonical_tz)))
             else:
                 vals.append(_clean_csv_text(v))
         writer.writerow(vals)

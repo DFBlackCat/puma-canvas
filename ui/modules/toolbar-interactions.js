@@ -350,12 +350,23 @@ export function bindToolbarInteractions({
   $("#phone-lane-placement-cancel")?.addEventListener("click", () => {
     const lane = state.phoneLanePlacement;
     state.phoneLanePlacement = "";
+    state.phoneLaneChainFrom = "";
     renderPlanProjection();
     $(`[data-add-lane-step="${CSS.escape(lane)}"]`)?.focus();
   });
   $("#plan-projection-content")?.addEventListener("click", e => {
+    const chainBtn = e.target.closest("[data-chain-next-from]");
+    if (chainBtn) {
+      state.phoneLaneChainFrom = chainBtn.dataset.chainNextFrom || "";
+      state.phoneLanePlacement = chainBtn.dataset.chainNextPhone || "";
+      renderPlanProjection();
+      setInventoryOpen(true);
+      $("#inv-search").focus();
+      return;
+    }
     const laneButton = e.target.closest("[data-add-lane-step]");
     if (laneButton) {
+      state.phoneLaneChainFrom = "";
       state.phoneLanePlacement = laneButton.dataset.addLaneStep;
       renderPlanProjection();
       setInventoryOpen(true);

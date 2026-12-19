@@ -140,12 +140,21 @@
 .ic-board-tools .ic-clear-plan svg { flex:none; }
 .ic-board-tools .ic-more-menu button { min-height:34px; }
 .ic-workspace .ic-plan-projection {
-  inset:0; width:auto; max-height:none; padding:24px clamp(14px,3vw,36px);
+  inset:0; width:auto; max-width:100%; max-height:none; box-sizing:border-box;
+  padding:24px clamp(14px,3vw,36px);
   border:0; margin:0; border-radius:0; box-shadow:none; background:var(--studio-board);
+  overflow-y:auto; overflow-x:hidden;
 }
+.ic-canvas.ic-mode-execution .ic-plan-projection { padding-top:116px; }
+.ic-workspace .ic-plan-projection header {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  max-width:100%; box-sizing:border-box; flex-wrap:wrap;
+}
+#plan-projection-close { flex-shrink:0; white-space:nowrap; }
 .ic-workspace .ic-plan-projection h2 { font-size:22px; letter-spacing:-.02em; }
-.ic-workspace .ic-plan-projection > p { max-width:65ch; font-size:13px; line-height:1.45; }
-.ic-workspace #plan-projection-content { max-width:1000px; margin:20px auto 12px; }
+.ic-workspace .ic-plan-projection > p { max-width:72ch; font-size:13px; line-height:1.45; }
+.ic-workspace #plan-projection-content { max-width:1060px; margin:20px auto 12px; }
+.ic-workspace #plan-projection[data-view="lanes"] #plan-projection-content { max-width:none; width:100%; margin:16px 0 12px; }
 #plan-projection-content ol { list-style:none; display:grid; gap:10px; margin:6px 0; padding:0; }
 #plan-projection-content li { min-width:0; }
 #plan-projection-content > ol { max-width:680px; margin:auto; }
@@ -205,8 +214,8 @@
   display:block; left:0; right:0; bottom:0; border-radius:0;
 }
 #plan-projection-content .ic-projection-card .ic-node-run-sliver-bar { display:block; }
-#plan-projection-content .ic-projection-glyph {
-  grid-row:1 / span 2; display:grid; place-items:center; align-self:center; min-height:30px;
+#plan-projection-content .ic-projection-card .ic-projection-glyph {
+  grid-row:1 / span 3; display:grid; place-items:center; align-self:start; margin-top:2px; min-height:30px;
   background:var(--studio-raise); border-radius:6px;
 }
 #plan-projection-content .ic-projection-link { display:block; margin:4px 0 0 8px; font-size:12px; }
@@ -347,15 +356,80 @@
   background:var(--studio-raise); padding:7px 9px; border-radius:7px; border-inline-start:2px solid var(--studio-card-line);
 }
 
-/* Phone Lanes are an assignment view, not a time axis. */
-#plan-projection-content section.ic-phone-lane { border-inline-start: 3px solid var(--lane-device-color); }
-.ic-phone-lane-head { min-width:0; }
-#plan-projection-content .ic-phone-lane-head h3 { display:flex; align-items:baseline; gap:7px; margin-bottom:8px; }
-.ic-phone-lane-dot { display:inline-block; flex:0 0 8px; height:8px; border-radius:50%; background:var(--lane-device-color); outline:1px solid var(--studio-line); }
-.ic-phone-lane-body { min-width:0; }
+/* Phone Lanes -> DaVinci Resolve-style sequential Phone × Stage Timeline. */
+.ic-timeline-scroll {
+  width:100%; overflow-x:auto; overflow-y:visible; padding-bottom:10px;
+  border:1px solid var(--studio-line); border-radius:12px; background:var(--studio-shell);
+}
+.ic-timeline-board {
+  position:relative; min-width:max-content; display:grid; gap:0;
+}
+.ic-timeline-links {
+  position:absolute; inset:0; pointer-events:none; z-index:1; overflow:visible;
+}
+.ic-timeline-link-path {
+  fill:none; stroke-width:2; opacity:.55; stroke-linecap:round;
+}
+.ic-timeline-link-path.is-cross-track {
+  stroke-dasharray:5 3; opacity:.78;
+}
+.ic-timeline-ruler {
+  display:grid; align-items:stretch; position:sticky; top:0; z-index:4;
+  border-bottom:1px solid var(--studio-line); background:var(--studio-raise);
+}
+.ic-timeline-corner {
+  position:sticky; left:0; z-index:5; display:flex; align-items:center;
+  padding:9px 14px; font-size:11px; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--ic-text-secondary);
+  background:var(--studio-raise); border-inline-end:1px solid var(--studio-line);
+}
+.ic-timeline-stage-head {
+  padding:8px 12px; display:flex; flex-direction:column; gap:1px;
+  border-inline-end:1px solid var(--studio-line); font-size:12px; font-weight:700;
+  color:var(--ic-text);
+}
+.ic-timeline-stage-head small { font-size:10.5px; font-weight:500; color:var(--ic-text-secondary); }
+.ic-timeline-stage-head.is-playhead {
+  background:color-mix(in srgb, var(--ic-accent) 14%, var(--studio-raise));
+  box-shadow:inset 0 -3px 0 var(--ic-accent);
+  color:var(--ic-accent-ink, var(--ic-accent));
+}
+.ic-timeline-stage-head.is-add-stage { color:var(--ic-text-secondary); border-inline-end:0; }
+
+#plan-projection-content section.ic-phone-lane.ic-timeline-track {
+  margin:0; border:0; border-bottom:1px solid var(--studio-line); border-radius:0;
+  padding:0; display:grid; gap:0; background:transparent;
+  border-inline-start:4px solid var(--lane-device-color);
+}
+#plan-projection-content section.ic-phone-lane.ic-timeline-track:last-child { border-bottom:0; }
+.ic-timeline-track .ic-phone-lane-head {
+  position:sticky; left:0; z-index:3; min-width:0; padding:12px 12px;
+  background:var(--studio-shell); border-inline-end:1px solid var(--studio-line);
+  display:flex; flex-direction:column; gap:4px; align-items:flex-start; justify-content:center;
+}
+#plan-projection-content .ic-phone-lane-head h3 {
+  display:flex; align-items:center; gap:7px; margin:0; padding:0; font-size:13px; line-height:1.3;
+}
+.ic-phone-lane-dot { display:inline-block; flex:0 0 9px; height:9px; border-radius:50%; background:var(--lane-device-color); outline:1px solid var(--studio-line); }
+.ic-timeline-cell {
+  position:relative; z-index:2; min-width:0; padding:10px;
+  border-inline-end:1px solid color-mix(in srgb, var(--studio-line) 75%, transparent);
+  display:flex; flex-direction:column; gap:6px; justify-content:flex-start;
+}
+.ic-timeline-cell:last-child { border-inline-end:0; }
+.ic-timeline-cell.is-playhead {
+  background:color-mix(in srgb, var(--ic-accent) 7%, transparent);
+  box-shadow:inset 2px 0 0 color-mix(in srgb, var(--ic-accent) 32%, transparent),
+             inset -2px 0 0 color-mix(in srgb, var(--ic-accent) 32%, transparent);
+}
+#plan-projection-content .ic-timeline-cell ol {
+  display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none;
+}
+.ic-timeline-cell-empty { min-height:56px; }
 .ic-phone-lane-drop {
-  padding:8px; border:1px dashed var(--studio-card-line); border-radius:8px;
-  color:var(--ic-text-secondary); background:var(--studio-board); font-size:12px;
+  padding:10px; border:1px dashed var(--studio-card-line); border-radius:8px;
+  color:var(--ic-text-secondary); background:var(--studio-board); font-size:11.5px;
+  min-height:54px; display:flex; align-items:center; justify-content:center; text-align:center;
 }
 .ic-phone-lane.is-drop-target,.ic-phone-lane.is-drop-target .ic-phone-lane-drop {
   outline:2px solid var(--studio-focus); outline-offset:-2px;
@@ -364,12 +438,65 @@
 .ic-lane-add[aria-pressed="true"] { background:var(--studio-raise); color:var(--ic-text); border-color:var(--studio-focus); }
 .ic-lane-placement { display:flex; align-items:center; gap:7px; padding:8px 10px; background:var(--studio-raise); color:var(--ic-text); font-size:12px; }
 .ic-lane-placement > span { min-width:0; overflow-wrap:anywhere; }
+
+/* Stage-grouped Step Stack & shared badges across all 3 views. */
+#plan-projection-content section.ic-stage-group {
+  display:block; padding:12px 14px; margin:0 0 12px;
+  border:1px solid var(--studio-line); border-radius:10px; background:var(--studio-shell);
+}
+#plan-projection-content section.ic-stage-group.is-playhead {
+  border-color:color-mix(in srgb, var(--ic-accent) 55%, var(--studio-line));
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--ic-accent) 16%, transparent);
+}
+#plan-projection-content .ic-stage-group-head {
+  display:flex; align-items:center; gap:8px; margin:0 0 10px; padding:0; font-size:13px;
+}
+#plan-projection-content .ic-stage-group ol {
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap:10px;
+}
+#plan-projection-content .ic-projection-card {
+  border-left-color:var(--card-phone-color, var(--app-color, var(--studio-card-line)));
+}
+.ic-projection-badges {
+  grid-column:2; display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-bottom:2px;
+}
+.ic-stage-pill {
+  display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px;
+  font-size:10.5px; font-weight:700; letter-spacing:.02em;
+  background:color-mix(in srgb, var(--ic-accent) 14%, var(--studio-raise));
+  color:var(--ic-accent-ink, var(--ic-accent)); border:1px solid color-mix(in srgb, var(--ic-accent) 28%, transparent);
+}
+.ic-phone-step-num {
+  font-size:10.5px; font-weight:600; color:var(--ic-text-secondary);
+}
+.ic-delay-pill {
+  display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px;
+  font-size:10px; font-weight:600; background:var(--ic-warn-wash); color:var(--ic-warn-ink);
+  border:1px solid var(--ic-warn-border);
+}
+.ic-proj-phone-dot {
+  display:inline-block; width:7px; height:7px; border-radius:50%; margin-inline-end:5px; vertical-align:middle;
+}
+.ic-projection-payload {
+  grid-column:2; font-size:11px; color:var(--ic-text-secondary);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;
+}
+.ic-chain-bar {
+  display:flex; flex-wrap:wrap; gap:4px; margin-top:5px;
+}
+.ic-chain-btn {
+  display:inline-flex; align-items:center; gap:4px; padding:2px 7px;
+  font-size:10.5px; font-weight:600; border-radius:999px; cursor:pointer;
+  border:1px solid var(--studio-line); background:var(--ic-bg); color:var(--ic-text-secondary);
+}
+.ic-chain-btn:hover { background:var(--studio-raise); color:var(--ic-text); border-color:var(--studio-card-line); }
+.ic-chain-dot { display:inline-block; width:6px; height:6px; border-radius:50%; flex:none; }
 #plan-projection-content .ic-phone-lane .ic-projection-link {
-  border-inline-start:1px solid var(--studio-card-line); padding-inline-start:7px; margin:5px 1px 6px 9px; color:var(--ic-text-secondary);
+  display:block; border-inline-start:2px solid var(--lane-device-color, var(--studio-card-line));
+  padding-inline-start:7px; margin:4px 1px 2px 6px; color:var(--ic-text-secondary); font-size:11px;
 }
 @media (max-width:960px) {
-  #plan-projection-content section.ic-phone-lane { grid-template-columns:minmax(0,1fr); }
-  #plan-projection-content .ic-phone-lane-head { display:flex; gap:10px; align-items:baseline; justify-content:space-between; }
+  .ic-workspace .ic-plan-projection { padding-inline:12px; }
 }
 
 /* Settings uses the existing Canvas type scale and surface tokens. */
