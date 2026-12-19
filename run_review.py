@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from html import escape
 from urllib.parse import quote
+from puma_canvas import timezones as canvas_tz
 
 _STYLES = """
 :root{color-scheme:light dark;--ink:#132234;--sub:#45586b;--bg:#fff;--panel:#f2f6fa;--line:#ccd7e2;
@@ -71,8 +72,10 @@ def _status(row):
     return "Not established"
 
 
-def render(manifest: dict) -> bytes:
+def render(manifest: dict, tz_name: str = "UTC") -> bytes:
     """Build a portable report with no executable script or external resources."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    tz_label = "host UTC" if canonical_tz == "UTC" else canonical_tz
     run = manifest["execution"]
     syn = run["is_synthetic_simulation"]
     fixture = run.get("rehearsal_fixture")
@@ -97,7 +100,12 @@ def render(manifest: dict) -> bytes:
         "A runner returning is not proof that the requested change occurred. "
         "A visible change alone does not establish storage, delivery, acquisition or decoding."
     )
-    started = str(run.get("started_at") or "").replace("T", " ", 1).removesuffix("+00:00")
+    raw_started = str(run.get("started_at") or "")
+    started = (
+        raw_started.replace("T", " ", 1).removesuffix("+00:00")
+        if canonical_tz == "UTC"
+        else canvas_tz.format_timestamp(raw_started, canonical_tz)
+    )
     state = str(run.get("state") or "unknown").replace("_", " ").capitalize()
     if manifest.get("interruption_review"):
         state = "Interrupted · review required"
@@ -116,7 +124,7 @@ def render(manifest: dict) -> bytes:
            f'<p class="sub">Revision {run["scenario_revision"]} · <code>{_text(run["id"])}</code></p>',
            f'<p class="note">{limitation}</p><dl>']
     for key, value in [("Run status", state), ("Timeline entries", len(rows)),
-                       (label, count), ("Started · host UTC", started)]:
+                       (label, count), (f"Started · {tz_label}", started)]:
         out.append(f"<div><dt>{_text(key)}</dt><dd>{_text(value)}</dd></div>")
     out.append('</dl>')
     if problems or integ["status"] != "verified":
@@ -157,12 +165,16 @@ def render(manifest: dict) -> bytes:
             out.append("<p>No identifiable attempt or planned slot was preserved.</p>")
     out.extend(['<h2>What happened</h2><p class="sub">Listed in plan order. Times are from the host clock, not the handset. ',
                 'Extract the full folder before opening linked files.</p>',
-                '<table><thead><tr><th>Step · host UTC</th><th>Intended activity</th>',
+                f'<table><thead><tr><th>Step · { _text(tz_label) }</th><th>Intended activity</th>',
                 '<th>Recorded response</th><th>Review and files</th></tr></thead><tbody>'])
     for row in rows:
         index = _text(row.get("sequence"))
         when = str(row.get("started_utc") or "")
-        clock = when[11:23] if len(when) >= 19 else "No start time"
+        if canonical_tz != "UTC" and when:
+            fmt_when = canvas_tz.format_timestamp(when, canonical_tz)
+            clock = fmt_when[11:23] if len(fmt_when) >= 23 else fmt_when
+        else:
+            clock = when[11:23] if len(when) >= 19 else "No start time"
         status = _status(row)
         badge = "tag bad" if status in {"Failed", "Outcome unknown"} else "tag"
         display = ("No handset observation" if syn else
@@ -176,7 +188,7 @@ def render(manifest: dict) -> bytes:
             view and view["plan_scope"] == "not_established") else ""
         if not expected:
             expected = row.get("expected_end_state")
-        out.append('<tr><td data-label="Step · host UTC"><strong>' + index + '</strong> <span class="stamp">' +
+        out.append(f'<tr><td data-label="Step · {_text(tz_label)}"><strong>' + index + '</strong> <span class="stamp">' +
                    _text(clock) + '</span><small>' + _text(row.get("device")) + '</small>' +
                    (f'<small>{_text(count_desc)}</small>' if count_desc else '') + '</td>')
         out.append(f'<td data-label="Intended"><strong>{_text(row.get("activity"))}</strong>'

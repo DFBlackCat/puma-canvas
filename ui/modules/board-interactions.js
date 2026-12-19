@@ -8,7 +8,8 @@ export function bindBoardInteractions({
   positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
   renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
   screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport, snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
-  toggleBlueprintExpanded, validateCurrentScenario, zoomAround
+  toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
+  dismissLongRunPrompt = () => {}, reopenLongRunPrompt = () => {}
 }) {
   const vp = $("#canvas-viewport");
   let activeContextMenu = null;
@@ -711,6 +712,36 @@ export function bindBoardInteractions({
       return;
     }
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, [data-inspect-exec-node], .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) return;
+    const lrLog = e.target.closest("[data-long-run-log]");
+    if (lrLog) {
+      e.stopPropagation();
+      const targetNode = (state.scenario.nodes || []).find((n) => n.id === lrLog.dataset.longRunLog);
+      if (lrLog.dataset.longRunKey) dismissLongRunPrompt(lrLog.dataset.longRunKey);
+      lrLog.closest(".ic-long-run-float")?.remove();
+      if (targetNode) openOperatorNoteDialog(targetNode);
+      return;
+    }
+    const lrStop = e.target.closest("[data-long-run-stop]");
+    if (lrStop) {
+      e.stopPropagation();
+      $("#cancel-btn")?.click();
+      return;
+    }
+    const lrDismiss = e.target.closest("[data-long-run-dismiss]");
+    if (lrDismiss) {
+      e.stopPropagation();
+      dismissLongRunPrompt(lrDismiss.dataset.longRunDismiss);
+      lrDismiss.closest(".ic-long-run-float")?.remove();
+      playSound?.("ui", "modal_close");
+      return;
+    }
+    const lrReopen = e.target.closest("[data-long-run-reopen]");
+    if (lrReopen) {
+      e.stopPropagation();
+      reopenLongRunPrompt(lrReopen.dataset.longRunReopen);
+      renderCanvas();
+      return;
+    }
     const bpToggle = e.target.closest("[data-bp-toggle]");
     if (bpToggle) {
       toggleBlueprintExpanded(bpToggle.dataset.bpToggle);

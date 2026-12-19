@@ -60,7 +60,10 @@ def _safe_scope(run: dict, applications: dict) -> str:
     if run["app_id"] in applications:
         return applications[run["app_id"]]["name"]
     scope = evidence.APPS.get(run["app_id"])
-    return scope[0] if scope else "Other app"
+    if scope:
+        return scope[0]
+    app_name = str(run.get("app_name") or "").strip()
+    return app_name if app_name else "Other app"
 
 
 def _step_review(case: dict, actions: dict, case_id: str) -> tuple[str, str, str]:
@@ -163,8 +166,12 @@ def _typed_sheet(spec: dict, tz_name: str = "UTC") -> dict:
             "numberColumns": sorted(numbers), "dateFields": list(date_fields)}
 
 
-def sheets_for(runs: list[dict]) -> list[dict]:
-    """Build standard 5-sheet run export tables with strict privacy projection."""
+def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
+    """Build standard 5-sheet run export tables with key columns leftmost and strict privacy projection."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    started_col = "Started UTC" if canonical_tz == "UTC" else f"Started ({canonical_tz})"
+    observed_col = "Observed UTC" if canonical_tz == "UTC" else f"Observed ({canonical_tz})"
+    tz_note = "" if canonical_tz == "UTC" else f" · Times shown in {canonical_tz} (source Host clock UTC)."
     metadata, cases, timeline, checks, artifacts = [], [], [], [], []
     applications = action_catalog.definitions(wb.RESEARCH)
     for run in runs:
@@ -195,8 +202,8 @@ def sheets_for(runs: list[dict]) -> list[dict]:
         )
         exec_label = f"Simulated ({status.lower()})" if is_syn_sim else status
         disp_ref = f"{run_ref} (Synthetic)" if is_syn_sim else run_ref
-        metadata.append([app_name, run["started"], version, platform, exec_label, rev_label, counts["PASS"],
-                         counts["FAIL"], other, disp_ref])
+        metadata.append([app_name, exec_label, rev_label, run["started"], counts["PASS"],
+                         counts["FAIL"], other, version, platform, disp_ref])
         actions = {action["id"]: action["label"] for action in applications.get(run["app_id"], {}).get("actions", [])}
         for case in run["case_rows"]:
             case_id = _case_id(case["id"])
@@ -206,8 +213,8 @@ def sheets_for(runs: list[dict]) -> list[dict]:
             source = "Event log · line " if case["source"].endswith(".jsonl") else "Result report · "
             source += case["source_ref"] if case["source_ref"].isdigit() else (case["id"] if STEP_ID.fullmatch(case["id"]) else case_id)
             ver_out = VERIF_LABELS.get((case.get("verification") or {}).get("verification_outcome", "not_checked"), "Not checked")
-            cases.append([app_name, title, expected, observed, OUTCOME_LABELS[case["status"]], ver_out,
-                          case["at"], source, disp_ref])
+            cases.append([app_name, title, OUTCOME_LABELS[case["status"]], ver_out,
+                          case["at"], observed, expected, source, disp_ref])
             if case.get("expected_hash") or case.get("observed_hash"):
                 checks.append([disp_ref, "Scenario result", case_id, case["at"], case["expected_hash"],
                                case["observed_hash"], _comparison(case)])
@@ -217,9 +224,10 @@ def sheets_for(runs: list[dict]) -> list[dict]:
             scenario = _case_id(event["case"]) if event["case"] else ""
             if event["kind"] != "GTL" or safe_action:
                 timeline.append([
-                    disp_ref, event["at"], event["kind"], scenario, action if safe_action else "",
+                    event["status"], event["at"], action if safe_action else "",
                     event["stage"] if event["stage"] in GTL_STAGES else "",
-                    event.get("action_id", "") if safe_action else "", event["status"], event["line"],
+                    scenario, event["kind"], event.get("action_id", "") if safe_action else "",
+                    event["line"], disp_ref,
                 ])
             if event.get("expected_hash") or event.get("observed_hash"):
                 checks.append([disp_ref, event["kind"], _case_id(event["case"]) if event["case"] else "",
@@ -235,27 +243,30 @@ def sheets_for(runs: list[dict]) -> list[dict]:
             ])
     return [
         {"name": "Run summary",
-         "subtitle": f"{len(runs)} runs · {len(cases)} recorded results · Execution status is distinct from operator verification.",
-         "columns": ["Application", "Started UTC", "App version / build", "Device OS", "Execution",
-                     "Verification", "Passed", "Failed", "Other", "Run"],
-         "widths": [152, 198, 220, 160, 140, 130, 72, 68, 61, 128], "rows": metadata,
+         "subtitle": f"{len(runs)} runs · {len(cases)} recorded results · Execution status is distinct from operator verification.{tz_note}",
+         "columns": ["Application", "Execution", "Verification", started_col, "Passed", "Failed", "Other",
+                     "App version / build", "Device OS", "Run"],
+         "widths": [152, 140, 130, 198, 72, 68, 61, 220, 160, 128], "rows": metadata,
          "wrap": True, "rowHeight": 37, "colorColumn": "Execution",
-         "dateColumns": ["Started UTC"], "numberColumns": ["Passed", "Failed", "Other"]},
-        {"name": "Step review", "subtitle": "Compare planned check, recorded observation, execution outcome, and operator verification.",
-         "columns": ["Application", "Action", "Expected", "Observed", "Execution", "Verification",
-                     "Observed UTC", "Source reference", "Run"],
-         "widths": [140, 187, 295, 305, 110, 115, 197, 200, 128], "rows": cases,
+         "dateColumns": [started_col], "numberColumns": ["Passed", "Failed", "Other"]},
+        {"name": "Step review",
+         "subtitle": f"Compare execution outcome, operator verification, recorded observation, and planned check.{tz_note}",
+         "columns": ["Application", "Action", "Execution", "Verification", observed_col,
+                     "Observed", "Expected", "Source reference", "Run"],
+         "widths": [140, 187, 110, 115, 197, 305, 295, 200, 128], "rows": cases,
          "wrap": True, "rowHeight": 39, "colorColumn": "Execution",
-         "dateColumns": ["Observed UTC"]},
-        {"name": "Timeline", "subtitle": "Normalized checkpoints and recognized PUMA actions. Line numbers refer to local sources.",
-         "columns": ["Run", "Observed UTC", "Source type", "Scenario", "Action", "Stage", "Action ID", "Outcome", "Line"],
-         "widths": [131, 232, 155, 170, 220, 120, 100, 120, 75], "rows": timeline,
-         "dateColumns": ["Observed UTC"], "numberColumns": ["Line"]},
-        {"name": "Hash checks", "subtitle": "Only a recorded expected and observed pair can be compared.",
-         "columns": ["Run", "Observation", "Scenario", "Observed UTC", "Expected SHA-256",
+         "dateColumns": [observed_col]},
+        {"name": "Timeline",
+         "subtitle": f"Normalized checkpoints and recognized PUMA actions. Line numbers refer to local sources.{tz_note}",
+         "columns": ["Outcome", observed_col, "Action", "Stage", "Scenario", "Source type", "Action ID", "Line", "Run"],
+         "widths": [120, 232, 220, 120, 170, 155, 100, 75, 131], "rows": timeline,
+         "dateColumns": [observed_col], "numberColumns": ["Line"]},
+        {"name": "Hash checks",
+         "subtitle": f"Only a recorded expected and observed pair can be compared.{tz_note}",
+         "columns": ["Run", "Observation", "Scenario", observed_col, "Expected SHA-256",
                      "Observed SHA-256", "Comparison"],
          "widths": [131, 155, 175, 232, 510, 510, 130], "rows": checks,
-         "dateColumns": ["Observed UTC"]},
+         "dateColumns": [observed_col]},
         {"name": "Evidence index", "subtitle": "SHA-256 of the indexed source files at import. File contents stay local.",
          "columns": ["Run", "File #", "Type", "Bytes", "Source SHA-256", "Filename"],
          "widths": [131, 92, 150, 110, 510, 260], "rows": artifacts,
@@ -263,8 +274,10 @@ def sheets_for(runs: list[dict]) -> list[dict]:
     ]
 
 
-def device_workbook_sheets(device_id: str, epoch_id: str = "") -> list[dict]:
+def device_workbook_sheets(device_id: str, epoch_id: str = "", tz_name: str = "UTC") -> list[dict]:
     """Build 9-sheet Device Passport & History workbook (secrets excluded)."""
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    last_act_col = "Last activity UTC" if canonical_tz == "UTC" else f"Last activity ({canonical_tz})"
     ws = farm_domain.get_device_workspace(device_id, epoch_id=epoch_id)
     dev = ws["device"]
     sel_ep = next((e for e in ws["epochs"] if e["id"] == ws["selected_epoch_id"]), {})
@@ -294,7 +307,7 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "") -> list[dict]:
         ["Purpose", (dev.get("profile") or {}).get("purpose", "—")],
         ["Primary account", dev.get("primary_account", "Unrecorded")],
         ["Readiness summary", ws["preflight"]["overall"]],
-        ["Last activity UTC", dev.get("last_activity_at", "")],
+        [last_act_col, dev.get("last_activity_at", "")],
     ]
     config_rows = [
         [c["label"], c["observed_value"] or "Unknown", c["observed_at"] or "—",
@@ -323,7 +336,7 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "") -> list[dict]:
         for ev in acts
     ]
     run_details = [wb.get_run(r["id"]) for r in ws["runs"]]
-    run_sheets = sheets_for(run_details)
+    run_sheets = sheets_for(run_details, tz_name=canonical_tz)
     run_summary_sheet = run_sheets[0]
     step_review_sheet = run_sheets[1]
 
@@ -344,7 +357,7 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "") -> list[dict]:
     return [
         {"name": "Device Passport", "subtitle": "Persistent asset identity and summary (secrets excluded).",
          "columns": ["Field", "Value"], "widths": [240, 520], "rows": passport_rows,
-         "dateFields": [{"column": "Value", "when": {"column": "Field", "in": ["Last activity UTC"]}}]},
+         "dateFields": [{"column": "Value", "when": {"column": "Field", "in": [last_act_col]}}]},
         {"name": "Configuration", "subtitle": "Observed vs practitioner-entered configuration for the selected epoch.",
          "columns": ["Field", "Observed value", "Observed UTC", "Practitioner value", "Updated UTC", "Conflict"],
          "widths": [200, 220, 190, 220, 190, 110], "rows": config_rows,
@@ -402,12 +415,13 @@ def _clean_csv_text(value: object) -> str:
     return _sanitize_formula_text(text)
 
 
-def _scenario_headers_for_tz(tz_name: str) -> list[tuple[str, str]]:
+def _scenario_headers_for_tz(tz_name: str, *, base: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
     canonical = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    source = base if base is not None else _SCENARIO_CSV_HEADERS
     if canonical == "UTC":
-        return list(_SCENARIO_CSV_HEADERS)
+        return list(source)
     out: list[tuple[str, str]] = []
-    for key, hdr in _SCENARIO_CSV_HEADERS:
+    for key, hdr in source:
         if key in _CSV_TIMESTAMP_KEYS:
             out.append((key, hdr.replace(" UTC", f" ({canonical})")))
         else:
@@ -591,7 +605,7 @@ def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
 
                 if is_date:
                     cell.value = value
-                    cell.number_format = "yyyy-mm-dd hh:mm:ss.000"
+                    cell.number_format = canvas_tz.excel_date_number_format(canonical_tz)
                     cell.alignment = date_align
                 elif name in numbers and isinstance(value, (int, float)) and not isinstance(value, bool):
                     cell.value = value
@@ -676,12 +690,12 @@ def make_workbook(
         runs = wb.all_run_details()
     else:
         raise ValueError("Explicit run_ids selection or allow_all_runs=True is required.")
-    return _render_sheets_to_xlsx(sheets_for(runs), tz_name=canonical_tz)
+    return _render_sheets_to_xlsx(sheets_for(runs, tz_name=canonical_tz), tz_name=canonical_tz)
 
 
 def make_device_workbook(device_id: str, epoch_id: str = "", tz_name: str = "UTC") -> bytes:
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
-    return _render_sheets_to_xlsx(device_workbook_sheets(device_id, epoch_id=epoch_id), tz_name=canonical_tz)
+    return _render_sheets_to_xlsx(device_workbook_sheets(device_id, epoch_id=epoch_id, tz_name=canonical_tz), tz_name=canonical_tz)
 
 
 def _recorded_run_fields(run: dict) -> dict:
@@ -1446,44 +1460,89 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
 
 _SCENARIO_CSV_HEADERS = [
     ("execution_id", "Execution ID"),
+    ("sequence", "Sequence"),
+    ("activity", "Activity"),
+    ("application", "Application"),
+    ("device", "Device"),
+    ("execution_outcome", "Execution outcome"),
+    ("practitioner_review", "Practitioner review"),
+    ("started_utc", "Started UTC"),
+    ("ended_utc", "Ended UTC"),
+    ("elapsed_ms", "Total elapsed (ms)"),
+    ("intended_activity", "Intended activity"),
+    ("outcome_status", "Outcome detail"),
+    ("stage", "Execution stage"),
+    ("artefact_count", "Artefacts"),
+    ("screenshot_captured_utc", "Screenshot captured UTC"),
+    ("review_note", "Review note"),
+    ("reviewed_by", "Reviewed by"),
+    ("reviewed_utc", "Reviewed UTC"),
+    ("independent_verification", "Independent verification"),
     ("scenario_name", "Scenario"),
     ("scenario_revision", "Revision"),
     ("execution_channel", "Execution channel"),
     ("is_synthetic_simulation", "Synthetic simulation"),
     ("record_kind", "Record type"),
-    ("sequence", "Sequence"),
     ("node_id", "Step ID"),
-    ("activity", "Activity"),
-    ("intended_activity", "Intended activity"),
-    ("application", "Application"),
-    ("device", "Device"),
     ("iteration", "Iteration"),
     ("repetition", "Repetition"),
     ("attempt", "Attempt"),
     ("attempt_id", "Attempt ID"),
-    ("execution_outcome", "Execution outcome"),
-    ("outcome_status", "Outcome detail"),
-    ("stage", "Execution stage"),
     ("expected_end_state", "Expected end state"),
-    ("started_utc", "Started UTC"),
-    ("ended_utc", "Ended UTC"),
-    ("screenshot_captured_utc", "Screenshot captured UTC"),
     ("screenshot_timestamp_provenance", "Screenshot timestamp provenance"),
     ("timestamp_source", "Timestamp source"),
     ("native_puma_utc", "Native PUMA UTC"),
-    ("elapsed_ms", "Total elapsed (ms)"),
     ("runner_duration_ms", "Runner duration (ms)"),
-    ("practitioner_review", "Practitioner review"),
-    ("reviewed_by", "Reviewed by"),
-    ("reviewed_utc", "Reviewed UTC"),
-    ("review_note", "Review note"),
-    ("independent_verification", "Independent verification"),
     ("partial_exception", "Partial exception"),
-    ("artefact_count", "Artefacts"),
     ("native_run_ref", "Run"),
     ("native_run_id", "Full result ID"),
     ("native_attempt_id", "Result attempt ID"),
     ("observation_or_error", "Observation / error"),
+    ("planned_test_markers", "Planned test markers"),
+]
+
+# Excel workbook places the most important operational columns directly in Columns A–K,
+# keeping "Planned test markers" last for consistent cross-format indexing.
+_SCENARIO_XLSX_HEADERS = [
+    ("sequence", "Sequence"),
+    ("activity", "Activity"),
+    ("application", "Application"),
+    ("device", "Device"),
+    ("execution_outcome", "Execution outcome"),
+    ("practitioner_review", "Practitioner review"),
+    ("started_utc", "Started UTC"),
+    ("ended_utc", "Ended UTC"),
+    ("elapsed_ms", "Total elapsed (ms)"),
+    ("observation_or_error", "Observation / error"),
+    ("intended_activity", "Intended activity"),
+    ("outcome_status", "Outcome detail"),
+    ("stage", "Execution stage"),
+    ("artefact_count", "Artefacts"),
+    ("screenshot_captured_utc", "Screenshot captured UTC"),
+    ("review_note", "Review note"),
+    ("reviewed_by", "Reviewed by"),
+    ("reviewed_utc", "Reviewed UTC"),
+    ("independent_verification", "Independent verification"),
+    ("execution_id", "Execution ID"),
+    ("scenario_name", "Scenario"),
+    ("scenario_revision", "Revision"),
+    ("execution_channel", "Execution channel"),
+    ("is_synthetic_simulation", "Synthetic simulation"),
+    ("record_kind", "Record type"),
+    ("node_id", "Step ID"),
+    ("iteration", "Iteration"),
+    ("repetition", "Repetition"),
+    ("attempt", "Attempt"),
+    ("attempt_id", "Attempt ID"),
+    ("expected_end_state", "Expected end state"),
+    ("screenshot_timestamp_provenance", "Screenshot timestamp provenance"),
+    ("timestamp_source", "Timestamp source"),
+    ("native_puma_utc", "Native PUMA UTC"),
+    ("runner_duration_ms", "Runner duration (ms)"),
+    ("partial_exception", "Partial exception"),
+    ("native_run_ref", "Run"),
+    ("native_run_id", "Full result ID"),
+    ("native_attempt_id", "Result attempt ID"),
     ("planned_test_markers", "Planned test markers"),
 ]
 
@@ -1576,7 +1635,7 @@ def make_scenario_run_jsonl(srun_id: str) -> tuple[str, bytes]:
 
 def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
-    headers = _scenario_headers_for_tz(canonical_tz)
+    headers = _scenario_headers_for_tz(canonical_tz, base=_SCENARIO_XLSX_HEADERS)
     date_headers = [hdr for key, hdr in headers if key in _CSV_TIMESTAMP_KEYS]
     srun = ctx["srun"]
     rc = srun.get("review_counts") or {}
@@ -1589,28 +1648,16 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
     started_display = canvas_tz.format_timestamp(str(srun.get("started_at") or ""), canonical_tz)
     ended_display = canvas_tz.format_timestamp(str(srun.get("ended_at") or ""), canonical_tz)
     summary_rows = [
-        ("Execution ID", ctx["srun_id"]),
         ("Scenario", ctx["scenario_name"]),
-        ("Scenario revision", f"r{ctx['scenario_revision']}"),
-        ("Historical scenario state", (
-            "Deleted after run" if srun.get("scenario_deleted")
-            else ("Modified since run" if srun.get("is_historical_revision") else "Current revision")
-        )),
-        ("Execution mode", str(srun.get("execution_mode") or "complete")),
-        ("Execution channel", ctx["channel_label"]),
-        ("Canvas at execution", str((srun.get("fitness") or {}).get("canvas_build") or "Not recorded")),
-        ("Canvas source at execution", str((srun.get("fitness") or {}).get("canvas_source_commit") or "Not recorded")),
-        ("Integrity exceptions", "; ".join(integ.get("issues", [])) or "None reported"),
-        ("Synthetic simulation", "Yes" if ctx["is_synthetic"] else "No"),
         ("Execution state", "Interrupted · review required" if view else str(srun.get("state") or "")),
         ("Verification status", str(srun.get("verification_status") or "")),
         ("Review summary", str(srun.get("review_summary") or "")),
         *([("Display timezone", canonical_tz)] if canonical_tz != "UTC" else []),
         ("Started UTC" if canonical_tz == "UTC" else f"Started ({canonical_tz})", started_display),
         ("Ended UTC" if canonical_tz == "UTC" else f"Ended ({canonical_tz})", ended_display),
-        ("Timestamp source", "Host clock (UTC)" if canonical_tz == "UTC" else f"Host clock (UTC, displayed in {canonical_tz})"),
         *([
-            ("Interruption detected UTC", view["recovery_detected_at"]),
+            ("Interruption detected UTC" if canonical_tz == "UTC" else f"Interruption detected ({canonical_tz})",
+             canvas_tz.format_timestamp(str(view["recovery_detected_at"]), canonical_tz)),
             ("Summary basis", "Host receipts only. Detection does not show when an action ended or whether it ran."),
             ("Host receipts: runner returned", view["summary"]["receipt_outcomes"]["returned"]),
             ("Host receipts: stopped before dispatch", view["summary"]["receipt_outcomes"]["stopped"]),
@@ -1635,7 +1682,20 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
         ("Verified artefacts", int(integ["verified_count"])),
         ("Missing artefacts", int(integ["missing_count"])),
         ("Corrupted / mismatched artefacts", int(integ["hash_mismatch_count"])),
+        ("Integrity exceptions", "; ".join(integ.get("issues", [])) or "None reported"),
         *([("Planned test markers", len(marker_entries))] if planned_markers else []),
+        ("Execution ID", ctx["srun_id"]),
+        ("Scenario revision", f"r{ctx['scenario_revision']}"),
+        ("Historical scenario state", (
+            "Deleted after run" if srun.get("scenario_deleted")
+            else ("Modified since run" if srun.get("is_historical_revision") else "Current revision")
+        )),
+        ("Execution mode", str(srun.get("execution_mode") or "complete")),
+        ("Execution channel", ctx["channel_label"]),
+        ("Timestamp source", "Host clock (UTC)" if canonical_tz == "UTC" else f"Host clock (UTC, displayed in {canonical_tz})"),
+        ("Synthetic simulation", "Yes" if ctx["is_synthetic"] else "No"),
+        ("Canvas at execution", str((srun.get("fitness") or {}).get("canvas_build") or "Not recorded")),
+        ("Canvas source at execution", str((srun.get("fitness") or {}).get("canvas_source_commit") or "Not recorded")),
     ]
     tz_caption = "Host clock UTC" if canonical_tz == "UTC" else f"Displayed in {canonical_tz} · source Host clock UTC"
     sheets: list[dict] = [
@@ -1710,7 +1770,7 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
             ],
         })
     if ctx["native_runs"]:
-        sheets.extend(sheets_for(ctx["native_runs"]))
+        sheets.extend(sheets_for(ctx["native_runs"], tz_name=canonical_tz))
     return _render_sheets_to_xlsx(sheets, tz_name=canonical_tz)
 
 
@@ -1836,7 +1896,7 @@ def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xl
         manifest_bytes = json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
         entries.append(("manifest.json", manifest_bytes))
         if include_artefacts:
-            entries.append(("OPEN-FIRST.html", run_review.render(manifest)))
+            entries.append(("OPEN-FIRST.html", run_review.render(manifest, tz_name=canonical_tz)))
     if include_csv:
         entries.append(("activities.csv", _scenario_csv_bytes_from_ctx(ctx, tz_name=canonical_tz)))
     if include_jsonl:

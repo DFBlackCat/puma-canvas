@@ -172,6 +172,10 @@ export function createRunHistory({
       exportTzFilter.oninput = () => {
         const cur = exportTzSelect.value || initialTz;
         exportTzSelect.innerHTML = renderTimezoneOptionsHtml(cur, exportTzFilter.value);
+        if (!exportTzSelect.value && exportTzSelect.options.length > 0) {
+          exportTzSelect.selectedIndex = 0;
+        }
+        updateExportTzPreview();
       };
       exportTzSelect.onchange = updateExportTzPreview;
       updateExportTzPreview();

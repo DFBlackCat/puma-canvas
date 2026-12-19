@@ -69,15 +69,17 @@ class TestWave8OfflineTimezones(unittest.TestCase):
 
     def test_uk_winter_gmt_and_summer_bst_and_ny_dst(self) -> None:
         winter = canvas_tz.format_timestamp("2026-12-19T06:34:31.123+00:00", "Europe/London")
-        self.assertEqual(winter, "2026-12-19 06:34:31.123 GMT (+00:00)")
+        self.assertEqual(winter, "19/12/2026 06:34:31.123 GMT (+00:00)")
         summer = canvas_tz.format_timestamp("2026-07-19T06:34:31.456Z", "Europe/London")
-        self.assertEqual(summer, "2026-07-19 07:34:31.456 BST (+01:00)")
+        self.assertEqual(summer, "19/07/2026 07:34:31.456 BST (+01:00)")
         ny_summer = canvas_tz.format_timestamp("2026-07-19T12:00:00Z", "America/New_York")
         self.assertIn("08:00:00.000", ny_summer)
         self.assertIn("(-04:00)", ny_summer)
         ny_winter = canvas_tz.format_timestamp("2026-12-19T12:00:00Z", "America/New_York")
         self.assertIn("07:00:00.000", ny_winter)
         self.assertIn("(-05:00)", ny_winter)
+        self.assertEqual(canvas_tz.excel_date_number_format("Europe/London"), "dd/mm/yyyy hh:mm:ss.000")
+        self.assertEqual(canvas_tz.excel_date_number_format("UTC"), "yyyy-mm-dd hh:mm:ss.000")
 
     def test_invalid_timezone_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -139,7 +141,10 @@ class TestWave8BeautifiedExports(unittest.TestCase):
         self.assertEqual(summary_ws.cell(5, 1).fill.fgColor.rgb[-6:], "F1F5F9")
         summary_map = {summary_ws.cell(r, 1).value: summary_ws.cell(r, 2).value for r in range(5, summary_ws.max_row + 1)}
         self.assertEqual(summary_map.get("Display timezone"), "Europe/London")
-        self.assertIn("GMT (+00:00)", str(summary_map.get("Started (Europe/London)")))
+        self.assertIn("19/12/2026 01:00:00.000 GMT (+00:00)", str(summary_map.get("Started (Europe/London)")))
+        # Execution summary puts Scenario & Execution state at the top.
+        self.assertEqual(summary_ws.cell(5, 1).value, "Scenario")
+        self.assertEqual(summary_ws.cell(6, 1).value, "Execution state")
         # Execution state "completed" gets green badge fill
         exec_state_row = [r for r in range(5, summary_ws.max_row + 1) if summary_ws.cell(r, 1).value == "Execution state"][0]
         self.assertEqual(summary_ws.cell(exec_state_row, 2).fill.fgColor.rgb[-6:], "DCFCE7")
@@ -147,10 +152,28 @@ class TestWave8BeautifiedExports(unittest.TestCase):
         act_ws = book["Activities & attempts"]
         self.assertEqual(act_ws.sheet_properties.tabColor.rgb[-6:], "2563EB")
         headers = [act_ws.cell(4, c).value for c in range(1, act_ws.max_column + 1)]
-        self.assertIn("Started (Europe/London)", headers)
+        # Most important operational columns sit leftmost; Planned test markers stays last.
+        self.assertEqual(
+            headers[:7],
+            ["Sequence", "Activity", "Application", "Device", "Execution outcome", "Practitioner review", "Started (Europe/London)"],
+        )
+        self.assertEqual(headers[-1], "Planned test markers")
+        self.assertEqual(act_ws.cell(5, 7).number_format, "dd/mm/yyyy hh:mm:ss.000")
         # Non-uniform auto-fitted widths
         widths = {act_ws.column_dimensions[col].width for col in act_ws.column_dimensions}
         self.assertGreater(len(widths), 2)
+        # All native sheets honor tz_name as well (Run summary / Step review / Timeline / Hash checks).
+        run_ws = book["Run summary"]
+        run_headers = [run_ws.cell(4, c).value for c in range(1, run_ws.max_column + 1)]
+        self.assertIn("Started (Europe/London)", run_headers)
+        self.assertEqual(run_headers[:4], ["Application", "Execution", "Verification", "Started (Europe/London)"])
+        self.assertEqual(run_ws.cell(5, 4).number_format, "dd/mm/yyyy hh:mm:ss.000")
+        step_ws = book["Step review"]
+        step_headers = [step_ws.cell(4, c).value for c in range(1, step_ws.max_column + 1)]
+        self.assertIn("Observed (Europe/London)", step_headers)
+        self.assertEqual(step_headers[:5], ["Application", "Action", "Execution", "Verification", "Observed (Europe/London)"])
+        # _safe_scope uses app_name instead of "Other app" when unknown to catalog.
+        self.assertEqual(export._safe_scope({"app_id": "google_chrome", "app_name": "Google Chrome"}, {}), "Google Chrome")
         # Check non-zero offset conversion (America/New_York: 01:00 UTC -> 20:00 prev day)
         _, ny_bytes = export.make_scenario_run_workbook(self.fixture["srun_id"], tz_name="America/New_York")
         ny_book = load_workbook(io.BytesIO(ny_bytes), data_only=False)
@@ -168,14 +191,18 @@ class TestWave8BeautifiedExports(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(text)))
         headers = rows[0]
         self.assertEqual(headers[0], "Execution ID")
+        self.assertEqual(
+            headers[1:8],
+            ["Sequence", "Activity", "Application", "Device", "Execution outcome", "Practitioner review", "Started (Europe/London)"],
+        )
+        self.assertEqual(headers[-2], "Observation / error")
         self.assertEqual(headers[-1], "Planned test markers")
-        self.assertIn("Started (Europe/London)", headers)
         started_idx = headers.index("Started (Europe/London)")
-        self.assertEqual(rows[1][started_idx], "2026-12-19 01:00:00.000 GMT (+00:00)")
+        self.assertEqual(rows[1][started_idx], "19/12/2026 01:00:00.000 GMT (+00:00)")
         self.assertEqual(export._clean_csv_text("line 1\r\nline 2\n=SUM(A1)"), "line 1 | line 2 | =SUM(A1)")
         self.assertEqual(export._clean_csv_text("=SUM(A1)\nline 2"), "'=SUM(A1) | line 2")
 
-        # Full package in Europe/London preserves canonical UTC in manifest/JSONL and passes check_package.
+        # Full package in Europe/London preserves canonical UTC in manifest/JSONL, formats OPEN-FIRST.html, and passes check_package.
         _, zip_bytes = export.make_scenario_run_evidence_package(self.fixture["srun_id"], tz_name="Europe/London")
         receipt = check_package.check(zip_bytes, run_id=self.fixture["srun_id"])
         self.assertEqual(receipt["status"], "consistent")
@@ -184,7 +211,49 @@ class TestWave8BeautifiedExports(unittest.TestCase):
             self.assertEqual(manifest["execution"]["started_at"], "2026-12-19T01:00:00.000Z")
             pkg_csv = zf.read("activities.csv").decode("utf-8-sig")
             self.assertIn("Started (Europe/London)", pkg_csv)
-            self.assertIn("2026-12-19 01:00:00.000 GMT (+00:00)", pkg_csv)
+            self.assertIn("19/12/2026 01:00:00.000 GMT (+00:00)", pkg_csv)
+            html_text = zf.read("OPEN-FIRST.html").decode("utf-8")
+            self.assertIn("19/12/2026 01:00:00.000 GMT (+00:00)", html_text)
+            self.assertIn("Step · Europe/London", html_text)
+
+
+class TestWave9LongRunningDetection(unittest.TestCase):
+    def test_evaluate_long_running_thresholds_and_prompt_html(self) -> None:
+        import subprocess
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        ui_root = (REPO_ROOT / "ui").resolve().as_uri()
+        js = f"""
+import assert from "node:assert/strict";
+import {{ registerHooks }} from "node:module";
+const uiRoot = {json.dumps(ui_root)};
+registerHooks({{
+  resolve(spec, ctx, next) {{
+    if (spec.startsWith("/")) return next(uiRoot + spec, ctx);
+    return next(spec, ctx);
+  }},
+}});
+const {{ LONG_RUNNING_WARN_MS, LONG_RUNNING_CRITICAL_MS, evaluateLongRunningState, buildLongRunPromptHtml }} = await import(uiRoot + "/modules/run-overlay.js");
+assert.equal(LONG_RUNNING_WARN_MS, 60000);
+assert.equal(LONG_RUNNING_CRITICAL_MS, 120000);
+const t0 = Date.parse("2026-12-19T06:00:00.000Z");
+assert.equal(evaluateLongRunningState(t0, t0 + 59000).isLong, false);
+const warn = evaluateLongRunningState(t0, t0 + 60000);
+assert.equal(warn.isLong, true);
+assert.equal(warn.isCritical, false);
+const crit = evaluateLongRunningState(t0, t0 + 120000);
+assert.equal(crit.isLong, true);
+assert.equal(crit.isCritical, true);
+const html = buildLongRunPromptHtml({{ nodeId: "n1", promptKey: "r1:n1", elapsedText: "1m 05s", isCritical: false }});
+assert.match(html, /Do you want to dismiss it\\?/);
+assert.match(html, /data-long-run-log="n1"/);
+assert.match(html, /data-long-run-stop="1"/);
+assert.match(html, /data-long-run-dismiss="r1:n1"/);
+console.log("WAVE9_LR_OK");
+"""
+        proc = subprocess.run([node, "--input-type=module", "-e", js], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertIn("WAVE9_LR_OK", proc.stdout)
 
 
 if __name__ == "__main__":

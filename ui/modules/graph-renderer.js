@@ -3,13 +3,14 @@ import { manualActivity } from "/modules/manual-activity.js";
 import {assignedLaneRole} from "/modules/phone-roles.js";
 import { blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
+import { evaluateLongRunningState, buildLongRunPromptHtml } from "/modules/run-overlay.js";
 
 // Rendering and camera share the editor state but never change the saved graph.
 export function createGraphRenderer({
   $, $$, state, bpEntryRepIndex,
   deriveExecNodeBadge, deviceById, execBadgeIconSvg, formatExecDuration, formatMagicVarInfo, inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty,
   parseActionRepetition, positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators,
-  readSnapTarget, readWire, syncDirtyIndicator
+  readSnapTarget, readWire, syncDirtyIndicator, isLongRunPromptDismissed = () => false
 }) {
   function shortVersionToken(ver) {
     const clean = String(ver || "").trim();
@@ -155,9 +156,21 @@ export function createGraphRenderer({
             .sort(([, a], [, b]) => Date.parse(a.started_at) - Date.parse(b.started_at))[0]?.[1]?.started_at || ""
         : "";
       let bpDurHtml = "";
+      let bpLongRunHtml = "";
+      let bpSlowChip = "";
+      let bpLongCls = "";
       if (runningCnt > 0 && firstStartIso) {
         const liveElapsed = formatExecDuration(Math.max(0, Date.now() - Date.parse(firstStartIso)));
         bpDurHtml = `<span class="ic-node-exec-dur" data-live-started-at="${esc(firstStartIso)}">${esc(liveElapsed)}</span>`;
+        const lr = evaluateLongRunningState(firstStartIso, Date.now());
+        if (lr.isLong) {
+          bpLongCls = lr.isCritical ? " ic-exec-long-running ic-exec-long-critical" : " ic-exec-long-running";
+          const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${firstStartIso}`;
+          bpSlowChip = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
+          if (!isLongRunPromptDismissed(promptKey)) {
+            bpLongRunHtml = buildLongRunPromptHtml({ nodeId: n.id, promptKey, elapsedText: liveElapsed, isCritical: lr.isCritical });
+          }
+        }
       } else if (startTimes.length && endTimes.length) {
         const aggMs = Math.max(0, Math.max(...endTimes) - Math.min(...startTimes));
         bpDurHtml = `<span class="ic-node-exec-dur">${esc(formatExecDuration(aggMs))}</span>`;
@@ -259,8 +272,9 @@ export function createGraphRenderer({
       statusHtml = bpTrackHtml +
         `<div class="ic-node-exec-row">` +
         `<button type="button" class="ic-node-status ic-node-exec-btn ${pillCls}" data-inspect-exec-node="${esc(inspectCandidate)}" title="Click to inspect execution diagnostics &amp; confirmation">${execBadgeIconSvg(headBadgeKey)}${esc(lbl)}</button>` +
-        `<span class="ic-node-exec-right">${bpIterBadge}${bpReviewBadge}${bpDurHtml}</span>` +
-        `</div>`;
+        `<span class="ic-node-exec-right">${bpSlowChip}${bpIterBadge}${bpReviewBadge}${bpDurHtml}</span>` +
+        `</div>` +
+        bpLongRunHtml;
     } else if (testEntries.length) {
       const firstFailEntry = testEntries.find((r) => r.status === "failed");
       const hasInconc = testEntries.some((r) => r.status === "inconclusive");
@@ -465,7 +479,7 @@ export function createGraphRenderer({
       ? `<div class="ic-bp-pills">${density !== "compact" ? `${rolePills.join("")}${paramPills.join("")}` : ""}${updatePill}</div>`
       : "";
     const opNoteBadge = renderOperatorNoteBadge(n);
-    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
+    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
       `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
       `<div class="ic-bp-head">` +
       `<div class="ic-bp-title-block">${headIconHtml}` +
@@ -1134,6 +1148,7 @@ export function createGraphRenderer({
       const techHtml = density === "technical" ? renderTechnicalMetaHtml(n, app, runNode, stInfo) : "";
       let statusHtml = "";
       let execAccentCls = "";
+      let longRunFloatHtml = "";
       if (runNode && (runNode.state !== "pending" || state.activeRun)) {
         const ex = deriveExecNodeBadge(runNode);
         execAccentCls = ` ${ex.accentCls}`;
@@ -1142,16 +1157,29 @@ export function createGraphRenderer({
         const revDotHtml = ex.needsConfirmDot
           ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>`
           : "";
+        let slowChipHtml = "";
+        if (ex.liveStartedAt) {
+          const lr = evaluateLongRunningState(ex.liveStartedAt, Date.now());
+          if (lr.isLong) {
+            execAccentCls += lr.isCritical ? " ic-exec-long-running ic-exec-long-critical" : " ic-exec-long-running";
+            const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${ex.liveStartedAt}`;
+            slowChipHtml = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
+            if (!isLongRunPromptDismissed(promptKey)) {
+              longRunFloatHtml = buildLongRunPromptHtml({ nodeId: n.id, promptKey, elapsedText: ex.durationText, isCritical: lr.isCritical });
+            }
+          }
+        }
         const durSpan = ex.durationText
           ? `<span class="ic-node-exec-dur"${ex.liveStartedAt ? ` data-live-started-at="${esc(ex.liveStartedAt)}"` : ""}>${esc(ex.durationText)}</span>`
           : "";
-        const rightSideHtml = (revDotHtml || durSpan)
-          ? `<span class="ic-node-exec-right">${revDotHtml}${durSpan}</span>`
+        const rightSideHtml = (slowChipHtml || revDotHtml || durSpan)
+          ? `<span class="ic-node-exec-right">${slowChipHtml}${revDotHtml}${durSpan}</span>`
           : "";
         statusHtml = `<div class="ic-node-exec-row">` +
           `<button type="button" class="ic-node-status ic-node-exec-btn ${ex.pillCls}" data-inspect-exec-node="${esc(n.id)}" title="${esc(ex.tooltip)}">${execBadgeIconSvg(ex.key)}${esc(ex.label)}</button>` +
           rightSideHtml +
-          `</div>`;
+          `</div>` +
+          longRunFloatHtml;
       } else if (testStepRes) {
         const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
         const lbl = testStepRes.status === "inconclusive" ? "needs review" : `test: ${testStepRes.status}`;

@@ -186,8 +186,17 @@ def convert_iso_to_naive_excel(iso_str: str, tz_name: str) -> datetime | None:
     return converted.replace(tzinfo=None)
 
 
+def excel_date_number_format(tz_name: str = "UTC") -> str:
+    """Return UK day-first Excel format for local timezones and ISO format for UTC."""
+    canonical = normalize_timezone(tz_name, default="UTC")
+    return "yyyy-mm-dd hh:mm:ss.000" if canonical == "UTC" else "dd/mm/yyyy hh:mm:ss.000"
+
+
 def format_timestamp(iso_str: str, tz_name: str = "UTC") -> str:
-    """Format an ISO 8601 timestamp string in ``tz_name`` with abbreviation and offset."""
+    """Format an ISO 8601 timestamp string in ``tz_name`` with abbreviation and offset.
+
+    Non-UTC zones use UK day-first order (``dd/mm/yyyy HH:MM:SS.mmm ABBR (+HH:MM)``).
+    """
     raw = str(iso_str or "").strip()
     if not raw:
         return ""
@@ -201,5 +210,5 @@ def format_timestamp(iso_str: str, tz_name: str = "UTC") -> str:
         return raw
     converted, abbr, offset_min = convert_utc_datetime(parsed, canonical)
     ms = converted.microsecond // 1000
-    stamp = converted.strftime("%Y-%m-%d %H:%M:%S")
+    stamp = converted.strftime("%d/%m/%Y %H:%M:%S")
     return f"{stamp}.{ms:03d} {abbr} ({_offset_str(offset_min)})"

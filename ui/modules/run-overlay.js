@@ -1,8 +1,72 @@
 import { esc } from "/modules/text.js";
 import { appLogo } from "/icons.js";
 
-export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, renderCanvas, syncStopButtonVisibility }) {
+export const LONG_RUNNING_WARN_MS = 60_000;
+export const LONG_RUNNING_CRITICAL_MS = 120_000;
+
+export function evaluateLongRunningState(startedIso, nowMs = Date.now(), timeoutS = null) {
+  const ts = typeof startedIso === "number" ? startedIso : Date.parse(String(startedIso || ""));
+  if (!Number.isFinite(ts)) {
+    return { isLong: false, isCritical: false, elapsedMs: 0, thresholdMs: LONG_RUNNING_WARN_MS };
+  }
+  const elapsedMs = Math.max(0, nowMs - ts);
+  const thresholdMs = (Number.isFinite(timeoutS) && timeoutS > 0)
+    ? Math.max(15_000, Math.min(LONG_RUNNING_WARN_MS, Math.round(timeoutS * 500)))
+    : LONG_RUNNING_WARN_MS;
+  const criticalMs = Math.max(LONG_RUNNING_CRITICAL_MS, thresholdMs * 2);
+  return {
+    isLong: elapsedMs >= thresholdMs,
+    isCritical: elapsedMs >= criticalMs,
+    elapsedMs,
+    thresholdMs,
+  };
+}
+
+export function buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCritical = false }) {
+  return (
+    `<div class="ic-long-run-float${isCritical ? " is-critical" : ""}" data-long-run-key="${esc(promptKey)}" role="status" aria-live="polite">` +
+      `<div class="ic-long-run-head">` +
+        `<span class="ic-long-run-q" aria-hidden="true">?</span>` +
+        `<div class="ic-long-run-copy">` +
+          `<strong>Taking longer than usual (<span data-long-run-elapsed>${esc(elapsedText)}</span>)</strong>` +
+          `<span>A notification or prompt may be in the way on the phone. Do you want to dismiss it?</span>` +
+        `</div>` +
+      `</div>` +
+      `<div class="ic-long-run-actions">` +
+        `<button type="button" class="ic-btn-xs ic-long-run-btn-primary" data-long-run-log="${esc(nodeId)}" data-long-run-key="${esc(promptKey)}">Yes — log dismissal</button>` +
+        `<button type="button" class="ic-btn-xs ic-btn-danger" data-long-run-stop="1">Stop run</button>` +
+        `<button type="button" class="ic-btn-xs" data-long-run-dismiss="${esc(promptKey)}">Dismiss</button>` +
+      `</div>` +
+    `</div>`
+  );
+}
+
+export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility }) {
   let overlayElapsedTimer = null;
+  let lastTrackedRunId = "";
+  const flaggedLongRunningKeys = new Set();
+  const dismissedLongRunPrompts = new Set();
+
+  function syncRunTracker(runId) {
+    const clean = String(runId || "");
+    if (clean !== lastTrackedRunId) {
+      lastTrackedRunId = clean;
+      flaggedLongRunningKeys.clear();
+      dismissedLongRunPrompts.clear();
+    }
+  }
+
+  function dismissLongRunPrompt(key) {
+    if (key) dismissedLongRunPrompts.add(String(key));
+  }
+
+  function isLongRunPromptDismissed(key) {
+    return Boolean(key && dismissedLongRunPrompts.has(String(key)));
+  }
+
+  function reopenLongRunPrompt(key) {
+    if (key) dismissedLongRunPrompts.delete(String(key));
+  }
 
   function execBadgeIconSvg(key) {
     if (key === "running") {
@@ -544,14 +608,47 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       trackHtml;
 
     positionRunOverlayPill();
+    syncRunTracker(srun?.id || state.activeRunId);
     if (isRunning) {
       overlayElapsedTimer = setInterval(() => {
         const el = $("#run-overlay-elapsed");
         if (el && state.activeRun) el.textContent = computeRunElapsedText(state.activeRun);
         const now = Date.now();
         for (const span of $$("[data-live-started-at]")) {
-          const ts = Date.parse(span.dataset.liveStartedAt || "");
-          if (Number.isFinite(ts)) span.textContent = formatExecDuration(Math.max(0, now - ts));
+          const startedIso = span.dataset.liveStartedAt || "";
+          const ts = Date.parse(startedIso);
+          if (!Number.isFinite(ts)) continue;
+          const elapsedText = formatExecDuration(Math.max(0, now - ts));
+          span.textContent = elapsedText;
+
+          const lr = evaluateLongRunningState(startedIso, now);
+          const card = span.closest?.(".ic-node, .ic-projection-card");
+          if (!card) continue;
+          card.classList.toggle("ic-exec-long-running", lr.isLong);
+          card.classList.toggle("ic-exec-long-critical", lr.isCritical);
+          if (!lr.isLong) continue;
+
+          const nodeId = card.dataset?.nodeId || card.dataset?.projNodeId || "";
+          const promptKey = `${state.activeRun?.id || "run"}:${nodeId}:${startedIso}`;
+          if (!flaggedLongRunningKeys.has(promptKey)) {
+            flaggedLongRunningKeys.add(promptKey);
+            playSound?.("execution", "review");
+          }
+          if (!card.classList.contains("ic-node") || !nodeId) continue;
+          const existingFloat = card.querySelector?.(".ic-long-run-float");
+          if (isLongRunPromptDismissed(promptKey)) {
+            existingFloat?.remove();
+            continue;
+          }
+          if (existingFloat) {
+            existingFloat.classList.toggle("is-critical", lr.isCritical);
+            const liveEl = existingFloat.querySelector("[data-long-run-elapsed]");
+            if (liveEl) liveEl.textContent = elapsedText;
+          } else {
+            const tpl = document.createElement("div");
+            tpl.innerHTML = buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCritical: lr.isCritical });
+            if (tpl.firstElementChild) card.appendChild(tpl.firstElementChild);
+          }
         }
       }, 1000);
     }
@@ -616,5 +713,6 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
 
   return { execBadgeIconSvg, parseActionRepetition, bpEntryRepIndex, deriveExecNodeBadge, derivePractitionerReviewSummary,
     computeRunElapsedText, runDeviceAliasesText, isRunHistoricalAgainstCanvas, humanNodeLabelFromRun,
-    positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover };
+    positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover,
+    dismissLongRunPrompt, isLongRunPromptDismissed, reopenLongRunPrompt };
 }

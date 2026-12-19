@@ -1097,8 +1097,9 @@ const { refreshNextCompat, spawnBlueprintNode, toggleBlueprintExpanded, expandAl
 
 const { execBadgeIconSvg, parseActionRepetition, bpEntryRepIndex, deriveExecNodeBadge, derivePractitionerReviewSummary,
     computeRunElapsedText, runDeviceAliasesText, isRunHistoricalAgainstCanvas, humanNodeLabelFromRun,
-    positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover } = createRunOverlay({
-  $, $$, state, deviceById, formatExecDuration, isScenarioDirty, renderCanvas: () => renderCanvas(),
+    positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover,
+    dismissLongRunPrompt, isLongRunPromptDismissed, reopenLongRunPrompt } = createRunOverlay({
+  $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas: () => renderCanvas(),
   syncStopButtonVisibility: () => syncStopButtonVisibility(),
 });
 
@@ -1119,6 +1120,7 @@ const { effectiveNodeDensity, rememberView, restoreView, fitPlan, zoomAround, zo
   formatMagicVarInfo: (...args) => formatMagicVarInfo(...args), inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty, parseActionRepetition,
   positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators, syncDirtyIndicator,
   readSnapTarget: () => pointerState.snapTarget, readWire: () => pointerState.wireTemp,
+  isLongRunPromptDismissed,
 });
 
 const { isNodeCardDirty, syncNodeCardDirtyIndicator, captureNodeCardCleanSnapshot, closeNodeCard,
@@ -1652,6 +1654,7 @@ function setupEvents() {
     renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
     screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport: (...args) => showPortableImport(...args), snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
     toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
+    dismissLongRunPrompt, reopenLongRunPrompt,
   });
 
   window.addEventListener("beforeunload", (e) => {

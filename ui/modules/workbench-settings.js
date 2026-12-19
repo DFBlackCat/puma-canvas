@@ -688,6 +688,10 @@ export function createWorkbenchSettings({
       tzFilter.oninput = () => {
         const cur = tzSelect.value || getDisplayTimezone();
         tzSelect.innerHTML = renderTimezoneOptionsHtml(cur, tzFilter.value);
+        if (!tzSelect.value && tzSelect.options.length > 0) {
+          tzSelect.selectedIndex = 0;
+        }
+        updateTzPreview();
       };
       tzSelect.onchange = () => {
         const saved = setDisplayTimezone(tzSelect.value);
