@@ -883,6 +883,16 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         } if not bp_expand_failed else {}),
         "blueprint_updates": bp_updates,
         "blueprint_step_states": blueprint_step_states,
+        "manual_boundaries": [
+            {
+                "node_id": n["id"],
+                "label": n.get("label") or n["id"],
+                "device_id": n.get("device_id") or "",
+                "requires_human_boundary_verification": True,
+            }
+            for n in eval_scn.get("nodes", [])
+            if is_manual(n)
+        ],
         "fingerprint": fp,
         "test_status": test_status,
         "execution_status": exec_status,

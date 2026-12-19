@@ -32,16 +32,202 @@ def quarantine_root(profile):
     return Path(profile)
 
 
-def begin(profile, serials, attempt_id):
+def _read_small(path, limit=65536):
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Lifecycle record too large.")
+    return raw
+
+
+def _read_marker(path, expected_key):
+    raw = _read_small(path, 8192)
+    obj = json.loads(raw)
+    if (not isinstance(obj, dict) or obj.get("device_sha256") != expected_key
+            or not isinstance(obj.get("attempt"), str) or not obj["attempt"]
+            or obj.get("stage") != "host_admitted_runner"
+            or datetime.fromisoformat(obj.get("time", "")).tzinfo is None):
+        raise ValueError("Incomplete marker")
+    return obj, sha256(raw).hexdigest(), raw
+
+
+def _read_absence_records(folder, asset_key):
+    """Read legacy single .session-absence.json and append-only .session-absence.jsonl."""
+    by_attempt = {}
+    ordered = []
+    legacy_path = folder / (asset_key + ".session-absence.json")
+    log_path = folder / (asset_key + ".session-absence.jsonl")
+    raw_records = []
+    if legacy_path.is_file():
+        obj = json.loads(_read_small(legacy_path, 16384))
+        if not isinstance(obj, dict):
+            raise ValueError("Malformed legacy session absence record.")
+        raw_records.append(obj)
+    if log_path.is_file():
+        data = _read_small(log_path, 1_048_576)
+        for line in data.splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if not isinstance(obj, dict):
+                raise ValueError("Malformed session absence journal record.")
+            raw_records.append(obj)
+    for rec in raw_records:
+        attempt = rec.get("attempt")
+        if not isinstance(attempt, str) or not attempt:
+            raise ValueError("Session absence record is missing attempt.")
+        if attempt in by_attempt:
+            if by_attempt[attempt] != rec:
+                raise ValueError("Conflicting session absence records for the same attempt.")
+            continue
+        by_attempt[attempt] = rec
+        ordered.append(rec)
+    return ordered, by_attempt
+
+
+def _latest_session_absence(folder, asset_key, *, attempt=None):
+    ordered, by_attempt = _read_absence_records(folder, asset_key)
+    if attempt is not None:
+        if attempt not in by_attempt:
+            raise FileNotFoundError("No verified session absence record for the requested attempt.")
+        return by_attempt[attempt]
+    if not ordered:
+        raise FileNotFoundError("No verified session absence record found.")
+    return ordered[-1]
+
+
+def _replace_marker(path, item):
+    from secrets import token_hex
+    tmp = path.parent / (path.name + "." + token_hex(8) + ".tmp")
+    try:
+        with tmp.open("xb") as out:
+            out.write((json.dumps(item, sort_keys=True) + "\n").encode("ascii"))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_digest, attempt_id, marker):
+    import re
+    if (not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)):
+        raise DeviceBusy("Same-run continuation requires an exact scenario_run_id and owned_plan_digest.")
+    explicit_assets = [s for s in serials if isinstance(s, str) and s.startswith("physical-asset:")]
+    if (len(explicit_assets) != 1 or not re.fullmatch(r"physical-asset:[a-f0-9]{64}", explicit_assets[0])
+            or len(keys) < 2):
+        raise DeviceBusy("Same-run continuation requires dual endpoint and physical-asset markers.")
+    hw_sha = explicit_assets[0].split(":", 1)[1]
+    asset_key = _keys([explicit_assets[0]])[0]
+    if asset_key not in keys:
+        raise DeviceBusy("Same-run continuation asset marker mismatch.")
+    if not all(marker(k).exists() for k in keys):
+        raise DeviceBusy("Incomplete existing pending markers; reconcile the test phone before another step.")
+    prev_markers = {}
+    prev_shas = {}
+    prev_attempts = set()
+    for key in keys:
+        try:
+            obj, digest, _ = _read_marker(marker(key), key)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            raise DeviceBusy("Existing pending marker is unreadable or corrupt; quarantine remains.") from error
+        if (obj.get("scenario_run_id") != scenario_run_id
+                or obj.get("owned_plan_digest") != owned_plan_digest):
+            raise DeviceBusy("A previous physical lifecycle has a different run or plan digest. Reconcile the test phone before another run.")
+        if obj.get("hardware_sha256") != hw_sha:
+            raise DeviceBusy("Existing pending marker belongs to a different physical asset.")
+        if obj.get("keys") is not None and sorted(obj.get("keys")) != keys:
+            raise DeviceBusy("Existing pending marker endpoint binding differs from this step.")
+        prev_markers[key] = obj
+        prev_shas[key] = digest
+        prev_attempts.add(obj["attempt"])
+    if len(prev_attempts) != 1:
+        raise DeviceBusy("Conflicting pending markers across endpoint and asset; quarantine remains.")
+    prev_attempt = next(iter(prev_attempts))
+    if attempt_id == prev_attempt:
+        raise DeviceBusy("Duplicate attempt ID cannot reuse an active step marker.")
+    for key in keys:
+        try:
+            rows = [json.loads(line) for line in _read_small(folder / (key + ".jsonl"), 1_048_576).splitlines() if line.strip()]
+        except (OSError, ValueError, TypeError) as error:
+            raise DeviceBusy("Previous lifecycle journal could not be verified; quarantine remains.") from error
+        if not rows or rows[-1].get("attempt") != prev_attempt:
+            raise DeviceBusy("Previous step journal does not match the active pending marker.")
+        prev_rows = [row for row in rows if row.get("attempt") == prev_attempt]
+        if (prev_rows[-1].get("stage") != "host_runner_returned"
+                or prev_rows[-1].get("clean_worker_exit") is not True
+                or any(row.get("stage") != "host_admitted_runner" and row.get("clean_worker_exit") is not True for row in prev_rows)):
+            raise DeviceBusy("The previous step on this phone did not exit cleanly; quarantine remains.")
+    try:
+        evidence = _latest_session_absence(folder, asset_key, attempt=prev_attempt)
+    except (OSError, ValueError, TypeError) as error:
+        raise DeviceBusy("Verified session absence for the previous step is missing or conflicting.") from error
+    if (evidence.get("status") != "invalid_session_id"
+            or evidence.get("source") != "exact_owned_webdriver_session_readback"
+            or evidence.get("same_listener_verified") is not True
+            or evidence.get("hardware_sha256") != hw_sha
+            or evidence.get("attempt") != prev_attempt
+            or not isinstance(evidence.get("markers"), dict)
+            or any(evidence["markers"].get(k) != prev_shas[k] for k in keys)):
+        raise DeviceBusy("Verified session absence does not bind the previous step's exact pending markers.")
+    return prev_attempt, prev_shas, hw_sha
+
+
+def begin(profile, serials, attempt_id, *, scenario_run_id=None, owned_plan_digest=None, allow_same_run=False):
+    import re
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError("An exact attempt identifier is required.")
     folder = quarantine_root(profile) / "normal-lifecycle"
     keys = _keys(serials)
+    explicit_assets = [s for s in serials if isinstance(s, str) and s.startswith("physical-asset:")]
+    hw_sha = (explicit_assets[0].split(":", 1)[1]
+              if len(explicit_assets) == 1 and re.fullmatch(r"physical-asset:[a-f0-9]{64}", explicit_assets[0])
+              else None)
     with _held_claims(folder / "locks", keys):
         marker = lambda k: folder / (k + ".pending")
-        if any(marker(key).exists() for key in keys):
-            raise DeviceBusy("A previous physical lifecycle has no independent cleanup receipt. Reconcile the test phone before another run.")
+        existing = [key for key in keys if marker(key).exists()]
         now = datetime.now(timezone.utc).isoformat()
+        if existing:
+            if not allow_same_run:
+                raise DeviceBusy("A previous physical lifecycle has no independent cleanup receipt. Reconcile the test phone before another run.")
+            prev_attempt, prev_shas, verified_hw = _verify_same_run_step(
+                folder, keys, serials,
+                scenario_run_id=scenario_run_id,
+                owned_plan_digest=owned_plan_digest,
+                attempt_id=attempt_id,
+                marker=marker,
+            )
+            for key in keys:
+                item = {
+                    "attempt": attempt_id,
+                    "device_sha256": key,
+                    "time": now,
+                    "stage": "host_admitted_runner",
+                    "scenario_run_id": scenario_run_id,
+                    "owned_plan_digest": owned_plan_digest,
+                    "hardware_sha256": verified_hw,
+                    "keys": keys,
+                    "previous_attempt": prev_attempt,
+                    "previous_marker_sha256": prev_shas[key],
+                }
+                _replace_marker(marker(key), item)
+                _write(folder / (key + ".jsonl"), item)
+            return keys
+        if allow_same_run and (
+            not isinstance(scenario_run_id, str) or not scenario_run_id.strip()
+            or not isinstance(owned_plan_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", owned_plan_digest)
+        ):
+            raise ValueError("Same-run lifecycle requires an exact scenario_run_id and owned_plan_digest.")
         for key in keys:
             item = {"attempt": attempt_id, "device_sha256": key, "time": now, "stage": "host_admitted_runner"}
+            if scenario_run_id is not None:
+                item["scenario_run_id"] = scenario_run_id
+            if owned_plan_digest is not None:
+                item["owned_plan_digest"] = owned_plan_digest
+            if scenario_run_id is not None and owned_plan_digest is not None and hw_sha is not None:
+                item["hardware_sha256"] = hw_sha
+                item["keys"] = keys
             with marker(key).open("xb") as out:
                 out.write((json.dumps(item, sort_keys=True) + "\n").encode("ascii"))
                 out.flush()
@@ -197,9 +383,8 @@ def review_cleanup_receipt(status, *, baseline_bytes, baseline_sha256, post_byte
 
 
 def record_session_absence(profile, *, serial, hardware_sha256, attempt, cleanup, quit_returned_utc, machine_before):
-    """Persist only hashes and the observed boundary, outside run/export trees."""
+    """Persist only hashes and the observed boundary to append-only JSONL, outside run/export trees."""
     import re
-    from secrets import token_hex
     if (cleanup.get("status") != "invalid_session_id"
             or cleanup.get("source") != "exact_owned_webdriver_session_readback"
             or cleanup.get("same_listener_verified") is not True
@@ -224,21 +409,16 @@ def record_session_absence(profile, *, serial, hardware_sha256, attempt, cleanup
                 raise ValueError("Pending session is not for this exact host-owned attempt.")
             markers[key]=sha256(raw).hexdigest()
         asset_key=_keys(["physical-asset:"+hardware_sha256])[0]
-        path=folder/(asset_key+".session-absence.json")
-        if path.exists():
-            raise ValueError("Independent evidence for the previous attempt has not been reconciled.")
-        tmp=folder/(asset_key+"."+token_hex(8)+".tmp")
         payload={k:cleanup[k] for k in ("status","source","same_listener_verified","session_sha256","listener_identity_sha256","observed_utc")}
         payload.update(attempt=attempt,hardware_sha256=hardware_sha256,markers=markers,
                        quit_returned_utc=quit_returned_utc,machine_before_sha256=machine_sha)
-        try:
-            with tmp.open("xb") as f:
-                f.write(json.dumps(payload,sort_keys=True).encode())
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp,path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        _, by_attempt = _read_absence_records(folder, asset_key)
+        if attempt in by_attempt:
+            if by_attempt[attempt] == payload:
+                return payload
+            raise ValueError("Conflicting session absence evidence already exists for this attempt.")
+        log_path = folder / (asset_key + ".session-absence.jsonl")
+        _write(log_path, payload)
         return payload
 
 
@@ -264,7 +444,7 @@ def retire_routine_marker(profile, *, serial, hardware_sha256, machine_before, r
             if len(raw)>limit:
                 raise ValueError("Lifecycle record too large.")
             return raw
-        evidence=json.loads(small(folder/(asset_key+".session-absence.json")))
+        evidence = _latest_session_absence(folder, asset_key)
         before_sha=sha256(json.dumps(machine_before,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         if evidence.get("hardware_sha256")!=hardware_sha256 or evidence.get("machine_before_sha256")!=before_sha:
             raise ValueError("The private session observation belongs to another handset or exact initial machine state.")
@@ -304,7 +484,8 @@ def retire_routine_marker(profile, *, serial, hardware_sha256, machine_before, r
                         json.dumps(evidence,sort_keys=True),json.dumps({k:v.hex() for k,v in current.items()},sort_keys=True)))
         for key in keys:
             (folder/(key+".pending")).unlink()
-        (folder/(asset_key+".session-absence.json")).unlink()
+        (folder/(asset_key+".session-absence.json")).unlink(missing_ok=True)
+        (folder/(asset_key+".session-absence.jsonl")).unlink(missing_ok=True)
         return result | {"status":"routine_cleanup_markers_retired","marker_changed":True,"reuse_authorized":False}
 
 
@@ -323,7 +504,7 @@ def routine_review_inputs(profile, *, serial, hardware_sha256):
             raise ValueError("Private cleanup record too large.")
         return raw
     with _held_claims(folder/"locks",keys):
-        evidence=json.loads(read(folder/(stable+".session-absence.json"),16384))
+        evidence = _latest_session_absence(folder, stable)
         if evidence.get("hardware_sha256")!=hardware_sha256 or evidence.get("status")!="invalid_session_id":
             raise ValueError("No exact owned driver-session absence was recorded; retain quarantine.")
         for key in keys:

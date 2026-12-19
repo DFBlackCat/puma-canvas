@@ -271,6 +271,7 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/puma_canvas/engine/blueprint_compiler.py','canvas/puma_canvas/engine/provenance.py','canvas/puma_canvas/engine/diagnostics.py','canvas/puma_canvas/engine/executor.py','canvas/puma_canvas/engine/scheduler.py','canvas/puma_canvas/engine/compiler.py','canvas/puma_canvas/engine/planning.py','canvas/puma_canvas/engine/run_history.py','canvas/puma_canvas/engine/bindings.py','canvas/puma_canvas/engine/result_recording.py','canvas/puma_canvas/engine/step_execution.py',
         'canvas/puma_canvas/engine/evolution.py','canvas/puma_canvas/engine/portable.py',
         'canvas/puma_canvas/engine/variable_context.py','canvas/puma_canvas/engine/file_input_contract.py',
+        'canvas/puma_canvas/engine/device_file_chain.py',
         'canvas/puma_canvas/engine/review_projection.py',
         'canvas/puma_canvas/engine/scenario_store.py',
         'canvas/puma_canvas/engine/blueprint_readiness.py',

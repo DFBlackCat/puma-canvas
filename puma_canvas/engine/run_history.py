@@ -213,6 +213,11 @@ def list_all_scenario_runs(
             "planned_total": planned_total,
             "step_count": len(r_nodes),
             "outcome_counts": outcome_counts,
+            "per_device_summary": (
+                copy.deepcopy(fit["per_device_summary"])
+                if not interrupted and isinstance(fit.get("per_device_summary"), dict)
+                else {}
+            ),
             **({"outcome_counts_scope": "not_a_verdict_after_interruption", "recovery_state": "interrupted"}
                if interrupted else {}),
             "review_counts": rev_counts,
@@ -374,6 +379,11 @@ def get_scenario_run(srun_id: str) -> dict:
     res["iterations_requested"] = fit.get("iterations_requested", 1)
     res["iterations_completed"] = fit.get("iterations_completed", 0)
     res["verification_status"] = fit.get("verification_status", "")
+    res["per_device_summary"] = (
+        copy.deepcopy(fit["per_device_summary"])
+        if isinstance(fit.get("per_device_summary"), dict)
+        else {}
+    )
     res["run_ids"] = json.loads(res.pop("run_ids_json", "[]") or "[]")
     res["attempt_receipts"] = attempt_receipts
     res["attempt_receipt_scope"] = "Host execution admission and returned dispositions, not independent action observation."
@@ -465,8 +475,9 @@ def get_scenario_run(srun_id: str) -> dict:
         view["summary"] = summarize(view)
         # Do not expose historical scheduler aggregates as an alternative outcome
         # or infer overlap from records without exact host interval scope.
-        for key in ("outcome_counts", "parallel_timing"):
+        for key in ("outcome_counts", "parallel_timing", "per_device_summary"):
             fit.pop(key, None)
+        res["per_device_summary"] = {}
         if view["plan_scope"] == "not_established":
             res["planned_total"] = None
             exp_node_map, raw_node_map, step_plan_map = {}, {}, {}

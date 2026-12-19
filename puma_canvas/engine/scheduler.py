@@ -1,6 +1,6 @@
 """Ordered execution scheduling, retaining the tested legacy ownership bridge."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from hashlib import sha256
 import copy
 import json
@@ -13,6 +13,71 @@ import workbench as wb
 from .blueprint_compiler import expand_scenario_blueprints
 from .validator import _topological_waves
 from .recovery import prepare
+
+
+_CONTROL_KINDS = frozenset({"group", "loop", "condition", "parallel"})
+_UNCERTAIN_OUTCOME_STATUSES = frozenset({
+    "uncertain_outcome", "partial_completion", "transport_unavailable", "cancelled",
+})
+
+
+def _required_edge_eligible(edge: dict, predecessor: dict, edge_is_eligible,
+                            predecessor_completed_without_error) -> bool:
+    cond = str(edge.get("condition") or "always")
+    state = str(predecessor.get("state") or "")
+    out_st = str(predecessor.get("outcome_status") or "")
+    if state in {"skipped", "cancelled", "pending", ""}:
+        return False
+    if cond == "on_success":
+        return bool(predecessor_completed_without_error(predecessor) and edge_is_eligible(edge, predecessor))
+    if cond.startswith("if_contains:"):
+        if state == "failed":
+            return False
+        if state == "inconclusive" and not predecessor_completed_without_error(predecessor):
+            return False
+        if out_st in _UNCERTAIN_OUTCOME_STATUSES:
+            return False
+        return bool(edge_is_eligible(edge, predecessor))
+    # Default/explicit "always": block hard stop/skip_dependents failures and uncertain outcomes,
+    # while preserving explicit on_failure="continue" with an "always" edge.
+    if state == "failed" and predecessor.get("on_failure") in {"stop", "skip_dependents"}:
+        return False
+    if state == "inconclusive" and not predecessor_completed_without_error(predecessor):
+        return False
+    if out_st in _UNCERTAIN_OUTCOME_STATUSES:
+        return False
+    return bool(edge_is_eligible(edge, predecessor))
+
+
+def _incoming_join_satisfied(incoming: list[dict], results_snapshot: dict[str, dict],
+                             edge_is_eligible, predecessor_completed_without_error) -> bool:
+    """AND-join across all required incoming edges; honor explicit on_failure fallback branches."""
+    if not incoming:
+        return True
+    failure_edges = [e for e in incoming if str(e.get("condition") or "always") == "on_failure"]
+    required_edges = [e for e in incoming if str(e.get("condition") or "always") != "on_failure"]
+    required_ok = all(
+        _required_edge_eligible(
+            e, results_snapshot.get(e["from"], {}), edge_is_eligible, predecessor_completed_without_error,
+        )
+        for e in required_edges
+    )
+    if not failure_edges:
+        return required_ok
+    failure_triggered = any(edge_is_eligible(e, results_snapshot.get(e["from"], {})) for e in failure_edges)
+    if not required_edges:
+        return failure_triggered
+    if required_ok:
+        return True
+    if failure_triggered:
+        return all(
+            _required_edge_eligible(
+                e, results_snapshot.get(e["from"], {}), edge_is_eligible, predecessor_completed_without_error,
+            )
+            or str(results_snapshot.get(e["from"], {}).get("state") or "") == "skipped"
+            for e in required_edges
+        )
+    return False
 
 
 def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Event,
@@ -33,6 +98,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         scenario_fingerprint, transport_failure,
     )
     defs = action_catalog.definitions(wb.RESEARCH)
+    halt_all_phones = scn.get("halt_all_phones") is True
     scn = expand_scenario_blueprints(scn)
     if exploratory_scope:
         current_fingerprint = scenario_fingerprint(scn, devs=devices, defs=defs)
@@ -84,6 +150,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
     run_scn = {**scn, "nodes": active_nodes, "edges": active_edges}
     node_map = {n["id"]: n for n in active_nodes}
     waves, _ = _topological_waves(active_nodes, active_edges)
+    ordered_ids = [nid for wave in waves for nid in wave]
+    order_rank = {nid: idx for idx, nid in enumerate(ordered_ids)}
     edges_to: dict[str, list[dict]] = {n["id"]: [] for n in active_nodes}
     for e in active_edges:
         edges_to[e["to"]].append(e)
@@ -99,11 +167,16 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
     attempt_history: list[dict] = []
     node_repetition_outcomes: dict[str, list[dict]] = {}
     recorded_unattempted: set[tuple[int, str]] = set()
+    per_device_run_ids: dict[str, list[str]] = {}
+    per_device_receipt_ids: dict[str, list[str]] = {}
     total_iters = max(1, min(50, int(iterations or 1))) if mode == "repeat" else 1
     logs: list[str] = [
         f"[{wb.now()}] Starting scenario '{scn['name']}' (r{scn.get('revision', 1)}, mode={mode}, iterations={total_iters}, seed={scn['seed']})"
     ]
-    halted = False
+    global_halted = False
+    global_halt_reason = ""
+    device_halted: dict[str, str] = {}
+    device_transport_failed: dict[str, bool] = {}
     completed_iters = 0
     recording_session_id = ""
     try:
@@ -111,6 +184,63 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         recording_session_id = session_recorder.bound_session("scenario_run", srun_id)
     except Exception:
         recording_session_id = ""
+
+    def _global_transport_failed() -> bool:
+        return bool(getattr(cancel_event, "transport_failed", False))
+
+    def _append_log(message: str, device_id: str = "") -> None:
+        if device_id:
+            lines = message.splitlines() or [""]
+            tagged = "\n".join(f"[device={device_id}] {line}" for line in lines)
+        else:
+            tagged = message
+        with state_lock:
+            logs.append(tagged)
+
+    def _device_slot(nid: str) -> str | None:
+        node = node_map[nid]
+        if node["kind"] in _CONTROL_KINDS:
+            return None
+        did = str(node.get("device_id") or "")
+        serial = str((devs or {}).get(did, {}).get("serial") or "")
+        return serial or did or "unassigned"
+
+    def _device_halt_reason_locked(did: str) -> str:
+        if device_transport_failed.get(did):
+            return device_halted.get(did) or "transport_failure"
+        return device_halted.get(did) or ""
+
+    def _mark_device_transport_failed(did: str, reason: str = "transport_failure") -> None:
+        nonlocal global_halted, global_halt_reason
+        with state_lock:
+            device_transport_failed[did] = True
+            device_halted.setdefault(did, reason)
+            if halt_all_phones:
+                global_halted = True
+                if not global_halt_reason:
+                    global_halt_reason = f"{reason}:{did}"
+        block_dev = getattr(cancel_event, "block_device_transport", None)
+        if callable(block_dev):
+            block_dev(did)
+        if halt_all_phones:
+            block_all = getattr(cancel_event, "block_transport", None)
+            if callable(block_all):
+                block_all()
+
+    def _mark_device_halted(did: str, reason: str) -> None:
+        nonlocal global_halted, global_halt_reason
+        with state_lock:
+            device_halted.setdefault(did, reason)
+            if halt_all_phones:
+                global_halted = True
+                if not global_halt_reason:
+                    global_halt_reason = f"{reason}:{did}"
+
+    def _capture_recording_safe(session_id: str, _log_device_id: str, **kwargs) -> None:
+        rec_logs: list[str] = []
+        _capture_recording(session_id, rec_logs, **kwargs)
+        for msg in rec_logs:
+            _append_log(msg, _log_device_id)
 
     def _record_rep_outcome(nid: str, entry: dict) -> None:
         with state_lock:
@@ -121,6 +251,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         n = node_map.get(nid)
         if not n:
             return
+        did = str(n.get("device_id") or "")
         with state_lock:
             if (it_idx, nid) in recorded_unattempted:
                 return
@@ -129,7 +260,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             rep_total = max(1, int((n.get("repeat") or {}).get("count") or 1))
             out_st = "cancelled" if state == "cancelled" else "pre_activity_not_started"
             attempt_history.append({
-                "node_id": nid, "iteration": it_idx, "sequence": seq,
+                "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
                 "action_iteration": 1, "action_iteration_total": rep_total,
                 "action_iteration_id": f"{nid}:iter-1",
                 "attempt": 0, "state": state, "attempted": False,
@@ -140,12 +271,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 "run_id": "", "evidence_persisted": False,
             })
         if recording_session_id:
-            dev_obj = devs.get(n.get("device_id", ""), {})
+            dev_obj = (devs or {}).get(did, {})
             dispatch_id = _reserve_recording_attempt(recording_session_id, srun_id, nid, it_idx, 0)
             rec_details = f"[Synthetic simulation] {reason}".strip() if execution_channel == "synthetic" else reason
-            _capture_recording(
-                recording_session_id, logs, occurred_at=now_ts,
-                device_id=n.get("device_id", ""), device_label=dev_obj.get("alias", ""),
+            _capture_recording_safe(
+                recording_session_id, did, occurred_at=now_ts,
+                device_id=did, device_label=dev_obj.get("alias", ""),
                 app_id=n.get("app_id", ""), application=n.get("label", ""),
                 activity=n.get("label") or n.get("action_id") or "Action",
                 details=rec_details, state=state, execution_outcome=out_st, error="",
@@ -153,39 +284,60 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 attempted=False, dispatch_id=dispatch_id,
             )
 
+    def _settle_unstarted(it_idx: int, seq: int, nid: str, state: str, reason: str,
+                          *, stage: str, termination_reason: str) -> None:
+        did = str(node_map[nid].get("device_id") or "")
+        with state_lock:
+            node_results[nid]["state"] = state
+        _update_node_db(srun_id, nid, did, 1, state, "", wb.now(), reason)
+        _record_unattempted(it_idx, seq, nid, state, reason, stage=stage, termination_reason=termination_reason)
+
     def _run_one(it_idx: int, seq: int, nid: str) -> None:
-        nonlocal halted
         node = node_map[nid]
+        did = str(node.get("device_id") or "")
         if owns_worker_tickets:
             from .continuation import enter_worker
             enter_worker(srun_id, node)
-        if cancel_event.is_set() or cancel_event.transport_failed or halted:
-            st = "cancelled" if cancel_event.is_set() else "skipped"
-            node_results[nid]["state"] = st
-            _update_node_db(srun_id, nid, node["device_id"], 1, st, "", wb.now(), "Skipped")
-            _record_unattempted(
-                it_idx, seq, nid, st, "Skipped before dispatch",
-                stage="pre_dispatch", termination_reason="cancelled" if st == "cancelled" else "halted",
-            )
+        with state_lock:
+            cancel_now = cancel_event.is_set()
+            global_tr_fail = _global_transport_failed()
+            g_halted = global_halted
+            dev_halt_reason = _device_halt_reason_locked(did)
+            results_snap = {k: dict(v) for k, v in node_results.items()}
+        if cancel_now or global_tr_fail or g_halted or dev_halt_reason:
+            st = "cancelled" if cancel_now else "skipped"
+            if cancel_now:
+                term_reason = "cancelled"
+                msg = "Stopped before dispatch"
+            elif global_tr_fail:
+                term_reason = "transport_failure"
+                msg = "Skipped before dispatch"
+            elif g_halted:
+                term_reason = "halted"
+                msg = "Skipped before dispatch"
+            else:
+                term_reason = "device_halted"
+                msg = f"Skipped before dispatch (device halted: {dev_halt_reason})"
+            _settle_unstarted(it_idx, seq, nid, st, msg, stage="pre_dispatch", termination_reason=term_reason)
             return
 
         incoming = edges_to.get(nid, [])
-        if incoming and not any(_edge_is_eligible(edge, node_results.get(edge["from"], {})) for edge in incoming):
-            node_results[nid]["state"] = "skipped"
-            _update_node_db(srun_id, nid, node["device_id"], 1, "skipped", "", wb.now(), "Predecessor condition not met")
-            _record_unattempted(
+        if incoming and not _incoming_join_satisfied(
+            incoming, results_snap, _edge_is_eligible, _predecessor_completed_without_error,
+        ):
+            _settle_unstarted(
                 it_idx, seq, nid, "skipped", "Predecessor condition not met",
                 stage="predecessor_gate", termination_reason="predecessor_not_met",
             )
             return
 
-        if node["kind"] in {"group", "loop", "condition", "parallel"}:
-            node_results[nid]["state"] = "passed"
-            _update_node_db(srun_id, nid, node["device_id"], 1, "passed", wb.now(), wb.now(), f"Control node ({node['kind']})")
+        if node["kind"] in _CONTROL_KINDS:
+            with state_lock:
+                node_results[nid]["state"] = "passed"
+            _update_node_db(srun_id, nid, did, 1, "passed", wb.now(), wb.now(), f"Control node ({node['kind']})")
             return
 
-        did = node["device_id"]
-        dev = devs.get(did, {})
+        dev = (devs or {}).get(did, {})
         serial = dev.get("serial", "")
         rconf = resolve_node_configuration(node, scn, devs, defs=defs)
         pol = rconf["policies"]
@@ -201,30 +353,46 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 if action_iter > 1:
                     if repeat_delay_ms > 0:
                         cancel_event.wait(repeat_delay_ms / 1000.0)
-                    if cancel_event.is_set() or cancel_event.transport_failed:
-                        state = "cancelled" if cancel_event.is_set() else "skipped"
+                    with state_lock:
+                        cancel_now = cancel_event.is_set()
+                        global_tr_fail = _global_transport_failed()
+                        g_halted = global_halted
+                        dev_halt_reason = _device_halt_reason_locked(did)
                         prev_res = dict(node_results.get(nid) or {})
-                        attempt_history.append({
-                            "node_id": nid, "iteration": it_idx, "sequence": seq,
-                            "action_iteration": action_iter, "action_iteration_total": repeat_count,
-                            "action_iteration_id": action_iter_id,
-                            "attempt": 1, "state": state,
-                            "outcome_status": "cancelled" if state == "cancelled" else "pre_activity_not_started",
-                            "stage": "repeat_delay",
-                            "termination_reason": "cancelled" if state == "cancelled" else "transport_failure",
-                            "started_at": wb.now(), "ended_at": wb.now(), "exit_code": None,
-                            "run_id": "", "evidence_persisted": False,
-                        })
+                    if cancel_now or global_tr_fail or g_halted or dev_halt_reason:
+                        state = "cancelled" if cancel_now else "skipped"
+                        term_reason = (
+                            "cancelled" if cancel_now else
+                            "transport_failure" if global_tr_fail else
+                            "device_halted" if dev_halt_reason else
+                            "halted"
+                        )
+                        now_ts = wb.now()
+                        with state_lock:
+                            attempt_history.append({
+                                "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                "action_iteration_id": action_iter_id,
+                                "attempt": 1, "state": state,
+                                "outcome_status": "cancelled" if state == "cancelled" else "pre_activity_not_started",
+                                "stage": "repeat_delay",
+                                "termination_reason": term_reason,
+                                "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                "run_id": "", "evidence_persisted": False,
+                            })
+                            if action_iter == 1 or not prev_res.get("run_id"):
+                                node_results[nid]["state"] = state
+                            else:
+                                partial_msg = f"Completed repeat {action_iter - 1}/{repeat_count}; cancelled before repeat {action_iter}"
+                                node_results[nid]["action_iteration_cancelled"] = action_iter
+                                node_results[nid]["outcome"] = partial_msg
                         if action_iter == 1 or not prev_res.get("run_id"):
-                            node_results[nid]["state"] = state
-                            _update_node_db(srun_id, nid, did, 1, state, "", wb.now(), "Stopped before dispatch")
+                            _update_node_db(srun_id, nid, did, 1, state, "", now_ts, "Stopped before dispatch")
                         else:
                             partial_msg = f"Completed repeat {action_iter - 1}/{repeat_count}; cancelled before repeat {action_iter}"
-                            node_results[nid]["action_iteration_cancelled"] = action_iter
-                            node_results[nid]["outcome"] = partial_msg
                             _update_node_db(
                                 srun_id, nid, did, action_iter,
-                                prev_res.get("state", "passed"), "", wb.now(),
+                                prev_res.get("state", "passed"), "", now_ts,
                                 partial_msg, run_id=prev_res.get("run_id", ""),
                             )
                         _record_rep_outcome(nid, {
@@ -233,18 +401,27 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "attempt": 1, "state": state,
                             "outcome_status": "cancelled" if state == "cancelled" else "pre_activity_not_started",
                             "outcome": "Stopped before dispatch", "error": "", "run_id": "",
-                            "started_at": wb.now(), "ended_at": wb.now(),
+                            "started_at": now_ts, "ended_at": now_ts,
                             "evidence_persisted": False, "exit_code": None,
                         })
                         return
                 for attempt in range(1, max_att + 1):
-                    if cancel_event.is_set() or cancel_event.transport_failed:
-                        state = "cancelled" if cancel_event.is_set() else "skipped"
-                        node_results[nid]["state"] = state
-                        _update_node_db(srun_id, nid, did, attempt, state, "", wb.now(), "Stopped before dispatch")
-                        _record_unattempted(
+                    with state_lock:
+                        cancel_now = cancel_event.is_set()
+                        global_tr_fail = _global_transport_failed()
+                        g_halted = global_halted
+                        dev_halt_reason = _device_halt_reason_locked(did)
+                    if cancel_now or global_tr_fail or g_halted or dev_halt_reason:
+                        state = "cancelled" if cancel_now else "skipped"
+                        term_reason = (
+                            "cancelled" if cancel_now else
+                            "transport_failure" if global_tr_fail else
+                            "device_halted" if dev_halt_reason else
+                            "halted"
+                        )
+                        _settle_unstarted(
                             it_idx, seq, nid, state, "Stopped before dispatch",
-                            stage="pre_dispatch", termination_reason="cancelled" if state == "cancelled" else "transport_failure",
+                            stage="pre_dispatch", termination_reason=term_reason,
                         )
                         return
                     started_at = wb.now()
@@ -293,6 +470,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         )
                         node_out = wb.DATA / "executions" / out_name
                         _admit_dispatch(cancel_event)
+                        with state_lock:
+                            if _device_halt_reason_locked(did) or global_halted:
+                                raise DispatchPrevented("Stopped before runner dispatch.")
                         if _pending_reconciliations_for_devices({did: dev}) or (_derive_device_origin(dev) == "unknown" and not (skip_live_check and node_executor is not None)):
                             raise PermissionError(f"Execution containment blocked dispatch for device '{dev.get('alias', did)}'.")
                         node_is_syn = _derive_device_origin(dev) == "synthetic"
@@ -318,7 +498,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 configuration_sha256=sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest(),
                                 execution_channel=execution_channel, sequence=seq,
                                 actor_epoch_id=str(dev.get("active_epoch_id") or ""),
-                                target_epoch_id=str((devs.get(target_did) or {}).get("active_epoch_id") or ""),
+                                target_epoch_id=str(((devs or {}).get(target_did) or {}).get("active_epoch_id") or ""),
                                 output_key=node_out.name,
                             )
                             if normal_bench_sha256 and admission.created:
@@ -329,15 +509,17 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         if not admission.created:
                             raise PermissionError("This exact attempt was already admitted. Review the saved run; no action was started.")
                         receipt_id = admission.receipt_id
+                        with state_lock:
+                            per_device_receipt_ids.setdefault(did, []).append(receipt_id)
                         t0 = time.monotonic()
                         dispatched = True
                         completion = exec_fn(cfg, serial, node_out, pol["timeout_s"], cancel_event)
                         rc, out_log = completion
                         elapsed_ms = int((time.monotonic() - t0) * 1000)
                         rep_tag = f" rep={action_iter}/{repeat_count}" if repeat_count > 1 else ""
-                        logs.append(f"[it={it_idx}{rep_tag} {nid}@{dev.get('alias', did)}] exit={rc}\n{out_log[-1000:]}")
+                        _append_log(f"[it={it_idx}{rep_tag} {nid}@{dev.get('alias', did)}] exit={rc}\n{out_log[-1000:]}", did)
                         if prov.get("bindings_used"):
-                            logs.append(f"[provenance {nid}] {json.dumps(prov, ensure_ascii=False)}")
+                            _append_log(f"[provenance {nid}] {json.dumps(prov, ensure_ascii=False)}", did)
                         result = _result_for_execution(
                             node_out, node, cfg, dev, serial, prov, rc, out_log, elapsed_ms,
                             cancelled=cancel_event.is_set(),
@@ -347,10 +529,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         final_state, resolution, outcome_msg = result.verdict, result.disposition, result.message
                         diag = result.diagnostics
                         if diag["transport_failure"]:
-                            if not independent_reviewed_pair:
-                                cancel_event.block_transport()
+                            _mark_device_transport_failed(did, "transport_failure")
                         if run_id:
-                            imported_run_ids.append(run_id)
+                            with state_lock:
+                                imported_run_ids.append(run_id)
+                                per_device_run_ids.setdefault(did, []).append(run_id)
                         out_st = resolution if final_state != "failed" else diag["outcome_status"] or resolution
                         err_msg = outcome_msg if final_state == "failed" else diag["exception_message"] if final_state == "inconclusive" else ""
                         if final_state == "passed" and result.verification_step_id:
@@ -363,7 +546,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             and (out_st in {"uncertain_outcome", "partial_completion", "interruption_blocked", "cancelled"}
                                  or (final_state == "failed" and diag.get("execution_stage") == "activity_observed_completed"))
                         )
-                        node_results[nid] = {
+                        result_entry = {
                             "state": final_state,
                             "outcome_status": out_st,
                             "retry_prevented": retry_prevented,
@@ -376,6 +559,19 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "action_iteration_total": repeat_count,
                             "action_iteration_id": action_iter_id,
                         }
+                        with state_lock:
+                            node_results[nid] = result_entry
+                        will_retry = (
+                            attempt < max_att
+                            and final_state == "failed"
+                            and out_st == "pre_activity_not_started"
+                            and bool(diag.get("retry_eligible"))
+                        )
+                        if not will_retry:
+                            if out_st in {"uncertain_outcome", "partial_completion"}:
+                                _mark_device_halted(did, out_st)
+                            elif final_state == "failed" and pol["on_failure"] == "stop":
+                                _mark_device_halted(did, "node_failed")
                         ended_at = wb.now()
                         _update_node_db(srun_id, nid, did, attempt, final_state, started_at, ended_at,
                                         outcome_msg, err_msg, run_id, out_log[-4000:], shot_path,
@@ -389,21 +585,22 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         }))
                         receipt_id = ""
                         att_entry = {
-                            "node_id": nid, "iteration": it_idx, "sequence": seq,
+                            "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
                             "action_iteration": action_iter, "action_iteration_total": repeat_count,
                             "action_iteration_id": action_iter_id,
                             "attempt": attempt, "state": final_state, "attempted": True,
-                            "outcome_status": node_results[nid]["outcome_status"], "stage": diag["execution_stage"],
+                            "outcome_status": out_st, "stage": diag["execution_stage"],
                             "termination_reason": diag["termination_reason"],
                             "started_at": started_at, "ended_at": ended_at, "exit_code": rc, "run_id": run_id,
                             "evidence_persisted": bool(run_id),
                         }
-                        attempt_history.append(att_entry)
+                        with state_lock:
+                            attempt_history.append(att_entry)
                         _record_rep_outcome(nid, {
                             "iteration": it_idx, "action_iteration": action_iter,
                             "action_iteration_total": repeat_count, "action_iteration_id": action_iter_id,
                             "attempt": attempt, "state": final_state,
-                            "outcome_status": node_results[nid]["outcome_status"],
+                            "outcome_status": out_st,
                             "outcome": outcome_msg, "error": err_msg, "run_id": run_id,
                             "started_at": started_at, "ended_at": ended_at,
                             "evidence_persisted": bool(run_id), "exit_code": rc,
@@ -412,8 +609,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(diag, shot_path, run_id)
                         if execution_channel == "synthetic":
                             detail = f"[Synthetic simulation] {detail}".strip()
-                        _capture_recording(
-                            capture_session, logs,
+                        _capture_recording_safe(
+                            capture_session, did,
                             occurred_at=started_at, device_id=did, device_label=dev.get("alias", ""),
                             app_id=node.get("app_id", ""), application=cfg.get("name") or node.get("label", ""),
                             app_package=cfg.get("package", ""), app_version=app_version,
@@ -432,8 +629,16 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         if attempt < max_att and pol["backoff_ms"] > 0:
                             cancel_event.wait(pol["backoff_ms"] / 1000.0)
                     except DispatchPrevented:
-                        state = "cancelled" if cancel_event.is_set() else "skipped"
-                        node_results[nid]["state"] = state
+                        with state_lock:
+                            cancel_now = cancel_event.is_set()
+                            dev_halt_reason = _device_halt_reason_locked(did)
+                            state = "cancelled" if cancel_now else "skipped"
+                            node_results[nid]["state"] = state
+                        term_reason = (
+                            "cancelled" if cancel_now else
+                            "device_halted" if dev_halt_reason else
+                            "dispatch_prevented"
+                        )
                         ended_at = wb.now()
                         _update_node_db(srun_id, nid, did, attempt, state, started_at, ended_at, "Stopped before dispatch",
                                         receipt=(receipt_id, {"disposition": "pre_activity_not_started",
@@ -441,14 +646,13 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         if receipt_id else None)
                         _record_unattempted(
                             it_idx, seq, nid, state, "Stopped before dispatch",
-                            stage="dispatch_gate", termination_reason="cancelled" if state == "cancelled" else "dispatch_prevented",
+                            stage="dispatch_gate", termination_reason=term_reason,
                         )
                         break
                     except Exception as exc:
                         err_msg = f"{type(exc).__name__}: {exc}"
                         if transport_failure(err_msg):
-                            if not independent_reviewed_pair:
-                                cancel_event.block_transport()
+                            _mark_device_transport_failed(did, "transport_failure")
                         final_state = "inconclusive" if dispatched else "failed"
                         outcome_status = "uncertain_outcome" if dispatched else "pre_activity_not_started"
                         outcome = "Activity may have occurred. Review the device evidence." if dispatched else "Action could not start."
@@ -473,19 +677,22 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     node_out, node, cfg, dev, serial, prov, err_msg, started_at, ended_at,
                                 )
                             except Exception as p_exc:
-                                logs.append(f"[{nid}] WARNING: failed preserving partial evidence: {type(p_exc).__name__}: {p_exc}")
+                                _append_log(f"[{nid}] WARNING: failed preserving partial evidence: {type(p_exc).__name__}: {p_exc}", did)
                         if partial_run_id:
-                            imported_run_ids.append(partial_run_id)
-                        node_results[nid] = {
-                            "state": final_state, "outcome_status": outcome_status,
-                            "outcome": outcome, "error": err_msg, "run_id": partial_run_id,
-                            "diagnostics": partial_diag,
-                            "retry_prevented": bool(dispatched),
-                            "on_failure": pol["on_failure"],
-                            "action_iteration": action_iter,
-                            "action_iteration_total": repeat_count,
-                            "action_iteration_id": action_iter_id,
-                        }
+                            with state_lock:
+                                imported_run_ids.append(partial_run_id)
+                                per_device_run_ids.setdefault(did, []).append(partial_run_id)
+                        with state_lock:
+                            node_results[nid] = {
+                                "state": final_state, "outcome_status": outcome_status,
+                                "outcome": outcome, "error": err_msg, "run_id": partial_run_id,
+                                "diagnostics": partial_diag,
+                                "retry_prevented": bool(dispatched),
+                                "on_failure": pol["on_failure"],
+                                "action_iteration": action_iter,
+                                "action_iteration_total": repeat_count,
+                                "action_iteration_id": action_iter_id,
+                            }
                         _update_node_db(
                             srun_id, nid, did, attempt, final_state, started_at, ended_at,
                             outcome, err_msg, run_id=partial_run_id, shot_path=partial_shot_path,
@@ -497,16 +704,17 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             }) if receipt_id else None,
                         )
                         receipt_id = ""
-                        attempt_history.append({
-                            "node_id": nid, "iteration": it_idx, "sequence": seq,
-                            "action_iteration": action_iter, "action_iteration_total": repeat_count,
-                            "action_iteration_id": action_iter_id,
-                            "attempt": attempt, "state": final_state, "attempted": bool(dispatched),
-                            "outcome_status": outcome_status, "stage": "dispatched" if dispatched else "compile",
-                            "started_at": started_at, "ended_at": ended_at, "exit_code": None,
-                            "run_id": partial_run_id,
-                            "evidence_persisted": bool(partial_run_id),
-                        })
+                        with state_lock:
+                            attempt_history.append({
+                                "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                "action_iteration_id": action_iter_id,
+                                "attempt": attempt, "state": final_state, "attempted": bool(dispatched),
+                                "outcome_status": outcome_status, "stage": "dispatched" if dispatched else "compile",
+                                "started_at": started_at, "ended_at": ended_at, "exit_code": None,
+                                "run_id": partial_run_id,
+                                "evidence_persisted": bool(partial_run_id),
+                            })
                         _record_rep_outcome(nid, {
                             "iteration": it_idx, "action_iteration": action_iter,
                             "action_iteration_total": repeat_count, "action_iteration_id": action_iter_id,
@@ -516,14 +724,14 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "evidence_persisted": bool(partial_run_id), "exit_code": None,
                             "intended_activity": copy.deepcopy(prov.get("intended_activity")) if isinstance(prov.get("intended_activity"), dict) else None,
                         })
-                        logs.append(f"[{nid}] ERROR: {err_msg}")
+                        _append_log(f"[{nid}] ERROR: {err_msg}", did)
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(
                             partial_diag, partial_shot_path, partial_run_id,
                         )
                         if execution_channel == "synthetic":
                             detail = f"[Synthetic simulation] {detail or outcome}".strip()
-                        _capture_recording(
-                            capture_session, logs,
+                        _capture_recording_safe(
+                            capture_session, did,
                             occurred_at=started_at, device_id=did, device_label=dev.get("alias", ""),
                             app_id=node.get("app_id", ""), application=(cfg or {}).get("name") or node.get("label", ""),
                             app_package=(cfg or {}).get("package", ""), app_version=app_version,
@@ -537,31 +745,48 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             dispatch_id=dispatch_id,
                         )
                         break
-                iter_state = node_results[nid].get("state", "")
-                iter_out_st = node_results[nid].get("outcome_status", "")
+                with state_lock:
+                    res_snap = dict(node_results[nid])
+                    dev_stopped = bool(_device_halt_reason_locked(did))
+                    g_halted = global_halted
+                iter_state = res_snap.get("state", "")
+                iter_out_st = res_snap.get("outcome_status", "")
                 if (
                     cancel_event.is_set()
-                    or cancel_event.transport_failed
+                    or _global_transport_failed()
+                    or g_halted
+                    or dev_stopped
                     or iter_state in {"cancelled", "skipped"}
-                    or (iter_state == "inconclusive" and not _predecessor_completed_without_error(node_results[nid]))
-                    or iter_out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable", "cancelled"}
+                    or (iter_state == "inconclusive" and not _predecessor_completed_without_error(res_snap))
+                    or iter_out_st in _UNCERTAIN_OUTCOME_STATUSES
                     or (iter_state == "failed" and pol["on_failure"] != "continue")
                 ):
                     break
-            if (
-                node_results[nid]["state"] == "failed"
-                or node_results[nid].get("outcome_status") in {"uncertain_outcome", "partial_completion"}
-            ) and pol["on_failure"] == "stop" and not independent_reviewed_pair:
-                halted = True
+            with state_lock:
+                final_res = dict(node_results[nid])
+            final_st = final_res.get("state", "")
+            final_out_st = final_res.get("outcome_status", "")
+            if final_out_st in {"uncertain_outcome", "partial_completion"}:
+                _mark_device_halted(did, final_out_st)
+            elif final_st == "failed" and pol["on_failure"] == "stop":
+                _mark_device_halted(did, "node_failed")
 
     seq_counter = 0
     try:
+        distinct_slots = {slot for nid in ordered_ids if (slot := _device_slot(nid)) is not None}
+        max_workers = max(1, min(32, len(distinct_slots) or 1))
         for it_idx in range(1, total_iters + 1):
-            if cancel_event.is_set() or cancel_event.transport_failed or halted:
+            with state_lock:
+                all_devs_halted = bool(active_nodes) and all(
+                    bool(_device_halt_reason_locked(str(n.get("device_id") or "")))
+                    for n in active_nodes
+                )
+                stop_iter = cancel_event.is_set() or _global_transport_failed() or global_halted or all_devs_halted
+            if stop_iter:
                 break
             completed_iters = it_idx
             if total_iters > 1:
-                logs.append(f"[{wb.now()}] Iteration {it_idx}/{total_iters}")
+                _append_log(f"[{wb.now()}] Iteration {it_idx}/{total_iters}")
             if it_idx > 1:
                 # The node rows project the current iteration. Earlier evidence remains in attempt history.
                 with wb.transaction() as db:
@@ -571,29 +796,118 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                            WHERE scenario_run_id=?""",
                         (srun_id,),
                     )
-            for nid in node_results:
-                node_results[nid] = {"state": "pending", "outcome": "", "error": "", "run_id": ""}
-            runtime_outputs.clear()
-            provenance_map.clear()
-            for wave in waves:
-                if cancel_event.is_set() or cancel_event.transport_failed or halted:
-                    for nid in wave:
-                        seq_counter += 1
-                        st = "cancelled" if cancel_event.is_set() else "skipped"
-                        node_results[nid]["state"] = st
-                        _update_node_db(srun_id, nid, node_map[nid]["device_id"], 1, st, "", wb.now(), "Halted by upstream status")
-                        _record_unattempted(
-                            it_idx, seq_counter, nid, st, "Halted by upstream status",
-                            stage="wave_gate", termination_reason="cancelled" if st == "cancelled" else "halted",
+            with state_lock:
+                for nid in node_results:
+                    node_results[nid] = {"state": "pending", "outcome": "", "error": "", "run_id": ""}
+                runtime_outputs.clear()
+                provenance_map.clear()
+
+            pending = set(ordered_ids)
+            settled: set[str] = set()
+            in_flight: dict[Any, tuple[str, str | None]] = {}
+            busy_devices: set[str] = set()
+            first_error: BaseException | None = None
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                while pending or in_flight:
+                    made_progress = True
+                    while made_progress and first_error is None:
+                        made_progress = False
+                        ready = sorted(
+                            (nid for nid in pending if all(e["from"] in settled for e in edges_to[nid])),
+                            key=lambda nid: order_rank[nid],
                         )
-                    continue
-                tasks = []
-                with ThreadPoolExecutor(max_workers=min(8, max(1, len(wave)))) as pool:
-                    for nid in wave:
-                        seq_counter += 1
-                        tasks.append(pool.submit(_run_one, it_idx, seq_counter, nid))
-                    for t in tasks:
-                        t.result()
+                        for nid in ready:
+                            did = str(node_map[nid].get("device_id") or "")
+                            with state_lock:
+                                cancel_now = cancel_event.is_set()
+                                global_tr_fail = _global_transport_failed()
+                                g_halted = global_halted
+                                dev_halt_reason = _device_halt_reason_locked(did)
+                                results_snap = {k: dict(v) for k, v in node_results.items()}
+                            if cancel_now:
+                                seq_counter += 1
+                                pending.remove(nid)
+                                _settle_unstarted(
+                                    it_idx, seq_counter, nid, "cancelled", "Stopped before dispatch",
+                                    stage="pre_dispatch", termination_reason="cancelled",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            if global_tr_fail or g_halted:
+                                seq_counter += 1
+                                pending.remove(nid)
+                                _settle_unstarted(
+                                    it_idx, seq_counter, nid, "skipped", "Halted by upstream status",
+                                    stage="pre_dispatch",
+                                    termination_reason="transport_failure" if global_tr_fail else "halted",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            if dev_halt_reason:
+                                seq_counter += 1
+                                pending.remove(nid)
+                                _settle_unstarted(
+                                    it_idx, seq_counter, nid, "skipped",
+                                    f"Skipped before dispatch (device halted: {dev_halt_reason})",
+                                    stage="pre_dispatch", termination_reason="device_halted",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            incoming = edges_to.get(nid, [])
+                            if incoming and not _incoming_join_satisfied(
+                                incoming, results_snap, _edge_is_eligible, _predecessor_completed_without_error,
+                            ):
+                                seq_counter += 1
+                                pending.remove(nid)
+                                _settle_unstarted(
+                                    it_idx, seq_counter, nid, "skipped", "Predecessor condition not met",
+                                    stage="predecessor_gate", termination_reason="predecessor_not_met",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            if node_map[nid]["kind"] in _CONTROL_KINDS:
+                                seq_counter += 1
+                                pending.remove(nid)
+                                with state_lock:
+                                    node_results[nid]["state"] = "passed"
+                                _update_node_db(
+                                    srun_id, nid, did, 1, "passed", wb.now(), wb.now(),
+                                    f"Control node ({node_map[nid]['kind']})",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            slot = _device_slot(nid)
+                            if slot is not None and slot in busy_devices:
+                                continue
+                            pending.remove(nid)
+                            if slot is not None:
+                                busy_devices.add(slot)
+                            seq_counter += 1
+                            fut = pool.submit(_run_one, it_idx, seq_counter, nid)
+                            in_flight[fut] = (nid, slot)
+                            made_progress = True
+                    if first_error is not None:
+                        break
+                    if not in_flight:
+                        break
+                    done, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        done_nid, done_slot = in_flight.pop(fut)
+                        if done_slot is not None:
+                            busy_devices.discard(done_slot)
+                        settled.add(done_nid)
+                        try:
+                            fut.result()
+                        except BaseException as exc:
+                            if first_error is None:
+                                first_error = exc
+            if first_error is not None:
+                raise first_error
     finally:
         for nid, result in node_results.items():
             if cancel_event.is_set() and result["state"] == "pending":
@@ -628,7 +942,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             for result in node_results.values()
         ):
             overall = "failed"
-        elif cancel_event.transport_failed or "inconclusive" in states or any_rep_inconclusive:
+        elif _global_transport_failed() or any(device_transport_failed.values()) or "inconclusive" in states or any_rep_inconclusive:
             overall = "completed_with_review"
         elif "skipped" in states or not states:
             # An unattempted branch is not a passed check, even when intentional.
@@ -642,6 +956,24 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             "needs_review" if overall in {"completed_with_review", "cancelled"} else
             "checks_passed"
         )
+        from .evolution import _outcome_counts
+        per_device_summary: dict[str, dict[str, Any]] = {}
+        device_nodes: dict[str, list[str]] = {}
+        for nid in [*ordered_ids, *(n["id"] for n in active_nodes if n["id"] not in order_rank)]:
+            did = str(node_map[nid].get("device_id") or "")
+            device_nodes.setdefault(did, []).append(nid)
+        for did, nids in device_nodes.items():
+            per_device_summary[did] = {
+                "device_id": did,
+                "node_ids": list(nids),
+                "outcome_counts": _outcome_counts(node_results[nid]["state"] for nid in nids if nid in node_results),
+                "transport_failed": bool(device_transport_failed.get(did)),
+                "halted_reason": str(
+                    device_halted.get(did) or (global_halt_reason if global_halted else "")
+                ),
+                "run_ids": list(dict.fromkeys(per_device_run_ids.get(did, ()))),
+                "receipt_ids": list(dict.fromkeys(per_device_receipt_ids.get(did, ()))),
+            }
         import rehearsal
         fitness = evaluate_fitness(run_scn, node_results) | {
             "canvas_build": wb.CANVAS_BUILD,
@@ -651,7 +983,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             "execution_channel": execution_channel,
             "is_synthetic_simulation": execution_channel == "synthetic",
             "iterations_requested": total_iters,
-            "shared_transport_failed": cancel_event.transport_failed,
+            "shared_transport_failed": _global_transport_failed(),
+            "per_device_summary": per_device_summary,
             "stop_requested": cancel_event.is_set(),
             "iterations_completed": completed_iters,
             "selected_node_ids": list(selected_node_ids or []),
@@ -679,7 +1012,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             },
             "provenance": provenance_map,
             "recording_session_id": recording_session_id,
-            "ordered_node_ids": [nid for wave in waves for nid in wave],
+            "ordered_node_ids": ordered_ids,
             "attempt_history": sorted(
                 attempt_history,
                 key=lambda item: (item["iteration"], item["started_at"], item["sequence"], item.get("action_iteration", 1), item["attempt"]),

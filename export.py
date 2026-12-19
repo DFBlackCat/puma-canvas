@@ -687,11 +687,14 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
     scn_rev = int(srun.get("scenario_revision") or 1)
     stem = _safe_export_stem(scn_name, str(srun.get("started_at") or ""), sid, is_synthetic=is_syn)
 
+    from puma_canvas.engine import test_markers
     with wb.transaction() as db:
         rev_row = db.execute(
             "SELECT name, body, saved_at FROM scenario_revisions WHERE scenario_id = ? AND revision = ?",
             (srun["scenario_id"], scn_rev),
         ).fetchone()
+        raw_markers = test_markers.retained(db, sid)
+    planned_test_markers = _scrub_json_value(raw_markers) if isinstance(raw_markers, dict) else None
     rev_snapshot: dict | None = None
     if rev_row and rev_row["body"]:
         try:
@@ -1210,11 +1213,32 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
         for n in rev_nodes if isinstance(n, dict) and isinstance(n.get("id"), str)
         and isinstance(n.get("assertions"), dict)
     } if isinstance(rev_nodes, list) and not (interruption and interruption["plan_scope"] == "not_established") else {}
+    markers_by_slot: dict[tuple[str, int, int], list[dict]] = {}
+    for entry in (planned_test_markers or {}).get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = (
+            str(entry.get("node_id") or ""),
+            int(entry.get("scenario_iteration") or 0),
+            int(entry.get("action_repetition") or 0),
+        )
+        markers_by_slot.setdefault(key, []).append(entry)
     for row in activity_rows:
         if not row.get("expected_end_state") and row.get("node_id") in expectations:
             row["expected_end_state"] = _scrub_json_value(expectations[row["node_id"]])
         row.setdefault("native_run_id", "")
         row.setdefault("native_attempt_id", "")
+        if planned_test_markers:
+            matched_markers = markers_by_slot.get((
+                str(row.get("node_id") or ""),
+                int(row.get("iteration") or 0),
+                int(row.get("repetition") or 0),
+            ), [])
+            row["planned_test_markers"] = "; ".join(
+                f"{_scrub_text(m.get('field') or '')}: {_scrub_text(m.get('value') or '')}"
+                if m.get("field") else _scrub_text(m.get("value") or "")
+                for m in matched_markers
+            )
         if is_syn:
             row["native_puma_utc"] = ""
             if row["record_kind"] != "host_attempt_receipt" and row["timestamp_source"] != "No action time recorded":
@@ -1247,6 +1271,8 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
         "activity_rows": activity_rows,
         "integrity_report": integrity_report,
         "verified_files": verified_files,
+        "planned_test_markers": planned_test_markers,
+        "markers_by_slot": markers_by_slot,
     }
 
 
@@ -1290,16 +1316,39 @@ _SCENARIO_CSV_HEADERS = [
     ("native_run_id", "Full result ID"),
     ("native_attempt_id", "Result attempt ID"),
     ("observation_or_error", "Observation / error"),
+    ("planned_test_markers", "Planned test markers"),
 ]
+
+
+def _format_marker_cell(row: dict, markers_by_slot: dict[tuple[str, int, int], list[dict]] | None) -> str:
+    if markers_by_slot:
+        matched = markers_by_slot.get((
+            str(row.get("node_id") or ""),
+            int(row.get("iteration") or 0),
+            int(row.get("repetition") or 0),
+        ), [])
+        if matched:
+            parts = [
+                f"{_sanitize_formula_text(_scrub_text(m.get('field') or ''))}: {_sanitize_formula_text(_scrub_text(m.get('value') or ''))}"
+                if m.get("field") else str(_sanitize_formula_text(_scrub_text(m.get("value") or "")))
+                for m in matched
+            ]
+            return str(_sanitize_formula_text("; ".join(parts)))
+    raw = row.get("planned_test_markers")
+    return str(_sanitize_formula_text(_scrub_text(raw))) if isinstance(raw, str) and raw else ""
 
 
 def _scenario_csv_bytes_from_ctx(ctx: dict) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow([hdr for _, hdr in _SCENARIO_CSV_HEADERS])
+    markers_by_slot = ctx.get("markers_by_slot")
     for row in ctx["activity_rows"]:
         vals = []
         for key, _ in _SCENARIO_CSV_HEADERS:
+            if key == "planned_test_markers":
+                vals.append(_format_marker_cell(row, markers_by_slot))
+                continue
             v = row.get(key)
             if isinstance(v, bool):
                 vals.append("Yes" if v else "No")
@@ -1358,6 +1407,9 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     oc = srun.get("outcome_counts") or {}
     view = srun.get("interruption_review")
     integ = ctx["integrity_report"]
+    planned_markers = ctx.get("planned_test_markers") if isinstance(ctx.get("planned_test_markers"), dict) else None
+    marker_entries = [m for m in (planned_markers or {}).get("entries") or [] if isinstance(m, dict)]
+    markers_by_slot = ctx.get("markers_by_slot")
     summary_rows = [
         ("Execution ID", ctx["srun_id"]),
         ("Scenario", ctx["scenario_name"]),
@@ -1404,6 +1456,7 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         ("Verified artefacts", int(integ["verified_count"])),
         ("Missing artefacts", int(integ["missing_count"])),
         ("Corrupted / mismatched artefacts", int(integ["hash_mismatch_count"])),
+        *([("Planned test markers", len(marker_entries))] if planned_markers else []),
     ]
     sheets: list[dict] = [
         {
@@ -1431,14 +1484,51 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             "dateColumns": ["Started UTC", "Ended UTC", "Screenshot captured UTC", "Native PUMA UTC", "Reviewed UTC"],
             "rows": [
                 [
-                    ("Yes" if row.get(k) else "No") if isinstance(row.get(k), bool)
-                    else ("" if row.get(k) is None else (row.get(k) if isinstance(row.get(k), (int, float)) else _sanitize_formula_text(row.get(k))))
+                    _format_marker_cell(row, markers_by_slot) if k == "planned_test_markers"
+                    else (("Yes" if row.get(k) else "No") if isinstance(row.get(k), bool)
+                          else ("" if row.get(k) is None else (row.get(k) if isinstance(row.get(k), (int, float)) else _sanitize_formula_text(row.get(k)))))
                     for k, _ in _SCENARIO_CSV_HEADERS
                 ]
                 for row in ctx["activity_rows"]
             ],
         },
     ]
+    if marker_entries:
+        replay_of = planned_markers.get("replay_of") if isinstance(planned_markers.get("replay_of"), dict) else {}
+        plan_sha = _sanitize_formula_text(_scrub_text(planned_markers.get("plan_sha256") or ""))
+        replay_run = _sanitize_formula_text(_scrub_text(replay_of.get("run_id") or ""))
+        manifest_sha = _sanitize_formula_text(_scrub_text(planned_markers.get("manifest_sha256") or ""))
+        sheets.append({
+            "name": "Planned test markers",
+            "subtitle": "Planned inputs, not evidence of execution, observation, delivery, or recovery.",
+            "columns": [
+                "Node ID",
+                "Iteration",
+                "Repetition",
+                "Field",
+                "Kind",
+                "Planned marker value",
+                "Plan SHA-256",
+                "Replay of run ID",
+                "Manifest SHA-256",
+            ],
+            "widths": [160, 90, 95, 140, 100, 260, 320, 180, 320],
+            "numberColumns": ["Iteration", "Repetition"],
+            "rows": [
+                [
+                    _sanitize_formula_text(_scrub_text(m.get("node_id") or "")),
+                    int(m.get("scenario_iteration") or 0),
+                    int(m.get("action_repetition") or 0),
+                    _sanitize_formula_text(_scrub_text(m.get("field") or "")),
+                    _sanitize_formula_text(_scrub_text(m.get("kind") or "")),
+                    _sanitize_formula_text(_scrub_text(m.get("value") or "")),
+                    plan_sha,
+                    replay_run,
+                    manifest_sha,
+                ]
+                for m in marker_entries
+            ],
+        })
     if ctx["native_runs"]:
         sheets.extend(sheets_for(ctx["native_runs"]))
     return _render_sheets_to_xlsx(sheets)
@@ -1453,9 +1543,7 @@ def make_scenario_run_workbook(srun_id: str) -> tuple[str, bytes]:
 def _scenario_manifest_dict_from_ctx(ctx: dict) -> dict:
     srun = ctx["srun"]
     native_manifests = [_scrub_json_value(_recorded_run_fields(robj)["run"]) for robj in ctx["native_runs"]]
-    from puma_canvas.engine import test_markers
-    with wb.transaction() as db:
-        reserved_markers = test_markers.retained(db, ctx["srun_id"])
+    reserved_markers = ctx.get("planned_test_markers")
     fit = srun.get("fitness") or {}
     return {
         "schema_version": "puma-canvas-execution-manifest-v1",

@@ -57,14 +57,74 @@ def read_interval(report, cfg, ledger):
 
 
 def compare_intervals(scope, intervals):
-    """Report overlap of host-observed return boundaries, never device state or delivery."""
+    """Report overlap of host-observed return boundaries across 2..N devices, never device state or delivery."""
     available = dict(intervals)
-    out = {"status": "not_established", "observation_scope": "PUMA action call intervals on this host only; not independent handset observation."}
-    if len(available) != 2 or not all(event and event.get("scope") == scope for event in available.values()):
+    out = {
+        "status": "not_established",
+        "observation_scope": "PUMA action call intervals on this host only; not independent handset observation.",
+    }
+    if len(available) < 2:
         return out
-    left, right = available.values()
-    if (left["session_sha256"] == right["session_sha256"] or left["endpoint_sha256"] == right["endpoint_sha256"]):
-        return out
-    overlap = max(0, min(left["returned_ns"], right["returned_ns"]) - max(left["started_ns"], right["started_ns"]))
-    return {**out, "status": "overlap_recorded" if overlap else "no_overlap_recorded",
-            "overlap_ns": overlap, "intervals": available}
+    items = list(available.items())
+    for _key, event in items:
+        if (not isinstance(event, dict)
+                or event.get("scope") != scope
+                or not _hex(event.get("session_sha256"))
+                or not _hex(event.get("endpoint_sha256"))
+                or type(event.get("started_ns")) is not int
+                or type(event.get("returned_ns")) is not int
+                or not 0 <= event["started_ns"] < event["returned_ns"]):
+            return out
+    seen_sessions: set[str] = set()
+    seen_endpoints: set[str] = set()
+    for _key, event in items:
+        if event["session_sha256"] in seen_sessions:
+            return {**out, "reason": "duplicate_session_sha256"}
+        if event["endpoint_sha256"] in seen_endpoints:
+            return {**out, "reason": "duplicate_endpoint_sha256"}
+        seen_sessions.add(event["session_sha256"])
+        seen_endpoints.add(event["endpoint_sha256"])
+
+    pair_overlaps = []
+    for idx in range(len(items)):
+        left_id, left = items[idx]
+        for jdx in range(idx + 1, len(items)):
+            right_id, right = items[jdx]
+            ov_start = max(left["started_ns"], right["started_ns"])
+            ov_end = min(left["returned_ns"], right["returned_ns"])
+            ov_ns = max(0, ov_end - ov_start)
+            pair_overlaps.append({
+                "left": left_id,
+                "right": right_id,
+                "overlap_start_ns": ov_start if ov_ns else None,
+                "overlap_end_ns": ov_end if ov_ns else None,
+                "overlap_ns": ov_ns,
+            })
+
+    # Half-open sweep-line: sort end events (-1) before start events (+1) at equal timestamps.
+    boundaries: list[tuple[int, int]] = []
+    for _key, event in items:
+        boundaries.append((event["started_ns"], 1))
+        boundaries.append((event["returned_ns"], -1))
+    boundaries.sort(key=lambda pair: (pair[0], pair[1]))
+    active = 0
+    peak_concurrent = 0
+    overlap_ns = 0
+    prev_t: int | None = None
+    for tick, delta in boundaries:
+        if prev_t is not None and active >= 2 and tick > prev_t:
+            overlap_ns += tick - prev_t
+        active += delta
+        if active > peak_concurrent:
+            peak_concurrent = active
+        prev_t = tick
+
+    return {
+        **out,
+        "status": "overlap_recorded" if overlap_ns else "no_overlap_recorded",
+        "overlap_ns": overlap_ns,
+        "concurrent_device_count": peak_concurrent,
+        "device_count": len(items),
+        "pair_overlaps": pair_overlaps,
+        "intervals": available,
+    }

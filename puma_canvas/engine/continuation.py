@@ -48,6 +48,68 @@ def ensure_schema(db):
                         AND t.node_id=NEW.node_id AND t.actor=NEW.actor_device_id
                         AND t.recipient=NEW.target_device_id AND t.state='entered' AND r.state='running')
         BEGIN SELECT RAISE(ABORT, 'Not an active, entered recovery ticket'); END""")
+    # Additive blueprint binding table keeping existing 6-column ticket schema & triggers intact.
+    db.execute("""CREATE TABLE IF NOT EXISTS canvas_recovery_ticket_blueprints(
+        scenario_run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        source_blueprint_node_id TEXT NOT NULL,
+        blueprint_id TEXT NOT NULL,
+        blueprint_revision INTEGER NOT NULL,
+        blueprint_content_hash TEXT NOT NULL,
+        expanded_node_id TEXT NOT NULL,
+        snapshot_sha256 TEXT NOT NULL,
+        PRIMARY KEY(scenario_run_id, node_id))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS canvas_recovery_ticket_blueprints_no_update
+        BEFORE UPDATE ON canvas_recovery_ticket_blueprints
+        BEGIN SELECT RAISE(ABORT, 'Recovery ticket blueprint binding is immutable'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS canvas_recovery_ticket_blueprints_no_delete
+        BEFORE DELETE ON canvas_recovery_ticket_blueprints
+        BEGIN SELECT RAISE(ABORT, 'Recovery ticket blueprint binding cannot be deleted'); END""")
+
+
+def _collect_blueprint_bindings(body, active_nodes):
+    """Verify deterministic blueprint expansion against the frozen revision and extract bindings."""
+    body_nodes = body.get("nodes") or []
+    bp_nodes = {n["id"]: n for n in body_nodes if isinstance(n, dict) and n.get("kind") == "blueprint"}
+    if not bp_nodes:
+        return None
+    from .blueprint_compiler import expand_scenario_blueprints
+    expanded = expand_scenario_blueprints(body)
+    if expanded.get("nodes") != active_nodes:
+        return None
+    bindings = []
+    for n in active_nodes:
+        bp_prov = n.get("blueprint_provenance")
+        if bp_prov is None:
+            continue
+        if not isinstance(bp_prov, dict):
+            return None
+        src_bp_nid = bp_prov.get("source_blueprint_node_id")
+        bp_id = bp_prov.get("blueprint_id")
+        bp_rev = bp_prov.get("blueprint_revision")
+        bp_hash = bp_prov.get("blueprint_content_hash")
+        if (not isinstance(src_bp_nid, str) or src_bp_nid not in bp_nodes
+                or not isinstance(bp_id, str) or not bp_id
+                or type(bp_rev) is not int or bp_rev <= 0
+                or not isinstance(bp_hash, str) or not bp_hash):
+            return None
+        bp_cfg = bp_nodes[src_bp_nid].get("blueprint") or {}
+        snap = bp_cfg.get("pinned_snapshot") if isinstance(bp_cfg.get("pinned_snapshot"), dict) else {}
+        cfg_hash = bp_cfg.get("content_hash") or ""
+        snap_hash = snap.get("content_hash") or ""
+        if (cfg_hash and cfg_hash != bp_hash) or (snap_hash and snap_hash != bp_hash):
+            return None
+        bindings.append({
+            "node_id": n["id"],
+            "expanded_node_id": n["id"],
+            "source_blueprint_node_id": src_bp_nid,
+            "blueprint_id": bp_id,
+            "blueprint_revision": bp_rev,
+            "blueprint_content_hash": bp_hash,
+        })
+    if not bindings:
+        return None
+    return bindings
 
 
 def enroll(db, run_id, scn, fit, active_nodes):
@@ -65,23 +127,64 @@ def enroll(db, run_id, scn, fit, active_nodes):
         body = json.loads(rev["body"])
         if body["id"] != scn["id"] or type(body["revision"]) is not int or body["revision"] != scn["revision"]:
             return False
-        # Enrol only the exact authored, non-expanded graph the worker will use.
-        # Blueprint expansion, variable/role overrides and other graph types stay read-only.
-        # Compare the worker graph, not today's editable version.
-        if (body.get("nodes") != active_nodes or any(body.get(key) != scn.get(key)
-                for key in ("edges", "defaults", "seed", "metadata", "groups"))):
+        if any(body.get(key) != scn.get(key) for key in ("edges", "defaults", "seed", "metadata", "groups")):
             return False
         snapshot = _digest(body)
         ordered = fit["ordered_node_ids"]
         if len(ordered) != len(active_nodes) or set(ordered) != {n["id"] for n in active_nodes}:
             return False
-        fit["continuation_protocol"] = {"kind":PROTOCOL, "snapshot":snapshot,
-                                        "plan":_digest([run_id, snapshot, fit["execution_channel"], ordered])}
+        if body.get("nodes") == active_nodes:
+            fit["continuation_protocol"] = {
+                "kind": PROTOCOL,
+                "snapshot": snapshot,
+                "plan": _digest([run_id, snapshot, fit["execution_channel"], ordered]),
+            }
+            db.executemany("INSERT INTO canvas_recovery_tickets VALUES (?,?,?,?,?,'queued')", [
+                (run_id, n["id"], n["device_id"], n.get("target_device_id", ""), snapshot) for n in active_nodes
+            ])
+            return True
+        # Blueprint-expanded plans: re-expand from the frozen revision and bind every expanded node
+        # to its blueprint_content_hash + expanded_node_id alongside the frozen revision digest.
+        bp_bindings = _collect_blueprint_bindings(body, active_nodes)
+        if bp_bindings is None:
+            return False
+        ensure_schema(db)
+        expanded_snapshot = _digest({
+            "revision_snapshot": snapshot,
+            "active_nodes": active_nodes,
+            "blueprint_bindings": bp_bindings,
+        })
+        fit["continuation_protocol"] = {
+            "kind": PROTOCOL,
+            "snapshot": snapshot,
+            "expanded_snapshot": expanded_snapshot,
+            "blueprint_bindings": bp_bindings,
+            "plan": _digest([run_id, snapshot, fit["execution_channel"], ordered, expanded_snapshot]),
+        }
         db.executemany("INSERT INTO canvas_recovery_tickets VALUES (?,?,?,?,?,'queued')", [
-            (run_id, n["id"], n["device_id"], n.get("target_device_id", ""), snapshot) for n in active_nodes
+            (run_id, n["id"], n["device_id"], n.get("target_device_id", ""), expanded_snapshot) for n in active_nodes
         ])
+        db.executemany(
+            """INSERT INTO canvas_recovery_ticket_blueprints (
+                scenario_run_id, node_id, source_blueprint_node_id, blueprint_id,
+                blueprint_revision, blueprint_content_hash, expanded_node_id, snapshot_sha256
+            ) VALUES (?,?,?,?,?,?,?,?)""",
+            [
+                (
+                    run_id,
+                    b["node_id"],
+                    b["source_blueprint_node_id"],
+                    b["blueprint_id"],
+                    b["blueprint_revision"],
+                    b["blueprint_content_hash"],
+                    b["expanded_node_id"],
+                    expanded_snapshot,
+                )
+                for b in bp_bindings
+            ],
+        )
         return True
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, LookupError):
         return False
 
 

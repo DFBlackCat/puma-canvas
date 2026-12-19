@@ -7,12 +7,16 @@ from pathlib import Path
 import re
 from urllib.parse import quote
 
+from puma_canvas.normal_bench import APPROVED_PORT_RANGE
+
 _ALLOWED = re.compile(r"[A-Za-z0-9_-]{8,128}")
 _HEX = re.compile(r"[a-f0-9]{64}")
 
 
 def _identity(bench, locator):
     port=bench.get("appium_port",4723)
+    if type(port) is not int or port not in APPROVED_PORT_RANGE:
+        raise PermissionError("Appium port is outside the approved 4723..4799 loopback range.")
     observed=locator(bench["appium_pid"],port)
     expected=bench["host_files"]["node"]["path"]
     if (Path(observed["exe"]).resolve()!=Path(expected).resolve()
@@ -24,7 +28,8 @@ def _identity(bench, locator):
 
 def bounded_session_query(port, session):
     """One exact loopback read; no redirects, retries, lists or distinct endpoint."""
-    if port not in (4723,4725) or not _ALLOWED.fullmatch(session):
+    if (type(port) is not int or port not in APPROVED_PORT_RANGE
+            or not isinstance(session, str) or not _ALLOWED.fullmatch(session)):
         raise ValueError("Unsupported exact loopback session reference.")
     conn=HTTPConnection("127.0.0.1",port,timeout=4)
     try:

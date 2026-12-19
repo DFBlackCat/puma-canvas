@@ -59,15 +59,18 @@ def describe_request(payload):
         raise PermissionError("Every active action needs its exact registered physical phone.")
     owned = ""
     if bench is not None:
-        if (mode != "complete" or recording or
+        from puma_canvas.normal_bench import is_v2_profile
+        _v2 = is_v2_profile(bench)
+        if (not _v2 and (mode != "complete" or recording)) or (
+                _v2 and recording and bench.get("allow_recording") is not True) or (
                 (bench.get("exploratory_chrome") is True) != bool(payload.get("exploratory_grant"))):
             raise PermissionError("Use the reviewed complete bench plan with matching explicit version authorisation and no attached recorder.")
-        check_plan(expanded, devices, bench)
         from puma_canvas.normal_saved_plan import describe, require_match
         actual = engine.scenario_fingerprint(expanded, devs=devices, already_expanded=True)
         if actual != check:
             raise wb.ConflictError("The saved plan or its phone assignment changed. Check it again.")
-        contract = describe(saved, expanded, devices, actual)
+        contract = describe(saved, expanded, devices, actual, bench_profile=bench)
+        check_plan(expanded, devices, bench, plan_digest=contract["digest"])
         require_match(payload.get("owned_plan_digest"), contract)
         owned = contract["digest"]
         from puma_canvas.normal_bench import target_profile

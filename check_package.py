@@ -256,6 +256,7 @@ def _verify(z, run_id, scenario_id, revision, digest, anchored):
     require(isinstance(host_claims, list), "Invalid host attempt receipt index.")
     require(bool(host_claims) == ("host-attempts.jsonl" in members),
             "Missing or unreferenced host attempt receipt stream.")
+    host_receipts = {}
     if host_claims:
         host_records = _read(z, "host-attempts.jsonl").splitlines()
         require(len(host_records) == len(host_claims), "Missing or extra host attempt receipts.")
@@ -275,6 +276,7 @@ def _verify(z, run_id, scenario_id, revision, digest, anchored):
             require(record["receipt_id"] == expected_id and expected_id not in host_ids,
                     "Duplicate or mismatched host attempt receipt identity.")
             host_ids.add(expected_id)
+            host_receipts[expected_id] = record
             if record.get("disposition") == "outcome_unknown":
                 require(not record.get("finished_at") and not record.get("run_id") and record.get("outcome_unknown") == 1,
                         "A recovered unknown receipt cannot report a finish or linked result.")
@@ -287,6 +289,82 @@ def _verify(z, run_id, scenario_id, revision, digest, anchored):
             elif reported and record.get("native_attempt_id"):
                 require(record["native_attempt_id"] == native[reported]["attempt_id"],
                         "The host receipt refers to a different native attempt.")
+    # Optional v1 extension: practitioner phone observations on physical runs.
+    # Accept the stream only when every row strictly matches the manifest and host receipt.
+    phone_obs = manifest.get("phone_observations", [])
+    require(isinstance(phone_obs, list), "Invalid phone observation index.")
+    require(bool(phone_obs) == ("phone-observations.jsonl" in members),
+            "Missing or unreferenced phone observation stream.")
+    if phone_obs:
+        require(run["execution_channel"] == "physical",
+                "Phone observations require a physical execution channel.")
+        phone_records = _read(z, "phone-observations.jsonl").splitlines()
+        require(len(phone_records) == len(phone_obs), "Missing or extra phone observation records.")
+        seen_phone_roles = set()
+        subject_keys = ("receipt_id", "scenario_run_id", "node_id", "iteration", "repetition", "attempt",
+                        "configuration_sha256", "admitted_at", "execution_channel", "actor_device_id",
+                        "actor_epoch_id", "target_device_id", "target_epoch_id")
+        for line, claim in zip(phone_records, phone_obs, strict=True):
+            record = _object(line)
+            require(record.pop("schema_version", None) == "canvas.phone-observation/1" and record == claim,
+                    "Phone observation stream differs from its manifest.")
+            require(record.get("scenario_run_id") == ident, "Phone observation belongs to another run.")
+            require("can_record" not in record and "previous_id" not in record,
+                    "Invalid portable phone observation record.")
+            rid = record.get("receipt_id")
+            role = record.get("role")
+            require(isinstance(rid, str) and rid in host_receipts and role in {"actor", "target"},
+                    "Phone observation references an unknown receipt or role.")
+            require((rid, role) not in seen_phone_roles, "Duplicate phone observation for receipt and role.")
+            seen_phone_roles.add((rid, role))
+            receipt = host_receipts[rid]
+            require(all(record.get(k) == receipt.get(k) for k in ("node_id", "iteration", "repetition", "attempt")),
+                    "Phone observation coordinates differ from its host receipt.")
+            did = record.get("device_id")
+            epoch = record.get("epoch_id")
+            require(isinstance(did, str) and bool(did) and isinstance(epoch, str)
+                    and did == receipt.get(f"{role}_device_id") and epoch == receipt.get(f"{role}_epoch_id"),
+                    "Phone observation device or epoch differs from its host receipt.")
+            require(all(k in receipt for k in subject_keys),
+                    "Host receipt lacks phone observation binding fields.")
+            expected_subject = hashlib.sha256(
+                json.dumps([*(receipt[k] for k in subject_keys), role, did, epoch],
+                           ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            require(record.get("subject_sha256") == expected_subject,
+                    "Phone observation subject hash mismatch.")
+            outcome = record.get("outcome")
+            history_status = record.get("history_status")
+            unreadable = record.get("unreadable_entry_count")
+            history = record.get("history")
+            require(outcome in {"not_checked", "seen", "not_seen", "unclear"},
+                    "Invalid phone observation outcome.")
+            require(history_status in {"bound", "unbound", "scope_unavailable"},
+                    "Invalid phone observation history status.")
+            require(type(unreadable) is int and unreadable >= 0,
+                    "Invalid unreadable phone observation count.")
+            require(isinstance(history, list) and all(isinstance(h, dict) for h in history),
+                    "Invalid phone observation history.")
+            for h in history:
+                require(h.get("role") == role and h.get("outcome") in {"seen", "not_seen", "unclear"},
+                        "Invalid phone observation history entry.")
+            if history_status == "bound":
+                require(bool(epoch) and unreadable == 0,
+                        "Bound phone observation lacks epoch or has unreadable entries.")
+                for idx, h in enumerate(history):
+                    expected_prev = history[idx - 1].get("id") if idx else ""
+                    require(h.get("device_id") == did and h.get("epoch_id") == epoch
+                            and h.get("subject_sha256") == expected_subject and h.get("node_id") == record["node_id"]
+                            and h.get("corrects") == expected_prev,
+                            "Bound phone observation history does not match its attempt.")
+                require(outcome == (history[-1]["outcome"] if history else "not_checked"),
+                        "Phone observation outcome differs from its history.")
+            elif history_status == "scope_unavailable":
+                require(not history and unreadable == 0 and outcome == "not_checked",
+                        "Unscoped phone observation cannot carry an outcome or history.")
+            else:
+                require((bool(history) or unreadable > 0) and outcome == "not_checked",
+                        "Unbound phone observation cannot carry an outcome.")
     by_result = {rid: {} for rid in native}
     used = set()
     for line, row in zip(records, manifest["activities"], strict=True):
@@ -323,7 +401,7 @@ def _verify(z, run_id, scenario_id, revision, digest, anchored):
                 and members[datafile] == item["bytes"], "Included file conflicts with its recorded digest or size.")
     require(attached == {name for name in members if name.startswith("artefacts/")}
             and len(attached) == integ["verified_count"], "Unlisted or missing files.")
-    require(set(members) <= _REQUIRED | {"scenario-revision.json", "INTEGRITY_NOTES.txt", "host-attempts.jsonl"} | attached,
+    require(set(members) <= _REQUIRED | {"scenario-revision.json", "INTEGRITY_NOTES.txt", "host-attempts.jsonl", "phone-observations.jsonl"} | attached,
             "Unexpected file in a full package.")
     if integ["status"] != "verified" or not attached or integ.get("issues"):
         gaps.add("The export flags missing or incomplete material.")

@@ -1093,7 +1093,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.preview:
                 raise PermissionError("Open the saved scenario in Normal to review its handset scope.")
             from puma_canvas.normal_saved_plan import current
-            self._json(current(body.get("scenario_id"), body.get("revision")))
+            from puma_canvas.normal_bench import load_profile as _load_bench
+            _bp = None
+            try:
+                _bp = _load_bench(wb.DATA, project=wb.PROJECT)
+            except PermissionError:
+                _bp = None
+            self._json(current(body.get("scenario_id"), body.get("revision"), bench_profile=_bp))
         elif route == "/api/scenarios/preview-bindings":
             self._json(scenario_engine.preview_run_bindings(body))
         elif route == "/api/scenarios/validate":
@@ -1103,9 +1109,15 @@ class Handler(BaseHTTPRequestHandler):
             val = scenario_engine.validate_scenario(body, require_live_devices=check_live)
             if check_live and not self.server.preview and body.get("id") and type(body.get("revision")) is int:
                 from puma_canvas.normal_saved_plan import current
+                from puma_canvas.normal_bench import load_profile as _load_bench
+                _bp = None
+                try:
+                    _bp = _load_bench(wb.DATA, project=wb.PROJECT)
+                except PermissionError:
+                    _bp = None
                 try:
                     val["owned_plan"] = current(body["id"], body["revision"], candidate=body,
-                                                checked_fingerprint=val.get("fingerprint"))
+                                                checked_fingerprint=val.get("fingerprint"), bench_profile=_bp)
                 except (LookupError, ValueError, wb.ConflictError):
                     # Editing or invalid topology cannot produce a seal for the last saved body.
                     pass
@@ -1153,6 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
                 confirmed_physical_artifacts=body.get("confirmed_physical_artifacts") is True,
                 recording_session_id=str(body.get("recording_session_id") or ""),
                 exploratory_grant=str(body.get("exploratory_grant") or ""),
+                marker_replay=body.get("marker_replay"),
             ), 201)
         elif route.startswith("/api/scenario-tests/") and route.endswith("/step"):
             self._require_live("Step physical test")
@@ -1177,6 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
                 exploratory_grant=str(body.get("exploratory_grant") or ""),
                 normal_bench_sha256=bench_approval, normal_plan_digest=owned_digest,
                 normal_device_permissions=scoped_permissions,
+                marker_replay=body.get("marker_replay"),
             )
             self._json(res, 202)
         elif route == "/api/scenarios/validate-subset":
@@ -1417,6 +1431,37 @@ class Handler(BaseHTTPRequestHandler):
         elif re.fullmatch(r"/api/scenario-runs/[^/]+/phone-observations", route):
             import observations
             self._json(observations.append_phone_check(route.split("/")[3], body), 201)
+        elif route.startswith("/api/scenario-runs/") and route.endswith("/manual-boundary/verify"):
+            self._require_live("Verify paused manual boundary")
+            parts = route.split("/")
+            if len(parts) != 6 or not isinstance(body, dict):
+                raise ValueError("Invalid manual boundary verification path.")
+            from puma_canvas.engine.manual_checkpoint import verify_boundary_and_authorize_resume
+            with wb.transaction() as db:
+                result = verify_boundary_and_authorize_resume(
+                    db,
+                    scenario_run_id=parts[3],
+                    node_id=str(body.get("node_id") or ""),
+                    operator=str(body.get("operator") or ""),
+                    outcome=str(body.get("outcome") or ""),
+                    note=str(body.get("note") or ""),
+                    fresh_state_check=str(body.get("fresh_state_check") or ""),
+                    fresh_state_sha256=str(body.get("fresh_state_sha256") or ""),
+                    device_epoch_id=str(body.get("device_epoch_id") or ""),
+                )
+            self._json(result)
+        elif route.startswith("/api/scenario-runs/") and route.endswith("/resume"):
+            self._require_live("Resume paused mixed plan")
+            parts = route.split("/")
+            if len(parts) != 5 or not isinstance(body, dict):
+                raise ValueError("Invalid mixed-plan resume path.")
+            res = scenario_engine.resume_mixed_plan(
+                parts[3],
+                str(body.get("node_id") or ""),
+                str(body.get("resume_token") or ""),
+                entered_or_completed_node_ids=list(body.get("entered_or_completed_node_ids") or []),
+            )
+            self._json(res, 202)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/cancel"):
             self._json(scenario_engine.cancel_scenario_run(route.split("/")[3]))
         elif route.startswith("/api/scenario-runs/") and route.endswith("/untouched-draft"):

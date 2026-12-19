@@ -11,7 +11,7 @@ import json
 import re
 import subprocess
 
-from puma_canvas.normal_bench import CHROME, EXPECTED_VERSIONS
+from puma_canvas.normal_bench import APPROVED_PORT_RANGE, CHROME, EXPECTED_VERSIONS
 
 HELPERS = ("io.appium.settings", "io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test")
 POLICY = ("hidden_api_policy", "hidden_api_policy_pre_p_apps", "hidden_api_policy_p_apps")
@@ -132,9 +132,9 @@ def compare_cleanup_machine(before, after):
 def observe_existing_host(*, runtime_files, port, pid, system_port, locator, reviewed_cli_sha256):
     """Compare separately retained file digests with one already-established listener."""
     if (set(runtime_files) != set(EXPECTED_VERSIONS) or type(pid) is not int or not 1 <= pid < 2**31
-            or type(port) is not int or port not in (4723,4725)
+            or type(port) is not int or port not in APPROVED_PORT_RANGE
             or type(system_port) is not int or not 8200 <= system_port <= 8299):
-        raise ValueError("Use exact reviewed host identities and one of the independent bench listener/driver ports.")
+        raise ValueError("Use exact reviewed host identities and an approved bench loopback listener/driver port (4723..4799).")
     observed = {}
     for name, entry in runtime_files.items():
         path = Path(entry["path"])
@@ -195,7 +195,7 @@ def verify_canonical_appium_command(*, argv, node, appium_manifest, reviewed_cli
     """
     if not isinstance(argv,str) or not re.fullmatch(r"[a-f0-9]{64}",reviewed_cli_sha256 or ""):
         raise ValueError("An independently retained Appium CLI digest is required.")
-    if type(port) is not int or port not in (4723,4725):
+    if type(port) is not int or port not in APPROVED_PORT_RANGE:
         raise ValueError("The process does not have an approved loopback port.")
     node = Path(node).resolve(strict=True)
     manifest = Path(appium_manifest).resolve(strict=True)
@@ -225,8 +225,10 @@ def verify_canonical_appium_command(*, argv, node, appium_manifest, reviewed_cli
             "driver_runtime_independently_verified":False}
 
 
-def installed_pin_inventory(*, adb, node, appium_manifest, driver_manifest, node_version_reader):
+def installed_pin_inventory(*, adb, node, appium_manifest, driver_manifest, node_version_reader, ports=(4723, 4725)):
     """Observe exact approved existing files only; never start ADB, Node or Appium."""
+    if not ports or any(type(port) is not int or port not in APPROVED_PORT_RANGE for port in ports):
+        raise ValueError("All requested Appium loopback ports must be within 4723..4799.")
     p = {key:Path(value).resolve(strict=True) for key,value in
          (("adb",adb),("node",node),("appium",appium_manifest),("uiautomator2",driver_manifest))}
     if p["adb"].name.casefold()!="adb.exe" or p["node"].name.casefold()!="node.exe":
@@ -260,7 +262,7 @@ def installed_pin_inventory(*, adb, node, appium_manifest, driver_manifest, node
     files["node"]={"path":str(p["node"]),"sha256":sha256(p["node"].read_bytes()).hexdigest(),"version":observed_node}
     owner_fmt=[p["node"],cli]
     launch={str(port):subprocess.list2cmdline([*map(str,owner_fmt),"--address","127.0.0.1","--port",str(port),
-                                              "--use-drivers","uiautomator2"]) for port in (4723,4725)}
+                                              "--use-drivers","uiautomator2"]) for port in ports}
     return {"schema":"canvas.windows-installed-pin-inventory/1","host_files":files,
             "adb":{"path":str(p["adb"]),"sha256":sha256(p["adb"].read_bytes()).hexdigest(),
                    "platform_tools_version":version[1]},

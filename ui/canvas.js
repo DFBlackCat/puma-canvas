@@ -287,6 +287,7 @@ function resetToBlankScenario() {
   state.bpActiveRep = {};
   state.activeTest = null;
   state.lastValidation = null;
+  latestAuthoringCheck = null;
   state.nextCompat = null;
   state.bpNextCompat = null;
   state.nodeIssues = {};
@@ -362,6 +363,7 @@ function restoreSnapshot(rawJson) {
   const { selection = [], edge = "", ...snap } = JSON.parse(rawJson);
   Object.assign(state.scenario, snap);
   state.lastValidation = null;
+  latestAuthoringCheck = null;
   state.selectedNodes = new Set(selection.filter((id) => snap.nodes.some((n) => n.id === id)));
   state.selectedEdgeId = snap.edges.some((e) => e.id === edge) ? edge : "";
   renderCanvas();
@@ -1236,6 +1238,7 @@ async function validateCurrentScenario(silent = false) {
     if (current()) {
       state.validationUnavailable = true;
       state.lastValidation = null;
+      latestAuthoringCheck = null;
       state.nodeIssues = {};
       state.nodeFixes = {};
       renderCanvas();
@@ -1281,6 +1284,9 @@ const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, register
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
   refreshRunsSummaryBadge: () => refreshRunsSummaryBadge(), renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
   scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
+  syncAuthoringCheck: (validation, snapshot = "") => {
+    latestAuthoringCheck = validation ? { snapshot, validation } : null;
+  },
 });
 
 function applyLoadedScenario(scn, {draft = false} = {}) {
@@ -1296,6 +1302,7 @@ function applyLoadedScenario(scn, {draft = false} = {}) {
   state.nodeIssues = {};
   state.nodeFixes = {};
   state.lastValidation = null;
+  latestAuthoringCheck = null;
   state.nextCompat = null;
   state.bpNextCompat = null;
   state.activeRun = null;

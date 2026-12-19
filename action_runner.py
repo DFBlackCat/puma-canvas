@@ -1030,6 +1030,37 @@ def _execute(config, cls, session, device, output, version, android):
                         finally:
                             nav_ms = int((time.monotonic() - nav_t0) * 1000)
 
+                        # Pre-consume verification for exact device-produced file bindings (fail-closed)
+                        _df_bindings = config.get("device_file_bindings") or []
+                        if _df_bindings:
+                            import workbench as _wb_df
+                            from puma_canvas.engine.device_file_chain import resolve_and_verify_consumer_input
+                            def _adb_file_probe(dev_path, content_uri):
+                                target_path = str(dev_path or "").strip()
+                                if not target_path:
+                                    return None
+                                sz = int(subprocess.check_output(
+                                    ["adb", "-s", device, "shell", "stat", "-c", "%s", target_path],
+                                    text=True, encoding="utf-8", timeout=10,
+                                ).strip())
+                                dg_line = subprocess.check_output(
+                                    ["adb", "-s", device, "shell", "sha256sum", target_path],
+                                    text=True, encoding="utf-8", timeout=20,
+                                ).strip()
+                                dg = dg_line.split()[0] if dg_line else ""
+                                return {"size_bytes": sz, "sha256": dg}
+                            with _wb_df.transaction() as _df_db:
+                                for _dfb in _df_bindings:
+                                    resolve_and_verify_consumer_input(
+                                        _df_db,
+                                        receipt_id=_dfb["receipt_id"],
+                                        consumer_device_id=config.get("device_id") or "",
+                                        consumer_device_serial_sha256=(config.get("_private_normal_bench_context") or {}).get("hardware_serial_sha256") or "",
+                                        consumer_app_id=config.get("id") or "",
+                                        consumer_action_id=step["action"],
+                                        consumer_field=_dfb["field"],
+                                        live_probe=_adb_file_probe,
+                                    )
                         # Phase 2: Intended activity execution WITHOUT blind @action re-invocation
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()

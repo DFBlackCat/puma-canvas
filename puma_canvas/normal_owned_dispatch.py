@@ -30,10 +30,10 @@ def check_permission(record, *, now=None):
         raise OwnedPlanChanged("The reviewed time window for this test phone is no longer current. No new activity will run.")
 
 
-def reviewed_run_evidence(saved, expanded, phones, fingerprint, digest, permissions):
+def reviewed_run_evidence(saved, expanded, phones, fingerprint, digest, permissions, *, bench_profile=None):
     """Freeze the already-consumed operator authority, not a driver or observation claim."""
     from puma_canvas.normal_saved_plan import describe, require_match
-    contract = require_match(digest, describe(saved, expanded, phones, fingerprint))
+    contract = require_match(digest, describe(saved, expanded, phones, fingerprint, bench_profile=bench_profile))
     roles = {step["target"]["digest"] for step in contract["steps"]}
     if not isinstance(permissions, dict) or set(permissions) != roles:
         raise PermissionError("Confirm the exact test phones again before starting this run.")
@@ -121,7 +121,14 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
                 raise OwnedPlanChanged("The exact test-phone pledge is no longer current. Review the phone again.") from error
             if active != required["pledge_id"]:
                 raise OwnedPlanChanged("The test-phone pledge changed after approval. Review this run again.")
-            live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"])
+            bench_profile = None
+            if config.get("normal_bench_sha256"):
+                try:
+                    from puma_canvas.normal_bench import load_profile
+                    bench_profile = load_profile(wb.DATA, project=wb.PROJECT)
+                except PermissionError:
+                    bench_profile = None
+            live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"], bench_profile=bench_profile)
             if (approved.get("digest") != proof["digest"] or live.get("blockers")
                     or not any(n["id"] == proof["node"] and n["target"]["digest"] == _sha(row["actor_device_id"])
                                for n in live["steps"])):

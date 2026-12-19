@@ -88,10 +88,11 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
         bad = sorted(origins & {"synthetic", "unknown"})[0]
         raise PermissionError(f"Physical runner dispatch blocked: ineligible device origin '{bad}'.")
     bench = None
+    outer_bench = None
     if config.get("normal_bench_sha256"):
-        from puma_canvas.normal_bench import check_compiled, load_profile, target_profile
-        bench = load_profile(wb.DATA, project=wb.PROJECT)
-        bench = target_profile(bench, config.get("device_id"))
+        from puma_canvas.normal_bench import check_compiled, is_v2_profile, load_profile, target_profile
+        outer_bench = load_profile(wb.DATA, project=wb.PROJECT)
+        bench = target_profile(outer_bench, config.get("device_id"))
         check_compiled(config, serial, bench)
         from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
         check_owned_dispatch(config, serial, 'executor')
@@ -138,7 +139,16 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     if receiving_id and receiving_id != target_did:
         serials.add(live_by_id[receiving_id].get("serial") or "")
     attempt = str(config.get("attempt_id") or output_dir.name)
-    quarantine = begin(wb.DATA, serials, attempt)
+    _srun_id = prov.get("scenario_run_id") or (config.get("owned_plan_dispatch") or {}).get("run")
+    _owned_digest = (config.get("owned_plan_dispatch") or {}).get("digest")
+    _allow_same_run = False
+    if outer_bench is not None and _srun_id and _owned_digest:
+        from puma_canvas.normal_bench import is_v2_profile
+        _allow_same_run = bool(is_v2_profile(outer_bench))
+    quarantine = begin(
+        wb.DATA, serials, attempt,
+        scenario_run_id=_srun_id, owned_plan_digest=_owned_digest, allow_same_run=_allow_same_run,
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     script = output_dir / "node_runner.py"
     runner_src = (wb.PROJECT / "action_runner.py").read_text(encoding="utf-8")
@@ -157,7 +167,7 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     with port_owner, log_path.open("wb") as log_file:
         if isinstance(cancel_event, ExecutionStop):
             with cancel_event.dispatch_lock:
-                cancel_event.check_dispatch()
+                cancel_event.check_dispatch(device_id=target_did)
                 proc = subprocess.Popen(cmd, cwd=wb.PROJECT, stdout=log_file, stderr=subprocess.STDOUT, env=process_env)
                 cancel_event.runner_directories.add(output_dir)
         else:

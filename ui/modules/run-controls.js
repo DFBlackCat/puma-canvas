@@ -9,8 +9,23 @@ import { renderRunPlanReview } from "/modules/run-review.js";
 export function createRunControls({
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
   refreshRunsSummaryBadge, renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
-  scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast
+  scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
+  syncAuthoringCheck = null,
 }) {
+  function syncCheckState(val, snapshot, exactComplete) {
+    if (typeof syncAuthoringCheck !== "function") return;
+    const phones = val?.layers?.operational?.devices || [];
+    const readiness = val?.normal_run_readiness;
+    const passed = state.config?.preview
+      ? val?.logical_valid === true
+      : Boolean(exactComplete && state.runMode === "complete" && !state.recActiveId &&
+          val?.valid === true && val.logical_valid === true && val.operational_ready === true &&
+          val.layers?.operational?.ready === true && readiness?.server_status === "ready" &&
+          Array.isArray(readiness.issues) && readiness.issues.length === 0 && phones.length > 0 &&
+          phones.every(d => d.origin === "physical" && d.recorded_device_kind === "physical" &&
+            d.transport_qualification === "supervised_bench" && d.test_device_pledge === "recorded"));
+    syncAuthoringCheck(passed ? val : null, passed ? snapshot : "");
+  }
   function openStepRunConfirmDialog(exploratoryFingerprint = "", checkedFingerprint = "", phones = [], planReview = "", effectsHtml = "") {
     if (state.config?.preview) {
       toast("Preview mode disables physical device execution (connect handsets & Appium in live mode).", true);
@@ -479,6 +494,7 @@ export function createRunControls({
     const scopeChanged = () => {
       if (state.lastValidation === val) {
         state.lastValidation = null;
+        if (typeof syncAuthoringCheck === "function") syncAuthoringCheck(null);
         renderCanvas();
       }
       body.innerHTML = '<p>Plan or selection changed. The previous review no longer applies. Return to your current plan and choose Review run.</p>';
@@ -504,14 +520,16 @@ export function createRunControls({
         // Unlike runScenario(), this continuation has no path to save, consent
         // or dispatch, even if every prerequisite is now clear.
         const snapshot = structuredClone(state.scenario);
+        const exactSnapshot = JSON.stringify(snapshot);
         const statusScope = captureRunStatusScope(state);
         const next = await api("scenarios/validate", { ...snapshot, require_live_devices:true });
         if (!visible()) return;
         if (!current()) { scopeChanged(); return; }
         state.lastValidation = next;
         state.validationUnavailable = false;
-        rememberRunStatusCheck(state, next, () => statusScope() && current(),
-          state.runMode === "complete" && Boolean(state.scenario.id) && !isScenarioDirty());
+        const exactComplete = state.runMode === "complete" && Boolean(state.scenario.id) && !isScenarioDirty();
+        rememberRunStatusCheck(state, next, () => statusScope() && current(), exactComplete);
+        syncCheckState(next, exactSnapshot, exactComplete);
         state.nodeIssues = next.node_issues || {}; state.nodeFixes = next.node_fixes || {};
         renderCanvas();
         if (showNormalRunBlockers(next, context, preferredId, !next.valid || !next.operational_ready)) return;
@@ -852,6 +870,7 @@ export function createRunControls({
     };
     const sourceDraft = state.scenario;
     const plan = structuredClone(sourceDraft);
+    const exactSnapshot = JSON.stringify(plan);
     const statusScope = captureRunStatusScope(state);
     const snapshot = scenarioDirtyFingerprint(plan);
     const context = reviewContext();
@@ -913,13 +932,27 @@ export function createRunControls({
       }
     }
 
-    const val = await api("scenarios/validate", { ...plan, require_live_devices: !state.config.preview });
+    let val;
+    try {
+      val = await api("scenarios/validate", { ...plan, require_live_devices: !state.config.preview });
+    } catch (error) {
+      if (!changed()) {
+        state.validationUnavailable = true;
+        state.lastValidation = null;
+        state.nodeIssues = {};
+        state.nodeFixes = {};
+        if (typeof syncAuthoringCheck === "function") syncAuthoringCheck(null);
+        renderCanvas();
+      }
+      throw error;
+    }
     if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
     planContext.iterations = state.repeatIterations;
     state.lastValidation = val;
     state.validationUnavailable = false;
-    rememberRunStatusCheck(state, val, () => statusScope() && context.current(),
-      mode === "complete" && !needsSave && !exploratoryFingerprint);
+    const exactComplete = mode === "complete" && !needsSave && !exploratoryFingerprint;
+    rememberRunStatusCheck(state, val, () => statusScope() && context.current(), exactComplete);
+    syncCheckState(val, exactSnapshot, exactComplete);
     state.nodeIssues = val.node_issues || {};
     state.nodeFixes = val.node_fixes || {};
     renderCanvas();

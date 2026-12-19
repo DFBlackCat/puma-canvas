@@ -303,7 +303,8 @@ def _resolve_execution_channel_and_executor(
                 raise PermissionError("The exact supervised bench profile changed.")
             if plan_edges is None:
                 raise PermissionError("Review the complete saved dependency graph before running.")
-            check_plan({"nodes": active_nodes, "edges": plan_edges}, devs, bench)
+            check_plan({"nodes": active_nodes, "edges": plan_edges}, devs, bench,
+                       plan_digest=normal_plan_digest or None)
         else:
             wb.require_qualified_physical_transport()
     phys_exec = explicit_arg or _default_node_executor
@@ -321,6 +322,7 @@ class ExecutionStop(threading.Event):
         super().__init__()
         self.dispatch_lock = threading.Lock()
         self.transport_failed = False
+        self.device_transport_failed = set()
         self.runner_directories = set()
 
     def set(self):
@@ -334,14 +336,21 @@ class ExecutionStop(threading.Event):
         with self.dispatch_lock:
             self.transport_failed = True
 
-    def check_dispatch(self):
-        if self.is_set() or self.transport_failed:
+    def block_device_transport(self, device_id: str):
+        with self.dispatch_lock:
+            if device_id:
+                self.device_transport_failed.add(str(device_id))
+            else:
+                self.transport_failed = True
+
+    def check_dispatch(self, device_id: str | None = None):
+        if self.is_set() or self.transport_failed or (device_id and str(device_id) in self.device_transport_failed):
             raise DispatchPrevented("Stopped before runner dispatch.")
 
 
-def _admit_dispatch(stop):
+def _admit_dispatch(stop, device_id: str | None = None):
     with stop.dispatch_lock:
-        stop.check_dispatch()
+        stop.check_dispatch(device_id=device_id)
 
 
 def transport_failure(*diagnostic_values):
@@ -881,10 +890,11 @@ def _step_branch_selected(scn: dict, node_id: str, prior_steps: list[dict]) -> b
     }
     controls = {node["id"] for node in scn["nodes"] if node["kind"] in {"group", "loop", "condition", "parallel"}}
     waves, _ = _topological_waves(scn["nodes"], scn["edges"])
+    from puma_canvas.engine.scheduler import _incoming_join_satisfied
     for wave in waves:
         for nid in wave:
             edges = incoming[nid]
-            selected = not edges or any(_edge_is_eligible(edge, outcomes.get(edge["from"], {})) for edge in edges)
+            selected = _incoming_join_satisfied(edges, outcomes)
             if nid == node_id:
                 return selected
             if nid in controls:
@@ -1114,8 +1124,12 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         raise PermissionError("Review the exact saved plan and its assigned phones before confirming this run.")
     if normal_plan_digest and not normal_bench_sha256:
         raise PermissionError("A saved-plan seal is not physical execution authority.")
-    if normal_bench_sha256 and (rehearsal_fingerprint or mode != "complete" or iterations != 1 or selected_node_ids):
-        raise PermissionError("The supervised Normal bench is only for one complete approved action.")
+    if normal_bench_sha256:
+        from puma_canvas.normal_bench import is_v2_profile, load_profile as _load_bench
+        _loaded_bench = _load_bench(wb.DATA, project=wb.PROJECT)
+        _allow_v2_modes = is_v2_profile(_loaded_bench)
+        if rehearsal_fingerprint or (not _allow_v2_modes and (mode != "complete" or iterations != 1 or selected_node_ids)):
+            raise PermissionError("The supervised Normal bench is only for one complete approved action.")
     if rehearsal_fingerprint:
         import rehearsal
         import session_recorder
@@ -1163,8 +1177,10 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         raise ValueError("; ".join(e["message"] for e in val["errors"]))
     if normal_bench_sha256:
         from puma_canvas.normal_owned_dispatch import reviewed_run_evidence
+        from puma_canvas.normal_bench import load_profile as _load_bench
+        _bprof = _load_bench(wb.DATA, project=wb.PROJECT)
         val.update(reviewed_run_evidence(scn, exec_scn_pre, devs_now, val["fingerprint"],
-                                         normal_plan_digest, normal_device_permissions))
+                                         normal_plan_digest, normal_device_permissions, bench_profile=_bprof))
 
     if checked_fingerprint and checked_fingerprint != val["fingerprint"]:
         raise wb.ConflictError("The plan, device or app changed after confirmation. Check the plan again.")
@@ -1302,6 +1318,87 @@ def start_scenario_run(raw_or_id: dict | str, *, synchronous: bool = False,
         node_executor=node_executor,
         skip_live_check=skip_live_check,
     )
+
+
+def resume_mixed_plan(
+    srun_id: str,
+    node_id: str,
+    resume_token: str,
+    *,
+    entered_or_completed_node_ids: list[str] | None = None,
+    node_executor=None,
+    skip_live_check: bool = False,
+    synchronous: bool = False,
+) -> dict:
+    """Resume only unentered downstream steps of a paused mixed plan after human boundary verification.
+
+    Strictly consumes a single-use resume authorization bound to unentered canvas_recovery_tickets.
+    Already-entered or executed upstream nodes cannot replay.
+    """
+    from puma_canvas.engine.manual_checkpoint import consume_resume_authorization
+    from puma_canvas.engine.scheduler import _execute_scenario_worker
+
+    with wb.transaction() as db:
+        run_row = db.execute(
+            "SELECT id, scenario_id, scenario_revision, state, validation_json, fitness_json FROM scenario_runs WHERE id = ?",
+            (srun_id,),
+        ).fetchone()
+        if not run_row:
+            raise LookupError(f"Scenario run '{srun_id}' not found.")
+        rev_row = db.execute(
+            "SELECT body FROM scenario_revisions WHERE scenario_id = ? AND revision = ?",
+            (run_row["scenario_id"], run_row["scenario_revision"]),
+        ).fetchone()
+        if not rev_row:
+            raise LookupError("Frozen scenario revision for this run is missing.")
+        allowed_remaining = consume_resume_authorization(
+            db,
+            scenario_run_id=srun_id,
+            node_id=node_id,
+            resume_token=resume_token,
+            entered_or_completed_node_ids=list(entered_or_completed_node_ids or []),
+        )
+        saved_scn = json.loads(rev_row["body"])
+        val = json.loads(run_row["validation_json"] or "{}")
+        fit = json.loads(run_row["fitness_json"] or "{}")
+        db.execute(
+            "UPDATE scenario_runs SET state = 'running', summary = 'Resuming remaining steps after verified manual boundary...' WHERE id = ?",
+            (srun_id,),
+        )
+    if not allowed_remaining:
+        return get_scenario_run(srun_id)
+    exec_scn = expand_scenario_blueprints(saved_scn)
+    remaining_set = set(allowed_remaining)
+    active_nodes = [n for n in exec_scn["nodes"] if n["id"] in remaining_set]
+    devs_now = {d["id"]: d for d in wb.devices()}
+    assigned = {n.get(f) for n in active_nodes for f in ("device_id", "target_device_id")} - {"", None}
+    device_serials = {d["id"]: d.get("serial", "") for d in devs_now.values() if d["id"] in assigned}
+    cancel_ev = ExecutionStop()
+    with _SCENARIO_LOCK:
+        _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
+    kwargs = {
+        "node_executor": node_executor,
+        "owns_worker_tickets": bool(fit.get("continuation_protocol")),
+        "synthetic_profile": wb.DATA if fit.get("execution_channel") == "synthetic" else None,
+        "mode": "selected",
+        "selected_node_ids": list(allowed_remaining),
+        "fingerprint": str(val.get("fingerprint") or fit.get("fingerprint") or ""),
+        "skip_live_check": skip_live_check,
+    }
+    args = (srun_id, exec_scn, cancel_ev, device_serials)
+    if synchronous:
+        _execute_scenario_worker(*args, **kwargs)
+        with _SCENARIO_LOCK:
+            _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
+    else:
+        def _bg():
+            try:
+                _execute_scenario_worker(*args, **kwargs)
+            finally:
+                with _SCENARIO_LOCK:
+                    _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
+        threading.Thread(target=_bg, daemon=True).start()
+    return get_scenario_run(srun_id)
 
 
 def list_scenario_runs(scenario_id: str) -> list[dict]:
