@@ -168,7 +168,7 @@ class TestJournalStore(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         try:
             ver = migrations.apply_migrations(conn)
-            self.assertEqual(ver, 12)
+            self.assertGreaterEqual(ver, 12)
             mig_row = conn.execute(
                 "SELECT version, name FROM schema_migrations WHERE version = 12"
             ).fetchone()

@@ -913,7 +913,10 @@ function setWorkspaceMode(mode) {
   if (buildWorkspace) buildWorkspace.hidden = isJournal;
   if (scenarioBar) scenarioBar.hidden = isJournal;
   if (boardTools) boardTools.hidden = isJournal;
-  if (journalMount) journalMount.hidden = !isJournal;
+  if (journalMount) {
+    if (!isJournal) journalWorkspace?.close?.();
+    journalMount.hidden = !isJournal;
+  }
   const brandMark = $("#masthead-brand-mark");
   const brandName = $("#masthead-brand-name");
   if (brandMark) brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");

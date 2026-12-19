@@ -3,27 +3,129 @@
 Every automated action, manual activity annotation, lifecycle event, and
 practitioner outcome/amendment is recorded automatically into SQLite and
 chained in an append-only SHA-256 ledger under DATA/journal/.
-Original rows are never overwritten; amendments and outcome reviews append
-linked revision rows via amends_entry_id.
+Original rows are never overwritten or deleted (enforced by SQLite triggers);
+amendments, outcome reviews, session bindings, and retractions append linked
+revision rows via ``amends_entry_id`` / ``supersedes_entry_id``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
 import uuid
+from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+import journal_query
 import workbench as wb
 from execution_ledger import AppendOnlyLedger
 
 _LEDGER_LOCK = threading.Lock()
 
+
+class ConflictError(Exception):
+    """Raised when optimistic concurrency or duplicate constraints reject a journal write."""
+
+    def __init__(self, message: str, current: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.current = current
+
+
 VALID_ENTRY_KINDS = frozenset({"automated_action", "manual_activity", "lifecycle_event", "amendment"})
 VALID_DIRECTIONS = frozenset({"outbound", "inbound", "bidirectional", "local", "system"})
 VALID_PRACTITIONER_OUTCOMES = frozenset({"confirmed", "partial", "failed", "unable_to_confirm", "unreviewed"})
+VALID_ORIGIN_CLASSES = frozenset({
+    "automated_synthesis",
+    "manual_observation",
+    "system_audit",
+    "imported_artifact",
+})
+VALID_TRUTH_DOMAINS = frozenset({
+    "intended",
+    "execution_reported",
+    "observed",
+    "reviewed",
+})
+VALID_DATASET_PURPOSES = frozenset({
+    "actions_exploratory",
+    "ground_truth_validation",
+    "synthetic_demo",
+    "rehearsal",
+})
+
+RELATION_TYPES = (
+    "reply_to",
+    "reacts_to",
+    "edits",
+    "deletes",
+    "unsends",
+    "forwards",
+    "caused_by",
+    "precedes",
+    "corroborates",
+    "deviates_from",
+    "part_of",
+)
+CAUSAL_FORWARD_RELATIONS = frozenset({"precedes"})
+CAUSAL_REVERSE_RELATIONS = frozenset({
+    "caused_by", "reply_to", "reacts_to", "edits", "deletes", "unsends", "forwards",
+})
+
+_ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv"})
+
+_CANONICAL_APP_ID_MAP: dict[str, str] = {
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "android settings": "settings",
+    "settings": "settings",
+    "whatsapp": "whatsapp",
+    "discord": "discord",
+    "firefox": "firefox",
+    "mozilla firefox": "firefox",
+    "gmail": "gmail",
+    "google maps": "google_maps",
+    "maps": "google_maps",
+    "files": "files",
+    "google files": "files",
+    "files by google": "files",
+    "telegram": "telegram",
+    "signal": "signal",
+    "messages": "messages",
+    "sms": "messages",
+    "messages/sms": "messages",
+    "messages / sms": "messages",
+    "google messages": "messages",
+    "phone": "phone",
+    "dialer": "phone",
+    "contacts": "contacts",
+    "calendar": "calendar",
+    "google calendar": "calendar",
+    "camera": "camera",
+    "photos": "photos",
+    "google photos": "photos",
+    "notes": "notes",
+    "google keep": "notes",
+    "keep notes": "notes",
+    "clock": "clock",
+    "youtube": "youtube",
+}
+
+_V13_JOURNAL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("root_entry_id", "TEXT NOT NULL DEFAULT ''"),
+    ("supersedes_entry_id", "TEXT NOT NULL DEFAULT ''"),
+    ("revision_n", "INTEGER NOT NULL DEFAULT 1"),
+    ("truth_domain", "TEXT NOT NULL DEFAULT 'execution_reported'"),
+    ("origin_class", "TEXT NOT NULL DEFAULT 'automated_synthesis'"),
+    ("expected_artifact", "TEXT NOT NULL DEFAULT ''"),
+    ("media_descriptor", "TEXT NOT NULL DEFAULT ''"),
+    ("relations_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("retracted", "INTEGER NOT NULL DEFAULT 0"),
+    ("retraction_reason", "TEXT NOT NULL DEFAULT ''"),
+)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS journal_entries (
@@ -66,7 +168,17 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   amendment_reason TEXT NOT NULL DEFAULT '',
   source_key TEXT NOT NULL DEFAULT '',
   recorded_at TEXT NOT NULL,
-  ledger_hash TEXT NOT NULL DEFAULT ''
+  ledger_hash TEXT NOT NULL DEFAULT '',
+  root_entry_id TEXT NOT NULL DEFAULT '',
+  supersedes_entry_id TEXT NOT NULL DEFAULT '',
+  revision_n INTEGER NOT NULL DEFAULT 1,
+  truth_domain TEXT NOT NULL DEFAULT 'execution_reported',
+  origin_class TEXT NOT NULL DEFAULT 'automated_synthesis',
+  expected_artifact TEXT NOT NULL DEFAULT '',
+  media_descriptor TEXT NOT NULL DEFAULT '',
+  relations_json TEXT NOT NULL DEFAULT '[]',
+  retracted INTEGER NOT NULL DEFAULT 0,
+  retraction_reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_journal_entries_started ON journal_entries(started_at, seq);
 CREATE INDEX IF NOT EXISTS idx_journal_entries_device ON journal_entries(device_id, started_at);
@@ -75,16 +187,133 @@ CREATE INDEX IF NOT EXISTS idx_journal_entries_session ON journal_entries(sessio
 CREATE INDEX IF NOT EXISTS idx_journal_entries_amends ON journal_entries(amends_entry_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_entries_source_key
   ON journal_entries(source_key) WHERE source_key != '';
+CREATE TABLE IF NOT EXISTS journal_entry_time_index (
+  entry_id TEXT PRIMARY KEY,
+  occurred_at_us INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_journal_time_us ON journal_entry_time_index(occurred_at_us);
+CREATE TABLE IF NOT EXISTS journal_relationships (
+  id TEXT PRIMARY KEY,
+  from_entry_id TEXT NOT NULL,
+  to_entry_id TEXT NOT NULL,
+  relation_type TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT 'practitioner',
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_rel_unique
+  ON journal_relationships(from_entry_id, to_entry_id, relation_type);
+CREATE TABLE IF NOT EXISTS journal_workspace_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  record_scope TEXT NOT NULL DEFAULT 'effective_only',
+  where_clause TEXT NOT NULL DEFAULT '',
+  sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
+  hidden_columns_json TEXT NOT NULL DEFAULT '[]',
+  density TEXT NOT NULL DEFAULT 'compact',
+  theme TEXT NOT NULL DEFAULT 'auto',
+  hover_preview INTEGER NOT NULL DEFAULT 1,
+  show_system_audit INTEGER NOT NULL DEFAULT 0,
+  sort_mode TEXT NOT NULL DEFAULT 'physical',
+  inspector_open INTEGER NOT NULL DEFAULT 1,
+  inspector_tab TEXT NOT NULL DEFAULT 'record',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_saved_filters (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  record_scope TEXT NOT NULL DEFAULT 'effective_only',
+  where_clause TEXT NOT NULL DEFAULT '',
+  sort_spec_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal_query_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  where_clause TEXT NOT NULL DEFAULT '',
+  summary_label TEXT NOT NULL DEFAULT '',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
 """
 
-_OUTBOUND_TOKENS = ("send", "call", "dial", "share", "post", "upload", "forward", "reply", "sms", "mms", "email", "mail", "comment", "tweet", "invite", "transfer")
+_OUTBOUND_TOKENS = (
+    "send", "call", "dial", "share", "post", "upload", "forward", "reply",
+    "sms", "mms", "email", "mail", "comment", "tweet", "invite", "transfer",
+)
 _INBOUND_TOKENS = ("receive", "incoming", "download", "fetch", "accept", "answer", "read_incoming", "check_inbox")
 _BIDIR_TOKENS = ("chat", "thread", "conversation", "sync", "exchange", "reciprocal", "call_pair", "two_way")
 _SYSTEM_TOKENS = ("device_reset", "epoch", "wipe", "undeploy", "quarantine", "hold", "system", "discovery")
 
 
-def ensure_schema(db) -> None:
+def ensure_schema(db: sqlite3.Connection) -> None:
+    """Idempotently ensure v13 journal tables, columns, backfill, and append-only triggers."""
     db.executescript(_SCHEMA_SQL)
+    je_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
+    for col_name, col_def in _V13_JOURNAL_COLUMNS:
+        if col_name not in je_cols:
+            db.execute(f"ALTER TABLE journal_entries ADD COLUMN {col_name} {col_def}")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_root ON journal_entries(root_entry_id, revision_n)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes ON journal_entries(supersedes_entry_id)")
+
+    existing_triggers = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'journal_entries'"
+        ).fetchall()
+    }
+    if "trg_journal_entries_no_update" not in existing_triggers:
+        # Backfill legacy v12 rows only before the append-only trigger is installed.
+        db.execute(
+            "UPDATE journal_entries "
+            "SET root_entry_id = CASE WHEN amends_entry_id != '' THEN amends_entry_id ELSE id END "
+            "WHERE root_entry_id = ''"
+        )
+        db.execute(
+            "UPDATE journal_entries "
+            "SET origin_class = CASE entry_kind "
+            "WHEN 'manual_activity' THEN 'manual_observation' "
+            "WHEN 'lifecycle_event' THEN 'system_audit' "
+            "ELSE 'automated_synthesis' END "
+            "WHERE origin_class = 'automated_synthesis' AND entry_kind IN ('manual_activity', 'lifecycle_event')"
+        )
+        db.execute(
+            "UPDATE journal_entries "
+            "SET truth_domain = CASE entry_kind "
+            "WHEN 'manual_activity' THEN 'observed' "
+            "WHEN 'amendment' THEN 'reviewed' "
+            "ELSE 'execution_reported' END "
+            "WHERE entry_kind IN ('manual_activity', 'amendment')"
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_journal_entries_no_update
+               BEFORE UPDATE ON journal_entries
+               BEGIN
+                 SELECT RAISE(ABORT, 'Journal entries are append-only; record a superseding revision instead.');
+               END"""
+        )
+    if "trg_journal_entries_no_delete" not in existing_triggers:
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_journal_entries_no_delete
+               BEFORE DELETE ON journal_entries
+               BEGIN
+                 SELECT RAISE(ABORT, 'Journal entries cannot be deleted; record a tombstone revision instead.');
+               END"""
+        )
+
+    has_sess = db.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'canvas_recording_sessions'"
+    ).fetchone()
+    if has_sess:
+        sess_cols = {row[1] for row in db.execute("PRAGMA table_info(canvas_recording_sessions)").fetchall()}
+        if "dataset_purpose" not in sess_cols:
+            db.execute(
+                "ALTER TABLE canvas_recording_sessions "
+                "ADD COLUMN dataset_purpose TEXT NOT NULL DEFAULT 'actions_exploratory'"
+            )
+        if "environment_snapshot_json" not in sess_cols:
+            db.execute(
+                "ALTER TABLE canvas_recording_sessions "
+                "ADD COLUMN environment_snapshot_json TEXT NOT NULL DEFAULT '{}'"
+            )
 
 
 def _now() -> str:
@@ -95,7 +324,7 @@ def _parse_iso(val: str) -> datetime | None:
     text = str(val or "").strip()
     if not text:
         return None
-    if text.endswith("Z"):
+    if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
@@ -115,6 +344,42 @@ def compute_duration_ms(started_at: str, finished_at: str) -> int:
     return max(0, int(round(delta)))
 
 
+def infer_app_id(app_name: str, app_id: str = "") -> str:
+    """Return explicit app_id if provided, otherwise infer a canonical ID from display name."""
+    explicit = str(app_id or "").strip()
+    if explicit:
+        return explicit
+    norm = " ".join(str(app_name or "").strip().lower().split())
+    if not norm:
+        return ""
+    if norm in _CANONICAL_APP_ID_MAP:
+        return _CANONICAL_APP_ID_MAP[norm]
+    return ""
+
+
+def _default_origin_class(entry_kind: str) -> str:
+    if entry_kind == "manual_activity":
+        return "manual_observation"
+    if entry_kind == "lifecycle_event":
+        return "system_audit"
+    return "automated_synthesis"
+
+
+def _default_truth_domain(entry_kind: str) -> str:
+    if entry_kind == "manual_activity":
+        return "observed"
+    if entry_kind == "amendment":
+        return "reviewed"
+    return "execution_reported"
+
+
+def _short_device_id(device_id: str) -> str:
+    did = str(device_id or "").strip()
+    if not did:
+        return ""
+    return f"…{did[-6:]}" if len(did) >= 6 else did
+
+
 def derive_data_direction(
     action_id: str = "",
     app_id: str = "",
@@ -132,7 +397,10 @@ def derive_data_direction(
     if any(tok in act for tok in _BIDIR_TOKENS):
         return "bidirectional"
     has_other_device = bool(target_device_id and target_device_id != device_id)
-    has_recipient = any(bool(str(p.get(k) or "").strip()) for k in ("recipient", "to", "contact", "phone_number", "target_account", "target_handle", "email_to"))
+    has_recipient = any(
+        bool(str(p.get(k) or "").strip())
+        for k in ("recipient", "to", "contact", "phone_number", "target_account", "target_handle", "email_to")
+    )
     if any(tok in act for tok in _INBOUND_TOKENS):
         return "inbound"
     if any(tok in act for tok in _OUTBOUND_TOKENS) or has_other_device or has_recipient:
@@ -171,12 +439,12 @@ def _append_ledger_event(event_type: str, payload: dict[str, Any]) -> str:
         return ""
 
 
-def _next_seq(db) -> int:
+def _next_seq(db: sqlite3.Connection) -> int:
     row = db.execute("SELECT MAX(seq) FROM journal_entries").fetchone()
     return int(row[0] or 0) + 1
 
 
-def _active_session_info(db) -> tuple[str, str]:
+def _active_session_info(db: sqlite3.Connection) -> tuple[str, str]:
     try:
         row = db.execute(
             "SELECT id, name FROM canvas_recording_sessions WHERE status = 'recording' ORDER BY started_at DESC LIMIT 1"
@@ -198,7 +466,7 @@ def _safe_json_loads(raw: Any, default: Any) -> Any:
         return default
 
 
-def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
+def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
     ensure_schema(db)
     entry_id = str(row.get("id") or f"je-{uuid.uuid4().hex[:14]}")
     source_key = str(row.get("source_key") or "").strip()
@@ -211,6 +479,7 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Unsupported entry_kind: {entry_kind}")
     params = row.get("parameters") if isinstance(row.get("parameters"), dict) else _safe_json_loads(row.get("parameters_json"), {})
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
+    relations = row.get("relations") if isinstance(row.get("relations"), list) else _safe_json_loads(row.get("relations_json"), [])
     started_at = str(row.get("started_at") or "").strip()
     finished_at = str(row.get("finished_at") or "").strip()
     recorded_at = str(row.get("recorded_at") or _now()).strip()
@@ -232,6 +501,21 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
             str(row.get("device_id") or ""),
             str(row.get("counterparty_device_id") or ""),
         )
+    amends_entry_id = str(row.get("amends_entry_id") or "")
+    root_entry_id = str(row.get("root_entry_id") or amends_entry_id or entry_id)
+    supersedes_entry_id = str(row.get("supersedes_entry_id") or "")
+    revision_n = max(1, int(row.get("revision_n") or 1))
+    origin_class = str(row.get("origin_class") or "").strip().lower()
+    if origin_class not in VALID_ORIGIN_CLASSES:
+        origin_class = _default_origin_class(entry_kind)
+    truth_domain = str(row.get("truth_domain") or "").strip().lower()
+    if truth_domain not in VALID_TRUTH_DOMAINS:
+        truth_domain = _default_truth_domain(entry_kind)
+    expected_artifact = str(row.get("expected_artifact") or "").strip()
+    media_descriptor = str(row.get("media_descriptor") or "").strip()
+    retracted = 1 if row.get("retracted") else 0
+    retraction_reason = str(row.get("retraction_reason") or "").strip()
+
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     seq = _next_seq(db)
@@ -239,6 +523,11 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
         "id": entry_id,
         "seq": seq,
         "entry_kind": entry_kind,
+        "root_entry_id": root_entry_id,
+        "supersedes_entry_id": supersedes_entry_id,
+        "revision_n": revision_n,
+        "origin_class": origin_class,
+        "truth_domain": truth_domain,
         "device_id": str(row.get("device_id") or ""),
         "device_label": str(row.get("device_label") or ""),
         "scenario_run_id": str(row.get("scenario_run_id") or ""),
@@ -252,10 +541,16 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
         "duration_ms": duration_ms,
         "run_outcome": str(row.get("run_outcome") or ""),
         "practitioner_outcome": practitioner_outcome,
-        "amends_entry_id": str(row.get("amends_entry_id") or ""),
+        "amends_entry_id": amends_entry_id,
         "amendment_reason": str(row.get("amendment_reason") or ""),
+        "retracted": retracted,
+        "retraction_reason": retraction_reason,
     }
     ledger_hash = str(row.get("ledger_hash") or "")
+    # Append to SHA-256 ledger BEFORE INSERT so journal_entries never needs a post-insert UPDATE.
+    if not ledger_hash and not row.get("_skip_ledger"):
+        ledger_hash = _append_ledger_event(entry_kind, payload_for_hash)
+
     exit_code = row.get("exit_code")
     if exit_code is not None and not isinstance(exit_code, int):
         try:
@@ -264,6 +559,7 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
             exit_code = None
     attempt_val = row.get("attempt_index")
     attempt_int = 1 if attempt_val is None else int(attempt_val)
+
     db.execute(
         """INSERT INTO journal_entries (
              id, seq, entry_kind,
@@ -277,7 +573,10 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
              run_outcome, exit_code,
              practitioner_outcome, practitioner_note, practitioner_reviewed_at,
              evidence_refs_json, amends_entry_id, amendment_reason,
-             source_key, recorded_at, ledger_hash
+             source_key, recorded_at, ledger_hash,
+             root_entry_id, supersedes_entry_id, revision_n,
+             truth_domain, origin_class, expected_artifact, media_descriptor,
+             relations_json, retracted, retraction_reason
            ) VALUES (
              ?, ?, ?,
              ?, ?, ?,
@@ -290,6 +589,9 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
              ?, ?,
              ?, ?, ?,
              ?, ?, ?,
+             ?, ?, ?,
+             ?, ?, ?,
+             ?, ?, ?, ?,
              ?, ?, ?
            )""",
         (
@@ -328,29 +630,71 @@ def _insert_entry_row(db, row: dict[str, Any]) -> dict[str, Any]:
             str(row.get("practitioner_note") or ""),
             str(row.get("practitioner_reviewed_at") or ""),
             json.dumps(evidence, ensure_ascii=False, default=str),
-            str(row.get("amends_entry_id") or ""),
+            amends_entry_id,
             str(row.get("amendment_reason") or ""),
             source_key,
             recorded_at,
             ledger_hash,
+            root_entry_id,
+            supersedes_entry_id,
+            revision_n,
+            truth_domain,
+            origin_class,
+            expected_artifact,
+            media_descriptor,
+            json.dumps(relations, ensure_ascii=False, default=str),
+            retracted,
+            retraction_reason,
         ),
     )
-    if not ledger_hash and not row.get("_skip_ledger"):
-        ledger_hash = _append_ledger_event(entry_kind, payload_for_hash)
-        if ledger_hash:
-            db.execute("UPDATE journal_entries SET ledger_hash = ? WHERE id = ?", (ledger_hash, entry_id))
+    try:
+        occ_us = journal_query.parse_iso_to_utc_us(started_at)
+    except Exception:
+        try:
+            occ_us = journal_query.parse_iso_to_utc_us(recorded_at)
+        except Exception:
+            occ_us = journal_query.parse_iso_to_utc_us(_now())
+    db.execute(
+        "INSERT OR IGNORE INTO journal_entry_time_index(entry_id, occurred_at_us) VALUES (?, ?)",
+        (entry_id, occ_us),
+    )
     saved = db.execute("SELECT * FROM journal_entries WHERE id = ?", (entry_id,)).fetchone()
     return _row_to_dict(saved)
 
 
-def _row_to_dict(row) -> dict[str, Any]:
+def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     d["parameters"] = _safe_json_loads(d.pop("parameters_json", "{}"), {})
     d["evidence_refs"] = _safe_json_loads(d.pop("evidence_refs_json", "[]"), [])
+    d["relations"] = _safe_json_loads(d.pop("relations_json", "[]"), [])
+    d["retracted"] = bool(d.get("retracted", 0))
+    d["revision_n"] = int(d.get("revision_n") or 1)
+    d["root_entry_id"] = str(d.get("root_entry_id") or d.get("amends_entry_id") or d.get("id") or "")
+    d["supersedes_entry_id"] = str(d.get("supersedes_entry_id") or "")
+    d["origin_class"] = str(d.get("origin_class") or _default_origin_class(str(d.get("entry_kind") or "")))
+    d["truth_domain"] = str(d.get("truth_domain") or _default_truth_domain(str(d.get("entry_kind") or "")))
+    d["expected_artifact"] = str(d.get("expected_artifact") or "")
+    d["media_descriptor"] = str(d.get("media_descriptor") or "")
+    d["retraction_reason"] = str(d.get("retraction_reason") or "")
     return d
 
 
-def _lookup_device_label(db, device_id: str, fallback: str = "") -> str:
+def _latest_for_root(db: sqlite3.Connection, entry_id: str) -> sqlite3.Row:
+    target = db.execute("SELECT * FROM journal_entries WHERE id = ?", (entry_id,)).fetchone()
+    if not target:
+        raise LookupError(f"Journal entry '{entry_id}' not found.")
+    root_id = str(target["root_entry_id"] or target["amends_entry_id"] or target["id"])
+    latest = db.execute(
+        """SELECT * FROM journal_entries
+           WHERE root_entry_id = ? OR id = ? OR amends_entry_id = ?
+           ORDER BY revision_n DESC, seq DESC, id DESC
+           LIMIT 1""",
+        (root_id, root_id, root_id),
+    ).fetchone()
+    return latest or target
+
+
+def _lookup_device_label(db: sqlite3.Connection, device_id: str, fallback: str = "") -> str:
     if not device_id:
         return fallback
     row = db.execute("SELECT alias, details FROM devices WHERE id = ?", (device_id,)).fetchone()
@@ -363,7 +707,48 @@ def _lookup_device_label(db, device_id: str, fallback: str = "") -> str:
     return str(det.get("model") or fallback or device_id)
 
 
-def _lookup_scenario_meta(db, scenario_run_id: str) -> dict[str, Any]:
+def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, str]], dict[str, str], dict[str, str]]:
+    """Return known_devices, device_display_map, and device_short_map with collision disambiguation."""
+    raw_rows = db.execute("SELECT id, alias, details FROM devices ORDER BY alias ASC").fetchall()
+    parsed: list[tuple[str, str, str]] = []
+    alias_counts: dict[str, int] = {}
+    model_counts: dict[str, int] = {}
+    for r in raw_rows:
+        did = str(r["id"] or "")
+        alias = str(r["alias"] or "").strip()
+        det = _safe_json_loads(r["details"], {})
+        model = str(det.get("model") or "").strip()
+        base = alias or model or did
+        parsed.append((did, base, model))
+        ak = base.strip().lower()
+        if ak:
+            alias_counts[ak] = alias_counts.get(ak, 0) + 1
+        mk = model.strip().lower()
+        if mk:
+            model_counts[mk] = model_counts.get(mk, 0) + 1
+
+    known_devices: list[dict[str, str]] = []
+    display_map: dict[str, str] = {}
+    short_map: dict[str, str] = {}
+    for did, base, model in parsed:
+        short_id = _short_device_id(did)
+        collides = alias_counts.get(base.strip().lower(), 0) >= 2 or (
+            bool(model) and model_counts.get(model.strip().lower(), 0) >= 2
+        )
+        disp = f"{base} · ID {short_id}" if (collides and short_id) else base
+        short_map[did] = short_id
+        display_map[did] = disp
+        known_devices.append({
+            "id": did,
+            "label": base,
+            "model": model,
+            "short_id": short_id,
+            "display_label": disp,
+        })
+    return known_devices, display_map, short_map
+
+
+def _lookup_scenario_meta(db: sqlite3.Connection, scenario_run_id: str) -> dict[str, Any]:
     if not scenario_run_id:
         return {}
     row = db.execute(
@@ -386,7 +771,7 @@ def _lookup_scenario_meta(db, scenario_run_id: str) -> dict[str, Any]:
     }
 
 
-def _lookup_active_epoch(db, device_id: str) -> str:
+def _lookup_active_epoch(db: sqlite3.Connection, device_id: str) -> str:
     if not device_id:
         return ""
     row = db.execute(
@@ -396,7 +781,7 @@ def _lookup_active_epoch(db, device_id: str) -> str:
     return str(row["id"] or "") if row else ""
 
 
-def _lookup_session_name(db, session_id: str) -> str:
+def _lookup_session_name(db: sqlite3.Connection, session_id: str) -> str:
     if not session_id:
         return ""
     try:
@@ -438,11 +823,16 @@ def record_automated_action(
     evidence_refs: list[dict[str, Any]] | None = None,
     error: str = "",
     source_key: str = "",
+    origin_class: str = "",
+    truth_domain: str = "",
+    expected_artifact: str = "",
+    media_descriptor: str = "",
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = dict(parameters) if isinstance(parameters, dict) else {}
     if error and "error" not in params:
         params["error"] = str(error)[:1000]
+    resolved_app_id = infer_app_id(app_name, app_id)
     with wb.transaction() as db:
         ensure_schema(db)
         if not scenario_name and scenario_run_id:
@@ -478,7 +868,7 @@ def record_automated_action(
             "attempt_index": attempt_idx,
             "session_id": session_id,
             "session_name": session_name,
-            "app_id": app_id,
+            "app_id": resolved_app_id,
             "app_name": app_name,
             "app_package": app_package,
             "app_version": app_version,
@@ -495,6 +885,10 @@ def record_automated_action(
             "practitioner_outcome": "unreviewed",
             "evidence_refs": list(evidence_refs or []),
             "source_key": source_key,
+            "origin_class": origin_class or "automated_synthesis",
+            "truth_domain": truth_domain or "execution_reported",
+            "expected_artifact": expected_artifact,
+            "media_descriptor": media_descriptor,
         })
 
 
@@ -540,7 +934,14 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         started_at = str(body.get("started_at") or body.get("occurred_at") or _now()).strip()
         finished_at = str(body.get("finished_at") or started_at).strip()
         app_name = str(body.get("app_name") or body.get("application") or "").strip()
+        app_id = infer_app_id(app_name, str(body.get("app_id") or ""))
         direction = str(body.get("data_direction") or "").strip().lower()
+        origin_class = str(body.get("origin_class") or "manual_observation").strip().lower()
+        if origin_class not in VALID_ORIGIN_CLASSES:
+            origin_class = "manual_observation"
+        truth_domain = str(body.get("truth_domain") or "observed").strip().lower()
+        if truth_domain not in VALID_TRUTH_DOMAINS:
+            truth_domain = "observed"
         return _insert_entry_row(db, {
             "entry_kind": "manual_activity",
             "device_id": device_id,
@@ -551,7 +952,7 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "node_id": str(body.get("node_id") or "").strip(),
             "session_id": session_id,
             "session_name": session_name,
-            "app_id": str(body.get("app_id") or "").strip(),
+            "app_id": app_id,
             "app_name": app_name,
             "app_package": str(body.get("app_package") or "").strip(),
             "action_id": "manual_activity",
@@ -569,11 +970,16 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "practitioner_reviewed_at": _now() if outcome != "unreviewed" else "",
             "evidence_refs": body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else [],
             "source_key": source_key,
+            "origin_class": origin_class,
+            "truth_domain": truth_domain,
+            "expected_artifact": str(body.get("expected_artifact") or "").strip(),
+            "media_descriptor": str(body.get("media_descriptor") or "").strip(),
+            "relations": body.get("relations") if isinstance(body.get("relations"), list) else [],
         })
 
 
 def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") -> dict[str, Any]:
-    """Append a linked amendment row without altering the original Journal entry."""
+    """Append a linked superseding amendment row without altering the original Journal entry."""
     if not isinstance(body, dict):
         raise ValueError("Provide a JSON object for the amendment.")
     reason = str(body.get("reason") or body.get("amendment_reason") or "").strip()
@@ -581,62 +987,303 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         raise ValueError("Provide a short reason for the amendment.")
     with wb.transaction() as db:
         ensure_schema(db)
-        orig = db.execute("SELECT * FROM journal_entries WHERE id = ?", (entry_id,)).fetchone()
-        if not orig:
-            raise LookupError(f"Journal entry '{entry_id}' not found.")
-        orig_dict = _row_to_dict(orig)
-        root_id = str(orig_dict.get("amends_entry_id") or orig_dict["id"])
-        # Resolve effective current state of root entry so omitted fields carry forward cleanly.
-        outcome = str(body.get("practitioner_outcome") or orig_dict["practitioner_outcome"] or "unreviewed").strip().lower()
+        latest_row = _latest_for_root(db, entry_id)
+        latest_dict = _row_to_dict(latest_row)
+        root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
+        expected_rev = body.get("expected_revision")
+        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+            raise ConflictError(
+                f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
+                current=latest_dict,
+            )
+        if latest_dict["retracted"]:
+            raise ValueError("Cannot revise a retracted/tombstoned journal entry.")
+
+        outcome = str(body.get("practitioner_outcome") or latest_dict["practitioner_outcome"] or "unreviewed").strip().lower()
         if outcome not in VALID_PRACTITIONER_OUTCOMES:
             raise ValueError("Choose confirmed, partial, failed, unable_to_confirm, or unreviewed.")
-        new_params = body.get("parameters") if isinstance(body.get("parameters"), dict) else orig_dict["parameters"]
-        app_name = str(body.get("app_name") or body.get("application") or orig_dict["app_name"]).strip()
-        activity = str(body.get("activity") or body.get("action_label") or orig_dict["action_label"]).strip()
-        intended = str(body.get("intended_activity") or activity or orig_dict["intended_activity"]).strip()
-        device_label = str(body.get("device_label") or body.get("device") or orig_dict["device_label"]).strip()
-        started_at = str(body.get("started_at") or orig_dict["started_at"]).strip()
-        finished_at = str(body.get("finished_at") or orig_dict["finished_at"]).strip()
-        note = str(body["practitioner_note"] if "practitioner_note" in body else body.get("note", body.get("details", orig_dict["practitioner_note"]))).strip()
-        direction = str(body.get("data_direction") or orig_dict["data_direction"]).strip().lower()
-        reviewed_at = _now() if (outcome != "unreviewed" or "practitioner_outcome" in body or "practitioner_note" in body) else ""
+        new_params = body.get("parameters") if isinstance(body.get("parameters"), dict) else latest_dict["parameters"]
+        app_name = str(body.get("app_name") or body.get("application") or latest_dict["app_name"]).strip()
+        app_id = infer_app_id(app_name, str(body.get("app_id") or latest_dict["app_id"]))
+        activity = str(body.get("activity") or body.get("action_label") or latest_dict["action_label"]).strip()
+        intended = str(body.get("intended_activity") or activity or latest_dict["intended_activity"]).strip()
+        device_label = str(body.get("device_label") or body.get("device") or latest_dict["device_label"]).strip()
+        started_at = str(body.get("started_at") or latest_dict["started_at"]).strip()
+        finished_at = str(body.get("finished_at") or latest_dict["finished_at"]).strip()
+        note = str(
+            body["practitioner_note"]
+            if "practitioner_note" in body
+            else body.get("note", body.get("details", latest_dict["practitioner_note"]))
+        ).strip()
+        direction = str(body.get("data_direction") or latest_dict["data_direction"]).strip().lower()
+        session_id = str(body["session_id"]).strip() if "session_id" in body else latest_dict["session_id"]
+        session_name = (
+            str(body.get("session_name") or _lookup_session_name(db, session_id)).strip()
+            if "session_id" in body
+            else latest_dict["session_name"]
+        )
+        expected_artifact = (
+            str(body["expected_artifact"]).strip()
+            if "expected_artifact" in body
+            else latest_dict["expected_artifact"]
+        )
+        media_descriptor = (
+            str(body["media_descriptor"]).strip()
+            if "media_descriptor" in body
+            else latest_dict["media_descriptor"]
+        )
+        origin_class = str(body.get("origin_class") or latest_dict["origin_class"]).strip().lower()
+        if origin_class not in VALID_ORIGIN_CLASSES:
+            origin_class = latest_dict["origin_class"]
+        truth_domain = str(body.get("truth_domain") or "reviewed").strip().lower()
+        if truth_domain not in VALID_TRUTH_DOMAINS:
+            truth_domain = "reviewed"
+        relations = body["relations"] if isinstance(body.get("relations"), list) else latest_dict["relations"]
+        reviewed_at = (
+            _now()
+            if (outcome != "unreviewed" or "practitioner_outcome" in body or "practitioner_note" in body)
+            else latest_dict["practitioner_reviewed_at"]
+        )
         return _insert_entry_row(db, {
             "entry_kind": "amendment",
-            "device_id": str(body.get("device_id") or orig_dict["device_id"]),
+            "device_id": str(body.get("device_id") or latest_dict["device_id"]),
             "device_label": device_label,
-            "device_epoch_id": orig_dict["device_epoch_id"],
-            "scenario_id": orig_dict["scenario_id"],
-            "scenario_name": orig_dict["scenario_name"],
-            "scenario_revision": orig_dict["scenario_revision"],
-            "scenario_run_id": orig_dict["scenario_run_id"],
-            "run_id": orig_dict["run_id"],
-            "node_id": orig_dict["node_id"],
-            "attempt_index": orig_dict["attempt_index"],
-            "session_id": orig_dict["session_id"],
-            "session_name": orig_dict["session_name"],
-            "app_id": orig_dict["app_id"],
+            "device_epoch_id": latest_dict["device_epoch_id"],
+            "scenario_id": latest_dict["scenario_id"],
+            "scenario_name": latest_dict["scenario_name"],
+            "scenario_revision": latest_dict["scenario_revision"],
+            "scenario_run_id": latest_dict["scenario_run_id"],
+            "run_id": latest_dict["run_id"],
+            "node_id": latest_dict["node_id"],
+            "attempt_index": latest_dict["attempt_index"],
+            "session_id": session_id,
+            "session_name": session_name,
+            "app_id": app_id,
             "app_name": app_name,
-            "app_package": orig_dict["app_package"],
-            "app_version": orig_dict["app_version"],
-            "action_id": orig_dict["action_id"],
+            "app_package": latest_dict["app_package"],
+            "app_version": latest_dict["app_version"],
+            "action_id": latest_dict["action_id"],
             "action_label": activity,
             "intended_activity": intended,
             "parameters": new_params,
-            "data_direction": direction if direction in VALID_DIRECTIONS else orig_dict["data_direction"],
-            "counterparty_device_id": orig_dict["counterparty_device_id"],
-            "counterparty_device_label": orig_dict["counterparty_device_label"],
+            "data_direction": direction if direction in VALID_DIRECTIONS else latest_dict["data_direction"],
+            "counterparty_device_id": latest_dict["counterparty_device_id"],
+            "counterparty_device_label": latest_dict["counterparty_device_label"],
             "started_at": started_at,
             "finished_at": finished_at,
-            "run_outcome": orig_dict["run_outcome"],
-            "exit_code": orig_dict["exit_code"],
+            "run_outcome": latest_dict["run_outcome"],
+            "exit_code": latest_dict["exit_code"],
             "practitioner_outcome": outcome,
             "practitioner_note": note,
             "practitioner_reviewed_at": reviewed_at,
-            "evidence_refs": body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else orig_dict["evidence_refs"],
+            "evidence_refs": body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else latest_dict["evidence_refs"],
             "amends_entry_id": root_id,
+            "root_entry_id": root_id,
+            "supersedes_entry_id": latest_dict["id"],
+            "revision_n": int(latest_dict["revision_n"]) + 1,
             "amendment_reason": reason,
             "source_key": source_key,
+            "origin_class": origin_class,
+            "truth_domain": truth_domain,
+            "expected_artifact": expected_artifact,
+            "media_descriptor": media_descriptor,
+            "relations": relations,
+            "retracted": 0,
+            "retraction_reason": "",
         })
+
+
+def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Append a non-destructive tombstone amendment retracting an entry while leaving originals intact."""
+    if not isinstance(body, dict):
+        raise ValueError("Provide a JSON object for the retraction.")
+    reason = str(body.get("reason") or body.get("retraction_reason") or "").strip()
+    if not reason:
+        raise ValueError("Provide a non-empty reason for retracting this journal entry.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        latest_row = _latest_for_root(db, entry_id)
+        latest_dict = _row_to_dict(latest_row)
+        root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
+        expected_rev = body.get("expected_revision")
+        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+            raise ConflictError(
+                f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
+                current=latest_dict,
+            )
+        if latest_dict["retracted"]:
+            raise ValueError("Journal entry is already retracted.")
+        return _insert_entry_row(db, {
+            "entry_kind": "amendment",
+            "device_id": latest_dict["device_id"],
+            "device_label": latest_dict["device_label"],
+            "device_epoch_id": latest_dict["device_epoch_id"],
+            "scenario_id": latest_dict["scenario_id"],
+            "scenario_name": latest_dict["scenario_name"],
+            "scenario_revision": latest_dict["scenario_revision"],
+            "scenario_run_id": latest_dict["scenario_run_id"],
+            "run_id": latest_dict["run_id"],
+            "node_id": latest_dict["node_id"],
+            "attempt_index": latest_dict["attempt_index"],
+            "session_id": latest_dict["session_id"],
+            "session_name": latest_dict["session_name"],
+            "app_id": latest_dict["app_id"],
+            "app_name": latest_dict["app_name"],
+            "app_package": latest_dict["app_package"],
+            "app_version": latest_dict["app_version"],
+            "action_id": latest_dict["action_id"],
+            "action_label": latest_dict["action_label"],
+            "intended_activity": latest_dict["intended_activity"],
+            "parameters": latest_dict["parameters"],
+            "data_direction": latest_dict["data_direction"],
+            "counterparty_device_id": latest_dict["counterparty_device_id"],
+            "counterparty_device_label": latest_dict["counterparty_device_label"],
+            "started_at": latest_dict["started_at"],
+            "finished_at": latest_dict["finished_at"],
+            "run_outcome": latest_dict["run_outcome"],
+            "exit_code": latest_dict["exit_code"],
+            "practitioner_outcome": latest_dict["practitioner_outcome"],
+            "practitioner_note": latest_dict["practitioner_note"],
+            "practitioner_reviewed_at": _now(),
+            "evidence_refs": latest_dict["evidence_refs"],
+            "amends_entry_id": root_id,
+            "root_entry_id": root_id,
+            "supersedes_entry_id": latest_dict["id"],
+            "revision_n": int(latest_dict["revision_n"]) + 1,
+            "amendment_reason": reason,
+            "origin_class": latest_dict["origin_class"],
+            "truth_domain": latest_dict["truth_domain"],
+            "expected_artifact": latest_dict["expected_artifact"],
+            "media_descriptor": latest_dict["media_descriptor"],
+            "relations": latest_dict["relations"],
+            "retracted": 1,
+            "retraction_reason": reason,
+        })
+
+
+def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str = "") -> dict[str, Any]:
+    """Bind or unbind entries to a recording session via append-only amendment rows."""
+    if not isinstance(entry_ids, list):
+        raise ValueError("entry_ids must be a list of journal entry IDs.")
+    seen: set[str] = set()
+    clean_ids: list[str] = []
+    for raw in entry_ids:
+        eid = str(raw or "").strip()
+        if eid and eid not in seen:
+            seen.add(eid)
+            clean_ids.append(eid)
+    if not clean_ids:
+        raise ValueError("Provide at least one journal entry ID to bind.")
+    sid = str(session_id or "").strip()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        sname = ""
+        if sid:
+            srow = db.execute("SELECT id, name FROM canvas_recording_sessions WHERE id = ?", (sid,)).fetchone()
+            if not srow:
+                raise LookupError(f"Recording session '{sid}' not found.")
+            sname = str(srow["name"] or "")
+        bound: list[dict[str, Any]] = []
+        eff_reason = str(reason or "").strip() or (
+            f"Bound to session {sname or sid}" if sid else "Unbound from session"
+        )
+        for eid in clean_ids:
+            latest_row = _latest_for_root(db, eid)
+            latest_dict = _row_to_dict(latest_row)
+            if latest_dict["retracted"]:
+                raise ValueError(f"Cannot bind retracted entry '{eid}' to a session.")
+            root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
+            created = _insert_entry_row(db, {
+                "entry_kind": "amendment",
+                "device_id": latest_dict["device_id"],
+                "device_label": latest_dict["device_label"],
+                "device_epoch_id": latest_dict["device_epoch_id"],
+                "scenario_id": latest_dict["scenario_id"],
+                "scenario_name": latest_dict["scenario_name"],
+                "scenario_revision": latest_dict["scenario_revision"],
+                "scenario_run_id": latest_dict["scenario_run_id"],
+                "run_id": latest_dict["run_id"],
+                "node_id": latest_dict["node_id"],
+                "attempt_index": latest_dict["attempt_index"],
+                "session_id": sid,
+                "session_name": sname,
+                "app_id": latest_dict["app_id"],
+                "app_name": latest_dict["app_name"],
+                "app_package": latest_dict["app_package"],
+                "app_version": latest_dict["app_version"],
+                "action_id": latest_dict["action_id"],
+                "action_label": latest_dict["action_label"],
+                "intended_activity": latest_dict["intended_activity"],
+                "parameters": latest_dict["parameters"],
+                "data_direction": latest_dict["data_direction"],
+                "counterparty_device_id": latest_dict["counterparty_device_id"],
+                "counterparty_device_label": latest_dict["counterparty_device_label"],
+                "started_at": latest_dict["started_at"],
+                "finished_at": latest_dict["finished_at"],
+                "run_outcome": latest_dict["run_outcome"],
+                "exit_code": latest_dict["exit_code"],
+                "practitioner_outcome": latest_dict["practitioner_outcome"],
+                "practitioner_note": latest_dict["practitioner_note"],
+                "practitioner_reviewed_at": latest_dict["practitioner_reviewed_at"],
+                "evidence_refs": latest_dict["evidence_refs"],
+                "amends_entry_id": root_id,
+                "root_entry_id": root_id,
+                "supersedes_entry_id": latest_dict["id"],
+                "revision_n": int(latest_dict["revision_n"]) + 1,
+                "amendment_reason": eff_reason,
+                "origin_class": latest_dict["origin_class"],
+                "truth_domain": latest_dict["truth_domain"],
+                "expected_artifact": latest_dict["expected_artifact"],
+                "media_descriptor": latest_dict["media_descriptor"],
+                "relations": latest_dict["relations"],
+                "retracted": 0,
+                "retraction_reason": "",
+            })
+            bound.append(created)
+    return {"bound": bound, "session_id": sid, "session_name": sname}
+
+
+def update_session_gtd_metadata(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and update GTD dataset_purpose / environment_snapshot on a recording session."""
+    if not isinstance(body, dict):
+        raise ValueError("Provide a JSON object for session GTD metadata.")
+    sid = str(session_id or "").strip()
+    if not sid:
+        raise ValueError("session_id is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM canvas_recording_sessions WHERE id = ?", (sid,)).fetchone()
+        if not row:
+            raise LookupError(f"Recording session '{sid}' not found.")
+        current = dict(row)
+        purpose = str(current.get("dataset_purpose") or "actions_exploratory")
+        if "dataset_purpose" in body:
+            cand = str(body.get("dataset_purpose") or "").strip().lower()
+            if cand not in VALID_DATASET_PURPOSES:
+                raise ValueError(
+                    f"Unsupported dataset_purpose '{cand}'. Valid: {sorted(VALID_DATASET_PURPOSES)}"
+                )
+            purpose = cand
+        env_snap = _safe_json_loads(current.get("environment_snapshot_json"), {})
+        if "environment_snapshot" in body:
+            if not isinstance(body["environment_snapshot"], dict):
+                raise ValueError("environment_snapshot must be a JSON object.")
+            env_snap = body["environment_snapshot"]
+        ts = _now()
+        db.execute(
+            """UPDATE canvas_recording_sessions
+               SET dataset_purpose = ?, environment_snapshot_json = ?, updated_at = ?
+               WHERE id = ?""",
+            (purpose, json.dumps(env_snap, ensure_ascii=False, default=str), ts, sid),
+        )
+        return {
+            "id": sid,
+            "name": str(current.get("name") or ""),
+            "status": str(current.get("status") or ""),
+            "dataset_purpose": purpose,
+            "environment_snapshot": env_snap,
+            "updated_at": ts,
+        }
 
 
 def set_practitioner_outcome(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -648,11 +1295,481 @@ def set_practitioner_outcome(entry_id: str, body: dict[str, Any]) -> dict[str, A
         raise ValueError("Choose confirmed, partial, failed, unable_to_confirm, or unreviewed.")
     note = str(body.get("practitioner_note") or body.get("note") or "").strip()
     reason = str(body.get("reason") or f"Practitioner outcome set to {outcome}").strip()
-    return amend_entry(entry_id, {
+    payload: dict[str, Any] = {
         "practitioner_outcome": outcome,
         "practitioner_note": note,
         "reason": reason,
-    })
+    }
+    if "expected_revision" in body:
+        payload["expected_revision"] = body["expected_revision"]
+    return amend_entry(entry_id, payload)
+
+
+def _causal_edge_direction(from_root: str, to_root: str, relation_type: str) -> tuple[str, str] | None:
+    if relation_type in CAUSAL_FORWARD_RELATIONS:
+        return (from_root, to_root)
+    if relation_type in CAUSAL_REVERSE_RELATIONS:
+        return (to_root, from_root)
+    return None
+
+
+def _causal_path_exists(db: sqlite3.Connection, start_root: str, target_root: str) -> bool:
+    """BFS over existing directed causal/ordering edges to reject cycles."""
+    causal_types = tuple(sorted(CAUSAL_FORWARD_RELATIONS | CAUSAL_REVERSE_RELATIONS))
+    placeholders = ",".join("?" for _ in causal_types)
+    rows = db.execute(
+        f"SELECT from_entry_id, to_entry_id, relation_type "
+        f"FROM journal_relationships WHERE relation_type IN ({placeholders})",
+        causal_types,
+    ).fetchall()
+    adj: dict[str, list[str]] = {}
+    for r in rows:
+        edge = _causal_edge_direction(str(r["from_entry_id"]), str(r["to_entry_id"]), str(r["relation_type"]))
+        if edge:
+            adj.setdefault(edge[0], []).append(edge[1])
+    visited = {start_root}
+    q: deque[str] = deque([start_root])
+    while q:
+        cur = q.popleft()
+        for nxt in adj.get(cur, ()):
+            if nxt == target_root:
+                return True
+            if nxt not in visited:
+                visited.add(nxt)
+                q.append(nxt)
+    return False
+
+
+def link_entries(
+    from_entry_id: str,
+    to_entry_id: str,
+    relation_type: str,
+    *,
+    note: str = "",
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Create a directed relationship between two journal entry roots with BFS cycle rejection."""
+    rel_type = str(relation_type or "").strip()
+    if rel_type not in RELATION_TYPES:
+        raise ValueError(f"Unsupported relation_type '{rel_type}'. Valid: {RELATION_TYPES}")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        f_row = db.execute(
+            "SELECT id, root_entry_id, amends_entry_id FROM journal_entries WHERE id = ?",
+            (from_entry_id,),
+        ).fetchone()
+        t_row = db.execute(
+            "SELECT id, root_entry_id, amends_entry_id FROM journal_entries WHERE id = ?",
+            (to_entry_id,),
+        ).fetchone()
+        if not f_row or not t_row:
+            raise LookupError("Both source and target journal entries must exist.")
+        f_root = str(f_row["root_entry_id"] or f_row["amends_entry_id"] or f_row["id"])
+        t_root = str(t_row["root_entry_id"] or t_row["amends_entry_id"] or t_row["id"])
+        if f_root == t_root:
+            raise ValueError("Cannot link a journal entry to itself.")
+        dup = db.execute(
+            "SELECT id FROM journal_relationships WHERE from_entry_id = ? AND to_entry_id = ? AND relation_type = ?",
+            (f_root, t_root, rel_type),
+        ).fetchone()
+        if dup:
+            raise ConflictError(
+                f"Relationship {f_root} -[{rel_type}]-> {t_root} already exists.",
+                current={"existing_id": str(dup["id"])},
+            )
+        new_edge = _causal_edge_direction(f_root, t_root, rel_type)
+        if new_edge is not None:
+            u, v = new_edge
+            if _causal_path_exists(db, v, u):
+                raise ValueError(
+                    f"Causal/temporal cycle rejected: adding '{f_root} -[{rel_type}]-> {t_root}' "
+                    f"(ordering {u} -> {v}) contradicts existing causal path {v} ->* {u}."
+                )
+        rid = f"jrel-{uuid.uuid4().hex[:12]}"
+        now = _now()
+        db.execute(
+            """INSERT INTO journal_relationships(
+                 id, from_entry_id, to_entry_id, relation_type, note, created_by, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (rid, f_root, t_root, rel_type, str(note or "").strip(), str(actor or "practitioner").strip() or "practitioner", now),
+        )
+        return dict(db.execute("SELECT * FROM journal_relationships WHERE id = ?", (rid,)).fetchone())
+
+
+def analyze_causal_timeline(entries: list[dict[str, Any]], relationships: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute deterministic Kahn topological order and flag raw UTC clock discrepancies honestly."""
+    by_root: dict[str, dict[str, Any]] = {}
+    for e in entries:
+        rid = str(e.get("root_entry_id") or e.get("id") or "")
+        if rid and rid not in by_root:
+            by_root[rid] = e
+    roots = list(by_root.keys())
+
+    def _sort_key(rid: str) -> tuple[str, int, str]:
+        item = by_root[rid]
+        ts = str(item.get("started_at") or item.get("recorded_at") or "")
+        return (ts, int(item.get("seq") or 0), rid)
+
+    causal_edges: list[dict[str, Any]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+    for rel in relationships:
+        u_raw = str(rel.get("from_entry_id") or "")
+        v_raw = str(rel.get("to_entry_id") or "")
+        rtype = str(rel.get("relation_type") or "")
+        edge = _causal_edge_direction(u_raw, v_raw, rtype)
+        if not edge:
+            continue
+        earlier, later = edge
+        if earlier not in by_root or later not in by_root or earlier == later:
+            continue
+        sig = (earlier, later, rtype)
+        if sig in seen_edges:
+            continue
+        seen_edges.add(sig)
+        causal_edges.append({
+            "relationship_id": str(rel.get("id") or ""),
+            "relation_type": rtype,
+            "from_entry_id": u_raw,
+            "to_entry_id": v_raw,
+            "earlier_root_id": earlier,
+            "later_root_id": later,
+            "note": str(rel.get("note") or ""),
+        })
+
+    discrepancies: list[dict[str, Any]] = []
+    for edge in causal_edges:
+        u = by_root[edge["earlier_root_id"]]
+        v = by_root[edge["later_root_id"]]
+        u_ts = str(u.get("started_at") or u.get("recorded_at") or "")
+        v_ts = str(v.get("started_at") or v.get("recorded_at") or "")
+        try:
+            u_us = journal_query.parse_iso_to_utc_us(u_ts) if u_ts else None
+        except Exception:
+            u_us = None
+        try:
+            v_us = journal_query.parse_iso_to_utc_us(v_ts) if v_ts else None
+        except Exception:
+            v_us = None
+        if u_us is not None and v_us is not None and u_us > v_us:
+            discrepancies.append({
+                "relationship_id": edge["relationship_id"],
+                "relation_type": edge["relation_type"],
+                "earlier_root_id": edge["earlier_root_id"],
+                "later_root_id": edge["later_root_id"],
+                "earlier_raw_utc": u_ts,
+                "later_raw_utc": v_ts,
+                "raw_inversion_ms": round((u_us - v_us) / 1000.0, 2),
+                "classification": "uncalibrated_clock_discrepancy",
+            })
+
+    indeg = {r: 0 for r in roots}
+    adj_map: dict[str, list[str]] = {r: [] for r in roots}
+    for edge in causal_edges:
+        adj_map[edge["earlier_root_id"]].append(edge["later_root_id"])
+        indeg[edge["later_root_id"]] += 1
+    ready = sorted([r for r, d in indeg.items() if d == 0], key=_sort_key)
+    causal_order: list[str] = []
+    while ready:
+        cur = ready.pop(0)
+        causal_order.append(cur)
+        for nxt in adj_map[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                ready.append(nxt)
+                ready.sort(key=_sort_key)
+
+    # Append any remaining nodes defensively (should never occur because writes reject cycles).
+    if len(causal_order) < len(roots):
+        seen_ordered = set(causal_order)
+        causal_order.extend(sorted([r for r in roots if r not in seen_ordered], key=_sort_key))
+
+    raw_utc_order = sorted(roots, key=_sort_key)
+    return {
+        "ok": True,
+        "entry_count": len(roots),
+        "causal_edge_count": len(causal_edges),
+        "uses_logical_clocks": False,
+        "raw_utc_order": raw_utc_order,
+        "causal_topological_order": causal_order,
+        "order_differs_from_raw_utc": causal_order != raw_utc_order,
+        "discrepancies": discrepancies,
+        "causal_edges": causal_edges,
+    }
+
+
+def _fetch_workspace_row(db: sqlite3.Connection) -> dict[str, Any]:
+    row = db.execute("SELECT * FROM journal_workspace_state WHERE id = 1").fetchone()
+    if not row:
+        db.execute(
+            "INSERT OR IGNORE INTO journal_workspace_state(id, updated_at) VALUES (1, ?)",
+            (_now(),),
+        )
+        row = db.execute("SELECT * FROM journal_workspace_state WHERE id = 1").fetchone()
+    d = dict(row)
+    return {
+        "record_scope": str(d.get("record_scope") or "effective_only"),
+        "where_clause": str(d.get("where_clause") or ""),
+        "sort_spec": _safe_json_loads(d.get("sort_spec_json"), [{"col": "started_at", "dir": "desc"}]),
+        "hidden_columns": _safe_json_loads(d.get("hidden_columns_json"), []),
+        "density": str(d.get("density") or "compact"),
+        "theme": str(d.get("theme") or "auto"),
+        "hover_preview": bool(d.get("hover_preview", 1)),
+        "show_system_audit": bool(d.get("show_system_audit", 0)),
+        "sort_mode": str(d.get("sort_mode") or "physical"),
+        "inspector_open": bool(d.get("inspector_open", 1)),
+        "inspector_tab": str(d.get("inspector_tab") or "record"),
+        "updated_at": str(d.get("updated_at") or ""),
+    }
+
+
+def get_workspace_state() -> dict[str, Any]:
+    with wb.transaction() as db:
+        ensure_schema(db)
+        return _fetch_workspace_row(db)
+
+
+def update_workspace_state(patch: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        raise ValueError("Provide a JSON object for workspace state updates.")
+    sets: list[str] = ["updated_at = ?"]
+    vals: list[Any] = [_now()]
+    if "record_scope" in patch:
+        sc = str(patch["record_scope"] or "effective_only").strip()
+        if sc not in journal_query.RECORD_SCOPES:
+            sc = "effective_only"
+        sets.append("record_scope = ?")
+        vals.append(sc)
+    if "where_clause" in patch:
+        sets.append("where_clause = ?")
+        vals.append(str(patch["where_clause"] or ""))
+    if "sort_spec" in patch:
+        sets.append("sort_spec_json = ?")
+        vals.append(json.dumps(patch["sort_spec"] if isinstance(patch["sort_spec"], list) else []))
+    if "hidden_columns" in patch:
+        sets.append("hidden_columns_json = ?")
+        vals.append(json.dumps(patch["hidden_columns"] if isinstance(patch["hidden_columns"], list) else []))
+    if "density" in patch:
+        dens = str(patch["density"] or "compact").strip().lower()
+        if dens not in {"compact", "comfortable", "spacious"}:
+            dens = "compact"
+        sets.append("density = ?")
+        vals.append(dens)
+    if "theme" in patch:
+        theme = str(patch["theme"] or "auto").strip().lower()
+        if theme not in {"auto", "light", "dark"}:
+            theme = "auto"
+        sets.append("theme = ?")
+        vals.append(theme)
+    if "hover_preview" in patch:
+        sets.append("hover_preview = ?")
+        vals.append(1 if patch["hover_preview"] else 0)
+    if "show_system_audit" in patch:
+        sets.append("show_system_audit = ?")
+        vals.append(1 if patch["show_system_audit"] else 0)
+    if "sort_mode" in patch:
+        sm = str(patch["sort_mode"] or "physical").strip().lower()
+        if sm not in {"physical", "causal"}:
+            sm = "physical"
+        sets.append("sort_mode = ?")
+        vals.append(sm)
+    if "inspector_open" in patch:
+        sets.append("inspector_open = ?")
+        vals.append(1 if patch["inspector_open"] else 0)
+    if "inspector_tab" in patch:
+        sets.append("inspector_tab = ?")
+        vals.append(str(patch["inspector_tab"] or "record"))
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        db.execute(
+            "INSERT OR IGNORE INTO journal_workspace_state(id, updated_at) VALUES (1, ?)",
+            (_now(),),
+        )
+        db.execute(f"UPDATE journal_workspace_state SET {', '.join(sets)} WHERE id = 1", tuple(vals))
+        return _fetch_workspace_row(db)
+
+
+def _fetch_saved_filters(db: sqlite3.Connection) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for r in db.execute("SELECT * FROM journal_saved_filters ORDER BY created_at DESC, id ASC").fetchall():
+        d = dict(r)
+        d["sort_spec"] = _safe_json_loads(d.pop("sort_spec_json", "[]"), [])
+        out.append(d)
+    return out
+
+
+def list_saved_filters() -> list[dict[str, Any]]:
+    with wb.transaction() as db:
+        ensure_schema(db)
+        return _fetch_saved_filters(db)
+
+
+def save_filter(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Provide a JSON object for the saved filter.")
+    name = str(payload.get("name") or "").strip() or "Saved Filter"
+    sf_id = f"jf-{uuid.uuid4().hex[:10]}"
+    record_scope = str(payload.get("record_scope") or "effective_only").strip()
+    if record_scope not in journal_query.RECORD_SCOPES:
+        record_scope = "effective_only"
+    where_clause = str(payload.get("where_clause") or "")
+    sort_spec = payload.get("sort_spec") if isinstance(payload.get("sort_spec"), list) else []
+    created_at = _now()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        db.execute(
+            """INSERT INTO journal_saved_filters(
+                 id, name, record_scope, where_clause, sort_spec_json, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?)""",
+            (sf_id, name, record_scope, where_clause, json.dumps(sort_spec), created_at),
+        )
+    return {
+        "id": sf_id,
+        "name": name,
+        "record_scope": record_scope,
+        "where_clause": where_clause,
+        "sort_spec": sort_spec,
+        "created_at": created_at,
+    }
+
+
+def delete_saved_filter(filter_id: str) -> list[dict[str, Any]]:
+    fid = str(filter_id or "").strip()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        db.execute("DELETE FROM journal_saved_filters WHERE id = ?", (fid,))
+        return _fetch_saved_filters(db)
+
+
+def _fetch_query_history(db: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(200, int(limit or 20)))
+    out: list[dict[str, Any]] = []
+    for r in db.execute(
+        "SELECT * FROM journal_query_history ORDER BY id DESC LIMIT ?",
+        (safe_limit,),
+    ).fetchall():
+        d = dict(r)
+        d["state"] = _safe_json_loads(d.pop("state_json", "{}"), {})
+        out.append(d)
+    return out
+
+
+def list_query_history(limit: int = 20) -> list[dict[str, Any]]:
+    with wb.transaction() as db:
+        ensure_schema(db)
+        return _fetch_query_history(db, limit=limit)
+
+
+def record_query_history(body: dict[str, Any], preview: str) -> dict[str, Any]:
+    snap = {
+        "record_scope": str(body.get("record_scope") or "effective_only"),
+        "where_clause": str(body.get("where_clause") or ""),
+        "sort_spec": body.get("sort_spec") if isinstance(body.get("sort_spec"), list) else [{"col": "started_at", "dir": "desc"}],
+        "sort_mode": str(body.get("sort_mode") or "physical"),
+    }
+    created_at = _now()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        cur = db.execute(
+            "INSERT INTO journal_query_history(where_clause, summary_label, state_json, created_at) VALUES (?, ?, ?, ?)",
+            (snap["where_clause"], str(preview or ""), json.dumps(snap), created_at),
+        )
+        row_id = int(cur.lastrowid or 0)
+    return {
+        "id": row_id,
+        "where_clause": snap["where_clause"],
+        "summary_label": str(preview or ""),
+        "state": snap,
+        "created_at": created_at,
+    }
+
+
+def _confine_data_path(raw_path: str) -> tuple[Path, str]:
+    """Resolve raw_path strictly inside wb.DATA; reject traversal, symlinks, and external paths."""
+    cleaned = str(raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("Provide a valid evidence file path.")
+    raw_obj = Path(cleaned)
+    if ".." in raw_obj.parts:
+        raise PermissionError("Path traversal outside the workspace data directory is forbidden.")
+    base_dir = wb.DATA.resolve()
+    try:
+        candidate = raw_obj.resolve(strict=False) if raw_obj.is_absolute() else (base_dir / raw_obj).resolve(strict=False)
+    except (OSError, ValueError) as exc:
+        raise PermissionError("Evidence path escapes the active workspace data directory.") from exc
+    if not candidate.is_relative_to(base_dir):
+        raise PermissionError("Evidence path escapes the active workspace data directory.")
+    rel_posix = candidate.relative_to(base_dir).as_posix()
+    return candidate, rel_posix
+
+
+def read_evidence_snippet(raw_path: str, max_bytes: int = 16384, max_lines: int = 80) -> dict[str, Any]:
+    """Read a bounded text preview of an allowlisted evidence file strictly inside wb.DATA."""
+    target, rel_posix = _confine_data_path(raw_path)
+    suffix = target.suffix.lower()
+    if suffix not in _ALLOWED_SNIPPET_SUFFIXES:
+        raise ValueError(
+            f"Unsupported preview extension '{suffix or '<none>'}'. "
+            f"Allowed: {', '.join(sorted(_ALLOWED_SNIPPET_SUFFIXES))}"
+        )
+    if not target.exists() or not target.is_file():
+        raise LookupError("Evidence file not found.")
+    byte_cap = max(1, min(131072, int(max_bytes or 16384)))
+    line_cap = max(1, min(500, int(max_lines or 80)))
+    byte_size = target.stat().st_size
+    with target.open("rb") as fh:
+        raw_bytes = fh.read(byte_cap + 1)
+    truncated = len(raw_bytes) > byte_cap
+    if truncated:
+        raw_bytes = raw_bytes[:byte_cap]
+    text = raw_bytes.decode("utf-8", errors="replace")
+    all_lines = text.splitlines()
+    if len(all_lines) > line_cap:
+        all_lines = all_lines[:line_cap]
+        truncated = True
+    return {
+        "ok": True,
+        "path": rel_posix,
+        "filename": target.name,
+        "suffix": suffix,
+        "byte_size": byte_size,
+        "truncated": truncated,
+        "line_count": len(all_lines),
+        "snippet": "\n".join(all_lines),
+    }
+
+
+def verify_evidence_file(raw_path: str, expected_sha256: str = "") -> dict[str, Any]:
+    """Compute on-disk SHA-256 for an evidence file strictly confined inside wb.DATA."""
+    target, rel_posix = _confine_data_path(raw_path)
+    expected = str(expected_sha256 or "").strip().lower()
+    if not target.exists() or not target.is_file():
+        return {
+            "ok": False,
+            "path": rel_posix,
+            "filename": target.name,
+            "sha256_actual": "",
+            "sha256_expected": expected,
+            "hash_match": False if expected else None,
+            "present_on_disk": False,
+            "byte_size": 0,
+        }
+    digest = hashlib.sha256()
+    with target.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    matched: bool | None = (actual == expected) if expected else None
+    return {
+        "ok": True,
+        "path": rel_posix,
+        "filename": target.name,
+        "sha256_actual": actual,
+        "sha256_expected": expected,
+        "hash_match": matched,
+        "present_on_disk": True,
+        "byte_size": target.stat().st_size,
+    }
 
 
 def sync_from_existing_history() -> int:
@@ -699,7 +1816,7 @@ def sync_from_existing_history() -> int:
                     continue
                 sr = sruns.get(srun_id, {})
                 snap = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
-                node_meta = {}
+                node_meta: dict[str, Any] = {}
                 for n in snap.get("nodes", []) if isinstance(snap.get("nodes"), list) else []:
                     if isinstance(n, dict) and n.get("id") == nid:
                         node_meta = n
@@ -717,6 +1834,7 @@ def sync_from_existing_history() -> int:
                 started_at = str(nr.get("started_at") or sr.get("started_at") or _now())
                 finished_at = str(nr.get("ended_at") or started_at)
                 app_id = str(node_meta.get("app_id") or "")
+                app_name = app_id.replace("_", " ").title() if app_id else ""
                 act_id = str(node_meta.get("action_id") or "")
                 label = str(node_meta.get("label") or act_id or nid)
                 saved = _insert_entry_row(db, {
@@ -731,8 +1849,8 @@ def sync_from_existing_history() -> int:
                     "run_id": str(nr.get("run_id") or ""),
                     "node_id": nid,
                     "attempt_index": att_num,
-                    "app_id": app_id,
-                    "app_name": app_id.replace("_", " ").title() if app_id else "",
+                    "app_id": infer_app_id(app_name, app_id),
+                    "app_name": app_name,
                     "action_id": act_id,
                     "action_label": label,
                     "intended_activity": label,
@@ -771,6 +1889,8 @@ def sync_from_existing_history() -> int:
                 details_obj = _safe_json_loads(act.get("details_json"), {})
                 if act.get("details") and "details" not in details_obj:
                     details_obj["details"] = str(act["details"])
+                app_name = str(act.get("application") or "")
+                app_id = infer_app_id(app_name, str(act.get("app_id") or ""))
                 saved = _insert_entry_row(db, {
                     "entry_kind": kind,
                     "device_id": str(act.get("device_id") or ""),
@@ -780,8 +1900,8 @@ def sync_from_existing_history() -> int:
                     "node_id": str(act.get("node_id") or ""),
                     "session_id": str(act.get("session_id") or ""),
                     "session_name": sess_names.get(str(act.get("session_id") or ""), ""),
-                    "app_id": str(act.get("app_id") or ""),
-                    "app_name": str(act.get("application") or ""),
+                    "app_id": app_id,
+                    "app_name": app_name,
                     "app_package": str(act.get("app_package") or ""),
                     "app_version": str(act.get("app_version") or ""),
                     "action_id": "manual_activity" if is_manual else str(act.get("activity") or ""),
@@ -796,6 +1916,8 @@ def sync_from_existing_history() -> int:
                     "practitioner_note": str(act.get("details") or "") if is_manual else "",
                     "evidence_refs": _safe_json_loads(act.get("evidence_refs_json"), []),
                     "amends_entry_id": amends_id,
+                    "root_entry_id": amends_id or "",
+                    "supersedes_entry_id": amends_id,
                     "amendment_reason": "Backfilled session correction" if amends_id else "",
                     "recorded_at": str(act.get("recorded_at") or _now()),
                     "source_key": skey,
@@ -808,40 +1930,164 @@ def sync_from_existing_history() -> int:
     return inserted
 
 
-def _hydrate_with_amendments(all_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _hydrate_with_amendments(
+    all_rows: list[dict[str, Any]],
+    *,
+    relationships: list[dict[str, Any]] | None = None,
+    device_display_map: dict[str, str] | None = None,
+    device_short_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     originals: dict[str, dict[str, Any]] = {}
     amendments_by_root: dict[str, list[dict[str, Any]]] = {}
-    ordered = sorted(all_rows, key=lambda r: (r["seq"], r["id"]))
+    ordered = sorted(all_rows, key=lambda r: (int(r.get("seq") or 0), str(r.get("id") or "")))
     for row in ordered:
         amends = str(row.get("amends_entry_id") or "")
+        root = str(row.get("root_entry_id") or amends or row["id"])
         if row["entry_kind"] == "amendment" and amends:
             amendments_by_root.setdefault(amends, []).append(row)
+        elif row["entry_kind"] == "amendment" and root and root != row["id"]:
+            amendments_by_root.setdefault(root, []).append(row)
         else:
             item = dict(row)
             item["amendments"] = []
+            item["root_entry_id"] = item["id"]
             originals[item["id"]] = item
+
+    rels_by_root: dict[str, list[dict[str, Any]]] = {}
+    derived_by_root: dict[str, list[dict[str, Any]]] = {}
+    for rel in relationships or []:
+        f_id = str(rel.get("from_entry_id") or "")
+        t_id = str(rel.get("to_entry_id") or "")
+        rtype = str(rel.get("relation_type") or "")
+        note = str(rel.get("note") or "")
+        rid = str(rel.get("id") or "")
+        if f_id:
+            rels_by_root.setdefault(f_id, []).append(rel)
+            derived_by_root.setdefault(f_id, []).append({
+                "relationship_id": rid,
+                "relation_type": rtype,
+                "direction": "outgoing",
+                "peer_entry_id": t_id,
+                "note": note,
+            })
+        if t_id and t_id != f_id:
+            rels_by_root.setdefault(t_id, []).append(rel)
+            derived_by_root.setdefault(t_id, []).append({
+                "relationship_id": rid,
+                "relation_type": rtype,
+                "direction": "incoming",
+                "peer_entry_id": f_id,
+                "note": note,
+            })
+
+    d_disp = device_display_map or {}
+    d_short = device_short_map or {}
+
     for root_id, am_list in amendments_by_root.items():
         if root_id not in originals:
             continue
         item = originals[root_id]
-        item["amendments"] = am_list
-        latest = am_list[-1]
+        am_sorted = sorted(
+            am_list,
+            key=lambda r: (int(r.get("revision_n") or 1), int(r.get("seq") or 0), str(r.get("id") or "")),
+        )
+        item["amendments"] = am_sorted
+        latest = am_sorted[-1]
+        max_rev = max(int(item.get("revision_n") or 1), max(int(a.get("revision_n") or 1) for a in am_sorted))
+        item["latest_revision_n"] = max(max_rev, 1 + len(am_sorted))
         item["effective_practitioner_outcome"] = latest["practitioner_outcome"]
         item["effective_note"] = latest["practitioner_note"]
         item["effective_reviewed_at"] = latest["practitioner_reviewed_at"]
         item["effective_intended_activity"] = latest["intended_activity"]
         item["effective_parameters"] = latest["parameters"]
         item["effective_action_label"] = latest["action_label"]
-        item["amendment_count"] = len(am_list)
+        item["effective_retracted"] = bool(latest.get("retracted"))
+        item["effective_retraction_reason"] = str(latest.get("retraction_reason") or "")
+        item["effective_session_id"] = str(latest.get("session_id") or "")
+        item["effective_session_name"] = str(latest.get("session_name") or "")
+        item["effective_expected_artifact"] = str(latest.get("expected_artifact") or "")
+        item["effective_media_descriptor"] = str(latest.get("media_descriptor") or "")
+        item["effective_origin_class"] = str(latest.get("origin_class") or item.get("origin_class") or _default_origin_class(str(item.get("entry_kind") or "")))
+        item["effective_truth_domain"] = str(latest.get("truth_domain") or item.get("truth_domain") or _default_truth_domain(str(item.get("entry_kind") or "")))
+        item["effective_relations"] = list(latest.get("relations") or item.get("relations") or [])
+        item["amendment_count"] = len(am_sorted)
+
     for item in originals.values():
+        did = str(item.get("device_id") or "")
+        item["app_id"] = infer_app_id(str(item.get("app_name") or ""), str(item.get("app_id") or ""))
+        item.setdefault("latest_revision_n", int(item.get("revision_n") or 1))
         item.setdefault("effective_practitioner_outcome", item["practitioner_outcome"])
         item.setdefault("effective_note", item["practitioner_note"])
         item.setdefault("effective_reviewed_at", item["practitioner_reviewed_at"])
         item.setdefault("effective_intended_activity", item["intended_activity"])
         item.setdefault("effective_parameters", item["parameters"])
         item.setdefault("effective_action_label", item["action_label"])
+        item.setdefault("effective_retracted", bool(item.get("retracted")))
+        item.setdefault("effective_retraction_reason", str(item.get("retraction_reason") or ""))
+        item.setdefault("effective_session_id", str(item.get("session_id") or ""))
+        item.setdefault("effective_session_name", str(item.get("session_name") or ""))
+        item.setdefault("effective_expected_artifact", str(item.get("expected_artifact") or ""))
+        item.setdefault("effective_media_descriptor", str(item.get("media_descriptor") or ""))
+        item.setdefault("effective_origin_class", str(item.get("origin_class") or _default_origin_class(str(item.get("entry_kind") or ""))))
+        item.setdefault("effective_truth_domain", str(item.get("truth_domain") or _default_truth_domain(str(item.get("entry_kind") or ""))))
+        item.setdefault("effective_relations", list(item.get("relations") or []))
         item.setdefault("amendment_count", 0)
+        item["relationships"] = list(rels_by_root.get(item["id"], []))
+        item["derived_relations"] = list(derived_by_root.get(item["id"], []))
+        item["clock_discrepancy"] = None
+        short_id = d_short.get(did) or _short_device_id(did)
+        item["device_short_id"] = short_id
+        item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
     return list(originals.values())
+
+
+def _has_screenshot_ref(item: dict[str, Any]) -> bool:
+    for ref in item.get("evidence_refs") or []:
+        if isinstance(ref, dict):
+            kind = str(ref.get("kind") or ref.get("type") or "").strip().lower()
+            if kind == "screenshot":
+                return True
+        elif isinstance(ref, str) and "screenshot" in ref.lower():
+            return True
+    return False
+
+
+def _enrich_sessions(db: sqlite3.Connection, hydrated_all: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    runs_by_sess: dict[str, set[str]] = {}
+    for item in hydrated_all:
+        if item.get("effective_retracted"):
+            continue
+        sid = str(item.get("effective_session_id") or "")
+        if not sid:
+            continue
+        counts[sid] = counts.get(sid, 0) + 1
+        srun = str(item.get("scenario_run_id") or "").strip()
+        if srun:
+            runs_by_sess.setdefault(sid, set()).add(srun)
+
+    sessions_list: list[dict[str, Any]] = []
+    try:
+        rows = db.execute(
+            "SELECT * FROM canvas_recording_sessions ORDER BY started_at DESC"
+        ).fetchall()
+        for r in rows:
+            d = dict(r)
+            sid = str(d.get("id") or "")
+            sessions_list.append({
+                "id": sid,
+                "name": str(d.get("name") or ""),
+                "status": str(d.get("status") or ""),
+                "started_at": str(d.get("started_at") or ""),
+                "stopped_at": str(d.get("stopped_at") or ""),
+                "dataset_purpose": str(d.get("dataset_purpose") or "actions_exploratory"),
+                "environment_snapshot": _safe_json_loads(d.get("environment_snapshot_json"), {}),
+                "entry_count": counts.get(sid, 0),
+                "run_ids": sorted(runs_by_sess.get(sid, set())),
+            })
+    except sqlite3.Error:
+        pass
+    return sessions_list
 
 
 def participating_phones_and_directions(entries: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -933,6 +2179,19 @@ def participating_phones_and_directions(entries: list[dict[str, Any]]) -> dict[s
     }
 
 
+def _annotate_discrepancies(entries: list[dict[str, Any]], discrepancies: list[dict[str, Any]]) -> None:
+    by_root: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        rid = str(item.get("root_entry_id") or item.get("id") or "")
+        if rid:
+            by_root[rid] = item
+    for disc in discrepancies:
+        for key in ("earlier_root_id", "later_root_id"):
+            target = by_root.get(str(disc.get(key) or ""))
+            if target is not None and target.get("clock_discrepancy") is None:
+                target["clock_discrepancy"] = disc
+
+
 def list_entries(
     *,
     device_id: str = "",
@@ -946,36 +2205,78 @@ def list_entries(
     include_amendments: bool = False,
     entry_ids: list[str] | None = None,
     limit: int = 500,
+    include_system_audit: bool = True,
+    include_retracted: bool = True,
+    record_scope: str = "effective_only",
+    where_clause: str = "",
+    origin_class: str = "",
+    has_screenshot: bool = False,
+    sort_mode: str = "physical",
 ) -> dict[str, Any]:
+    norm_scope = str(record_scope or "effective_only").strip()
+    if norm_scope not in journal_query.RECORD_SCOPES:
+        norm_scope = "effective_only"
+    norm_sort = str(sort_mode or "physical").strip().lower()
+    if norm_sort not in {"physical", "causal"}:
+        norm_sort = "physical"
+    where_expr = str(where_clause or "").strip()
+
     with wb.transaction() as db:
         ensure_schema(db)
         rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
-        devices_list = []
-        for d in db.execute("SELECT id, alias FROM devices ORDER BY alias ASC").fetchall():
-            devices_list.append({"id": str(d["id"]), "label": str(d["alias"] or d["id"])})
-        sessions_list = []
-        try:
-            for s in db.execute("SELECT id, name, status, started_at, stopped_at FROM canvas_recording_sessions ORDER BY started_at DESC").fetchall():
-                sessions_list.append(dict(s))
-        except sqlite3.Error:
-            pass
-    hydrated = _hydrate_with_amendments(rows)
+        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
+        devices_list, display_map, short_map = _build_device_display_maps(db)
+        where_root_ids: set[str] | None = None
+        if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
+            q_res = journal_query.run_journal_query(
+                db,
+                {
+                    "where_clause": where_expr,
+                    "record_scope": norm_scope,
+                    "limit": 2000,
+                },
+            )
+            where_root_ids = {
+                str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+                for r in q_res["rows"]
+            }
+        hydrated = _hydrate_with_amendments(
+            rows,
+            relationships=rel_rows,
+            device_display_map=display_map,
+            device_short_map=short_map,
+        )
+        sessions_list = _enrich_sessions(db, hydrated)
+
     from_dt = _parse_iso(from_iso) if from_iso else None
     to_dt = _parse_iso(to_iso) if to_iso else None
     id_filter = {str(x).strip() for x in entry_ids if str(x).strip()} if entry_ids is not None else None
     q = str(search or "").strip().lower()
     out_filter = str(outcome or "").strip().lower()
     kind_filter = str(entry_kind or "").strip().lower()
+    origin_filter = str(origin_class or "").strip().lower()
 
     filtered: list[dict[str, Any]] = []
     for item in hydrated:
+        if where_root_ids is not None and item["id"] not in where_root_ids:
+            continue
+        if not include_retracted and norm_scope != "all_including_tombstones" and item.get("effective_retracted"):
+            continue
+        if not include_system_audit and (
+            item.get("effective_origin_class") == "system_audit" or item.get("entry_kind") == "lifecycle_event"
+        ):
+            continue
+        if origin_filter and str(item.get("effective_origin_class") or "").lower() != origin_filter:
+            continue
+        if has_screenshot and not _has_screenshot_ref(item):
+            continue
         if id_filter is not None and item["id"] not in id_filter:
             continue
         if device_id and item["device_id"] != device_id and item["counterparty_device_id"] != device_id:
             continue
         if scenario_run_id and item["scenario_run_id"] != scenario_run_id:
             continue
-        if session_id and item["session_id"] != session_id:
+        if session_id and item.get("effective_session_id") != session_id and item["session_id"] != session_id:
             continue
         if kind_filter and item["entry_kind"] != kind_filter:
             continue
@@ -995,24 +2296,33 @@ def list_entries(
         if q:
             hay = " ".join([
                 item.get("device_label", ""),
+                item.get("device_display_label", ""),
                 item.get("scenario_name", ""),
                 item.get("app_name", ""),
                 item.get("effective_action_label", ""),
                 item.get("effective_intended_activity", ""),
                 item.get("effective_note", ""),
+                item.get("effective_session_name", ""),
                 item.get("session_name", ""),
+                item.get("effective_expected_artifact", ""),
+                item.get("effective_media_descriptor", ""),
                 json.dumps(item.get("effective_parameters", {}), ensure_ascii=False),
             ]).lower()
             if q not in hay:
                 continue
         filtered.append(item)
 
-    filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
-    total_matching = len(filtered)
-    if limit and limit > 0:
-        sliced = filtered[: int(limit)]
+    timeline = analyze_causal_timeline(filtered, rel_rows)
+    _annotate_discrepancies(filtered, timeline["discrepancies"])
+
+    if norm_sort == "causal":
+        order_idx = {rid: idx for idx, rid in enumerate(timeline["causal_topological_order"])}
+        filtered.sort(key=lambda r: order_idx.get(r["id"], len(order_idx)))
     else:
-        sliced = filtered
+        filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
+
+    total_matching = len(filtered)
+    sliced = filtered[: int(limit)] if (limit and limit > 0) else filtered
 
     summary = {
         "total": total_matching,
@@ -1020,7 +2330,9 @@ def list_entries(
         "partial": sum(1 for e in filtered if e.get("run_outcome") == "partial" or e.get("effective_practitioner_outcome") == "partial"),
         "failed": sum(1 for e in filtered if e.get("run_outcome") == "failed" or e.get("effective_practitioner_outcome") == "failed"),
         "confirmed": sum(1 for e in filtered if e.get("effective_practitioner_outcome") == "confirmed"),
+        "unable": sum(1 for e in filtered if e.get("effective_practitioner_outcome") == "unable_to_confirm"),
         "unreviewed": sum(1 for e in filtered if e.get("effective_practitioner_outcome") == "unreviewed"),
+        "retracted": sum(1 for e in filtered if e.get("effective_retracted")),
         "manual": sum(1 for e in filtered if e.get("entry_kind") == "manual_activity"),
         "amendments": sum(int(e.get("amendment_count") or 0) for e in filtered),
     }
@@ -1032,11 +2344,107 @@ def list_entries(
         "directions": pnd["directions"],
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+        "clock_discrepancies": timeline["discrepancies"],
     }
     if include_amendments:
         root_ids = {e["id"] for e in filtered}
         result["amendment_rows"] = [r for r in rows if r["entry_kind"] == "amendment" and r["amends_entry_id"] in root_ids]
     return result
+
+
+def query_entries(body: dict[str, Any]) -> dict[str, Any]:
+    """Execute a structured WHERE query via journal_query, hydrate matches, and analyze causal order."""
+    if not isinstance(body, dict):
+        raise ValueError("Provide a JSON object for the journal query.")
+    sort_mode = str(body.get("sort_mode") or "physical").strip().lower()
+    if sort_mode not in {"physical", "causal"}:
+        sort_mode = "physical"
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        q_res = journal_query.run_journal_query(db, body)
+        all_rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
+        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
+        devices_list, display_map, short_map = _build_device_display_maps(db)
+        hydrated_all = _hydrate_with_amendments(
+            all_rows,
+            relationships=rel_rows,
+            device_display_map=display_map,
+            device_short_map=short_map,
+        )
+        hydrated_by_root = {item["id"]: item for item in hydrated_all}
+        sessions_list = _enrich_sessions(db, hydrated_all)
+
+    rows_out: list[dict[str, Any]] = []
+    matched_roots: dict[str, dict[str, Any]] = {}
+    for raw_r in q_res["rows"]:
+        r = _row_to_dict(raw_r)
+        root_id = str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+        hyd = hydrated_by_root.get(root_id)
+        did = str(r.get("device_id") or "")
+        r["app_id"] = infer_app_id(str(r.get("app_name") or ""), str(r.get("app_id") or ""))
+        r["device_short_id"] = short_map.get(did) or _short_device_id(did)
+        r["device_display_label"] = display_map.get(did) or str(r.get("device_label") or did or "")
+        if hyd is not None:
+            matched_roots[root_id] = hyd
+            for eff_key in (
+                "amendments",
+                "amendment_count",
+                "latest_revision_n",
+                "effective_practitioner_outcome",
+                "effective_note",
+                "effective_reviewed_at",
+                "effective_intended_activity",
+                "effective_parameters",
+                "effective_action_label",
+                "effective_retracted",
+                "effective_retraction_reason",
+                "effective_session_id",
+                "effective_session_name",
+                "effective_expected_artifact",
+                "effective_media_descriptor",
+                "effective_origin_class",
+                "effective_truth_domain",
+                "effective_relations",
+                "relationships",
+                "derived_relations",
+            ):
+                r[eff_key] = hyd[eff_key]
+        r["clock_discrepancy"] = None
+        rows_out.append(r)
+
+    matched_list = list(matched_roots.values())
+    timeline = analyze_causal_timeline(matched_list, rel_rows)
+    _annotate_discrepancies(matched_list, timeline["discrepancies"])
+    disc_by_root: dict[str, dict[str, Any]] = {}
+    for disc in timeline["discrepancies"]:
+        disc_by_root.setdefault(str(disc["earlier_root_id"]), disc)
+        disc_by_root.setdefault(str(disc["later_root_id"]), disc)
+    for r in rows_out:
+        root_id = str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+        r["clock_discrepancy"] = disc_by_root.get(root_id)
+
+    if sort_mode == "causal":
+        order_idx = {rid: idx for idx, rid in enumerate(timeline["causal_topological_order"])}
+        rows_out.sort(key=lambda r: (order_idx.get(str(r.get("root_entry_id") or r["id"]), len(order_idx)), int(r.get("seq") or 0)))
+
+    if body.get("record_history", True) and q_res["preview"] != "<none>":
+        record_query_history(body, q_res["preview"])
+
+    return {
+        "rows": rows_out,
+        "entries": rows_out,
+        "filtered_total": q_res["filtered_total"],
+        "total_rows": q_res["total_rows"],
+        "preview": q_res["preview"],
+        "query_ms": q_res["query_ms"],
+        "record_scope": q_res["record_scope"],
+        "where_clause": q_res["where_clause"],
+        "clock_discrepancies": timeline["discrepancies"],
+        "causal_timeline": timeline,
+        "known_devices": devices_list,
+        "known_sessions": sessions_list,
+    }
 
 
 def get_summary() -> dict[str, Any]:
@@ -1047,4 +2455,5 @@ def get_summary() -> dict[str, Any]:
         "directions": data["directions"],
         "known_devices": data["known_devices"],
         "known_sessions": data["known_sessions"],
+        "clock_discrepancies": data["clock_discrepancies"],
     }

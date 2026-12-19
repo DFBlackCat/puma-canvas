@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 LEGACY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -894,6 +894,145 @@ def apply_migrations(db: sqlite3.Connection) -> int:
         db.execute("INSERT OR REPLACE INTO schema_migrations(version,name,applied_at) VALUES (12,'v12_append_only_journal',?)", (_utc_now(),))
         db.execute("PRAGMA user_version = 12")
         current = 12
+    if current < 13:
+        ts = _utc_now()
+        je_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
+        v13_cols = (
+            ("root_entry_id", "TEXT NOT NULL DEFAULT ''"),
+            ("supersedes_entry_id", "TEXT NOT NULL DEFAULT ''"),
+            ("revision_n", "INTEGER NOT NULL DEFAULT 1"),
+            ("truth_domain", "TEXT NOT NULL DEFAULT 'execution_reported'"),
+            ("origin_class", "TEXT NOT NULL DEFAULT 'automated_synthesis'"),
+            ("expected_artifact", "TEXT NOT NULL DEFAULT ''"),
+            ("media_descriptor", "TEXT NOT NULL DEFAULT ''"),
+            ("relations_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("retracted", "INTEGER NOT NULL DEFAULT 0"),
+            ("retraction_reason", "TEXT NOT NULL DEFAULT ''"),
+        )
+        for col_name, col_def in v13_cols:
+            if col_name not in je_cols:
+                db.execute(f"ALTER TABLE journal_entries ADD COLUMN {col_name} {col_def}")
+        # Backfill pre-existing v12 rows BEFORE creating append-only triggers.
+        db.execute(
+            "UPDATE journal_entries "
+            "SET root_entry_id = CASE WHEN amends_entry_id != '' THEN amends_entry_id ELSE id END "
+            "WHERE root_entry_id = ''"
+        )
+        db.execute(
+            "UPDATE journal_entries "
+            "SET origin_class = CASE entry_kind "
+            "WHEN 'manual_activity' THEN 'manual_observation' "
+            "WHEN 'lifecycle_event' THEN 'system_audit' "
+            "ELSE 'automated_synthesis' END "
+            "WHERE origin_class = 'automated_synthesis' AND entry_kind IN ('manual_activity', 'lifecycle_event')"
+        )
+        db.execute(
+            "UPDATE journal_entries "
+            "SET truth_domain = CASE entry_kind "
+            "WHEN 'manual_activity' THEN 'observed' "
+            "WHEN 'amendment' THEN 'reviewed' "
+            "ELSE 'execution_reported' END "
+            "WHERE entry_kind IN ('manual_activity', 'amendment')"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_root ON journal_entries(root_entry_id, revision_n)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes ON journal_entries(supersedes_entry_id)")
+        # SQLite append-only triggers (ported from farm/db.py).
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_journal_entries_no_update
+               BEFORE UPDATE ON journal_entries
+               BEGIN
+                 SELECT RAISE(ABORT, 'Journal entries are append-only; record a superseding revision instead.');
+               END"""
+        )
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_journal_entries_no_delete
+               BEFORE DELETE ON journal_entries
+               BEGIN
+                 SELECT RAISE(ABORT, 'Journal entries cannot be deleted; record a tombstone revision instead.');
+               END"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS journal_entry_time_index (
+                 entry_id TEXT PRIMARY KEY,
+                 occurred_at_us INTEGER NOT NULL
+               )"""
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_journal_time_us ON journal_entry_time_index(occurred_at_us)"
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS journal_relationships (
+                 id TEXT PRIMARY KEY,
+                 from_entry_id TEXT NOT NULL,
+                 to_entry_id TEXT NOT NULL,
+                 relation_type TEXT NOT NULL,
+                 note TEXT NOT NULL DEFAULT '',
+                 created_by TEXT NOT NULL DEFAULT 'practitioner',
+                 created_at TEXT NOT NULL
+               )"""
+        )
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_rel_unique "
+            "ON journal_relationships(from_entry_id, to_entry_id, relation_type)"
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS journal_workspace_state (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 record_scope TEXT NOT NULL DEFAULT 'effective_only',
+                 where_clause TEXT NOT NULL DEFAULT '',
+                 sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
+                 hidden_columns_json TEXT NOT NULL DEFAULT '[]',
+                 density TEXT NOT NULL DEFAULT 'compact',
+                 theme TEXT NOT NULL DEFAULT 'auto',
+                 hover_preview INTEGER NOT NULL DEFAULT 1,
+                 show_system_audit INTEGER NOT NULL DEFAULT 0,
+                 sort_mode TEXT NOT NULL DEFAULT 'physical',
+                 inspector_open INTEGER NOT NULL DEFAULT 1,
+                 inspector_tab TEXT NOT NULL DEFAULT 'record',
+                 updated_at TEXT NOT NULL
+               )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS journal_saved_filters (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 record_scope TEXT NOT NULL DEFAULT 'effective_only',
+                 where_clause TEXT NOT NULL DEFAULT '',
+                 sort_spec_json TEXT NOT NULL DEFAULT '[]',
+                 created_at TEXT NOT NULL
+               )"""
+        )
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS journal_query_history (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 where_clause TEXT NOT NULL DEFAULT '',
+                 summary_label TEXT NOT NULL DEFAULT '',
+                 state_json TEXT NOT NULL DEFAULT '{}',
+                 created_at TEXT NOT NULL
+               )"""
+        )
+        has_sess = db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='canvas_recording_sessions'"
+        ).fetchone()
+        if has_sess:
+            sess_cols = {row[1] for row in db.execute("PRAGMA table_info(canvas_recording_sessions)").fetchall()}
+            if "dataset_purpose" not in sess_cols:
+                db.execute(
+                    "ALTER TABLE canvas_recording_sessions "
+                    "ADD COLUMN dataset_purpose TEXT NOT NULL DEFAULT 'actions_exploratory'"
+                )
+            if "environment_snapshot_json" not in sess_cols:
+                db.execute(
+                    "ALTER TABLE canvas_recording_sessions "
+                    "ADD COLUMN environment_snapshot_json TEXT NOT NULL DEFAULT '{}'"
+                )
+        db.execute(
+            "INSERT OR REPLACE INTO schema_migrations(version,name,applied_at) "
+            "VALUES (13,'v13_openval_gtd_journal_backend',?)",
+            (ts,),
+        )
+        db.execute("PRAGMA user_version = 13")
+        current = 13
     return current
 
 

@@ -799,7 +799,7 @@ def make_json_manifest(scope: str, target_id: str = "", epoch_id: str = "") -> d
 
 _SAFE_ARCHIVE_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _ARCHIVE_MAX_FILE_BYTES = 64 * 1024 * 1024
-_EXPORT_FORMAT_KEYS = ("csv", "xlsx", "jsonl", "manifest", "package")
+_EXPORT_FORMAT_KEYS = ("csv", "xlsx", "jsonl", "manifest", "html_dossier", "jsonld", "package")
 
 
 def _safe_archive_component(value: object, fallback: str = "item", *, max_len: int = 80) -> str:
@@ -1987,7 +1987,7 @@ def make_scenario_run_export_bundle(srun_id: str, formats: list[str], tz_name: s
         raise ValueError("Select at least one export format.")
     deduped: list[str] = []
     for raw in formats:
-        if not isinstance(raw, str) or raw.strip().lower() not in _EXPORT_FORMAT_KEYS:
+        if not isinstance(raw, str) or raw.strip().lower() not in {"csv", "xlsx", "jsonl", "manifest", "package"}:
             raise ValueError(f"Unsupported export format: {raw!r}")
         key = raw.strip().lower()
         if key not in deduped:
@@ -2205,6 +2205,225 @@ def _format_params_cell(params: object) -> str:
         return ""
     scrubbed = _scrub_json_value(params)
     return json.dumps(scrubbed, ensure_ascii=False, sort_keys=True, default=str) if scrubbed else ""
+
+
+_ENTRY_ORIGIN_FALLBACKS = {
+    "automated_action": "automated_synthesis",
+    "manual_activity": "manual_observation",
+    "lifecycle_event": "system_audit",
+    "amendment": "system_audit",
+}
+_ENTRY_TRUTH_DOMAIN_FALLBACKS = {
+    "automated_action": "execution_reported",
+    "manual_activity": "observed",
+    "lifecycle_event": "execution_reported",
+    "amendment": "reviewed",
+}
+_DATASET_PURPOSE_LABELS = {
+    "actions_exploratory": "Actions Exploratory",
+    "tool_validation": "Tool Validation",
+    "ground_truth_validation": "Ground Truth Validation",
+    "scenario": "Scenario",
+    "synthetic_demo": "Synthetic Demo",
+    "rehearsal": "Rehearsal",
+}
+_INLINE_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_ANOMALOUS_RUN_OUTCOMES = frozenset({"failed", "partial", "error", "blocked", "timeout", "inconclusive"})
+_ANOMALOUS_PRACTITIONER_OUTCOMES = frozenset({"failed", "partial", "unable_to_confirm"})
+_ACCOUNT_PARAM_KEYS = (
+    "account", "account_id", "account_label", "sender_account", "target_account",
+    "handle", "target_handle", "email", "email_to", "phone_number", "contact",
+)
+
+
+def _format_structured_field(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        if not value:
+            return ""
+        scrubbed = _scrub_json_value(value)
+        return json.dumps(scrubbed, ensure_ascii=False, sort_keys=True, default=str) if scrubbed else ""
+    return _scrub_text(str(value).strip())
+
+
+def _entry_origin_class(entry: dict) -> str:
+    raw = str(entry.get("origin_class") or "").strip()
+    if raw:
+        return _scrub_text(raw)
+    kind = str(entry.get("entry_kind") or "").strip().lower()
+    return _scrub_text(_ENTRY_ORIGIN_FALLBACKS.get(kind, kind or "unknown"))
+
+
+def _entry_truth_domain(entry: dict) -> str:
+    raw = str(entry.get("truth_domain") or "").strip()
+    if raw:
+        return _scrub_text(raw)
+    kind = str(entry.get("entry_kind") or "").strip().lower()
+    return _scrub_text(_ENTRY_TRUTH_DOMAIN_FALLBACKS.get(kind, "unclassified"))
+
+
+def _entry_expected_artefact(entry: dict) -> str:
+    val = entry.get("expected_artifact")
+    if val in (None, "", {}, []):
+        val = entry.get("expected_artefact")
+    return _format_structured_field(val)
+
+
+def _entry_media_descriptor(entry: dict) -> str:
+    return _format_structured_field(entry.get("media_descriptor"))
+
+
+def _parse_bool_flag(raw: object) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw != 0
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "retracted"}
+    return False
+
+
+def _entry_is_retracted(entry: dict) -> bool:
+    for key in ("effective_retracted", "retracted", "is_retracted"):
+        if key in entry and entry.get(key) is not None:
+            return _parse_bool_flag(entry.get(key))
+    if str(entry.get("amendment_kind") or "").strip().lower() == "retraction":
+        return True
+    if str(entry.get("entry_kind") or "").strip().lower() == "retraction":
+        return True
+    return False
+
+
+def _entry_retraction_reason(entry: dict) -> str:
+    for key in ("effective_retraction_reason", "retraction_reason"):
+        raw = str(entry.get(key) or "").strip()
+        if raw:
+            return _scrub_text(raw)
+    if _entry_is_retracted(entry):
+        amendments = entry.get("amendments")
+        if isinstance(amendments, list):
+            for am in reversed(amendments):
+                if not isinstance(am, dict):
+                    continue
+                if (
+                    _entry_is_retracted(am)
+                    or str(am.get("amendment_kind") or "").strip().lower() == "retraction"
+                ):
+                    reason = str(am.get("retraction_reason") or am.get("amendment_reason") or "").strip()
+                    if reason:
+                        return _scrub_text(reason)
+    return ""
+
+
+def _resolve_dataset_purpose(ctx: dict) -> str:
+    for cand in (
+        ctx.get("dataset_purpose"),
+        (ctx.get("scope_params") or {}).get("dataset_purpose") if isinstance(ctx.get("scope_params"), dict) else None,
+    ):
+        txt = str(cand or "").strip()
+        if txt:
+            return _scrub_text(txt)
+    for entry in ctx.get("entries") or []:
+        if isinstance(entry, dict):
+            txt = str(entry.get("dataset_purpose") or "").strip()
+            if txt:
+                return _scrub_text(txt)
+    return "scenario" if str(ctx.get("scope") or "").strip().lower() == "run" else "actions_exploratory"
+
+
+def _safe_rel_evidence_path(raw_path: object) -> str:
+    raw = str(raw_path or "").replace("\\", "/").strip()
+    if not raw or raw.startswith("/") or raw.startswith("//") or ":" in raw:
+        return ""
+    if any(ord(ch) < 32 for ch in raw):
+        return ""
+    parts = [p for p in raw.split("/") if p]
+    if not parts or any(p in {".", ".."} for p in parts):
+        return ""
+    return "/".join(parts)
+
+
+def _safe_evidence_filename(item: dict) -> str:
+    raw = str(item.get("filename") or item.get("archive_path") or "").replace("\\", "/").strip()
+    base = raw.split("/")[-1] if raw else ""
+    return _scrub_text(base) or "evidence"
+
+
+def _safe_urn_token(value: object, fallback: str = "item") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "").strip()).strip("-")
+    return cleaned[:120] or fallback
+
+
+def _to_xsd_datetime(raw_val: object) -> str:
+    raw = str(raw_val or "").strip()
+    if not raw:
+        return ""
+    candidate = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parsed.astimezone(timezone.utc)
+    return parsed.isoformat(timespec="milliseconds")
+
+
+def _extract_entry_accounts(entry: dict) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add_val(raw: object) -> None:
+        txt = _scrub_text(str(raw or "").strip())
+        if not txt or txt == "[REDACTED]" or txt == "[PATH_REDACTED]":
+            return
+        if txt not in seen:
+            seen.add(txt)
+            found.append(txt)
+
+    for key in ("account_label", "account_id", "sender_account", "target_account"):
+        if entry.get(key):
+            add_val(entry.get(key))
+    params = entry.get("effective_parameters") or entry.get("parameters")
+    if isinstance(params, dict):
+        for key in _ACCOUNT_PARAM_KEYS:
+            val = params.get(key)
+            if isinstance(val, str) and val.strip():
+                add_val(f"{key}={val.strip()}")
+    return found
+
+
+def _split_display_datetime(raw_ts: object, canonical_tz: str) -> tuple[str, str]:
+    formatted = _format_csv_timestamp(raw_ts, canonical_tz)
+    if not formatted:
+        return ("—", "—")
+    parts = formatted.split(None, 1)
+    if len(parts) == 2:
+        return (parts[0], parts[1])
+    if "T" in formatted:
+        d_part, t_part = formatted.split("T", 1)
+        return (d_part, t_part)
+    return (formatted, "—")
+
+
+def _ledger_chain_summary(entries: list[dict], amendment_rows: list[dict]) -> dict:
+    all_rows = list(entries) + list(amendment_rows)
+    hashed_rows = [
+        (int(r.get("seq") or 0), str(r.get("ledger_hash") or "").strip())
+        for r in all_rows
+        if str(r.get("ledger_hash") or "").strip()
+    ]
+    hashed_rows.sort(key=lambda pair: pair[0])
+    return {
+        "total_rows": len(all_rows),
+        "hashed_count": len(hashed_rows),
+        "first_seq": hashed_rows[0][0] if hashed_rows else None,
+        "first_hash": hashed_rows[0][1] if hashed_rows else "",
+        "last_seq": hashed_rows[-1][0] if hashed_rows else None,
+        "last_hash": hashed_rows[-1][1] if hashed_rows else "",
+    }
 
 
 def _scrub_journal_entry(entry: dict) -> dict:
@@ -2435,6 +2654,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "App", "Action / Intended Activity", "Run Outcome", "Practitioner Outcome",
         "Note", "Scenario", "Run ID", "Session", "Parameters",
         "Evidence Refs", "Amendments", "Ledger Hash",
+        "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
@@ -2467,6 +2687,11 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(_format_evidence_refs_cell(entry.get("evidence_refs"))),
             int(entry.get("amendment_count") or 0),
             _clean_csv_text(entry.get("ledger_hash") or ""),
+            _clean_csv_text(_entry_origin_class(entry)),
+            _clean_csv_text(_entry_truth_domain(entry)),
+            _clean_csv_text(_entry_expected_artefact(entry)),
+            _clean_csv_text(_entry_media_descriptor(entry)),
+            _clean_csv_text("Yes" if _entry_is_retracted(entry) else "No"),
         ])
     return buf.getvalue().encode("utf-8-sig")
 
@@ -2689,6 +2914,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
         "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
         "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
+        "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     ja_date_cols = {2, 3}  # 0-based indices for Started, Finished
     ja_matrix: list[list] = []
@@ -2714,6 +2940,11 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             _format_evidence_refs_cell(entry.get("evidence_refs")),
             int(entry.get("amendment_count") or 0),
             str(entry.get("ledger_hash") or ""),
+            _entry_origin_class(entry),
+            _entry_truth_domain(entry),
+            _entry_expected_artefact(entry),
+            _entry_media_descriptor(entry),
+            "Yes" if _entry_is_retracted(entry) else "No",
         ])
 
     ja_widths: list[float] = []
@@ -2726,7 +2957,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             s = str(row_vals[c_idx]) if row_vals[c_idx] is not None else ""
             longest = max((len(p) for p in s.splitlines()), default=0)
             max_len = max(max_len, longest)
-        cap = 52 if c_idx in {9, 12, 16, 17} else 44
+        cap = 52 if c_idx in {9, 12, 16, 17, 22, 23} else 44
         ja_widths.append(min(max(max_len + 4, 12), cap))
 
     apply_banner(
@@ -3219,6 +3450,1053 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
     return doc.encode("utf-8")
 
 
+def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> bytes:
+    """Render a self-contained, print-ready Ground Truth Dataset dossier (gtd-dossier.html)."""
+    esc = lambda v: html.escape(str(v), quote=True)
+    tz_name = str(ctx.get("tz_name") or "Europe/London")
+    entries = list(ctx.get("entries") or [])
+    amendment_rows = list(ctx.get("amendment_rows") or [])
+    phones = list(ctx.get("phones") or [])
+    directions = list(ctx.get("directions") or [])
+    summary = dict(ctx.get("summary") or {})
+    ev_list = list(evidence_items or [])
+
+    purpose_key = _resolve_dataset_purpose(ctx)
+    purpose_label = _DATASET_PURPOSE_LABELS.get(purpose_key, purpose_key.replace("_", " ").title())
+    purpose_display = f"{purpose_label} ({purpose_key})" if purpose_key in _DATASET_PURPOSE_LABELS else purpose_key
+
+    retracted_entries = [e for e in entries if _entry_is_retracted(e)]
+    anomalous_entries = [
+        e for e in entries
+        if str(e.get("run_outcome") or "").strip().lower() in _ANOMALOUS_RUN_OUTCOMES
+        or str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "").strip().lower()
+        in _ANOMALOUS_PRACTITIONER_OUTCOMES
+    ]
+    chain = _ledger_chain_summary(entries, amendment_rows)
+
+    ev_by_entry: dict[str, list[dict]] = {}
+    for item in ev_list:
+        if not isinstance(item, dict):
+            continue
+        eid = str(item.get("entry_id") or "")
+        ev_by_entry.setdefault(eid, []).append(item)
+
+    def fmt_ts(val: object) -> str:
+        return esc(_format_csv_timestamp(val, tz_name) or "—")
+
+    def fmt_utc_sub(val: object) -> str:
+        if tz_name == "UTC":
+            return ""
+        utc_iso = _to_xsd_datetime(val)
+        if not utc_iso:
+            return ""
+        return f'<div class="utc-sub">UTC: {esc(utc_iso)}</div>'
+
+    def render_evidence_cell(entry: dict) -> str:
+        eid = str(entry.get("id") or "")
+        linked = ev_by_entry.get(eid) or []
+        parts: list[str] = []
+        linked_names: set[str] = set()
+        for item in linked:
+            rel_path = _safe_rel_evidence_path(item.get("archive_path"))
+            fname = _safe_evidence_filename(item)
+            linked_names.add(fname.lower())
+            if rel_path:
+                parts.append(
+                    f'<div class="ev-item"><a href="{esc(rel_path)}">{esc(fname)}</a>'
+                    f'<span class="ev-kind"> ({esc(str(item.get("kind") or "evidence"))})</span></div>'
+                )
+                suffix = Path(rel_path).suffix.lower()
+                if rel_path.startswith("evidence/") and suffix in _INLINE_IMAGE_SUFFIXES:
+                    parts.append(
+                        f'<div class="thumb-wrap"><a href="{esc(rel_path)}">'
+                        f'<img class="thumb" src="{esc(rel_path)}" alt="{esc(fname)}" loading="lazy"></a></div>'
+                    )
+            else:
+                parts.append(f'<div class="ev-item">{esc(fname)}</div>')
+        refs_text = _format_evidence_refs_cell(entry.get("evidence_refs"))
+        if refs_text and not linked:
+            parts.append(f'<div class="ev-ref">{esc(refs_text)}</div>')
+        elif refs_text and linked:
+            extra_refs = [
+                r for r in _scrub_journal_evidence_refs(entry.get("evidence_refs"))
+                if str(r.get("filename") or "").strip().lower() not in linked_names
+            ]
+            if extra_refs:
+                extra_txt = _format_evidence_refs_cell(extra_refs)
+                if extra_txt:
+                    parts.append(f'<div class="ev-ref muted">{esc(extra_txt)}</div>')
+        return "".join(parts) or '<span class="muted">—</span>'
+
+    def render_outcome_badge(val: object) -> str:
+        raw = str(val or "").strip() or "—"
+        norm = raw.lower()
+        cls = "badge"
+        if norm in {"confirmed", "returned", "pass", "passed"}:
+            cls += " badge-ok"
+        elif norm in {"failed", "error"}:
+            cls += " badge-err"
+        elif norm in {"partial", "unable_to_confirm", "inconclusive", "blocked", "timeout"}:
+            cls += " badge-warn"
+        elif norm in {"manual", "manual_observation", "manual_human"}:
+            cls += " badge-info"
+        return f'<span class="{cls}">{esc(raw)}</span>'
+
+    # --- Section 1: Overview & KPIs ---
+    total_count = int(summary.get("total") if summary.get("total") is not None else len(entries))
+    am_count = int(summary.get("amendments") if summary.get("amendments") is not None else len(amendment_rows))
+    kpis = [
+        ("Journal Entries", total_count),
+        ("Amendments", am_count),
+        ("Retractions", len(retracted_entries)),
+        ("Unsuccessful / Anomalous", len(anomalous_entries)),
+        ("Packaged Evidence", len(ev_list)),
+        ("Participating Devices", len(phones)),
+    ]
+    kpi_html = "".join(
+        f'<div class="kpi"><div class="kpi-val">{val}</div><div class="kpi-lbl">{esc(lbl)}</div></div>'
+        for lbl, val in kpis
+    )
+    if chain["hashed_count"]:
+        chain_html = (
+            f'{chain["hashed_count"]} of {chain["total_rows"]} exported rows carry SHA-256 ledger hashes '
+            f'(seq {chain["first_seq"]} &#8594; seq {chain["last_seq"]}). '
+            f'First hash: <code class="hash">{esc(chain["first_hash"])}</code> &middot; '
+            f'Head hash: <code class="hash">{esc(chain["last_hash"])}</code>'
+        )
+    else:
+        chain_html = "No SHA-256 ledger hashes were present on exported rows."
+
+    # --- Section 2: Epistemic Integrity Notice (8-Stage Separation) ---
+    epistemic_stages = (
+        ("1", "Intended", "Planned action or authored scenario step before execution."),
+        ("2", "Attempted", "Dispatch issued by the harness, script, or operator."),
+        ("3", "Executed", "Invocation returned a completion state from the target layer."),
+        ("4", "Observed", "Contemporaneous UI, screenshot, log, or operator note captured."),
+        ("5", "Expected Artefact", "Anticipated on-device or network residue recorded for reference."),
+        ("6", "Confirmed Source Artefact", "Artefact directly corroborated from the acquired source image."),
+        ("7", "Forensic Tool Interpretation", "Parsing and timeline claims produced by external analysis tools."),
+        ("8", "Practitioner Verdict", "Final human-reviewed determination linking activity to evidence."),
+    )
+    stages_html = "".join(
+        f'<div class="stage-card"><div class="stage-num">Stage {esc(n)}</div>'
+        f'<div class="stage-title">{esc(t)}</div><div class="stage-desc">{esc(d)}</div></div>'
+        for n, t, d in epistemic_stages
+    )
+
+    # --- Section 3: Device, Epoch & Account Inventory ---
+    dev_meta: dict[str, dict] = {}
+
+    def touch_dev(did: str, dlabel: str) -> dict:
+        key = did or dlabel or "unassigned"
+        if key not in dev_meta:
+            dev_meta[key] = {
+                "device_id": did,
+                "device_label": dlabel or did or "Unassigned",
+                "epochs": set(),
+                "accounts": set(),
+                "total_actions": 0,
+                "outbound": 0,
+                "inbound": 0,
+                "bidirectional": 0,
+                "local": 0,
+                "system": 0,
+                "first_seen": "",
+                "last_seen": "",
+            }
+        return dev_meta[key]
+
+    for p in phones:
+        rec = touch_dev(str(p.get("device_id") or ""), str(p.get("device_label") or ""))
+        rec["total_actions"] = int(p.get("total_actions") or 0)
+        for dk in ("outbound", "inbound", "bidirectional", "local", "system"):
+            rec[dk] = int(p.get(dk) or 0)
+        rec["first_seen"] = str(p.get("first_seen") or "")
+        rec["last_seen"] = str(p.get("last_seen") or "")
+
+    for ep in ctx.get("device_epochs") or []:
+        if isinstance(ep, dict):
+            did = str(ep.get("device_id") or "")
+            eid_val = str(ep.get("id") or ep.get("epoch_id") or "").strip()
+            if did and eid_val:
+                touch_dev(did, str(ep.get("device_label") or did))["epochs"].add(_scrub_text(eid_val))
+
+    for acc in ctx.get("accounts") or []:
+        if isinstance(acc, dict):
+            did = str(acc.get("device_id") or "")
+            label = str(acc.get("label") or acc.get("handle") or acc.get("account_id") or acc.get("id") or "").strip()
+            if label:
+                touch_dev(did, str(acc.get("device_label") or did))["accounts"].add(_scrub_text(label))
+
+    for e in entries:
+        did = str(e.get("device_id") or "")
+        dlabel = str(e.get("device_label") or did or "Unassigned")
+        rec = touch_dev(did, dlabel)
+        ep_id = str(e.get("device_epoch_id") or e.get("epoch_id") or "").strip()
+        if ep_id:
+            rec["epochs"].add(_scrub_text(ep_id))
+        for acc_txt in _extract_entry_accounts(e):
+            rec["accounts"].add(acc_txt)
+        if not phones:
+            rec["total_actions"] += 1
+            dd = str(e.get("data_direction") or "local").strip().lower()
+            if dd in rec:
+                rec[dd] += 1
+            ts_val = str(e.get("started_at") or e.get("recorded_at") or "")
+            if ts_val:
+                if not rec["first_seen"] or ts_val < rec["first_seen"]:
+                    rec["first_seen"] = ts_val
+                if not rec["last_seen"] or ts_val > rec["last_seen"]:
+                    rec["last_seen"] = ts_val
+
+    dev_rows_sorted = sorted(dev_meta.values(), key=lambda r: (-r["total_actions"], r["device_label"].lower(), r["device_id"]))
+    dev_rows_html = "".join(
+        "<tr>"
+        f"<td><strong>{esc(_scrub_text(d['device_label']))}</strong></td>"
+        f"<td><code>{esc(_scrub_text(d['device_id'] or '—'))}</code></td>"
+        f"<td>{esc(', '.join(sorted(d['epochs'])) or '—')}</td>"
+        f"<td>{esc(', '.join(sorted(d['accounts'])) or '—')}</td>"
+        f"<td class=\"num\">{d['total_actions']}</td>"
+        f"<td>{d['outbound']} / {d['inbound']} / {d['bidirectional']} / {d['local']} / {d['system']}</td>"
+        f"<td>{fmt_ts(d['first_seen'])}{fmt_utc_sub(d['first_seen'])}</td>"
+        f"<td>{fmt_ts(d['last_seen'])}{fmt_utc_sub(d['last_seen'])}</td>"
+        "</tr>"
+        for d in dev_rows_sorted
+    ) or '<tr><td colspan="8" class="muted">No participating devices recorded in this scope.</td></tr>'
+
+    dir_section_html = ""
+    if directions:
+        dir_rows_html = "".join(
+            "<tr>"
+            f"<td>{esc(_scrub_text(d.get('source_label') or d.get('source_device_id') or 'Unassigned'))} "
+            f"&rarr; {esc(_scrub_text(d.get('target_label') or d.get('target_device_id') or 'External / Local'))}</td>"
+            f"<td>{esc(str(d.get('data_direction') or ''))}</td>"
+            f"<td>{esc(_scrub_text(d.get('app_name') or '—'))}</td>"
+            f"<td class=\"num\">{int(d.get('action_count') or 0)}</td>"
+            f"<td class=\"num\">{int(d.get('returned') or 0)}</td>"
+            f"<td class=\"num\">{int(d.get('partial') or 0)}</td>"
+            f"<td class=\"num\">{int(d.get('failed') or 0)}</td>"
+            "</tr>"
+            for d in directions
+        )
+        dir_section_html = (
+            '<h3>Directed Interactions Matrix</h3>'
+            '<table><thead><tr><th>Source &rarr; Target</th><th>Direction</th><th>Application</th>'
+            '<th>Count</th><th>Returned</th><th>Partial</th><th>Failed</th></tr></thead>'
+            f'<tbody>{dir_rows_html}</tbody></table>'
+        )
+
+    # --- Section 4 & 5: Application Grouping ---
+    app_groups: dict[str, dict] = {}
+    for e in entries:
+        app_name = str(e.get("app_name") or e.get("app_id") or e.get("app_package") or "Unassigned / System").strip()
+        gkey = app_name.lower()
+        if gkey not in app_groups:
+            app_groups[gkey] = {
+                "name": app_name,
+                "packages": set(),
+                "versions": set(),
+                "entries": [],
+                "returned": 0,
+                "partial": 0,
+                "failed": 0,
+                "confirmed": 0,
+                "manual": 0,
+                "retracted": 0,
+            }
+        grp = app_groups[gkey]
+        pkg = str(e.get("app_package") or "").strip()
+        ver = str(e.get("app_version") or "").strip()
+        if pkg:
+            grp["packages"].add(_scrub_text(pkg))
+        if ver:
+            grp["versions"].add(_scrub_text(ver))
+        grp["entries"].append(e)
+        ro = str(e.get("run_outcome") or "").strip().lower()
+        po = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "").strip().lower()
+        if ro == "returned":
+            grp["returned"] += 1
+        if ro == "partial" or po == "partial":
+            grp["partial"] += 1
+        if ro == "failed" or po == "failed":
+            grp["failed"] += 1
+        if po == "confirmed":
+            grp["confirmed"] += 1
+        if str(e.get("entry_kind") or "").strip().lower() == "manual_activity":
+            grp["manual"] += 1
+        if _entry_is_retracted(e):
+            grp["retracted"] += 1
+
+    sorted_apps = sorted(app_groups.values(), key=lambda g: g["name"].lower())
+    app_inv_html = "".join(
+        "<tr>"
+        f"<td><strong>{esc(_scrub_text(g['name']))}</strong></td>"
+        f"<td><code>{esc(', '.join(sorted(g['packages'])) or '—')}</code></td>"
+        f"<td>{esc(', '.join(sorted(g['versions'])) or '—')}</td>"
+        f"<td class=\"num\">{len(g['entries'])}</td>"
+        f"<td class=\"num\">{g['returned']}</td>"
+        f"<td class=\"num\">{g['partial']}</td>"
+        f"<td class=\"num\">{g['failed']}</td>"
+        f"<td class=\"num\">{g['confirmed']}</td>"
+        f"<td class=\"num\">{g['manual']}</td>"
+        f"<td class=\"num\">{g['retracted']}</td>"
+        "</tr>"
+        for g in sorted_apps
+    ) or '<tr><td colspan="10" class="muted">No applications recorded in this scope.</td></tr>'
+
+    # --- Section 5: Hickman-Style App-Grouped Activity Tables ---
+    app_blocks: list[str] = []
+    for g in sorted_apps:
+        pkg_str = ", ".join(sorted(g["packages"])) or "package not recorded"
+        ver_str = ", ".join(sorted(g["versions"])) or "version not recorded"
+        rows_html_parts: list[str] = []
+        sorted_grp_entries = sorted(
+            g["entries"],
+            key=lambda r: (str(r.get("started_at") or r.get("recorded_at") or ""), int(r.get("seq") or 0), str(r.get("id") or "")),
+        )
+        for e in sorted_grp_entries:
+            retracted = _entry_is_retracted(e)
+            row_cls = ' class="row-retracted"' if retracted else ""
+            d_part, t_part = _split_display_datetime(e.get("started_at") or e.get("recorded_at"), tz_name)
+            params_txt = _format_params_cell(e.get("effective_parameters") or e.get("parameters"))
+            media_txt = _entry_media_descriptor(e)
+            pm_parts: list[str] = []
+            if params_txt:
+                pm_parts.append(f'<div class="kv-block"><span class="sub-lbl">Params:</span> <code>{esc(params_txt)}</code></div>')
+            if media_txt:
+                pm_parts.append(f'<div class="kv-block"><span class="sub-lbl">Media:</span> <code>{esc(media_txt)}</code></div>')
+            pm_html = "".join(pm_parts) or '<span class="muted">—</span>'
+            exp_art = _entry_expected_artefact(e)
+            exp_html = f'<div class="wrap-text">{esc(exp_art)}</div>' if exp_art else '<span class="muted">—</span>'
+            ro = str(e.get("run_outcome") or "")
+            po = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed")
+            note = _scrub_text(e.get("effective_note") or e.get("practitioner_note") or "")
+            reason = _entry_retraction_reason(e)
+            origin_lbl = _entry_origin_class(e)
+            truth_lbl = _entry_truth_domain(e)
+            review_bits = [
+                f'<div>{render_outcome_badge(ro)} {render_outcome_badge(po)}</div>',
+                f'<div class="meta-sub">{esc(origin_lbl)} &middot; {esc(truth_lbl)}</div>',
+            ]
+            if note:
+                review_bits.append(f'<div class="note-sub">{esc(note)}</div>')
+            if retracted:
+                r_txt = f"RETRACTED: {reason}" if reason else "RETRACTED (soft tombstone)"
+                review_bits.append(f'<div class="retract-tag">{esc(r_txt)}</div>')
+            rows_html_parts.append(
+                f"<tr{row_cls}>"
+                f"<td class=\"nowrap\">{esc(d_part)}</td>"
+                f"<td class=\"nowrap\">{esc(t_part)}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
+                f"<td><strong>{esc(_format_activity_cell(e) or '—')}</strong>"
+                f"<div class=\"meta-sub\">seq {int(e.get('seq') or 0)} &middot; {esc(_scrub_text(e.get('device_label') or e.get('device_id') or ''))}"
+                f" ({esc(str(e.get('data_direction') or 'local'))})</div></td>"
+                f"<td>{pm_html}</td>"
+                f"<td>{exp_html}</td>"
+                f"<td>{''.join(review_bits)}</td>"
+                f"<td>{render_evidence_cell(e)}</td>"
+                "</tr>"
+            )
+        app_blocks.append(
+            '<div class="app-block">'
+            f'<h3>{esc(_scrub_text(g["name"]))} '
+            f'<span class="app-meta">({esc(pkg_str)} &middot; {esc(ver_str)} &middot; {len(g["entries"])} entr{"y" if len(g["entries"]) == 1 else "ies"})</span></h3>'
+            '<table><thead><tr>'
+            '<th>Date</th><th>Time</th><th>Action</th><th>Parameters &amp; Media Descriptor</th>'
+            '<th>Expected Artefact</th><th>Outcome / Review</th><th>Evidence</th>'
+            f'</tr></thead><tbody>{"".join(rows_html_parts)}</tbody></table>'
+            '</div>'
+        )
+    app_grouped_html = "".join(app_blocks) or '<p class="muted">No application activity entries in this scope.</p>'
+
+    # --- Section 6: Global Chronological Activity Ledger ---
+    chrono_entries = sorted(
+        entries,
+        key=lambda r: (str(r.get("started_at") or r.get("recorded_at") or ""), int(r.get("seq") or 0), str(r.get("id") or "")),
+    )
+    chrono_rows_html = "".join(
+        f'<tr{" class=\"row-retracted\"" if _entry_is_retracted(e) else ""}>'
+        f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
+        f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
+        f"<td>{esc(str(e.get('data_direction') or 'local'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('counterparty_device_label') or e.get('counterparty_device_id') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '—')}"
+        f"{'<div class=\"retract-tag\">RETRACTED</div>' if _entry_is_retracted(e) else ''}</td>"
+        f"<td class=\"num\">{round(max(0, int(e.get('duration_ms') or 0)) / 1000.0, 3):.3f}s</td>"
+        f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '—'))}</div>"
+        f"<div class=\"meta-sub\"><code>{esc(_scrub_text(e.get('scenario_run_id') or e.get('run_id') or ''))}</code></div></td>"
+        f"<td><div class=\"meta-sub\">{esc(_entry_origin_class(e))}</div>"
+        f"<div class=\"meta-sub\">{esc(_entry_truth_domain(e))}</div></td>"
+        f"<td>{render_outcome_badge(e.get('run_outcome'))} {render_outcome_badge(e.get('effective_practitioner_outcome') or e.get('practitioner_outcome') or 'unreviewed')}</td>"
+        f"<td>{render_evidence_cell(e)}</td>"
+        "</tr>"
+        for e in chrono_entries
+    ) or '<tr><td colspan="12" class="muted">No journal entries match this scope.</td></tr>'
+
+    # --- Section 7: Amendments, Retractions & Unsuccessful / Anomalous ---
+    am_rows_html = "".join(
+        "<tr>"
+        f"<td class=\"num\">{int(a.get('seq') or 0)}</td>"
+        f"<td><code>{esc(_scrub_text(a.get('id') or ''))}</code></td>"
+        f"<td><code>{esc(_scrub_text(a.get('amends_entry_id') or ''))}</code></td>"
+        f"<td>{esc(_scrub_text(a.get('amendment_reason') or '—'))}</td>"
+        f"<td>{render_outcome_badge(a.get('practitioner_outcome') or 'unreviewed')}</td>"
+        f"<td>{esc(_scrub_text(a.get('practitioner_note') or '—'))}</td>"
+        f"<td class=\"nowrap\">{fmt_ts(a.get('recorded_at'))}{fmt_utc_sub(a.get('recorded_at'))}</td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(a.get('ledger_hash') or '—'))}</code></td>"
+        "</tr>"
+        for a in amendment_rows
+    ) or '<tr><td colspan="8" class="muted">No amendments recorded for entries in this scope.</td></tr>'
+
+    retract_rows_html = "".join(
+        "<tr>"
+        f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
+        f"<td><code>{esc(_scrub_text(e.get('id') or ''))}</code></td>"
+        f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '—')}</td>"
+        f"<td>{esc(_entry_retraction_reason(e) or 'Reason not recorded')}</td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '—'))}</code></td>"
+        "</tr>"
+        for e in retracted_entries
+    ) or '<tr><td colspan="8" class="muted">No soft-tombstone retractions in this scope.</td></tr>'
+
+    anom_rows_html = "".join(
+        "<tr>"
+        f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
+        f"<td><code>{esc(_scrub_text(e.get('id') or ''))}</code></td>"
+        f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '—')}</td>"
+        f"<td>{render_outcome_badge(e.get('run_outcome'))}</td>"
+        f"<td>{render_outcome_badge(e.get('effective_practitioner_outcome') or e.get('practitioner_outcome') or 'unreviewed')}</td>"
+        f"<td>{esc(_scrub_text(e.get('effective_note') or e.get('practitioner_note') or '—'))}</td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '—'))}</code></td>"
+        "</tr>"
+        for e in anomalous_entries
+    ) or '<tr><td colspan="10" class="muted">No unsuccessful or anomalous actions in this scope.</td></tr>'
+
+    # --- Section 8: Evidence & Integrity Manifest ---
+    ev_rows_html = "".join(
+        (
+            "<tr>"
+            f"<td>{esc(_safe_evidence_filename(it))}</td>"
+            f"<td>{f'<a href=\"{esc(rp)}\"><code>{esc(rp)}</code></a>' if (rp := _safe_rel_evidence_path(it.get('archive_path'))) else '<span class=\"muted\">—</span>'}</td>"
+            f"<td>{esc(_scrub_text(it.get('kind') or 'evidence'))}</td>"
+            f"<td><code>{esc(_scrub_text(it.get('entry_id') or '—'))}</code></td>"
+            f"<td class=\"num\">{int(it.get('bytes') or 0):,}</td>"
+            f"<td><code class=\"hash\">{esc(_scrub_text(it.get('sha256') or '—'))}</code></td>"
+            "</tr>"
+        )
+        for it in sorted(ev_list, key=lambda x: str(x.get("archive_path") or x.get("filename") or ""))
+    ) or '<tr><td colspan="6" class="muted">No local evidence files were packaged with this dossier.</td></tr>'
+
+    doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PUMA Canvas &mdash; Ground Truth Dataset Dossier</title>
+<style>
+  :root {{
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --border: #cbd5e1;
+    --border-soft: #e2e8f0;
+    --accent: #1e3a5f;
+    --accent-soft: #eff6ff;
+    --surface: #ffffff;
+    --zebra: #f8fafc;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.42;
+    color: var(--ink);
+    background: #f1f5f9;
+  }}
+  header {{
+    background: var(--surface);
+    color: var(--ink);
+    border-top: 5px solid var(--accent);
+    border-bottom: 1px solid var(--border);
+    padding: 20px 28px 16px;
+  }}
+  header .eyebrow {{
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-weight: 700;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }}
+  header h1 {{ margin: 0 0 6px; font-size: 22px; font-weight: 700; color: var(--ink); }}
+  header p {{ margin: 0; color: var(--ink-muted); font-size: 12.5px; }}
+  main {{ max-width: 1440px; margin: 0 auto; padding: 18px 24px 40px; }}
+  section {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }}
+  h2 {{
+    margin: 0 0 12px;
+    font-size: 15px;
+    color: var(--accent);
+    border-bottom: 2px solid var(--accent);
+    padding-bottom: 5px;
+  }}
+  h3 {{ margin: 14px 0 8px; font-size: 13.5px; color: var(--ink); }}
+  .app-meta {{ font-weight: 400; font-size: 11.5px; color: var(--ink-muted); }}
+  .meta-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px 18px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    background: var(--zebra);
+    border: 1px solid var(--border-soft);
+    border-radius: 3px;
+    font-size: 12px;
+  }}
+  .meta-grid dt {{ font-weight: 700; color: var(--ink-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .meta-grid dd {{ margin: 2px 0 0; color: var(--ink); }}
+  .tz-notice, .chain-box {{
+    margin: 10px 0 0;
+    padding: 8px 11px;
+    background: var(--accent-soft);
+    border-left: 3px solid var(--accent);
+    font-size: 12px;
+    color: var(--ink);
+  }}
+  .chain-box {{ background: var(--zebra); border-left-color: #334155; }}
+  .kpis {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 10px;
+    margin: 12px 0;
+  }}
+  .kpi {{
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 9px 11px;
+    background: var(--surface);
+  }}
+  .kpi-val {{ font-size: 20px; font-weight: 700; color: var(--accent); }}
+  .kpi-lbl {{ font-size: 11px; color: var(--ink-muted); text-transform: uppercase; letter-spacing: 0.03em; }}
+  .stage-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px;
+  }}
+  .stage-card {{
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 3px;
+    padding: 8px 10px;
+    background: var(--zebra);
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  .stage-num {{ font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }}
+  .stage-title {{ font-size: 12.5px; font-weight: 700; margin: 2px 0; }}
+  .stage-desc {{ font-size: 11.5px; color: var(--ink-muted); }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 6px; }}
+  thead {{ display: table-header-group; }}
+  th {{
+    background: #1e3a5f;
+    color: #fff;
+    text-align: left;
+    padding: 6px 7px;
+    border: 1px solid var(--border);
+    font-weight: 600;
+    vertical-align: bottom;
+  }}
+  td {{ padding: 5px 7px; border: 1px solid var(--border); vertical-align: top; word-break: break-word; }}
+  tr:nth-child(even) td {{ background: var(--zebra); }}
+  tr {{ break-inside: avoid; page-break-inside: avoid; }}
+  tr.row-retracted td {{ background: #fef2f2 !important; color: #7f1d1d; }}
+  .app-block {{ margin-top: 12px; break-inside: avoid-page; }}
+  .num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  .nowrap {{ white-space: nowrap; }}
+  .muted {{ color: #64748b; font-style: italic; }}
+  .meta-sub {{ font-size: 10.5px; color: var(--ink-muted); margin-top: 2px; }}
+  .utc-sub {{ font-size: 10px; color: #64748b; font-family: Consolas, monospace; margin-top: 2px; }}
+  .note-sub {{ font-size: 11px; color: var(--ink); margin-top: 3px; }}
+  .retract-tag {{
+    display: inline-block;
+    margin-top: 3px;
+    padding: 1px 5px;
+    border: 1px solid #b91c1c;
+    border-radius: 2px;
+    background: #fee2e2;
+    color: #991b1b;
+    font-size: 10px;
+    font-weight: 700;
+  }}
+  .sub-lbl {{ font-weight: 700; color: var(--ink-muted); font-size: 10.5px; }}
+  .kv-block {{ margin-bottom: 3px; font-size: 11px; }}
+  .wrap-text {{ white-space: pre-wrap; }}
+  code {{ font-family: Consolas, "Courier New", monospace; font-size: 10.5px; word-break: break-all; }}
+  code.hash {{ font-size: 9.5px; }}
+  .badge {{
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid #cbd5e1;
+    background: #f1f5f9;
+    color: #334155;
+    font-size: 10.5px;
+    font-weight: 600;
+    margin-bottom: 2px;
+  }}
+  .badge-ok {{ background: #dcfce7; border-color: #86efac; color: #166534; }}
+  .badge-err {{ background: #fee2e2; border-color: #fca5a5; color: #991b1b; }}
+  .badge-warn {{ background: #ffedd5; border-color: #fdba74; color: #9a3412; }}
+  .badge-info {{ background: #dbeafe; border-color: #93c5fd; color: #1e40af; }}
+  .ev-item {{ margin-bottom: 2px; font-size: 11px; }}
+  .ev-kind {{ color: var(--ink-muted); font-size: 10px; }}
+  .ev-ref {{ font-size: 10.5px; }}
+  .thumb-wrap {{ margin: 4px 0 6px; }}
+  .thumb {{
+    max-width: 150px;
+    max-height: 110px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    display: block;
+    background: #fff;
+  }}
+  a {{ color: #1d4ed8; text-decoration: none; }}
+  a:hover {{ text-decoration: underline; }}
+  footer {{
+    margin-top: 12px;
+    padding: 10px 4px;
+    font-size: 11px;
+    color: var(--ink-muted);
+    text-align: center;
+  }}
+  @page {{ size: A4 landscape; margin: 11mm; }}
+  @media print {{
+    body {{
+      background: #fff;
+      font-size: 9pt;
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }}
+    header {{ padding: 8px 0 10px; border-top: 3px solid var(--accent); }}
+    main {{ max-width: none; padding: 8px 0 0; }}
+    section {{
+      border: 1px solid #cbd5e1;
+      border-radius: 0;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      box-shadow: none;
+    }}
+    table {{ font-size: 7.5pt; }}
+    th, td {{ padding: 3.5px 4.5px; }}
+    .thumb {{ max-width: 110px; max-height: 82px; }}
+    a {{ color: var(--ink); text-decoration: underline; }}
+    .page-break {{ page-break-before: always; break-before: page; }}
+  }}
+</style>
+</head>
+<body>
+<header>
+  <div class="eyebrow">PUMA Canvas &middot; Ground Truth Dataset Dossier</div>
+  <h1>{esc(ctx.get('scope_label') or 'Run Journal')} &mdash; {esc(ctx.get('scope_detail') or '')}</h1>
+  <p>Dataset purpose: <strong>{esc(purpose_display)}</strong> &middot; Display timezone: <strong>{esc(tz_name)}</strong> &middot; Generated: {fmt_ts(ctx.get('generated_at'))}</p>
+</header>
+<main>
+  <section id="overview">
+    <h2>1. Dataset Overview &amp; Purpose</h2>
+    <dl class="meta-grid">
+      <div><dt>Dataset Purpose</dt><dd>{esc(purpose_display)}</dd></div>
+      <div><dt>Export Scope</dt><dd>{esc(ctx.get('scope_label') or '')} (<code>{esc(ctx.get('scope') or '')}</code>)</dd></div>
+      <div><dt>Scope Detail</dt><dd>{esc(ctx.get('scope_detail') or '—')}</dd></div>
+      <div><dt>Generated Timestamp</dt><dd>{fmt_ts(ctx.get('generated_at'))}{fmt_utc_sub(ctx.get('generated_at'))}</dd></div>
+      <div><dt>Build / Commit</dt><dd><code>{esc(str(wb.CANVAS_BUILD))}</code> / <code>{esc(str(wb.CANVAS_SOURCE_COMMIT))}</code></dd></div>
+      <div><dt>Display Timezone</dt><dd><code>{esc(tz_name)}</code></dd></div>
+    </dl>
+    <div class="kpis">{kpi_html}</div>
+    <div class="tz-notice"><strong>Timezone notice:</strong> Human-readable dates and times in this dossier are displayed in <strong>{esc(tz_name)}</strong>. Canonical machine-readable timestamps remain stored and exported in UTC (ISO 8601).</div>
+    <div class="chain-box"><strong>SHA-256 ledger chain summary:</strong> {chain_html}</div>
+  </section>
+
+  <section id="epistemic-notice">
+    <h2>2. Epistemic Integrity Notice</h2>
+    <p class="meta-sub" style="margin-bottom:8px;">Activities, expectations, tool interpretations, and practitioner verdicts remain distinct evidentiary layers throughout this dossier.</p>
+    <div class="stage-grid">{stages_html}</div>
+  </section>
+
+  <section id="device-inventory">
+    <h2>3. Participating Device, Epoch &amp; Account Inventory</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Device / Label</th><th>Device ID</th><th>Epoch ID(s)</th><th>Observed Accounts / Handles</th>
+          <th>Actions</th><th>Out / In / Bi / Loc / Sys</th><th>First Seen</th><th>Last Seen</th>
+        </tr>
+      </thead>
+      <tbody>{dev_rows_html}</tbody>
+    </table>
+    {dir_section_html}
+  </section>
+
+  <section id="app-inventory">
+    <h2>4. Application Inventory</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Application</th><th>Package</th><th>Version(s)</th><th>Actions</th>
+          <th>Returned</th><th>Partial</th><th>Failed</th><th>Confirmed</th><th>Manual</th><th>Retracted</th>
+        </tr>
+      </thead>
+      <tbody>{app_inv_html}</tbody>
+    </table>
+  </section>
+
+  <section id="app-activities" class="page-break">
+    <h2>5. Application-Grouped Activity Tables</h2>
+    <p class="meta-sub">Grouped alphabetically by application name for side-by-side forensic examination. Soft-tombstoned retractions remain visible and flagged.</p>
+    {app_grouped_html}
+  </section>
+
+  <section id="global-ledger" class="page-break">
+    <h2>6. Global Chronological Activity Ledger</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Seq</th><th>Timestamp</th><th>Device</th><th>Direction</th><th>Counterparty</th>
+          <th>App</th><th>Action</th><th>Duration</th><th>Session / Run</th>
+          <th>Origin / Truth Domain</th><th>Outcome / Review</th><th>Evidence</th>
+        </tr>
+      </thead>
+      <tbody>{chrono_rows_html}</tbody>
+    </table>
+  </section>
+
+  <section id="amendments-anomalies" class="page-break">
+    <h2>7. Amendments, Soft-Tombstone Retractions &amp; Unsuccessful / Anomalous Actions</h2>
+    <h3>7.1 Append-Only Amendments ({len(amendment_rows)})</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Seq</th><th>Amendment ID</th><th>Amends Entry ID</th><th>Reason</th>
+          <th>Updated Outcome</th><th>Updated Note</th><th>Amended At</th><th>Ledger Hash</th>
+        </tr>
+      </thead>
+      <tbody>{am_rows_html}</tbody>
+    </table>
+    <h3>7.2 Soft-Tombstone Retractions ({len(retracted_entries)})</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Seq</th><th>Entry ID</th><th>Timestamp</th><th>Device</th>
+          <th>App</th><th>Action</th><th>Retraction Reason</th><th>Ledger Hash</th>
+        </tr>
+      </thead>
+      <tbody>{retract_rows_html}</tbody>
+    </table>
+    <h3>7.3 Unsuccessful &amp; Anomalous Actions ({len(anomalous_entries)})</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Seq</th><th>Entry ID</th><th>Timestamp</th><th>Device</th><th>App</th>
+          <th>Action</th><th>Run Outcome</th><th>Practitioner Outcome</th><th>Note</th><th>Ledger Hash</th>
+        </tr>
+      </thead>
+      <tbody>{anom_rows_html}</tbody>
+    </table>
+  </section>
+
+  <section id="evidence-manifest">
+    <h2>8. Evidence &amp; Integrity Manifest</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Filename</th><th>Relative Path</th><th>Kind</th><th>Linked Entry ID</th><th>Bytes</th><th>SHA-256</th>
+        </tr>
+      </thead>
+      <tbody>{ev_rows_html}</tbody>
+    </table>
+    <p class="meta-sub" style="margin-top:8px;">When delivered inside a ZIP export package, all files including this dossier and any packaged evidence are checksummed in <code>SHA256SUMS.txt</code>.</p>
+  </section>
+</main>
+<footer>PUMA Canvas Ground Truth Dataset Dossier &middot; Self-contained offline document (no external network resources)</footer>
+</body>
+</html>
+"""
+    return doc.encode("utf-8")
+
+
+def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict]) -> bytes:
+    """Serialize exported Run Journal context into deterministic UTF-8 CASE/UCO/PROV/DCAT JSON-LD."""
+    entries = list(ctx.get("entries") or [])
+    amendment_rows = list(ctx.get("amendment_rows") or [])
+    phones = list(ctx.get("phones") or [])
+    ev_list = list(evidence_items or [])
+
+    stem_tok = _safe_urn_token(ctx.get("stem") or "journal", fallback="journal")
+    dataset_uri = f"urn:puma:dataset:{stem_tok}"
+    purpose_key = _resolve_dataset_purpose(ctx)
+    tz_name = str(ctx.get("tz_name") or "Europe/London")
+
+    dataset_node: dict = {
+        "@id": dataset_uri,
+        "@type": "dcat:Dataset",
+        "dcat:title": _scrub_text(
+            f"PUMA Canvas Ground Truth Dataset — {ctx.get('scope_label') or 'Run Journal'} ({ctx.get('scope_detail') or ''})"
+        ),
+        "puma:scope": _scrub_text(str(ctx.get("scope") or "")),
+        "puma:datasetPurpose": purpose_key,
+        "puma:displayTimezone": tz_name,
+        "puma:entryCount": len(entries),
+        "puma:amendmentCount": len(amendment_rows),
+        "puma:evidenceCount": len(ev_list),
+    }
+    gen_utc = _to_xsd_datetime(ctx.get("generated_at"))
+    if gen_utc:
+        dataset_node["prov:generatedAtTime"] = {"@type": "xsd:dateTime", "@value": gen_utc}
+
+    # --- Devices ---
+    device_map: dict[str, dict] = {}
+
+    def register_device(dev_id: str, dev_label: str, epoch_id: str = "") -> str:
+        clean_id = _scrub_text(str(dev_id or "").strip())
+        clean_label = _scrub_text(str(dev_label or clean_id or "Unassigned").strip())
+        key = clean_id or clean_label
+        if not key:
+            return ""
+        uri = f"urn:puma:device:{_safe_urn_token(key, fallback='device')}"
+        if uri not in device_map:
+            device_map[uri] = {
+                "@id": uri,
+                "@type": "uco-observable:MobileDevice",
+                "uco-core:name": clean_label,
+                "puma:deviceId": clean_id,
+                "_epochs": set(),
+            }
+        elif clean_label and device_map[uri]["uco-core:name"] == clean_id and clean_label != clean_id:
+            device_map[uri]["uco-core:name"] = clean_label
+        if epoch_id:
+            device_map[uri]["_epochs"].add(_scrub_text(epoch_id))
+        return uri
+
+    for p in phones:
+        register_device(str(p.get("device_id") or ""), str(p.get("device_label") or ""))
+    for e in entries:
+        if e.get("device_id") or e.get("device_label"):
+            register_device(
+                str(e.get("device_id") or ""),
+                str(e.get("device_label") or ""),
+                str(e.get("device_epoch_id") or e.get("epoch_id") or ""),
+            )
+        if e.get("counterparty_device_id") or e.get("counterparty_device_label"):
+            register_device(
+                str(e.get("counterparty_device_id") or ""),
+                str(e.get("counterparty_device_label") or ""),
+            )
+    for a in amendment_rows:
+        if a.get("device_id") or a.get("device_label"):
+            register_device(str(a.get("device_id") or ""), str(a.get("device_label") or ""))
+
+    device_nodes: list[dict] = []
+    for uri in sorted(device_map):
+        rec = dict(device_map[uri])
+        epochs = sorted(rec.pop("_epochs"))
+        if epochs:
+            rec["puma:epochIds"] = epochs
+        device_nodes.append(rec)
+
+    # --- Packaged evidence uco-observable:File nodes ---
+    file_nodes: list[dict] = []
+    file_uris_by_entry: dict[str, list[str]] = {}
+    for item in sorted(ev_list, key=lambda x: str(x.get("archive_path") or x.get("filename") or "")):
+        if not isinstance(item, dict):
+            continue
+        rel_path = _safe_rel_evidence_path(item.get("archive_path"))
+        safe_name = _safe_evidence_filename(item)
+        digest = str(item.get("sha256") or "").strip().lower()
+        size_bytes = max(0, int(item.get("bytes") or 0))
+        entry_id = str(item.get("entry_id") or "").strip()
+        file_tok = _safe_urn_token(rel_path or safe_name or digest, fallback="file")
+        file_uri = f"urn:puma:evidence:{file_tok}"
+        facets: list[dict] = [
+            {
+                "@type": "uco-observable:FileFacet",
+                "uco-observable:fileName": safe_name,
+                "uco-observable:sizeInBytes": size_bytes,
+            }
+        ]
+        if digest:
+            facets.append({
+                "@type": "uco-observable:ContentDataFacet",
+                "uco-observable:sizeInBytes": size_bytes,
+                "uco-observable:hash": [
+                    {
+                        "@type": "uco-types:Hash",
+                        "uco-types:hashMethod": "SHA-256",
+                        "uco-types:hashValue": digest,
+                    }
+                ],
+            })
+        file_node: dict = {
+            "@id": file_uri,
+            "@type": "uco-observable:File",
+            "uco-core:name": safe_name,
+            "puma:evidenceKind": _scrub_text(str(item.get("kind") or "evidence")),
+            "uco-core:hasFacet": facets,
+        }
+        if rel_path:
+            file_node["puma:packagedPath"] = rel_path
+        if entry_id:
+            file_uris_by_entry.setdefault(entry_id, []).append(file_uri)
+        file_nodes.append(file_node)
+
+    # --- Journal Entry InvestigativeAction + prov:Activity nodes ---
+    action_nodes: list[dict] = []
+    sorted_entries = sorted(
+        entries,
+        key=lambda r: (str(r.get("started_at") or r.get("recorded_at") or ""), int(r.get("seq") or 0), str(r.get("id") or "")),
+    )
+    for e in sorted_entries:
+        eid = str(e.get("id") or f"seq-{int(e.get('seq') or 0)}").strip()
+        entry_uri = f"urn:puma:journal:{_safe_urn_token(eid, fallback='entry')}"
+        node: dict = {
+            "@id": entry_uri,
+            "@type": ["case-investigation:InvestigativeAction", "prov:Activity"],
+            "uco-core:name": _format_activity_cell(e) or _scrub_text(str(e.get("entry_kind") or "journal_entry")),
+            "puma:dataset": {"@id": dataset_uri},
+            "puma:seq": int(e.get("seq") or 0),
+            "puma:entryId": _scrub_text(eid),
+            "puma:entryKind": _scrub_text(str(e.get("entry_kind") or "")),
+            "puma:originClass": _entry_origin_class(e),
+            "puma:truthDomain": _entry_truth_domain(e),
+            "puma:dataDirection": _scrub_text(str(e.get("data_direction") or "local")),
+            "puma:runOutcome": _scrub_text(str(e.get("run_outcome") or "")),
+            "puma:practitionerOutcome": _scrub_text(
+                str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed")
+            ),
+            "puma:expectedArtifact": _entry_expected_artefact(e),
+            "puma:mediaDescriptor": _entry_media_descriptor(e),
+            "puma:retracted": bool(_entry_is_retracted(e)),
+            "puma:retractionReason": _entry_retraction_reason(e),
+            "puma:ledgerHash": _scrub_text(str(e.get("ledger_hash") or "")),
+        }
+        start_utc = _to_xsd_datetime(e.get("started_at") or e.get("recorded_at"))
+        if start_utc:
+            node["uco-action:startTime"] = {"@type": "xsd:dateTime", "@value": start_utc}
+        end_utc = _to_xsd_datetime(e.get("finished_at"))
+        if end_utc:
+            node["uco-action:endTime"] = {"@type": "xsd:dateTime", "@value": end_utc}
+        dev_key = str(e.get("device_id") or e.get("device_label") or "").strip()
+        if dev_key:
+            dev_uri = register_device(str(e.get("device_id") or ""), str(e.get("device_label") or ""))
+            if dev_uri:
+                node["uco-action:performer"] = {"@id": dev_uri}
+                node["uco-action:instrument"] = {"@id": dev_uri}
+        cp_key = str(e.get("counterparty_device_id") or e.get("counterparty_device_label") or "").strip()
+        if cp_key:
+            cp_uri = register_device(str(e.get("counterparty_device_id") or ""), str(e.get("counterparty_device_label") or ""))
+            if cp_uri:
+                node["puma:counterpartyDevice"] = {"@id": cp_uri}
+        app_name = _scrub_text(str(e.get("app_name") or e.get("app_id") or ""))
+        if app_name:
+            node["puma:appName"] = app_name
+        app_pkg = _scrub_text(str(e.get("app_package") or ""))
+        if app_pkg:
+            node["puma:appPackage"] = app_pkg
+        ep_id = _scrub_text(str(e.get("device_epoch_id") or e.get("epoch_id") or ""))
+        if ep_id:
+            node["puma:deviceEpochId"] = ep_id
+        sess_id = _scrub_text(str(e.get("session_id") or ""))
+        if sess_id:
+            node["puma:sessionId"] = sess_id
+        srun_id = _scrub_text(str(e.get("scenario_run_id") or e.get("run_id") or ""))
+        if srun_id:
+            node["puma:scenarioRunId"] = srun_id
+        note = _scrub_text(str(e.get("effective_note") or e.get("practitioner_note") or ""))
+        if note:
+            node["puma:note"] = note
+        params = e.get("effective_parameters") or e.get("parameters")
+        if isinstance(params, dict) and params:
+            node["puma:parameters"] = _scrub_json_value(params)
+        scrubbed_refs = _scrub_journal_evidence_refs(e.get("evidence_refs"))
+        if scrubbed_refs:
+            node["puma:evidenceRefs"] = scrubbed_refs
+        linked_files = file_uris_by_entry.get(eid) or []
+        if linked_files:
+            node["uco-action:result"] = [{"@id": u} for u in linked_files]
+        action_nodes.append(node)
+
+    # --- Amendment nodes ---
+    amendment_nodes: list[dict] = []
+    sorted_amendments = sorted(
+        amendment_rows,
+        key=lambda r: (int(r.get("seq") or 0), str(r.get("recorded_at") or ""), str(r.get("id") or "")),
+    )
+    for a in sorted_amendments:
+        am_id = str(a.get("id") or f"am-{int(a.get('seq') or 0)}").strip()
+        amends_id = str(a.get("amends_entry_id") or "").strip()
+        am_node: dict = {
+            "@id": f"urn:puma:journal:{_safe_urn_token(am_id, fallback='amendment')}",
+            "@type": ["case-investigation:InvestigativeAction", "prov:Activity"],
+            "uco-core:name": _scrub_text(f"Amendment: {a.get('amendment_reason') or am_id}"),
+            "puma:dataset": {"@id": dataset_uri},
+            "puma:seq": int(a.get("seq") or 0),
+            "puma:entryId": _scrub_text(am_id),
+            "puma:entryKind": "amendment",
+            "puma:originClass": _entry_origin_class(a),
+            "puma:truthDomain": _entry_truth_domain(a),
+            "puma:amendmentReason": _scrub_text(str(a.get("amendment_reason") or "")),
+            "puma:practitionerOutcome": _scrub_text(str(a.get("practitioner_outcome") or "unreviewed")),
+            "puma:retracted": bool(_entry_is_retracted(a)),
+            "puma:retractionReason": _entry_retraction_reason(a),
+            "puma:ledgerHash": _scrub_text(str(a.get("ledger_hash") or "")),
+        }
+        if amends_id:
+            am_node["prov:wasRevisionOf"] = {"@id": f"urn:puma:journal:{_safe_urn_token(amends_id, fallback='entry')}"}
+        rec_utc = _to_xsd_datetime(a.get("recorded_at"))
+        if rec_utc:
+            am_node["uco-action:startTime"] = {"@type": "xsd:dateTime", "@value": rec_utc}
+        dev_key = str(a.get("device_id") or a.get("device_label") or "").strip()
+        if dev_key:
+            dev_uri = register_device(str(a.get("device_id") or ""), str(a.get("device_label") or ""))
+            if dev_uri:
+                am_node["uco-action:performer"] = {"@id": dev_uri}
+                am_node["uco-action:instrument"] = {"@id": dev_uri}
+        note = _scrub_text(str(a.get("practitioner_note") or ""))
+        if note:
+            am_node["puma:note"] = note
+        amendment_nodes.append(am_node)
+
+    payload = {
+        "@context": {
+            "case-investigation": "https://ontology.caseontology.org/case/investigation/",
+            "uco-core": "https://ontology.unifiedcyberontology.org/uco/core/",
+            "uco-action": "https://ontology.unifiedcyberontology.org/uco/action/",
+            "uco-observable": "https://ontology.unifiedcyberontology.org/uco/observable/",
+            "uco-types": "https://ontology.unifiedcyberontology.org/uco/types/",
+            "prov": "http://www.w3.org/ns/prov#",
+            "dcat": "http://www.w3.org/ns/dcat#",
+            "xsd": "http://www.w3.org/2001/XMLSchema#",
+            "puma": "https://puma.local/ontology/gtd#",
+        },
+        "puma:conformanceNote": (
+            "Informative vocabulary mapping aligned with CASE, UCO, PROV, and DCAT concepts. "
+            "Formal SHACL schema validation is not claimed."
+        ),
+        "@graph": [dataset_node, *device_nodes, *action_nodes, *amendment_nodes, *file_nodes],
+    }
+    return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+
+
 def export_journal_bundle(
     *,
     scope: str,
@@ -3265,6 +4543,18 @@ def export_journal_bundle(
             return f"{ctx['stem']}.csv", "text/csv; charset=utf-8", _journal_csv_bytes_from_ctx(ctx)
         if fmt == "jsonl":
             return f"{ctx['stem']}.jsonl", "application/x-ndjson; charset=utf-8", _journal_jsonl_bytes_from_ctx(ctx)
+        if fmt == "html_dossier":
+            return (
+                f"{ctx['stem']}-gtd-dossier.html",
+                "text/html; charset=utf-8",
+                _render_journal_gtd_dossier_html(ctx, []),
+            )
+        if fmt == "jsonld":
+            return (
+                f"{ctx['stem']}-gtd-provenance.jsonld",
+                "application/ld+json; charset=utf-8",
+                _journal_case_uco_jsonld_bytes_from_ctx(ctx, []),
+            )
         manifest_bytes = json.dumps(
             _journal_manifest_dict_from_ctx(ctx), indent=2, ensure_ascii=False, allow_nan=False, default=str
         ).encode("utf-8")
@@ -3276,6 +4566,8 @@ def export_journal_bundle(
     include_csv = only_pkg or ("csv" in deduped)
     include_jsonl = only_pkg or ("jsonl" in deduped)
     include_manifest = only_pkg or ("manifest" in deduped)
+    include_html_dossier = only_pkg or ("html_dossier" in deduped)
+    include_jsonld = only_pkg or ("jsonld" in deduped)
 
     zip_entries: list[tuple[str, bytes]] = []
     evidence_items: list[dict] = []
@@ -3297,6 +4589,10 @@ def export_journal_bundle(
             default=str,
         ).encode("utf-8")
         zip_entries.append(("manifest.json", manifest_bytes))
+    if include_html_dossier:
+        zip_entries.append(("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items)))
+    if include_jsonld:
+        zip_entries.append(("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items)))
     if has_pkg:
         included_names = [name for name, _ in zip_entries] + ["OPEN-FIRST.html"]
         zip_entries.append(("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items)))

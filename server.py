@@ -27,6 +27,7 @@ import blueprints
 import export
 import farm_domain
 import integration_hub
+import journal_query
 import journal_store
 import location_provider
 import presentation_catalog
@@ -90,6 +91,8 @@ SERVE = {
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
+    "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
+    "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
@@ -231,8 +234,10 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] if len(v) == 1 else v for k, v in parse_qs(parsed.query).items()}
         try:
             action(route, query)
-        except wb.ConflictError as err:
+        except (wb.ConflictError, journal_store.ConflictError) as err:
             self._json({"error": str(err), "current": err.current}, 409)
+        except journal_query.FilterSyntaxError as err:
+            self._json({"error": err.message, "position": err.position, "hint": err.hint}, 400)
         except PermissionError as err:
             self._json({"error": str(err)}, 403)
         except LookupError as err:
@@ -353,10 +358,41 @@ class Handler(BaseHTTPRequestHandler):
             self._json(journal_store.get_summary())
             return
 
+        if route == "/api/journal/workspace":
+            self._json(journal_store.get_workspace_state())
+            return
+
+        if route == "/api/journal/saved-filters":
+            self._json({"saved_filters": journal_store.list_saved_filters()})
+            return
+
+        if route == "/api/journal/history":
+            raw_limit = query.get("limit")
+            limit = 20 if raw_limit in (None, "") else int(raw_limit)
+            self._json({"history": journal_store.list_query_history(limit=limit)})
+            return
+
+        if route == "/api/journal/evidence-snippet":
+            raw_max_bytes = query.get("max_bytes")
+            raw_max_lines = query.get("max_lines")
+            max_bytes = 16384 if raw_max_bytes in (None, "") else int(raw_max_bytes)
+            max_lines = 80 if raw_max_lines in (None, "") else int(raw_max_lines)
+            self._json(journal_store.read_evidence_snippet(
+                str(query.get("path") or ""),
+                max_bytes=max_bytes,
+                max_lines=max_lines,
+            ))
+            return
+
         if route == "/api/journal":
             raw_limit = query.get("limit")
             limit = 500 if raw_limit in (None, "") else int(raw_limit)
             include_am = str(query.get("include_amendments") or "").strip().lower() in {"1", "true", "yes"}
+            raw_audit = str(query.get("include_system_audit") if query.get("include_system_audit") is not None else "").strip().lower()
+            include_audit = raw_audit not in {"0", "false", "no"} if raw_audit else True
+            raw_ret = str(query.get("include_retracted") if query.get("include_retracted") is not None else "").strip().lower()
+            include_ret = raw_ret not in {"0", "false", "no"} if raw_ret else True
+            has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
             self._json(journal_store.list_entries(
                 device_id=str(query.get("device_id") or ""),
                 scenario_run_id=str(query.get("scenario_run_id") or ""),
@@ -368,6 +404,13 @@ class Handler(BaseHTTPRequestHandler):
                 search=str(query.get("search") or ""),
                 include_amendments=include_am,
                 limit=limit,
+                include_system_audit=include_audit,
+                include_retracted=include_ret,
+                record_scope=str(query.get("record_scope") or "effective_only"),
+                where_clause=str(query.get("where") or ""),
+                origin_class=str(query.get("origin_class") or ""),
+                has_screenshot=has_shot,
+                sort_mode=str(query.get("sort_mode") or "physical"),
             ))
             return
 
@@ -703,6 +746,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self._handle(self._post)
+
+    def do_DELETE(self) -> None:
+        self._handle(self._delete)
+
+    def _delete(self, route: str, query: dict) -> None:
+        if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
+            self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
+            return
+        if re.fullmatch(r"/api/journal/saved-filters/([^/]+)", route):
+            filter_id = route.split("/")[4]
+            self._json({"saved_filters": journal_store.delete_saved_filter(filter_id)}, 200)
+            return
+        self._json({"error": "Resource not found."}, 404)
 
     def _require_live(self, action_name: str) -> None:
         if self.server.preview:
@@ -1731,12 +1787,44 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(farm_domain.log_activity(str(body.get("device_id") or ""), body), 201)
         elif route == "/api/journal/manual":
             self._json(journal_store.add_manual_entry(body), 201)
+        elif route == "/api/journal/query":
+            self._json(journal_store.query_entries(body), 200)
+        elif route == "/api/journal/bind-session":
+            self._json(journal_store.bind_entries_to_session(
+                body.get("entry_ids") or [],
+                str(body.get("session_id") or ""),
+                str(body.get("reason") or ""),
+            ), 201)
+        elif re.fullmatch(r"/api/journal/sessions/([^/]+)/gtd", route):
+            session_id = route.split("/")[4]
+            self._json(journal_store.update_session_gtd_metadata(session_id, body), 200)
+        elif route == "/api/journal/workspace":
+            self._json(journal_store.update_workspace_state(body), 200)
+        elif route == "/api/journal/saved-filters":
+            self._json(journal_store.save_filter(body), 201)
+        elif route == "/api/journal/evidence/verify":
+            self._json(journal_store.verify_evidence_file(
+                str(body.get("path") or ""),
+                str(body.get("expected_sha256") or body.get("sha256") or ""),
+            ), 200)
         elif re.fullmatch(r"/api/journal/entries/([^/]+)/amend", route):
             entry_id = route.split("/")[4]
             self._json(journal_store.amend_entry(entry_id, body), 201)
         elif re.fullmatch(r"/api/journal/entries/([^/]+)/outcome", route):
             entry_id = route.split("/")[4]
             self._json(journal_store.set_practitioner_outcome(entry_id, body), 201)
+        elif re.fullmatch(r"/api/journal/entries/([^/]+)/retract", route):
+            entry_id = route.split("/")[4]
+            self._json(journal_store.retract_entry(entry_id, body), 201)
+        elif re.fullmatch(r"/api/journal/entries/([^/]+)/link", route):
+            entry_id = route.split("/")[4]
+            self._json(journal_store.link_entries(
+                entry_id,
+                str(body.get("to_entry_id") or ""),
+                str(body.get("relation_type") or ""),
+                note=str(body.get("note") or ""),
+                actor=str(body.get("actor") or "practitioner"),
+            ), 201)
         elif route == "/api/journal/export":
             def _opt_str(val: object) -> str:
                 if val is None:
