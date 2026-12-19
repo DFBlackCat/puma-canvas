@@ -68,6 +68,8 @@ function isFocusedOnRow(target) {
  * interactive-control, and Escape dismissal-stack guards.
  *
  * @param {object} handlers
+ * @param {() => boolean} [handlers.isAliasEditOpen]
+ * @param {() => void} [handlers.closeAliasEdit]
  * @returns {() => void} unbind cleanup function
  */
 export function bindJournalShortcuts(handlers = {}) {
@@ -95,7 +97,7 @@ export function bindJournalShortcuts(handlers = {}) {
     }
 
     // Strict Escape dismissal stack:
-    // Hover -> Lightbox -> Palette -> Settings -> WHERE Drawer -> Modal
+    // Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal
     if (key === "Escape") {
       if (handlers.isHoverOpen?.()) {
         e.preventDefault();
@@ -115,6 +117,11 @@ export function bindJournalShortcuts(handlers = {}) {
       if (handlers.isSettingsOpen?.()) {
         e.preventDefault();
         handlers.closeSettings?.();
+        return;
+      }
+      if (handlers.isAliasEditOpen?.()) {
+        e.preventDefault();
+        handlers.closeAliasEdit?.();
         return;
       }
       if (handlers.isWhereOpen?.()) {

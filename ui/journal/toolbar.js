@@ -33,16 +33,16 @@ function defaultPurposeMeta(purpose) {
 }
 
 const DEFAULT_TRIAGE_ITEMS = [
-  { key: "total", label: "All", tone: "" },
-  { key: "unreviewed", label: "Unreviewed", tone: "slate" },
-  { key: "confirmed", label: "Confirmed", tone: "good" },
-  { key: "partial", label: "Partial", tone: "warn" },
-  { key: "failed", label: "Failed", tone: "bad" },
-  { key: "manual", label: "Manual", tone: "violet" },
+  { key: "total", label: "All", tone: "", group: "verdict" },
+  { key: "unreviewed", label: "Unreviewed", tone: "slate", group: "verdict" },
+  { key: "confirmed", label: "Confirmed", tone: "good", group: "verdict" },
+  { key: "partial", label: "Partial", tone: "warn", group: "verdict" },
+  { key: "failed", label: "Exec / Failed", tone: "bad", group: "exec", title: "Execution or review failed" },
+  { key: "manual", label: "Manual", tone: "violet", group: "origin", title: "Manually recorded observations" },
 ];
 
 const DEFAULT_FILTER_OUTCOMES = [
-  { value: "", label: "Outcome: All" },
+  { value: "", label: "Outcome" },
   { value: "passed", label: "Passed" },
   { value: "failed", label: "Failed" },
   { value: "inconclusive", label: "Inconclusive" },
@@ -78,6 +78,15 @@ export function renderBarOne({
   const sessionTitle = live ? (live.name || live.id || "Live session") : "No active session";
   const runTitle = activeRun ? (activeRun.scenario_name || activeRun.name || activeRun.id || "") : "";
 
+  const triageGroupOf = (item) => {
+    if (item?.group) return item.group;
+    const k = String(item?.key || "");
+    if (k === "failed") return "exec";
+    if (k === "manual") return "origin";
+    return "verdict";
+  };
+
+  let prevGroup = "";
   const triageHtml = items.map((item) => {
     const key = String(item.key || "");
     const rawCount = s[key] ?? (key === "total" ? (s.all ?? s.entries ?? 0) : 0);
@@ -85,8 +94,13 @@ export function renderBarOne({
     const isActive = (key === "total" && !triage) || triage === key;
     const tone = item.tone ? ` data-tone="${esc(item.tone)}"` : "";
     const dot = item.tone ? `<span class="ov-triage-dot" aria-hidden="true"></span>` : "";
-    return `
-      <button type="button" class="ov-triage-btn" data-ov-triage="${esc(key)}"${tone} aria-pressed="${isActive ? "true" : "false"}">
+    const grp = triageGroupOf(item);
+    const sep = prevGroup && grp !== prevGroup ? `<span class="ov-triage-sep" aria-hidden="true">|</span>` : "";
+    prevGroup = grp;
+    const titleText = item.title || (key === "failed" ? "Execution or review failed" : (key === "manual" ? "Manually recorded observations" : ""));
+    const titleAttr = titleText ? ` title="${esc(titleText)}"` : "";
+    return `${sep}
+      <button type="button" class="ov-triage-btn" data-ov-triage="${esc(key)}"${tone}${titleAttr} aria-pressed="${isActive ? "true" : "false"}">
         ${dot}<span class="ov-triage-lbl">${esc(item.label)}</span><span class="ov-triage-count">${count}</span>
       </button>
     `;
@@ -110,7 +124,7 @@ export function renderBarOne({
     </div>
 
     <div class="ov-bar-1-right">
-      <button type="button" class="ov-btn${gtdOpen ? " is-active" : ""}" data-ov-action="toggle-gtd" aria-expanded="${gtdOpen ? "true" : "false"}" title="Toggle GTD dataset overview">GTD Info</button>
+      <button type="button" class="ov-btn${gtdOpen ? " is-active" : ""}" data-ov-action="toggle-gtd" aria-expanded="${gtdOpen ? "true" : "false"}" title="Dataset overview &amp; metadata">Dataset Info</button>
       <button type="button" class="ov-btn ov-btn-primary" data-ov-action="open-manual">+ Manual</button>
       <button type="button" class="ov-btn${exportOpen ? " is-active" : ""}" data-ov-action="toggle-export" aria-pressed="${exportOpen ? "true" : "false"}">Export</button>
       <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}">Settings</button>

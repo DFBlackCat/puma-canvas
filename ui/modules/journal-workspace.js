@@ -495,11 +495,41 @@ export function createJournalWorkspace({
   let hoverPeek = null;
   let unbindShortcuts = null;
 
-  const overlayNodes = {
+  let overlayNodes = {
     settings: null,
     cmd: null,
     modal: null,
   };
+  const overlayReturnFocus = {
+    settings: null,
+    cmd: null,
+    modal: null,
+  };
+
+  function trapDialogTab(container, e) {
+    if (e.key !== "Tab" || !container) return;
+    const focusables = Array.from(container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function restoreOverlayFocus(key) {
+    const el = overlayReturnFocus[key];
+    overlayReturnFocus[key] = null;
+    if (el && el.isConnected && typeof el.focus === "function") {
+      requestAnimationFrame(() => { try { el.focus(); } catch { /* ignore */ } });
+    }
+  }
 
   function getMount() {
     return queryOne("#journal-workspace");
@@ -536,7 +566,12 @@ export function createJournalWorkspace({
   function announce(msg) {
     const mount = getMount();
     const live = mount ? queryOne("#ov-live-announcer", mount) : null;
-    if (live) live.textContent = String(msg || "");
+    if (!live) return;
+    const text = String(msg || "");
+    live.textContent = "";
+    requestAnimationFrame(() => {
+      if (live.isConnected) live.textContent = text;
+    });
   }
 
   function devColorFor(deviceId) {
@@ -1884,6 +1919,7 @@ export function createJournalWorkspace({
     overlayNodes.settings?.remove();
     overlayNodes.settings = null;
     renderCtxBar();
+    restoreOverlayFocus("settings");
   }
 
   function renderSettingsPopover() {
@@ -1894,10 +1930,12 @@ export function createJournalWorkspace({
     }
     let pop = overlayNodes.settings;
     if (!pop) {
+      overlayReturnFocus.settings = document.activeElement;
       pop = document.createElement("div");
       pop.className = "ov-settings-popover";
       pop.setAttribute("role", "dialog");
       pop.setAttribute("aria-label", "View and settings");
+      pop.addEventListener("keydown", (e) => trapDialogTab(pop, e));
       pop.addEventListener("click", (e) => {
         const themeBtn = e.target.closest("[data-ov-set-theme]");
         if (themeBtn) {
@@ -1959,6 +1997,9 @@ export function createJournalWorkspace({
       timezone: curTz,
       tzList: parseTzOptionsFromHtml(renderTimezoneOptionsHtml(curTz)),
     });
+    if (!pop.contains(document.activeElement)) {
+      requestAnimationFrame(() => pop.querySelector("button, select, input")?.focus());
+    }
   }
 
   function closeCmdPalette() {
@@ -1967,6 +2008,7 @@ export function createJournalWorkspace({
     jState.cmdActiveIdx = 0;
     overlayNodes.cmd?.remove();
     overlayNodes.cmd = null;
+    restoreOverlayFocus("cmd");
   }
 
   function buildCmdItems(qRaw) {
@@ -2013,6 +2055,7 @@ export function createJournalWorkspace({
     }
     let bd = overlayNodes.cmd;
     if (!bd) {
+      overlayReturnFocus.cmd = document.activeElement;
       bd = document.createElement("div");
       bd.className = "ov-cmd-backdrop";
       bd.setAttribute("role", "dialog");
@@ -2020,10 +2063,11 @@ export function createJournalWorkspace({
       bd.setAttribute("aria-label", "Command palette");
       bd.innerHTML = `
         <div class="ov-cmd-dialog">
-          <input class="ov-cmd-input" id="ov-cmd-input" type="search" placeholder="Type a command, WHERE query, or JRN ID…">
+          <input class="ov-cmd-input" id="ov-cmd-input" type="search" aria-label="Search commands, queries, or entries" placeholder="Type a command, WHERE query, or JRN ID…">
           <div class="ov-cmd-list" id="ov-cmd-list"></div>
         </div>
       `;
+      bd.addEventListener("keydown", (e) => trapDialogTab(bd, e));
       bd.addEventListener("click", (e) => {
         if (e.target === bd) { closeCmdPalette(); return; }
         const btn = e.target.closest("[data-ov-cmd-idx]");
@@ -2086,6 +2130,7 @@ export function createJournalWorkspace({
   }
 
   function openModal(modal) {
+    if (!jState.modal) overlayReturnFocus.modal = document.activeElement;
     jState.modal = { error: "", ...modal };
     renderModal();
   }
@@ -2094,6 +2139,7 @@ export function createJournalWorkspace({
     jState.modal = null;
     overlayNodes.modal?.remove();
     overlayNodes.modal = null;
+    restoreOverlayFocus("modal");
   }
 
   function renderModal() {
@@ -2109,6 +2155,7 @@ export function createJournalWorkspace({
       bd.className = "ov-modal-backdrop";
       bd.setAttribute("role", "dialog");
       bd.setAttribute("aria-modal", "true");
+      bd.addEventListener("keydown", (e) => trapDialogTab(bd, e));
       bd.addEventListener("click", (e) => {
         if (e.target === bd || e.target.closest("[data-ov-modal-close]")) closeModal();
         if (e.target.closest("[data-ov-reload-conflict]")) {
@@ -2524,6 +2571,8 @@ export function createJournalWorkspace({
     requestAnimationFrame(() => {
       const rowEl = getMount()?.querySelector(`[data-ov-row="${CSS.escape(target.id)}"]`);
       if (rowEl) {
+        const parentDetails = rowEl.closest("details.ov-app-section");
+        if (parentDetails && !parentDetails.open) parentDetails.open = true;
         rowEl.scrollIntoView({ block: "center", behavior: "smooth" });
         rowEl.classList.add("ov-flash-jump");
         rowEl.focus({ preventScroll: true });
@@ -2595,16 +2644,25 @@ export function createJournalWorkspace({
   }
 
   function moveGridFocus(delta) {
-    if (!jState.entries.length) return;
-    const curIdx = jState.entries.findIndex((e) => e.id === jState.focusedEntryId);
-    const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(jState.entries.length - 1, curIdx + delta));
-    const nextEntry = jState.entries[nextIdx];
+    const mount = getMount();
+    if (!jState.entries.length || !mount) return;
+    const domRows = queryAll("[data-ov-row]", mount);
+    const orderedIds = domRows.length
+      ? domRows.map((r) => r.dataset.ovRow).filter(Boolean)
+      : jState.entries.map((e) => e.id);
+    if (!orderedIds.length) return;
+    const curIdx = orderedIds.indexOf(jState.focusedEntryId);
+    const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(orderedIds.length - 1, curIdx + delta));
+    const nextId = orderedIds[nextIdx];
+    const nextEntry = findEntryById(nextId);
     if (!nextEntry) return;
     jState.focusedEntryId = nextEntry.id;
     renderGrid();
     renderInspector();
-    const rowEl = getMount()?.querySelector(`[data-ov-row="${CSS.escape(nextEntry.id)}"]`);
+    const rowEl = mount.querySelector(`[data-ov-row="${CSS.escape(nextEntry.id)}"]`);
     if (rowEl) {
+      const parentDetails = rowEl.closest("details.ov-app-section");
+      if (parentDetails && !parentDetails.open) parentDetails.open = true;
       rowEl.focus({ preventScroll: false });
       rowEl.scrollIntoView({ block: "nearest" });
     }
@@ -2973,6 +3031,17 @@ export function createJournalWorkspace({
       } else if (t.dataset?.ovVerdictSelect !== undefined || t.classList?.contains("ov-verdict-select")) {
         const eid = t.dataset.ovEntry;
         if (eid && t.value) void handleQuickOutcome(eid, t.value);
+      } else if (t.dataset?.ovChkAllScoped !== undefined) {
+        const rawIds = String(t.dataset.ovEntryIds || "").split(",").map((s) => s.trim()).filter(Boolean);
+        if (t.checked) {
+          for (const id of rawIds) jState.selectedIds.add(id);
+        } else {
+          for (const id of rawIds) jState.selectedIds.delete(id);
+        }
+        renderGrid();
+        renderBatchBar();
+        renderTree();
+        renderStatusBar();
       } else if (t.id === "ov-chk-all") {
         if (t.checked) {
           for (const ent of jState.entries) jState.selectedIds.add(ent.id);
@@ -3082,6 +3151,37 @@ export function createJournalWorkspace({
       if (e.target.id === "ov-where-input" && e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         applyWhereExpression(e.target.value || "");
+        return;
+      }
+      if (e.target.id === "ov-flt-search" && e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(searchTimer);
+        jState.filters.search = e.target.value || "";
+        applyClientFilters();
+        renderGrid();
+        renderBatchBar();
+        renderStatusBar();
+        announce(`${jState.entries.length} entries match search.`);
+        return;
+      }
+      const tabBtn = e.target.closest?.('.ov-insp-tabs [role="tab"]');
+      if (tabBtn && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+        const tabs = queryAll('.ov-insp-tabs [role="tab"]', mount);
+        const idx = tabs.indexOf(tabBtn);
+        if (idx >= 0 && tabs.length) {
+          e.preventDefault();
+          const nextIdx = e.key === "Home" ? 0
+            : e.key === "End" ? tabs.length - 1
+            : e.key === "ArrowRight" ? (idx + 1) % tabs.length
+            : (idx - 1 + tabs.length) % tabs.length;
+          const nextTab = tabs[nextIdx];
+          if (nextTab?.dataset?.ovInspTab) {
+            jState.inspectorTab = nextTab.dataset.ovInspTab;
+            schedulePersistPrefs();
+            renderInspector();
+            requestAnimationFrame(() => mount.querySelector(`.ov-insp-tabs [data-ov-insp-tab="${CSS.escape(jState.inspectorTab)}"]`)?.focus());
+          }
+        }
       }
     });
   }
@@ -3098,6 +3198,15 @@ export function createJournalWorkspace({
       closePalette: closeCmdPalette,
       isSettingsOpen: () => Boolean(jState.settingsOpen),
       closeSettings: closeSettingsPopover,
+      isAliasEditOpen: () => Boolean(jState.editingDeviceId),
+      closeAliasEdit: () => {
+        const prevDevId = jState.editingDeviceId;
+        jState.editingDeviceId = "";
+        renderTree();
+        if (prevDevId) {
+          requestAnimationFrame(() => getMount()?.querySelector(`#ov-tree-pane [data-ov-edit-alias="${CSS.escape(prevDevId)}"]`)?.focus());
+        }
+      },
       isWhereOpen: () => Boolean(jState.whereOpen),
       closeWhere: () => { if (jState.whereOpen) toggleWhereDrawer(); },
       isModalOpen: () => Boolean(jState.modal),

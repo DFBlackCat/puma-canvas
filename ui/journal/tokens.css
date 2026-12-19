@@ -52,7 +52,7 @@
   --ov-text-secondary: #334155;
   --ov-text-muted: #4f5d70;
   --ov-text-muted-selected: #283f5e;
-  --ov-text-disabled: #6b7888;
+  --ov-text-disabled: #576577;
 
   /* Semantic Accents (exact from journal-ui-contract.json) */
   --ov-accent: #1d4ed8;
@@ -274,7 +274,10 @@
   border-color: var(--ov-border-strong);
 }
 .ov-btn:disabled {
-  opacity: 0.52;
+  opacity: 1;
+  color: var(--ov-text-disabled);
+  background: var(--ov-bg-subtle);
+  border-color: var(--ov-border);
   cursor: not-allowed;
 }
 .ov-btn-primary {
@@ -383,7 +386,7 @@
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-subtle);
   color: var(--ov-text-muted);
-  font: 600 10.5px/1.2 var(--ov-font-mono);
+  font: 600 11px/1.2 var(--ov-font-mono);
   white-space: nowrap;
 }
 
@@ -418,6 +421,17 @@
   border-color: var(--ov-red-border);
   background: var(--ov-red-pill-bg);
   color: var(--ov-bad);
+}
+#journal-workspace[data-journal-theme="dark"] .ov-pill.is-bad,
+.ov-journal-root[data-journal-theme="dark"] .ov-pill.is-bad,
+.ov-lightbox-backdrop[data-journal-theme="dark"] .ov-pill.is-bad,
+.ov-lightbox-backdrop[data-journal-theme="dark"] .ov-verdict-btn[aria-pressed="true"][data-tone="bad"],
+#journal-workspace[data-journal-theme="dark"] .ov-verdict-btn[aria-pressed="true"][data-tone="bad"] {
+  color: #ff9b93;
+}
+.ov-pill.is-mono {
+  font-family: var(--ov-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .ov-pill.is-violet {
   border-color: var(--ov-violet-border);
@@ -487,7 +501,10 @@
    ========================================================================== */
 
 /* Bar 1: Session Context + Triage Pills + Primary Actions (<= 44px) */
+#ov-bar-1,
 .ov-bar-1 {
+  width: 100%;
+  box-sizing: border-box;
   flex: 0 0 var(--ov-bar-1-h);
   height: var(--ov-bar-1-h);
   min-height: var(--ov-bar-1-h);
@@ -641,9 +658,20 @@
 .ov-triage-btn[data-tone="violet"] .ov-triage-dot { background: var(--ov-violet); }
 .ov-triage-btn[data-tone="slate"] .ov-triage-dot { background: var(--ov-text-muted); }
 .ov-triage-btn[data-tone="accent"] .ov-triage-dot { background: var(--ov-accent); }
+.ov-triage-sep {
+  color: var(--ov-border-strong);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+  user-select: none;
+  flex: 0 0 auto;
+}
 
 /* Bar 2: Filters, Search, WHERE, View Mode, Density, Order (<= 42px) */
+#ov-bar-2,
 .ov-bar-2 {
+  width: 100%;
+  box-sizing: border-box;
   flex: 0 0 var(--ov-bar-2-h);
   height: var(--ov-bar-2-h);
   min-height: var(--ov-bar-2-h);
@@ -671,13 +699,24 @@
   flex-wrap: nowrap;
 }
 .ov-flt-sel {
-  max-width: 118px;
+  max-width: 132px;
   height: 26px;
   padding: 0 18px 0 8px;
   font-size: var(--ov-text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ov-flt-sel-wide {
-  max-width: 132px;
+  max-width: 144px;
+}
+#ov-flt-outcome {
+  min-width: 112px;
+  width: auto;
+  max-width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ov-search-wrap {
   position: relative;
@@ -885,13 +924,30 @@
   font-size: var(--ov-text-xs);
   font-style: italic;
 }
-.ov-edit-alias-btn {
+.ov-gtd-window-line {
+  align-items: flex-start;
+}
+.ov-gtd-window-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+}
+.ov-gtd-window-stack .ov-gtd-mono {
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.3;
+}
+.ov-gtd-overview .ov-edit-alias-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border-radius: var(--ov-radius-pill);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-elevated);
@@ -900,7 +956,36 @@
   flex: 0 0 22px;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-.ov-edit-alias-btn:hover {
+.ov-gtd-overview .ov-edit-alias-btn:hover {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+  color: var(--ov-accent);
+}
+.ov-insp-alias-btn,
+.ov-edit-alias-btn.is-pill,
+.ov-inspector-pane .ov-edit-alias-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  height: 24px;
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+  color: var(--ov-text-secondary);
+  font: 600 var(--ov-text-xs)/1 var(--ov-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.ov-insp-alias-btn:hover,
+.ov-edit-alias-btn.is-pill:hover,
+.ov-inspector-pane .ov-edit-alias-btn:hover {
   background: var(--ov-accent-pill-bg);
   border-color: var(--ov-accent-border);
   color: var(--ov-accent);
@@ -1101,6 +1186,129 @@
   flex: 1 1 0;
 }
 
+/* Tree pane companion styles (session-tree.js — R2-06) */
+.ov-dev-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+}
+.ov-tree-empty {
+  padding: 4px 8px;
+  font-size: var(--ov-text-xs);
+  color: var(--ov-text-muted);
+  font-style: italic;
+}
+.ov-tree-branch {
+  color: var(--ov-text-muted);
+  flex: 0 0 auto;
+}
+.ov-tree-session-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ov-tree-gtd-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  margin-inline-start: auto;
+}
+.ov-tree-device-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ov-tree-device-row.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--ov-radius-card);
+  background: var(--ov-bg-elevated);
+  border: 1px solid var(--ov-accent-border);
+}
+.ov-tree-device-editing-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ov-tree-device-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ov-tree-device-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
+}
+.ov-tree-device-sub {
+  font-size: 11px;
+  color: var(--ov-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-tree-disambig {
+  font-family: var(--ov-font-mono);
+  font-size: 11px;
+  color: var(--ov-text-muted);
+}
+.ov-alias-edit-btn {
+  appearance: none;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ov-text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.ov-alias-edit-btn:hover,
+.ov-alias-edit-btn:focus-visible {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+  color: var(--ov-accent);
+}
+.ov-alias-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 0;
+}
+.ov-alias-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.ov-input-xs {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--ov-radius-xs);
+  font-size: var(--ov-text-xs);
+}
+.ov-btn-sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--ov-text-xs);
+}
+
 /* ==========================================================================
    Center Analytical Grid Pane
    ========================================================================== */
@@ -1241,13 +1449,147 @@
   font-size: var(--ov-text-base);
 }
 .ov-activity-sub {
-  margin-top: 2px;
-  font-size: var(--ov-text-xs);
-  color: var(--ov-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--ov-text-secondary);
   line-height: 1.35;
+}
+.ov-sep {
+  margin: 0 5px;
+  opacity: 0.65;
+  color: var(--ov-text-muted);
+}
+.ov-activity-param {
+  color: var(--ov-text-secondary);
+}
+.ov-activity-err {
+  color: var(--ov-bad);
+  font-weight: 500;
+}
+.ov-activity-tech {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+}
+.ov-tech-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--ov-radius-xs);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+  color: var(--ov-text-secondary);
+  font: 500 11px/1 var(--ov-font-mono);
+  white-space: nowrap;
+}
+.ov-tech-chip.is-violet {
+  border-color: var(--ov-violet-border);
+  background: var(--ov-violet-pill-bg);
+  color: var(--ov-violet);
+}
+.ov-tech-chip.is-bad {
+  border-color: var(--ov-red-border);
+  background: var(--ov-red-pill-bg);
+  color: var(--ov-bad);
+}
+.ov-device-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ov-device-alias {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ov-grid-table td .ov-alias-edit-btn {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+  border-radius: 6px;
+  opacity: 0.72;
+}
+.ov-grid-row:hover td .ov-alias-edit-btn,
+.ov-grid-table td .ov-alias-edit-btn:focus-visible {
+  opacity: 1;
+}
+.ov-app-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ov-app-cell svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+.ov-app-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-ts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+.ov-ts-sub {
+  font-size: 11px;
+  color: var(--ov-text-muted);
+  font-family: var(--ov-font-sans);
+}
+.ov-verdict-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+.ov-verdict-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+  background: var(--ov-text-muted);
+}
+.ov-verdict-wrap[data-verdict="confirmed"] .ov-verdict-dot { background: var(--ov-good); }
+.ov-verdict-wrap[data-verdict="partial"] .ov-verdict-dot { background: var(--ov-warn); }
+.ov-verdict-wrap[data-verdict="failed"] .ov-verdict-dot { background: var(--ov-bad); }
+.ov-verdict-wrap[data-verdict="unable_to_confirm"] .ov-verdict-dot { background: var(--ov-slate); }
+.ov-id-pill {
+  font-family: var(--ov-font-mono);
+  font-weight: 600;
+  font-size: var(--ov-text-xs);
+  color: var(--ov-text-primary);
+}
+.ov-muted-cell {
+  color: var(--ov-text-muted);
+}
+.ov-ev-icon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+.ov-rel-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
 }
 .ov-tech-strip {
   display: flex;
@@ -1384,21 +1726,29 @@
   background: var(--ov-violet-bg);
 }
 
-/* App-Grouped Hickman <details> Accordions */
+/* App-Grouped Hickman <details> Accordions (grid.js — R2-03 / R1-12) */
+.ov-app-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 14px;
+}
 .ov-app-section {
-  margin: 10px 12px;
+  margin: 0;
   border-radius: var(--ov-radius-panel);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-surface);
   overflow: hidden;
   box-shadow: var(--ov-shadow-sm);
 }
-.ov-app-section > summary {
+.ov-app-section > summary,
+.ov-app-section-head {
   list-style: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 10px 14px;
   background: var(--ov-bg-elevated);
   border-bottom: 1px solid transparent;
@@ -1409,8 +1759,62 @@
 .ov-app-section > summary::-webkit-details-marker {
   display: none;
 }
-.ov-app-section[open] > summary {
+.ov-app-section[open] > summary,
+.ov-app-section[open] > .ov-app-section-head {
   border-bottom-color: var(--ov-border);
+}
+.ov-app-section-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.ov-app-section-id svg {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  color: var(--ov-accent);
+}
+.ov-app-section-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ov-app-section-name,
+.ov-app-section-title {
+  font-weight: 700;
+  color: var(--ov-text-primary);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-app-section-pkg {
+  font-family: var(--ov-font-mono);
+  font-size: var(--ov-text-xs);
+  color: var(--ov-text-muted);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-app-section-meta,
+.ov-app-section-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+}
+.ov-app-dev-chip {
+  gap: 5px;
+}
+.ov-app-section-body {
+  overflow-x: auto;
+  background: var(--ov-bg-surface);
 }
 .ov-app-section-left {
   display: flex;
@@ -1419,21 +1823,44 @@
   min-width: 0;
   flex-wrap: wrap;
 }
-.ov-app-section-right {
+/* Run-Step group headers (grid.js) */
+.ov-group-row td {
+  padding: 6px 10px;
+  background: var(--ov-bg-elevated);
+  border-bottom: 1px solid var(--ov-border-strong);
+  height: auto;
+  min-height: 34px;
+  max-width: none;
+}
+.ov-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.ov-group-head-left,
+.ov-group-head-right {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  flex-shrink: 0;
 }
-.ov-app-section-title {
-  font-weight: 700;
+.ov-group-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--ov-radius-xs);
+  background: transparent;
   color: var(--ov-text-primary);
+  font: 700 var(--ov-text-sm)/1.2 var(--ov-font-sans);
+  cursor: pointer;
 }
-.ov-app-section-pkg {
-  font-family: var(--ov-font-mono);
-  font-size: var(--ov-text-xs);
-  color: var(--ov-text-muted);
+.ov-group-toggle:hover {
+  background: var(--ov-bg-hover);
 }
 
 /* Contextual Batch Action Bar */
@@ -1487,6 +1914,8 @@
   white-space: nowrap;
 }
 .ov-status-left {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1603,10 +2032,22 @@
   gap: 4px;
 }
 .ov-stage-label {
-  font: 700 var(--ov-text-th)/1.2 var(--ov-font-sans);
+  font: 700 11px/1.2 var(--ov-font-sans);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--ov-text-muted);
+}
+.ov-hash-mono {
+  font-family: var(--ov-font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ov-text-secondary);
+  word-break: break-all;
+}
+.ov-ev-digest-details {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ov-text-secondary);
 }
 .ov-stage-val {
   font-size: var(--ov-text-base);
@@ -1637,8 +2078,10 @@
 .ov-ev-thumb-btn img {
   display: block;
   width: 100%;
-  max-height: 150px;
-  object-fit: cover;
+  max-height: 220px;
+  object-fit: contain;
+  background: var(--ov-bg-subtle);
+  border-radius: 6px;
 }
 .ov-chain-item {
   padding: 8px 10px;
@@ -1700,8 +2143,8 @@
   font-family: var(--ov-font-sans);
 }
 .ov-lightbox-dialog {
-  width: min(1280px, 100%);
-  height: min(88dvh, 860px);
+  width: min(92vw, 1360px);
+  height: min(90vh, 920px);
   border-radius: var(--ov-radius-lg);
   border: 1px solid var(--ov-border-strong);
   background: var(--ov-bg-surface);
@@ -1710,7 +2153,13 @@
   flex-direction: column;
   overflow: hidden;
 }
-.ov-lightbox-head {
+.ov-lightbox-backdrop.is-split .ov-lightbox-dialog {
+  width: 100%;
+  height: 100vh;
+  border-radius: 0;
+}
+.ov-lightbox-head,
+.ov-lightbox-header {
   flex: 0 0 auto;
   padding: 10px 14px;
   display: flex;
@@ -1731,36 +2180,39 @@
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 .ov-lightbox-stage {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
+  flex-direction: column;
+  padding: 12px;
   background: var(--ov-bg-base);
 }
-.ov-lightbox-stage img {
+.ov-lightbox-stage img.is-fit {
   max-width: 100%;
   max-height: 100%;
+  object-fit: contain;
   border-radius: var(--ov-radius-card);
   border: 1px solid var(--ov-border);
   box-shadow: var(--ov-shadow-md);
 }
 .ov-lightbox-review {
-  width: 320px;
-  flex: 0 0 320px;
+  width: 100%;
+  flex: 0 0 auto;
+  max-height: 32vh;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 8px;
+  padding: 10px 14px 12px;
   overflow-y: auto;
-  background: var(--ov-bg-subtle);
-  border-left: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+  border-left: 0;
+  border-top: 1px solid var(--ov-border);
   font-size: var(--ov-text-sm);
 }
 
@@ -1940,8 +2392,112 @@
 }
 
 /* ==========================================================================
+   Slim Dark Scrollbars (R2-16)
+   ========================================================================== */
+.ov-tree-scroll,
+.ov-insp-body,
+.ov-grid-scroll,
+.ov-app-doc {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ov-border-strong) transparent;
+}
+.ov-tree-scroll::-webkit-scrollbar,
+.ov-insp-body::-webkit-scrollbar,
+.ov-grid-scroll::-webkit-scrollbar,
+.ov-app-doc::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.ov-tree-scroll::-webkit-scrollbar-track,
+.ov-insp-body::-webkit-scrollbar-track,
+.ov-grid-scroll::-webkit-scrollbar-track,
+.ov-app-doc::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ov-tree-scroll::-webkit-scrollbar-thumb,
+.ov-insp-body::-webkit-scrollbar-thumb,
+.ov-grid-scroll::-webkit-scrollbar-thumb,
+.ov-app-doc::-webkit-scrollbar-thumb {
+  background: var(--ov-border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.ov-tree-scroll::-webkit-scrollbar-thumb:hover,
+.ov-insp-body::-webkit-scrollbar-thumb:hover,
+.ov-grid-scroll::-webkit-scrollbar-thumb:hover,
+.ov-app-doc::-webkit-scrollbar-thumb:hover {
+  background: var(--ov-text-muted);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ==========================================================================
+   Dark Masthead Seam Integration (R2-10)
+   ========================================================================== */
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead {
+  background: #151b23;
+  border-bottom: 1px solid #2d3748;
+  color: #f0f4f8;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-brand-name,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-grid-ico,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-caret,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-build-label {
+  color: #f0f4f8;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn:hover,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn[aria-expanded="true"] {
+  background: #232d3b;
+  border-color: #435066;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch {
+  background: #0d1117;
+  border-color: #2d3748;
+  border-radius: 8px;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button {
+  color: #c3cedc;
+  border-radius: 6px;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button:hover:not([aria-pressed="true"]) {
+  background: #232d3b;
+  color: #f0f4f8;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button[aria-pressed="true"],
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button.is-active {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-pill,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-preview-badge {
+  background: #1c2430;
+  border-color: #2d3748;
+  color: #f0f4f8;
+  border-radius: 8px;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-pill:hover,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill:hover,
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill[aria-expanded="true"] {
+  background: #232d3b;
+  border-color: #435066;
+}
+#app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-muted {
+  color: #9aa8ba;
+}
+
+/* ==========================================================================
    Responsive Tuning — Crisp Single-Row Top Bars at 1366×768 & 1920×1080
    ========================================================================== */
+@media (max-width: 1480px) {
+  .ov-status-hint {
+    display: none;
+  }
+}
+
 @media (max-width: 1440px) {
   .ov-bar-1 {
     padding: 0 10px;
@@ -1969,12 +2525,23 @@
     gap: 5px;
   }
   .ov-flt-sel {
-    max-width: 104px;
+    max-width: 128px;
     padding: 0 16px 0 7px;
     font-size: var(--ov-text-xs);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .ov-flt-sel-wide {
-    max-width: 112px;
+    max-width: 136px;
+  }
+  #ov-flt-outcome {
+    min-width: 112px;
+    width: auto;
+    max-width: 150px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .ov-search-wrap {
     flex: 1 1 116px;
@@ -1990,12 +2557,28 @@
     font-size: 11px;
   }
   .ov-tree-pane {
-    width: 210px;
-    flex: 0 0 210px;
+    width: 186px;
+    flex: 0 0 186px;
   }
   .ov-inspector-pane {
-    width: 318px;
-    flex: 0 0 318px;
+    width: 284px;
+    flex: 0 0 284px;
+  }
+  .ov-grid-table th,
+  .ov-grid-table td,
+  .ov-grid th,
+  .ov-grid td {
+    padding-inline: 7px;
+  }
+  .ov-grid-table td.is-activity,
+  .ov-grid td.is-activity {
+    min-width: 210px;
+    max-width: 310px;
+    white-space: normal;
+  }
+  .ov-verdict-select {
+    min-width: 104px;
+    max-width: 128px;
   }
 }
 

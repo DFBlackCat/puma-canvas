@@ -69,6 +69,12 @@ const IGNORED_PARAM_KEYS = new Set([
   "screenshot",
   "image_data",
   "base64",
+  "error",
+  "error_message",
+  "err",
+  "failure_reason",
+  "stderr",
+  "exception",
 ]);
 
 function fallbackEsc(value) {

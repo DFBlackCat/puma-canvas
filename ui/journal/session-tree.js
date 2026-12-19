@@ -62,20 +62,54 @@ function formatOsLabel(device) {
   return "";
 }
 
+const IP_PORT_RE = /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/;
+
+const RUN_STATUS_LABELS = Object.freeze({
+  completed: "Completed",
+  passed: "Passed",
+  failed: "Failed",
+  partial: "Partial",
+  running: "Running",
+  cancelled: "Cancelled",
+  canceled: "Cancelled",
+  skipped: "Skipped",
+  stopped: "Stopped",
+});
+
+function formatRunStatus(status) {
+  const raw = String(status || "").trim();
+  if (!raw) return "";
+  const key = raw.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(RUN_STATUS_LABELS, key)) {
+    return RUN_STATUS_LABELS[key];
+  }
+  return raw
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 function formatDeviceSubtitle(device) {
   const parts = [];
   const model = String(device?.model || device?.device_model || "").trim();
   const os = formatOsLabel(device);
+  const serial = String(device?.serial || "").trim();
+  const transport = String(device?.transport || device?.connection_type || "").trim();
+  const isEndpoint = IP_PORT_RE.test(serial);
+
   if (model) parts.push(model);
   if (os) parts.push(os);
-  if (parts.length) return parts.join(" · ");
-  const transport = String(device?.transport || device?.connection_type || "").trim();
-  if (transport) return transport;
-  return "";
+  if (isEndpoint) {
+    parts.push(`Endpoint ${serial}`);
+    if (transport) parts.push(transport);
+  } else if (!parts.length) {
+    if (transport) parts.push(transport);
+    else if (serial) parts.push(`SN ${serial}`);
+  }
+  return parts.join(" · ");
 }
 
 function runStatusTone(status) {
-  const st = String(status || "").toLowerCase();
+  const st = String(status || "").trim().toLowerCase();
   if (st === "failed" || st === "error") return "bad";
   if (st === "partial" || st === "uncertain") return "warn";
   if (st === "passed" || st === "completed" || st === "returned") return "good";
@@ -217,13 +251,14 @@ export function renderSessionTree({
         const rid = String(run?.id ?? "");
         const rName = String(run?.scenario_name || run?.name || rid);
         const rActive = String(f.scenario_run_id || "") === rid;
-        const st = String(run?.status || run?.state || "").toLowerCase();
+        const st = String(run?.status || run?.state || "").trim().toLowerCase();
+        const stLabel = formatRunStatus(st);
         const rCount = run?.node_count ?? run?.step_count ?? run?.entry_count ?? (runEntryCounts.get(rid) || "");
         return `
           <button type="button" class="ov-tree-node is-nested${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
             <span class="ov-tree-branch" aria-hidden="true">↳</span>
             <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
-            ${st ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(st.slice(0, 6))}</span>` : ""}
+            ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
             ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
           </button>
         `;
@@ -239,7 +274,7 @@ export function renderSessionTree({
           <div class="ov-tree-session-meta">
             <span class="ov-pill is-${e(pm.tone || "accent")}" title="${e(pm.desc || pm.label)}">${e(pm.label)}</span>
             ${manualCount > 0 ? `<span class="ov-pill is-violet" title="${e(manualCount)} manual ${manualCount === 1 ? "observation" : "observations"}">${e(manualCount)} manual</span>` : ""}
-            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Edit GTD header metadata">GTD</button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Edit dataset metadata &amp; environment snapshot" aria-label="Edit dataset metadata for ${e(name)}">Info</button>
           </div>
           ${childRunsHtml ? `<div class="ov-tree-session-runs">${childRunsHtml}</div>` : ""}
         </div>
@@ -252,12 +287,13 @@ export function renderSessionTree({
       const rid = String(run?.id ?? "");
       const rName = String(run?.scenario_name || run?.name || rid);
       const rActive = String(f.scenario_run_id || "") === rid;
-      const st = String(run?.status || run?.state || "").toLowerCase();
+      const st = String(run?.status || run?.state || "").trim().toLowerCase();
+      const stLabel = formatRunStatus(st);
       const rCount = run?.node_count ?? run?.step_count ?? run?.entry_count ?? (runEntryCounts.get(rid) || "");
       return `
         <button type="button" class="ov-tree-node${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
           <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
-          ${st ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(st.slice(0, 6))}</span>` : ""}
+          ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
           ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
         </button>
       `;
@@ -288,7 +324,7 @@ export function renderSessionTree({
               <span class="ov-tree-device-sub">${e(subtitle || did)}</span>
             </div>
             <form class="ov-alias-inline-form" data-ov-alias-form="${e(did)}">
-              <input type="text" class="ov-input ov-input-xs" name="alias" value="${e(d?.alias || d?.label || "")}" maxlength="80" aria-label="Device alias" required>
+              <input type="text" class="ov-input ov-input-xs" name="alias" value="${e(d?.alias || d?.label || "")}" maxlength="80" aria-label="Device alias" title="Press Escape or Cancel to discard" required>
               <div class="ov-alias-inline-actions">
                 <button type="submit" class="ov-btn ov-btn-primary ov-btn-xs">Save</button>
                 <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="cancel-alias-edit">Cancel</button>
@@ -299,16 +335,16 @@ export function renderSessionTree({
       }
 
       return `
-        <div class="ov-tree-device-row${isActive ? " is-active" : ""}" data-ov-device-row="${e(did)}">
-          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}">
+        <div class="ov-tree-device-row${isActive ? " is-active" : ""}" data-ov-device-row="${e(did)}" style="display:flex;align-items:center;gap:4px;">
+          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}" style="flex:1 1 auto;min-width:0;width:auto;">
             <span class="ov-dev-dot" style="background:${e(dotColor)};" aria-hidden="true"></span>
-            <span class="ov-tree-device-text">
+            <span class="ov-tree-device-text" style="display:flex;flex-direction:column;flex:1 1 auto;min-width:0;">
               <span class="ov-tree-label" title="${e(displayName)}">${e(displayName)}${disambig ? ` <span class="ov-tree-disambig">(${e(disambig)})</span>` : ""}</span>
-              ${subtitle ? `<span class="ov-tree-device-sub" title="${e(subtitle)}">${e(subtitle)}</span>` : ""}
+              ${subtitle ? `<span class="ov-tree-device-sub" title="${e(subtitle)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e(subtitle)}</span>` : ""}
             </span>
             ${devCount > 0 ? `<span class="ov-tree-count">${e(devCount)}</span>` : ""}
           </button>
-          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename device alias" aria-label="Rename device alias for ${e(displayName)}">${EDIT_ICON_SVG}</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename device alias" aria-label="Rename device alias for ${e(displayName)}" style="flex:0 0 auto;">${EDIT_ICON_SVG}</button>
         </div>
       `;
     }).join("")

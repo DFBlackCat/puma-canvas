@@ -3,6 +3,8 @@
  * Pure ESM view helpers; zero side effects on import.
  */
 
+const IP_PORT_RE = /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/;
+
 const DEFAULT_PURPOSE_OPTIONS = [
   { value: "actions_exploratory", label: "Actions", desc: "Exploratory actions capture" },
   { value: "ground_truth_validation", label: "Validation", desc: "Ground-truth validation set" },
@@ -44,7 +46,7 @@ export function buildStartSessionModalHtml({ esc, purposeOptions } = {}) {
           <span class="ov-field-hint">Leave blank to begin capturing immediately and name or refine this session later.</span>
         </div>
         <div class="ov-form-field is-full">
-          <label for="ov-sn-purpose">Dataset Purpose</label>
+          <label for="ov-sn-purpose">Dataset purpose</label>
           <select class="ov-select" id="ov-sn-purpose" name="dataset_purpose">
             ${opts.map((opt) => {
               const val = String(opt?.value ?? "");
@@ -124,7 +126,10 @@ export function buildEditAliasModalHtml({ esc, device = {} } = {}) {
 
   const metaItems = [];
   if (model) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Model</span><span class="ov-alias-meta-val">${e(model)}</span></div>`);
-  if (serial) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Serial</span><span class="ov-alias-meta-val ov-mono">${e(serial)}</span></div>`);
+  if (serial) {
+    const serialLabel = IP_PORT_RE.test(serial) ? "Endpoint" : "Serial";
+    metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">${serialLabel}</span><span class="ov-alias-meta-val ov-mono">${e(serial)}</span></div>`);
+  }
   if (shortId) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Device ID</span><span class="ov-alias-meta-val ov-mono" title="${e(deviceId)}">${e(shortId)}</span></div>`);
 
   return `

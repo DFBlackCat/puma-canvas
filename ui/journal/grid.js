@@ -98,10 +98,15 @@ function countEvidence(items) {
   return total;
 }
 
-function buildTableHead(esc, cols, allChecked, includeSelectAllId = true) {
-  const chkAttr = includeSelectAllId
-    ? 'id="ov-chk-all" aria-label="Select all visible rows"'
-    : 'data-ov-chk-all-scoped aria-label="Select all rows in section"';
+function buildTableHead(esc, cols, allChecked, options = {}) {
+  const scoped = options && options.scoped ? options.scoped : null;
+  let chkAttr;
+  if (scoped) {
+    const idsAttr = Array.isArray(scoped.entryIds) ? scoped.entryIds.join(",") : "";
+    chkAttr = `data-ov-chk-all-scoped="${esc(scoped.key)}" data-ov-entry-ids="${esc(idsAttr)}" aria-label="Select all entries in ${esc(scoped.name)}"`;
+  } else {
+    chkAttr = 'id="ov-chk-all" aria-label="Select all visible rows"';
+  }
   return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${cols.map((c) => `<th role="columnheader">${esc(c.label)}</th>`).join("")}</tr></thead>`;
 }
 
@@ -182,7 +187,7 @@ export function renderGrid({
     }
 
     const sortedNames = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b));
-    const sectionsHtml = sortedNames.map((name, groupIdx) => {
+    const sectionsHtml = sortedNames.map((name) => {
       const items = groups.get(name);
       const ordered = [...items].sort((a, b) => String(a?.started_at || a?.recorded_at || "").localeCompare(String(b?.started_at || b?.recorded_at || "")));
       const sample = ordered[0];
@@ -191,16 +196,24 @@ export function renderGrid({
       const devices = collectDeviceAliases(ordered, baseCtx);
       const evCount = countEvidence(ordered);
       const sectionAllChecked = ordered.length > 0 && ordered.every((e) => hasInSet(selectedIds, e.id));
+      const groupEntryIds = ordered.map((e) => e.id).filter((id) => id !== undefined && id !== null && id !== "");
 
       const verPills = versions.map(
         (ver) => `<span class="ov-pill is-mono">v${safeEsc(ver)}</span>`,
-      ).join("");
+      ).join(" ");
       const pinPill = pinMismatch
         ? `<span class="ov-pill is-warn" title="${safeEsc(versions.length > 1 ? "Multiple app versions recorded" : "Recorded version differs from pinned version")}">Pin mismatch</span>`
         : "";
       const devChips = devices.map(
-        (d) => `<span class="ov-pill ov-app-dev-chip"><span class="ov-dev-dot" style="background:${safeEsc(devColorFor(d.id))}" aria-hidden="true"></span>${safeEsc(d.alias)}</span>`,
-      ).join("");
+        (d) => `<span class="ov-pill ov-app-dev-chip"><span class="ov-dev-dot" style="background:${safeEsc(devColorFor(d.id))}" aria-hidden="true"></span> ${safeEsc(d.alias)}</span>`,
+      ).join(" ");
+      const countPills = `<span class="ov-pill">${ordered.length} ${ordered.length === 1 ? "activity" : "activities"}</span> <span class="ov-pill is-accent">${evCount} ${evCount === 1 ? "artefact" : "artefacts"}</span>`;
+      const metaSegments = [
+        [verPills, pinPill].filter(Boolean).join(" "),
+        devChips,
+        countPills,
+      ].filter(Boolean);
+      const metaHtml = metaSegments.join(' <span class="ov-sep" aria-hidden="true">·</span> ');
 
       const bodyRows = ordered.map((entry, idx) => renderEntryRow(
         entry,
@@ -215,9 +228,13 @@ export function renderGrid({
         ),
       )).join("");
 
-      const headHtml = buildTableHead(safeEsc, visibleCols, groupIdx === 0 ? allChecked : sectionAllChecked, groupIdx === 0);
+      const headHtml = buildTableHead(safeEsc, visibleCols, sectionAllChecked, {
+        scoped: { key: name, name, entryIds: groupEntryIds },
+      });
+      const iconHtml = safeAppIcon(sample?.app_id, name);
+      const titlesHtml = `<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? ` <span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div>`;
 
-      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${safeAppIcon(sample?.app_id, name)}<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? `<span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div></div><div class="ov-app-section-meta">${verPills}${pinPill}${devChips}<span class="ov-pill">${ordered.length} ${ordered.length === 1 ? "activity" : "activities"}</span><span class="ov-pill is-accent">${evCount} ${evCount === 1 ? "artefact" : "artefacts"}</span></div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
+      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
     }).join("");
 
     el.innerHTML = `<div class="ov-app-doc">${sectionsHtml}</div>`;
@@ -245,7 +262,7 @@ export function renderGrid({
       const failedN = items.filter((i) => i.run_outcome === "failed" || resolveOutcome(i, baseCtx) === "failed").length;
       const confN = items.filter((i) => resolveOutcome(i, baseCtx) === "confirmed").length;
 
-      bodyHtml += `<tr class="ov-group-row is-run" role="row"><td colspan="${totalColspan}"><div class="ov-group-head"><div class="ov-group-head-left"><button type="button" class="ov-group-toggle" data-ov-toggle-group="${safeEsc(gKey)}" aria-expanded="${collapsed ? "false" : "true"}"><span aria-hidden="true">${collapsed ? "▸" : "▾"}</span><span>${safeEsc(label)}</span></button><span class="ov-pill">${items.length} ${items.length === 1 ? "step" : "steps"}</span>${confN ? `<span class="ov-pill is-good">${confN} confirmed</span>` : ""}${failedN ? `<span class="ov-pill is-bad">${failedN} failed</span>` : ""}</div><div class="ov-group-head-right">${key !== "__standalone__" ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-dup-run="${safeEsc(key)}">Duplicate to Build</button>` : ""}</div></div></td></tr>`;
+      bodyHtml += `<tr class="ov-group-row is-run" role="row" aria-rowindex="${rowIdx++}"><td colspan="${totalColspan}"><div class="ov-group-head"><div class="ov-group-head-left"><button type="button" class="ov-group-toggle" data-ov-toggle-group="${safeEsc(gKey)}" aria-expanded="${collapsed ? "false" : "true"}"><span aria-hidden="true">${collapsed ? "▸" : "▾"}</span><span>${safeEsc(label)}</span></button><span class="ov-pill">${items.length} ${items.length === 1 ? "step" : "steps"}</span>${confN ? `<span class="ov-pill is-good">${confN} confirmed</span>` : ""}${failedN ? `<span class="ov-pill is-bad">${failedN} failed</span>` : ""}</div><div class="ov-group-head-right">${key !== "__standalone__" ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-dup-run="${safeEsc(key)}">Duplicate to Build</button>` : ""}</div></div></td></tr>`;
 
       if (!collapsed) {
         for (const entry of items) {
@@ -281,6 +298,7 @@ export function renderGrid({
     }
   }
 
-  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked, true);
-  el.innerHTML = `<table class="ov-grid-table" role="grid" aria-label="Ground-truth activity journal" aria-rowcount="${rows.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked);
+  const totalRowCount = rowIdx - 1;
+  el.innerHTML = `<table class="ov-grid-table" role="grid" aria-label="Ground-truth activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
 }

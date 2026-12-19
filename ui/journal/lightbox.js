@@ -31,7 +31,8 @@ function isSafeRawPath(raw) {
   if (/[\r\n\0]/.test(s)) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return false;
   if (/^(?:javascript|data|vbscript|blob|about):/i.test(s)) return false;
-  if (/^[a-z][a-z0-9+.-]+:/i.test(s)) return false;
+  if (/^[a-z]:/i.test(s)) return /^[a-z]:[\\/]/i.test(s);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return false;
   return true;
 }
 
@@ -370,8 +371,8 @@ function injectLightboxStylesOnce() {
   color: var(--ov-accent, #1d4ed8);
 }
 :where(.ov-lightbox-btn.is-primary) {
-  background: var(--ov-accent-strong, #3b82f6);
-  border-color: var(--ov-accent-strong, #3b82f6);
+  background: var(--ov-accent-btn-bg, #2563eb);
+  border-color: var(--ov-accent-btn-bg, #2563eb);
   color: #ffffff;
 }
 :where(.ov-lightbox-btn.is-primary:hover:not(:disabled)) {
@@ -467,8 +468,9 @@ function injectLightboxStylesOnce() {
 }
 :where(.ov-lightbox-stage-dims) {
   position: absolute;
+  top: 10px;
   right: 12px;
-  bottom: 12px;
+  z-index: 2;
   padding: 2px 8px;
   border-radius: 999px;
   font: 600 11px/1.3 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
@@ -571,7 +573,7 @@ function injectLightboxStylesOnce() {
 }
 :where(.ov-verdict-btn[aria-pressed="true"][data-tone="good"]) { background: rgba(86, 211, 100, 0.2); border-color: #56d364; color: #56d364; }
 :where(.ov-verdict-btn[aria-pressed="true"][data-tone="warn"]) { background: rgba(227, 179, 65, 0.2); border-color: #e3b341; color: #e3b341; }
-:where(.ov-verdict-btn[aria-pressed="true"][data-tone="bad"]) { background: rgba(255, 123, 114, 0.2); border-color: #ff7b72; color: #ff7b72; }
+:where(.ov-verdict-btn[aria-pressed="true"][data-tone="bad"]) { background: rgba(255, 123, 114, 0.16); border-color: #ff9e96; color: #ff9e96; }
 :where(.ov-verdict-btn[aria-pressed="true"][data-tone="muted"]) { background: rgba(154, 168, 186, 0.2); border-color: #9aa8ba; color: #f0f4f8; }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-verdict-btn[aria-pressed="true"][data-tone="good"]) { background: #dcfce7; border-color: #16a34a; color: #166534; }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-verdict-btn[aria-pressed="true"][data-tone="warn"]) { background: #fef3c7; border-color: #d97706; color: #92400e; }
@@ -615,6 +617,13 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-saved-badge) {
   color: var(--ov-good, #166534);
 }
+:where(.ov-review-hint) {
+  font-size: 11.5px;
+  color: var(--ov-text-muted, #9aa8ba);
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-hint) {
+  color: var(--ov-text-muted, #4f5d70);
+}
 `;
   document.head.appendChild(style);
 }
@@ -655,9 +664,11 @@ export function createEvidenceLightbox({
   let lightboxOpen = false;
   let splitMode = false;
   let lastTriggerEl = null;
+  let lastTriggerMeta = null;
   let lightboxItems = [];
   let activeItemIdx = 0;
   let lightboxReqSeq = 0;
+  let verifyReqSeq = 0;
   let currentSnippetText = "";
   let zoomMode = "fit";
   let zoomScale = 1;
@@ -665,7 +676,9 @@ export function createEvidenceLightbox({
   let panY = 0;
   let dragState = null;
   let selectedOutcome = "";
+  let savedNote = "";
   let draftNote = "";
+  let noteDirty = false;
   let savingReview = false;
   let verifyingSha = false;
   let lastSavedFlash = "";
@@ -846,8 +859,39 @@ export function createEvidenceLightbox({
   function seedReviewDraftFromCurrent() {
     const item = currentItem();
     selectedOutcome = entryReviewOutcome(item?.entry);
-    draftNote = entryNoteText(item?.entry);
+    savedNote = entryNoteText(item?.entry);
+    draftNote = savedNote;
+    noteDirty = false;
     lastSavedFlash = "";
+  }
+
+  function hasValidEntryId(entry) {
+    return Boolean(entry?.id !== undefined && entry?.id !== null && String(entry.id).trim() !== "");
+  }
+
+  function isSaveDisabled(entry) {
+    if (savingReview || !hasValidEntryId(entry)) return true;
+    return !selectedOutcome && !noteDirty;
+  }
+
+  function confirmDiscardDirtyNote() {
+    if (!noteDirty) return true;
+    if (typeof globalThis.confirm === "function") {
+      return Boolean(globalThis.confirm("Discard unsaved review note?"));
+    }
+    return true;
+  }
+
+  function updateSaveButtonsUi() {
+    if (!dialogEl) return;
+    const entry = currentItem()?.entry;
+    const disabled = isSaveDisabled(entry);
+    const saveBtn = dialogEl.querySelector('[data-ov-action="save"]');
+    const saveNextBtn = dialogEl.querySelector('[data-ov-action="save-next"]');
+    const hintEl = dialogEl.querySelector(".ov-review-hint");
+    if (saveBtn) saveBtn.disabled = disabled;
+    if (saveNextBtn) saveNextBtn.disabled = disabled;
+    if (hintEl) hintEl.hidden = !(hasValidEntryId(entry) && !selectedOutcome && !noteDirty);
   }
 
   function ensureLightboxEl() {
@@ -878,6 +922,8 @@ export function createEvidenceLightbox({
     dialogEl.addEventListener("input", (e) => {
       if (e.target && e.target.classList && e.target.classList.contains("ov-review-note")) {
         draftNote = String(e.target.value || "");
+        noteDirty = draftNote !== savedNote;
+        updateSaveButtonsUi();
       }
     });
 
@@ -912,17 +958,20 @@ export function createEvidenceLightbox({
     const deviceAlias = entryDeviceAlias(entry);
     const zoomDisabled = !ev.isImage || !imgUrl;
     const canVerify = Boolean(ev.path || ev.url);
-    const hasEntryId = Boolean(entry?.id !== undefined && entry?.id !== null && String(entry.id).trim() !== "");
+    const hasEntryId = hasValidEntryId(entry);
+    const saveDisabled = isSaveDisabled(entry);
+    const showHint = hasEntryId && !selectedOutcome && !noteDirty;
     const reqId = ++lightboxReqSeq;
 
     let stageHtml = "";
+    let stageDimsHtml = "";
     if (ev.isImage && imgUrl) {
       stageHtml = `
         <div class="ov-lightbox-img-wrap">
           <img class="ov-lightbox-img is-fit" src="${safeEsc(imgUrl)}" alt="${safeEsc(ev.label || filename)}" draggable="false" />
-          <span class="ov-lightbox-stage-dims" hidden></span>
         </div>
       `;
+      stageDimsHtml = `<span class="ov-lightbox-stage-dims" hidden></span>`;
     } else if (ev.isText) {
       const initialCode = ev.text || "";
       currentSnippetText = initialCode;
@@ -961,30 +1010,31 @@ export function createEvidenceLightbox({
           <button type="button" class="ov-lightbox-btn" data-ov-action="prev" ${hasPrev ? "" : "disabled"}>← Prev</button>
           <span class="ov-lightbox-counter">${activeItemIdx + 1} / ${total}</span>
           <button type="button" class="ov-lightbox-btn" data-ov-action="next" ${hasNext ? "" : "disabled"}>Next →</button>
-          <button type="button" class="ov-lightbox-btn" data-ov-action="verify-sha" ${(!canVerify || verifyingSha) ? "disabled" : ""}>Verify SHA-256</button>
+          <button type="button" class="ov-lightbox-btn" data-ov-action="verify-sha" ${(!canVerify || verifyingSha) ? "disabled" : ""}>${verifyingSha ? "Verifying…" : "Verify SHA-256"}</button>
           ${dlUrl ? `<a class="ov-lightbox-btn" href="${safeEsc(dlUrl)}" download>Download</a>` : ""}
           <button type="button" class="ov-lightbox-btn" data-ov-action="toggle-split" aria-pressed="${splitMode ? "true" : "false"}">Split view</button>
           <button type="button" class="ov-lightbox-btn" data-ov-action="close" aria-label="Close evidence viewer">×</button>
         </div>
       </header>
       ${shaBannerHtml(ev)}
-      <div class="ov-lightbox-stage">${stageHtml}</div>
-      <section class="ov-lightbox-review" aria-label="Practitioner review">
+      <div class="ov-lightbox-stage">${stageHtml}${stageDimsHtml}</div>
+      <section class="ov-lightbox-review" aria-label="Review Verdict">
         <div class="ov-review-top">
-          <span class="ov-review-heading">Practitioner review</span>
+          <span class="ov-review-heading">Review Verdict</span>
           ${reviewMeta ? `<span class="ov-review-meta">${safeEsc(reviewMeta)}</span>` : ""}
           ${lastSavedFlash ? `<span class="ov-review-saved-badge">${safeEsc(lastSavedFlash)}</span>` : ""}
         </div>
-        <div class="ov-review-verdicts" role="group" aria-label="Practitioner verdict">
+        <div class="ov-review-verdicts" role="group" aria-label="Review Verdict">
           ${OUTCOME_OPTIONS.map((opt) => `
             <button type="button" class="ov-verdict-btn" data-ov-outcome="${safeEsc(opt.key)}" data-tone="${safeEsc(opt.tone)}" aria-pressed="${selectedOutcome === opt.key ? "true" : "false"}" title="Shortcut: ${safeEsc(opt.shortcut)}">${safeEsc(opt.label)}</button>
           `).join("")}
         </div>
         <div class="ov-review-form-row">
-          <textarea class="ov-review-note" maxlength="4000" placeholder="Notes / secondary notation…">${safeEsc(draftNote)}</textarea>
+          <textarea class="ov-review-note" maxlength="4000" placeholder="Review notes…">${safeEsc(draftNote)}</textarea>
           <div class="ov-review-actions">
-            <button type="button" class="ov-lightbox-btn" data-ov-action="save" ${(savingReview || !hasEntryId) ? "disabled" : ""}>${savingReview ? "Saving…" : "Save"}</button>
-            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-next" ${(savingReview || !hasEntryId) ? "disabled" : ""}>${savingReview ? "Saving…" : "Save & Next"}</button>
+            <span class="ov-review-hint"${showHint ? "" : " hidden"}>Select a verdict to save.</span>
+            <button type="button" class="ov-lightbox-btn" data-ov-action="save" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save"}</button>
+            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-next" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save & Next"}</button>
             <button type="button" class="ov-lightbox-btn" data-ov-action="amend" ${hasEntryId ? "" : "disabled"}>Amend…</button>
             <button type="button" class="ov-lightbox-btn" data-ov-action="retract" ${hasEntryId ? "" : "disabled"}>Retract…</button>
           </div>
@@ -1096,13 +1146,16 @@ export function createEvidenceLightbox({
       const k = btn.getAttribute("data-ov-outcome") || "";
       btn.setAttribute("aria-pressed", k === selectedOutcome ? "true" : "false");
     });
+    updateSaveButtonsUi();
   }
 
   function stepItem(delta) {
     if (!lightboxItems.length) return;
     const nextIdx = activeItemIdx + delta;
     if (nextIdx < 0 || nextIdx >= lightboxItems.length) return;
+    if (!confirmDiscardDirtyNote()) return;
     activeItemIdx = nextIdx;
+    verifyReqSeq += 1;
     verifyingSha = false;
     resetZoomState();
     seedReviewDraftFromCurrent();
@@ -1115,15 +1168,16 @@ export function createEvidenceLightbox({
     const ev = item.evidence;
     const targetPath = ev.path || ev.url || "";
     if (!targetPath) return;
+    const myVerifyId = ++verifyReqSeq;
     verifyingSha = true;
     const key = shaCacheKey(ev);
-    const reqId = lightboxReqSeq;
     renderLightbox();
     try {
       const res = await callApi(api, "journal/evidence/verify", {
         path: targetPath,
         expected_sha256: ev.sha256 || "",
       });
+      if (myVerifyId !== verifyReqSeq || !lightboxOpen) return;
       shaCache.set(key, res || { ok: false, error: "Empty verification response." });
       if (res?.present_on_disk === false) {
         toastCb("Evidence file is missing on disk.", true);
@@ -1131,24 +1185,31 @@ export function createEvidenceLightbox({
         soundCb("ui", "success");
         toastCb("SHA-256 verified (MATCH).");
       } else if (res?.hash_match === false) {
-        toastCb("SHA-256 mismatch detected!", true);
+        toastCb("SHA-256 differs from recorded digest.", true);
       } else if (res?.sha256_actual) {
         toastCb("SHA-256 computed.");
       }
     } catch (err) {
+      if (myVerifyId !== verifyReqSeq || !lightboxOpen) return;
       shaCache.set(key, { ok: false, error: err?.message || "Verification failed." });
       toastCb(err?.message || "SHA-256 verification failed.", true);
     } finally {
-      verifyingSha = false;
-      if (lightboxOpen && reqId === lightboxReqSeq) {
-        renderLightbox();
+      if (myVerifyId === verifyReqSeq) {
+        verifyingSha = false;
+        if (lightboxOpen) {
+          renderLightbox();
+        }
       }
     }
   }
 
-  async function saveReview({ advance = false } = {}) {
+  async function saveReview({ outcome, advance = false, immediateVerdict = false } = {}) {
     const item = currentItem();
     if (!item || savingReview) return;
+    if (outcome !== undefined && VALID_REVIEW_KEYS.has(outcome)) {
+      selectedOutcome = outcome;
+      updateVerdictButtonsUi();
+    }
     if (!VALID_REVIEW_KEYS.has(selectedOutcome)) {
       toastCb("Select Confirmed, Partial, Failed, or Unable before saving.", true);
       dialogEl?.querySelector('.ov-verdict-btn[data-ov-outcome="confirmed"]')?.focus();
@@ -1163,6 +1224,8 @@ export function createEvidenceLightbox({
     const noteEl = dialogEl?.querySelector(".ov-review-note");
     const noteText = noteEl ? String(noteEl.value || "") : draftNote;
     draftNote = noteText;
+    const revRaw = Number(originalEntry?.latest_revision_n || originalEntry?.revision_n || 1);
+    const expectedRevision = Math.max(1, Number.isFinite(revRaw) ? revRaw : 1);
     savingReview = true;
 
     const saveBtn = dialogEl?.querySelector('[data-ov-action="save"]');
@@ -1181,6 +1244,7 @@ export function createEvidenceLightbox({
         practitioner_outcome: selectedOutcome,
         practitioner_note: noteText,
         reason: `Evidence review: ${selectedOutcome}`,
+        expected_revision: expectedRevision,
       });
       const updated = savedEntry && typeof savedEntry === "object"
         ? savedEntry
@@ -1190,9 +1254,16 @@ export function createEvidenceLightbox({
           lightboxItems[i] = { ...lightboxItems[i], entry: updated };
         }
       }
+      savedNote = noteText;
+      noteDirty = false;
       soundCb("ui", "success");
       const label = OUTCOME_OPTIONS.find((o) => o.key === selectedOutcome)?.label || selectedOutcome;
-      toastCb(`Saved as ${label}.`);
+      const badge = entryDisplayBadge(updated) || entryDisplayBadge(originalEntry);
+      if (immediateVerdict) {
+        toastCb(badge ? `Marked ${badge} ${label}` : `Marked ${label}`);
+      } else {
+        toastCb(`Saved as ${label}.`);
+      }
       if (reviewSavedCb) reviewSavedCb(updated, originalEntry);
       savingReview = false;
       if (advance && activeItemIdx < lightboxItems.length - 1) {
@@ -1203,7 +1274,15 @@ export function createEvidenceLightbox({
       }
     } catch (err) {
       savingReview = false;
-      toastCb(err?.message || "Could not save review.", true);
+      if (Number(err?.status) === 409 || err?.code === "revision_conflict") {
+        toastCb("Entry updated elsewhere — reloaded latest.", true);
+        if (reviewSavedCb) {
+          if (err?.current && typeof err.current === "object") reviewSavedCb(err.current, originalEntry);
+          else reviewSavedCb();
+        }
+      } else {
+        toastCb(err?.message || "Could not save review.", true);
+      }
       if (lightboxOpen) renderLightbox();
     }
   }
@@ -1215,6 +1294,9 @@ export function createEvidenceLightbox({
       if (VALID_REVIEW_KEYS.has(val)) {
         selectedOutcome = val;
         updateVerdictButtonsUi();
+        if (!noteDirty && hasValidEntryId(currentItem()?.entry) && !savingReview) {
+          saveReview({ outcome: val, advance: false, immediateVerdict: true });
+        }
       }
       return;
     }
@@ -1339,18 +1421,25 @@ export function createEvidenceLightbox({
     if (hidePeekFn) hidePeekFn();
     const { flat, startIdx } = normaliseOpenArgs(args);
     if (!flat.length) return false;
+    if (lightboxOpen && !confirmDiscardDirtyNote()) return false;
     ensureDocKeyListener();
     const el = ensureLightboxEl();
     if (!el || !dialogEl) return false;
 
     if (!lightboxOpen) {
-      lastTriggerEl = args.triggerEl || (typeof document !== "undefined" ? document.activeElement : null);
+      const triggerEl = args.triggerEl || (typeof document !== "undefined" ? document.activeElement : null);
+      lastTriggerEl = triggerEl;
+      lastTriggerMeta = {
+        entryId: triggerEl?.dataset?.jEntryId || "",
+        evIdx: triggerEl?.dataset?.jEvIndex || "",
+      };
     }
     if (typeof args.split === "boolean") {
       splitMode = args.split;
     }
     lightboxItems = flat;
     activeItemIdx = startIdx;
+    verifyReqSeq += 1;
     verifyingSha = false;
     savingReview = false;
     resetZoomState();
@@ -1362,19 +1451,32 @@ export function createEvidenceLightbox({
     return true;
   }
 
-  function close() {
-    if (!lightboxOpen) return;
+  function close({ force = false } = {}) {
+    if (!lightboxOpen) return false;
+    if (!force && !confirmDiscardDirtyNote()) return false;
     lightboxOpen = false;
     lightboxReqSeq += 1;
+    verifyReqSeq += 1;
     verifyingSha = false;
     savingReview = false;
+    noteDirty = false;
     dragState = null;
     if (backdropEl) backdropEl.hidden = true;
-    const toRestore = lastTriggerEl;
+    let toRestore = lastTriggerEl;
+    const meta = lastTriggerMeta;
     lastTriggerEl = null;
+    lastTriggerMeta = null;
+    if ((!toRestore || toRestore.isConnected === false) && meta?.entryId && typeof document !== "undefined" && typeof document.querySelector === "function") {
+      const escAttr = (v) => String(v).replace(/["\\]/g, "\\$&");
+      const selector = meta.evIdx !== ""
+        ? `[data-j-ev-chip][data-j-entry-id="${escAttr(meta.entryId)}"][data-j-ev-index="${escAttr(meta.evIdx)}"]`
+        : `[data-j-ev-chip][data-j-entry-id="${escAttr(meta.entryId)}"]`;
+      toRestore = document.querySelector(selector);
+    }
     if (toRestore && typeof toRestore.focus === "function" && toRestore.isConnected !== false) {
       try { toRestore.focus(); } catch {}
     }
+    return true;
   }
 
   function toggleSplit() {
@@ -1389,7 +1491,7 @@ export function createEvidenceLightbox({
   }
 
   function destroy() {
-    close();
+    close({ force: true });
     if (docKeyHandlerBound && typeof document !== "undefined") {
       document.removeEventListener("keydown", handleGlobalKeydown);
       docKeyHandlerBound = false;

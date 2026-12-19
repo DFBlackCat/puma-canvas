@@ -25,7 +25,8 @@ function isSafeRawPath(raw) {
   if (/[\r\n\0]/.test(s)) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return false;
   if (/^(?:javascript|data|vbscript|blob|about):/i.test(s)) return false;
-  if (/^[a-z][a-z0-9+.-]+:/i.test(s)) return false;
+  if (/^[a-z]:/i.test(s)) return /^[a-z]:[\\/]/i.test(s);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return false;
   return true;
 }
 
@@ -305,15 +306,26 @@ export function createHoverPeek({
   let closeTimer = null;
   let activeAnchorEl = null;
   let activeItem = null;
+  let activeIdentity = "";
   let activeNormalised = null;
+  let pendingAnchorEl = null;
+  let pendingIdentity = "";
   let reqSeq = 0;
   let keyListenerBound = false;
+
+  function peekIdentity(item, targetEl) {
+    const entryId = item?.entry?.id ?? item?.entry_id ?? item?.entryId ?? targetEl?.dataset?.jEntryId ?? "";
+    const evIdx = item?.evidenceIndex ?? item?.evidence_index ?? targetEl?.dataset?.jEvIndex ?? 0;
+    return `${entryId || ""}:${evIdx ?? 0}`;
+  }
 
   function clearTimers() {
     if (openTimer) {
       clearTimeout(openTimer);
       openTimer = null;
     }
+    pendingAnchorEl = null;
+    pendingIdentity = "";
     if (closeTimer) {
       clearTimeout(closeTimer);
       closeTimer = null;
@@ -351,7 +363,8 @@ export function createHoverPeek({
     peekEl = document.createElement("div");
     peekEl.className = "ov-peek-popover";
     peekEl.hidden = true;
-    peekEl.setAttribute("role", "tooltip");
+    peekEl.setAttribute("role", "dialog");
+    peekEl.setAttribute("aria-label", "Evidence preview");
     peekEl.setAttribute("aria-live", "off");
 
     peekEl.addEventListener("pointerenter", () => {
@@ -464,6 +477,7 @@ export function createHoverPeek({
     const ev = norm.evidence;
     activeAnchorEl = targetEl;
     activeItem = rawItem;
+    activeIdentity = peekIdentity(rawItem, targetEl);
     activeNormalised = norm;
     const mySeq = ++reqSeq;
 
@@ -558,15 +572,23 @@ export function createHoverPeek({
       clearTimeout(closeTimer);
       closeTimer = null;
     }
-    if (isOpen() && activeAnchorEl === targetEl && activeItem === item) {
+    const nextIdentity = peekIdentity(item, targetEl);
+    if (isOpen() && activeAnchorEl === targetEl && activeIdentity === nextIdentity) {
+      return;
+    }
+    if (openTimer && pendingAnchorEl === targetEl && pendingIdentity === nextIdentity) {
       return;
     }
     if (openTimer) {
       clearTimeout(openTimer);
       openTimer = null;
     }
+    pendingAnchorEl = targetEl;
+    pendingIdentity = nextIdentity;
     openTimer = setTimeout(() => {
       openTimer = null;
+      pendingAnchorEl = null;
+      pendingIdentity = "";
       renderAndDisplay(targetEl, item);
     }, PEEK_OPEN_DELAY_MS);
   }
@@ -576,6 +598,8 @@ export function createHoverPeek({
       clearTimeout(openTimer);
       openTimer = null;
     }
+    pendingAnchorEl = null;
+    pendingIdentity = "";
     if (closeTimer) {
       clearTimeout(closeTimer);
     }
@@ -590,6 +614,7 @@ export function createHoverPeek({
     reqSeq += 1;
     activeAnchorEl = null;
     activeItem = null;
+    activeIdentity = "";
     activeNormalised = null;
     if (peekEl) {
       peekEl.hidden = true;

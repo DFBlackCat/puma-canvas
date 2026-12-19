@@ -28,6 +28,66 @@ const VERDICT_META = {
   unreviewed: { label: "Unreviewed", tone: "accent" },
 };
 
+const TRUTH_DOMAIN_LABELS = {
+  execution_reported: "Execution reported",
+  manual_observation: "Manual observation",
+  automated_synthesis: "Automated action",
+  system_audit: "System audit",
+  imported_artifact: "Imported artefact",
+  environmental: "Environmental",
+};
+
+const ENTRY_KIND_LABELS = {
+  ...TRUTH_DOMAIN_LABELS,
+  manual_activity: "Manual activity",
+  lifecycle_event: "Lifecycle event",
+  automated_action: "Automated action",
+  entry: "Entry",
+};
+
+const RELATION_TYPE_LABELS = {
+  caused_by: "Caused by",
+  causes: "Causes",
+  precedes: "Precedes",
+  follows: "Follows",
+  reply_to: "Reply to",
+  supersedes: "Supersedes",
+  superseded_by: "Superseded by",
+  amends: "Amends",
+  amended_by: "Amended by",
+  cites: "Cites",
+  cited_by: "Cited by",
+  references: "References",
+  referenced_by: "Referenced by",
+  linked: "Linked",
+  related_to: "Related to",
+  derived_from: "Derived from",
+  duplicate_of: "Duplicate of",
+  correlates_with: "Correlates with",
+  verified_by: "Verified by",
+  verifies: "Verifies",
+};
+
+function humaniseEnum(raw, labelMap, fallback) {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key) return fallback;
+  if (Object.prototype.hasOwnProperty.call(labelMap, key)) return labelMap[key];
+  const spaced = key.replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function formatTruthDomain(raw) {
+  return humaniseEnum(raw, TRUTH_DOMAIN_LABELS, "Execution reported");
+}
+
+function formatEntryKind(raw) {
+  return humaniseEnum(raw, ENTRY_KIND_LABELS, "Entry");
+}
+
+function formatRelationType(raw) {
+  return humaniseEnum(raw, RELATION_TYPE_LABELS, "Linked");
+}
+
 const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
@@ -284,7 +344,7 @@ function renderRelationButton({ esc, rel, directionArrow, entriesById, deviceLab
   const peerDevAlias = peer
     ? resolveDeviceAlias(peer.device_id, peer, deviceLabelById)
     : "";
-  const relType = String(rel?.relation_type || "linked");
+  const relType = formatRelationType(rel?.relation_type || "linked");
   const titleParts = [relType, peerDispId];
   if (peerDevAlias) titleParts.push(peerDevAlias);
   if (rel?.note) titleParts.push(String(rel.note));
@@ -348,9 +408,9 @@ export function renderInspector(opts = {}) {
 
   if (!entry) {
     const emptyHtml = `
-      <div class="ov-insp-head">
-        <span class="ov-insp-id">Forensic Inspector</span>
-        <div class="ov-insp-actions" style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0;">
+      <div class="ov-insp-head" style="display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;">
+        <div class="ov-insp-head-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;">
+          <span class="ov-insp-id">Forensic Inspector</span>
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
         </div>
       </div>
@@ -419,7 +479,7 @@ export function renderInspector(opts = {}) {
             <span class="ov-pill is-${esc(verdictBadge.tone)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
           </span>
           <span class="ov-pill is-${esc(origin.tone)}">${esc(origin.label)}</span>
-          <span class="ov-pill">${esc(e.truthDomain)}</span>
+          <span class="ov-pill" title="Provenance domain">${esc(formatTruthDomain(e.truthDomain))}</span>
           <span class="ov-pill is-violet">r${revN}</span>
         </div>
         ${retracted && e.retractionReason ? `<div class="ov-form-error" style="margin-top:4px;">Reason: ${esc(e.retractionReason)}</div>` : ""}
@@ -431,8 +491,8 @@ export function renderInspector(opts = {}) {
           <div class="ov-insp-dev-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="ov-dev-dot" style="display:inline-block;width:9px;height:9px;border-radius:999px;background:${esc(devColor)};flex-shrink:0;" aria-hidden="true"></span>
             <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
-            ${devId ? `<button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-edit-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
-            ${entry.device_epoch_id ? `<span class="ov-pill">epoch ${esc(String(entry.device_epoch_id).slice(0, 8))}</span>` : ""}
+            ${devId ? `<button type="button" class="ov-btn ov-btn-xs ov-insp-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
+            ${entry.device_epoch_id ? `<span class="ov-pill" title="Device epoch: ${esc(String(entry.device_epoch_id))}">Device epoch</span>` : ""}
           </div>
           <div class="ov-insp-app-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
             ${appIconHtml ? `<span class="ov-insp-app-icon" aria-hidden="true">${appIconHtml}</span>` : ""}
@@ -527,7 +587,7 @@ export function renderInspector(opts = {}) {
             </button>
           ` : ""}
           ${ref?.text ? `<pre class="ov-json-pre">${esc(String(ref.text))}</pre>` : ""}
-          ${expectedSha ? `<div class="ov-hash-mono" title="${esc(expectedSha)}">Expected SHA-256: ${esc(expectedSha.slice(0, 20))}${expectedSha.length > 20 ? "…" : ""}</div>` : ""}
+          ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded digest</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;">${esc(expectedSha)}</div></details>` : ""}
           ${safeFilePath ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
               <button type="button" class="ov-btn ov-btn-xs" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
@@ -606,10 +666,11 @@ export function renderInspector(opts = {}) {
         <span class="ov-stage-label">Revision Chain Identifiers</span>
         <table class="ov-kv-table">
           <tbody>
-            <tr><th>root_entry_id</th><td class="ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("null", esc)}</td></tr>
-            <tr><th>supersedes_entry_id</th><td class="ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</td></tr>
-            <tr><th>revision_n</th><td class="ov-hash-mono">r${esc(revN)}</td></tr>
-            <tr><th>ledger_hash</th><td class="ov-hash-mono" title="${esc(ledgerHash)}">${ledgerHash ? esc(ledgerHash) : renderNull("none", esc)}</td></tr>
+            <tr><th>Original record</th><td class="ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("none", esc)}</td></tr>
+            <tr><th>Supersedes</th><td class="ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</td></tr>
+            <tr><th>Revision</th><td class="ov-hash-mono">r${esc(revN)}</td></tr>
+            <tr><th>Chain hash</th><td class="ov-hash-mono" title="${esc(ledgerHash)}">${ledgerHash ? esc(ledgerHash) : renderNull("none", esc)}</td></tr>
+            ${entry.device_epoch_id ? `<tr><th>Device epoch</th><td class="ov-hash-mono">${esc(String(entry.device_epoch_id))}</td></tr>` : ""}
           </tbody>
         </table>
       </div>
@@ -657,7 +718,7 @@ export function renderInspector(opts = {}) {
       <div class="ov-stage-card">
         <span class="ov-stage-label">Append-Only Revision History</span>
         <div class="ov-chain-item">
-          <div><strong>r${Number(entry.revision_n || 1)} · Original record</strong> (${esc(entry.entry_kind || "entry")})</div>
+          <div><strong>r${Number(entry.revision_n || 1)} · Original record</strong> (${esc(formatEntryKind(entry.entry_kind))})</div>
           <div class="ov-hash-mono">${esc(entry.recorded_at || "")}</div>
           ${ledgerHash ? `<div class="ov-hash-mono" title="${esc(ledgerHash)}">SHA-256: ${esc(ledgerHash.slice(0, 20))}…</div>` : ""}
         </div>
@@ -685,22 +746,24 @@ export function renderInspector(opts = {}) {
   ];
 
   const html = `
-    <div class="ov-insp-head" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0;">
-      <span class="ov-insp-id" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
-        <span>${esc(e.displayId)}</span>
-        <span class="ov-pill is-violet">r${revN}</span>
-      </span>
-      <div class="ov-insp-actions" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;max-width:100%;">
+    <div class="ov-insp-head" style="display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;">
+      <div class="ov-insp-head-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;">
+        <span class="ov-insp-id" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+          <span>${esc(e.displayId)}</span>
+          <span class="ov-pill is-violet">r${revN}</span>
+        </span>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
+      </div>
+      <div class="ov-insp-actions" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;width:100%;min-width:0;">
         <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-amend"${retracted ? " disabled" : ""}>Amend…</button>
         <button type="button" class="ov-btn ov-btn-danger ov-btn-xs" data-ov-action="open-retract"${retracted ? " disabled" : ""}>Retract…</button>
         <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-bind-single"${retracted ? " disabled" : ""}>Bind…</button>
-        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
       </div>
     </div>
     <div class="ov-insp-tabs" role="tablist" aria-label="Inspector sections">
       ${tabs.map((t) => {
         const selected = activeTab === t.id;
-        return `<button type="button" class="ov-insp-tab" role="tab" id="ov-insp-tab-${t.id}" aria-controls="ov-insp-panel" data-ov-insp-tab="${t.id}" aria-selected="${selected ? "true" : "false"}">${esc(t.label)}</button>`;
+        return `<button type="button" class="ov-insp-tab" role="tab" id="ov-insp-tab-${t.id}" aria-controls="ov-insp-panel" data-ov-insp-tab="${t.id}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}">${esc(t.label)}</button>`;
       }).join("")}
     </div>
     <div class="ov-insp-body" role="tabpanel" id="ov-insp-panel" aria-labelledby="ov-insp-tab-${activeTab}">${bodyHtml}</div>

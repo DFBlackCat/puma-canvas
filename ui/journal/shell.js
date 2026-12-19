@@ -105,7 +105,8 @@ export function renderShellSkeleton(mount) {
   mount.innerHTML = `
     <div class="ov-bar-1" id="ov-bar-1" role="region" aria-label="Session context and triage"></div>
     <div class="ov-bar-2" id="ov-bar-2" role="region" aria-label="Journal filters and views"></div>
-    <div class="ov-gtd-overview" id="ov-gtd-overview" hidden role="region" aria-label="GTD dataset overview"></div>
+    <div class="ov-gtd-overview" id="ov-gtd-overview" hidden role="region" aria-label="Dataset overview">
+    </div>
     <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="WHERE query editor"></div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
@@ -118,7 +119,7 @@ export function renderShellSkeleton(mount) {
       <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Forensic inspector"></aside>
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>
-    <div id="ov-live-announcer" class="ov-sr-only" aria-live="polite"></div>
+    <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
   return mount;
 }
@@ -202,38 +203,82 @@ export function renderGtdOverview({
     if (e?.app_version) stat.versions.add(String(e.app_version));
   }
 
-  const mergedApps = [];
+  // Dedupe mergedApps by normalised lowercase name so e.g. "Google Chrome"
+  // (versioned + unversioned records) collapses into one crisp row.
+  const mergedByName = new Map();
   const seenAppKeys = new Set();
+  const matchedStatKeys = new Set();
+  const normVer = (v) => String(v || "").trim().replace(/^v/i, "");
+  const upsertApp = ({ id, name, pkg, versions = [], pinned = "", count = 0 }) => {
+    const cleanName = String(name || pkg || id || "Unknown App").trim();
+    const normKey = cleanName.toLowerCase();
+    let rec = mergedByName.get(normKey);
+    if (!rec) {
+      rec = { id: id || cleanName, name: cleanName, pkg: "", versions: new Set(), pinned: "", count: 0 };
+      mergedByName.set(normKey, rec);
+    }
+    if (!rec.pkg && pkg) rec.pkg = String(pkg);
+    if (!rec.pinned && pinned) rec.pinned = normVer(pinned);
+    for (const v of versions) {
+      const nv = normVer(v);
+      if (nv) rec.versions.add(nv);
+    }
+    rec.count += Number(count || 0);
+  };
+
   for (const a of appList) {
     const key = String(a?.id || a?.package_name || a?.pkg || a?.name || "").trim();
-    if (!key || seenAppKeys.has(key)) continue;
+    if (!key) continue;
+    const rawName = String(a?.name || a?.label || key).trim();
+    const rawPkg = String(a?.package_name || a?.pkg || (key.includes(".") ? key : "")).trim();
+    const versions = [];
+    if (a?.version) versions.push(a.version);
+    for (const v of asArray(a?.versions)) versions.push(v);
+
+    let statCount = 0;
+    for (const [sk, stat] of appStats.entries()) {
+      if (matchedStatKeys.has(sk)) continue;
+      const sName = String(stat.name || "").trim().toLowerCase();
+      const sPkg = String(stat.pkg || "").trim().toLowerCase();
+      if (
+        sk === key
+        || (rawPkg && sPkg === rawPkg.toLowerCase())
+        || (!rawPkg && rawName && sName === rawName.toLowerCase())
+      ) {
+        matchedStatKeys.add(sk);
+        statCount += stat.count;
+        for (const v of stat.versions) versions.push(v);
+      }
+    }
     seenAppKeys.add(key);
-    const stat = appStats.get(key) || appStats.get(a?.package_name) || appStats.get(a?.name) || null;
-    const versions = new Set();
-    if (a?.version) versions.add(String(a.version));
-    for (const v of asArray(a?.versions)) versions.add(String(v));
-    if (stat) for (const v of stat.versions) versions.add(v);
-    mergedApps.push({
+    if (rawPkg) seenAppKeys.add(rawPkg);
+    if (rawName) seenAppKeys.add(rawName.toLowerCase());
+
+    upsertApp({
       id: a?.id || key,
-      name: a?.name || a?.label || key,
-      pkg: a?.package_name || a?.pkg || (key.includes(".") ? key : ""),
-      versions: Array.from(versions),
+      name: rawName,
+      pkg: rawPkg,
+      versions,
       pinned: a?.pinned_version ? String(a.pinned_version) : "",
-      count: typeof a?.activity_count === "number" ? a.activity_count : (stat?.count ?? 0),
+      count: typeof a?.activity_count === "number" ? a.activity_count : statCount,
     });
   }
   for (const [k, stat] of appStats.entries()) {
-    if (!seenAppKeys.has(k) && !seenAppKeys.has(stat.pkg)) {
-      mergedApps.push({
-        id: k,
-        name: stat.name,
-        pkg: stat.pkg,
-        versions: Array.from(stat.versions),
-        pinned: "",
-        count: stat.count,
-      });
-    }
+    if (matchedStatKeys.has(k)) continue;
+    if (seenAppKeys.has(k) && !stat.count) continue;
+    upsertApp({
+      id: k,
+      name: stat.name,
+      pkg: stat.pkg,
+      versions: Array.from(stat.versions),
+      pinned: "",
+      count: stat.count,
+    });
   }
+  const mergedApps = Array.from(mergedByName.values()).map((rec) => ({
+    ...rec,
+    versions: Array.from(rec.versions),
+  }));
   mergedApps.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
   // Derive Acquisition & Session Metadata
@@ -261,12 +306,13 @@ export function renderGtdOverview({
   el.innerHTML = `
     <div class="ov-gtd-head">
       <div class="ov-gtd-head-left">
-        <span class="ov-gtd-title">GTD Dataset Overview</span>
+        <span class="ov-gtd-title">Dataset Overview</span>
+        <span class="ov-pill is-accent">Ground Truth</span>
         <span class="ov-pill is-slate">${devList.length} ${devList.length === 1 ? "device" : "devices"}</span>
         <span class="ov-pill is-slate">${mergedApps.length} ${mergedApps.length === 1 ? "app" : "apps"}</span>
         <span class="ov-pill is-slate">${runList.length} ${runList.length === 1 ? "run" : "runs"}</span>
       </div>
-      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-gtd" aria-label="Collapse GTD dataset overview">Hide ▴</button>
+      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-gtd" aria-label="Collapse dataset overview">Hide ▴</button>
     </div>
     <div class="ov-gtd-grid">
       <!-- Card 1: Participating Devices -->
@@ -279,7 +325,9 @@ export function renderGtdOverview({
             const model = d?.model || d?.hardware_model || "";
             const serial = d?.serial || d?.adb_serial || "";
             const transport = d?.transport || d?.connection || "";
-            const metaParts = [model, serial ? `SN ${serial}` : "", transport].filter(Boolean);
+            const isWirelessEndpoint = /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(String(serial).trim());
+            const serialLabel = serial ? (isWirelessEndpoint ? `Endpoint ${serial}` : `SN ${serial}`) : "";
+            const metaParts = [model, serialLabel, transport].filter(Boolean);
             return `
               <div class="ov-gtd-device-row">
                 <div class="ov-gtd-row-top">
@@ -310,8 +358,8 @@ export function renderGtdOverview({
           `).join("") : `<div class="ov-gtd-empty">Platform details pending device capture.</div>`}
           <div class="ov-gtd-divider"></div>
           <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label">Active clock epochs</span>
-            <span class="ov-pill is-accent">${activeEpochs}</span>
+            <span class="ov-gtd-label" title="Each epoch starts after a device reset or clock change so timestamps never mix across wipes.">Active clock epochs</span>
+            <span class="ov-pill is-accent" title="Each epoch starts after a device reset or clock change so timestamps never mix across wipes.">${activeEpochs}</span>
           </div>
           <div class="ov-gtd-kv-line">
             <span class="ov-gtd-label">Display timezone</span>
@@ -361,17 +409,16 @@ export function renderGtdOverview({
             <span class="ov-gtd-label">Environment</span>
             <span class="ov-gtd-val" title="${esc(envSummary)}">${esc(envSummary)}</span>
           </div>
-          <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label">Window (${esc(timezone)})</span>
-            <span class="ov-gtd-mono">${firstTs ? `${esc(formatShortTs(firstTs, timezone))} → ${esc(formatShortTs(lastTs || firstTs, timezone))}` : "—"}</span>
+          <div class="ov-gtd-kv-line ov-gtd-window-line">
+            <span class="ov-gtd-label">Window</span>
+            ${firstTs ? `<span class="ov-gtd-window-stack">
+              <span class="ov-gtd-mono">${esc(formatShortTs(firstTs, timezone))}</span>
+              <span class="ov-gtd-mono">→ ${esc(formatShortTs(lastTs || firstTs, timezone))}</span>
+            </span>` : `<span class="ov-gtd-mono">—</span>`}
           </div>
           <div class="ov-gtd-kv-line">
             <span class="ov-gtd-label">Entries / Evidence</span>
             <span class="ov-gtd-mono"><strong>${entryList.length}</strong> entries · <strong>${evidenceCount}</strong> artefacts</span>
-          </div>
-          <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label">Display TZ</span>
-            <span class="ov-gtd-mono">${esc(timezone)}</span>
           </div>
         </div>
       </section>
@@ -483,7 +530,18 @@ export function renderStatusBar({
   const grandTotal = Number(total || shown || 0);
   const filtTotal = filteredTotal !== undefined && filteredTotal !== null ? Number(filteredTotal) : grandTotal;
   const orderLabel = String(sortMode || "").toLowerCase() === "causal" ? "Causal order" : "Physical UTC";
-  const scopeText = String(recordScope || "all").replace(/_/g, " ");
+  const rawScope = String(recordScope || "all").trim().toLowerCase().replace(/\s+/g, "_");
+  const scopeLabelMap = {
+    effective_only: "Latest revisions",
+    all_revisions: "All revisions",
+    include_revisions: "All revisions",
+    revisions: "All revisions",
+    practitioner: "Practitioner review",
+    all: "All records",
+    audit: "Audit trail",
+    system_audit: "System audit",
+  };
+  const scopeText = scopeLabelMap[rawScope] || String(recordScope || "All records").replace(/_/g, " ");
   const selN = Number(selectedCount || 0);
   const clockN = Number(clockCount || 0);
 
