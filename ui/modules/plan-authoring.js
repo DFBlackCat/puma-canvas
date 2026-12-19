@@ -206,6 +206,9 @@ export function createPlanAuthoring({
       node.target_device_id = draft.target_device_id;
       node.inputs = { ...draft.inputs };
     }
+    if (manual && !String(node.inputs.application ?? "").trim() && state.selectedAppId && state.apps[state.selectedAppId]?.name) {
+      node.inputs.application = state.apps[state.selectedAppId].name;
+    }
     state.scenario.nodes.push(node);
     if (connectFromId) {
       state.scenario.edges.push({ id: "e-" + Math.random().toString(36).slice(2, 7), from: connectFromId, to: nid, condition: "always" });

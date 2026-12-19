@@ -27,7 +27,7 @@ export function createManualActivity({ $, state, api, closePopovers, closeNodeCa
         <label class="ic-field">Application<input data-manual-app maxlength="160" required
           placeholder="For example, Instagram"></label>
         <label class="ic-field">What to do<textarea data-manual-instruction rows="3" maxlength="2000" required></textarea></label>
-        <label class="ic-field">What to look for (optional)<textarea data-manual-expected rows="2" maxlength="1000"></textarea></label>
+        <label class="ic-field">Expected outcome on phone (optional)<textarea data-manual-expected rows="2" maxlength="1000" placeholder="For example, Wi-Fi toggle shows Off or confirmation banner appears"></textarea></label>
         <p class="ic-muted" data-manual-phone></p>
         <div class="ic-dialog-actions">
           <button type="submit" class="ic-pill">Apply to plan</button>

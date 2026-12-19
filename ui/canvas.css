@@ -281,8 +281,9 @@ body {
   min-width: 156px;
   max-width: 255px;
   background: var(--ic-bg);
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--app-color, transparent) 7%, transparent) 0%, transparent 18%);
   border: 1px solid var(--ic-border-strong);
-  border-left: 4px solid var(--dev-color, var(--ic-border-control));
+  border-left: 4px solid var(--app-color, var(--dev-color, var(--ic-border-control)));
   border-radius: 6px;
   padding: 7px 11px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);

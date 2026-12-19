@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#DCEEF2" stroke="#568796" stroke-width="1.15"/>
-<circle cx="12" cy="11.85" r="6.6" fill="#194C64"/><circle cx="12" cy="11.85" r="4.5" fill="#DCEEF2"/><path d="M12.05 12.1l2.95-2.88" fill="none" stroke="#1B6D87" stroke-width="2.08" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12.05" r="1.4" fill="#1B6D87"/><circle cx="6.8" cy="17.85" r="1.1" fill="#194C64"/><circle cx="17.2" cy="17.85" r="1.1" fill="#194C64"/>
+<path d="M 10.35 4.84 L 10.42 1.82 L 13.58 1.82 L 13.65 4.84 L 15.89 5.77 L 18.08 3.69 L 20.31 5.92 L 18.23 8.11 L 19.16 10.35 L 22.18 10.42 L 22.18 13.58 L 19.16 13.65 L 18.23 15.89 L 20.31 18.08 L 18.08 20.31 L 15.89 18.23 L 13.65 19.16 L 13.58 22.18 L 10.42 22.18 L 10.35 19.16 L 8.11 18.23 L 5.92 20.31 L 3.69 18.08 L 5.77 15.89 L 4.84 13.65 L 1.82 13.58 L 1.82 10.42 L 4.84 10.35 L 5.77 8.11 L 3.69 5.92 L 5.92 3.69 L 8.11 5.77 Z M 15.65 12 A 3.65 3.65 0 1 0 8.35 12 A 3.65 3.65 0 1 0 15.65 12 Z" fill="#3D63DD" fill-rule="evenodd" stroke="#3D63DD" stroke-width="0.65" stroke-linejoin="round"/>
+<circle cx="12" cy="12" r="5.3" stroke="#607D8B" stroke-width="1.4"/>
+<circle cx="12" cy="12" r="3.75" stroke="#334155" stroke-width="0.35"/>
 </svg>

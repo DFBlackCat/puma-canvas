@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#EAF5EE" stroke="#61947F" stroke-width="1.15"/>
-<rect x="4.1" y="4.9" width="15.8" height="14.4" rx="2.9" fill="#185B45" stroke="none" stroke-width="0"/><path d="M8 5.9v12.4m4.25-12.4v3m.1 6.3v3.1m-7.1-5.2h13.7" fill="none" stroke="#A8D8BA" stroke-width="1.38" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.9 15.65l3.4-1.75.65-3.52 2.5-.67 2.64 1.15" fill="none" stroke="#EAF5EE" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="11.2" r="1.65" fill="#FFD47A"/><circle cx="6.5" cy="15.8" r="1" fill="#8ACDFC"/>
+<path d="M 6.15 12.76 A 6.9 6.9 0 1 1 17.85 12.76 L 12.55 21.55 Q 12 22.35 11.45 21.55 Z" fill="#34A853"/>
+<path d="M 18.75 10.53 A 6.9 6.9 0 0 1 17.85 12.76 L 14.56 18.21 L 12 9.1 Z" fill="#FBBC05"/>
+<path d="M 15.96 3.45 A 6.9 6.9 0 0 1 18.75 10.53 L 12 9.1 Z" fill="#4285F4"/>
+<path d="M 5.91 12.34 A 6.9 6.9 0 0 1 6.71 4.66 L 12 9.1 Z" fill="#1A73E8"/>
+<path d="M 6.71 4.66 A 6.9 6.9 0 0 1 15.96 3.45 L 12 9.1 Z" fill="#EA4335"/>
+<circle cx="12" cy="9.1" r="2.85" fill="#FFFFFF"/>
 </svg>

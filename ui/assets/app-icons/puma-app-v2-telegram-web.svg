@@ -1,4 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#E1F4FA" stroke="#63A1BB" stroke-width="1.15"/>
-<rect x="4.05" y="5.65" width="15.9" height="12.8" rx="2.25" fill="#156388" stroke="none" stroke-width="0"/><rect x="5.85" y="9.25" width="12.3" height="7.45" rx="1" fill="#E1F4FA" stroke="none" stroke-width="0"/><path d="M8.4 12.95l3.1 2.05 2.75-1.94m.85-1.35h1.9m-1-.9.95.9-.95.9" fill="none" stroke="#216684" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.9" cy="7.6" r="0.73" fill="#E1F4FA"/>
+<circle cx="10.8" cy="10.7" r="9.3" fill="#26A5E4"/>
+<path d="M 15.09 5.77 L 4.51 9.84 Q 3.88 10.1 4.51 10.35 L 7.7 11.36 L 8.79 14.72 Q 8.96 15.14 9.3 14.8 L 10.72 13.41 L 13.16 15.22 Q 13.58 15.51 13.75 14.93 L 15.55 6.27 Q 15.68 5.6 15.09 5.77 Z" fill="#FFFFFF"/>
+<path d="M 7.7 11.36 L 13.87 7.45 L 9.38 12.32 L 8.92 14.59 Z" fill="#C8DAEA"/>
+<path d="M 8.92 14.59 L 9.38 12.32 L 10.72 13.41 L 9.3 14.8 Z" fill="#A9C9DD"/>
+<circle cx="17.8" cy="17.8" r="5.0" fill="#FFFFFF"/>
+<circle cx="17.8" cy="17.8" r="4.05" fill="#0F4C81"/>
+<circle cx="17.8" cy="17.8" r="3.55" stroke="#E0F2FE" stroke-width="0.68"/>
+<ellipse cx="17.8" cy="17.8" rx="1.6" ry="3.55" stroke="#FFFFFF" stroke-width="0.72"/>
+<line x1="14.25" y1="17.8" x2="21.35" y2="17.8" stroke="#FFFFFF" stroke-width="0.72"/>
+<line x1="15.05" y1="15.8" x2="20.55" y2="15.8" stroke="#BAE6FD" stroke-width="0.52"/>
+<line x1="15.05" y1="19.8" x2="20.55" y2="19.8" stroke="#BAE6FD" stroke-width="0.52"/>
 </svg>

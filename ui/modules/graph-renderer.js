@@ -1,3 +1,4 @@
+import { appColorFor } from "/modules/app-colors.js";
 import { manualActivity } from "/modules/manual-activity.js";
 import {assignedLaneRole} from "/modules/phone-roles.js";
 import { appVersionFindingHtml, blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
@@ -737,13 +738,17 @@ export function createGraphRenderer({
         return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas });
       }
       const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
+      const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
+      const appColorStyle = appColor ? `;--app-color:${esc(appColor)};` : "";
       if (manualActivity(n)) {
         const guidance = n.inputs?.instruction;
+        const manualApp = String(n.inputs?.application || "").trim();
+        const manualMetaLabel = manualApp ? `Manual · ${manualApp}` : "Manual activity";
         return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}" tabindex="0"
-          data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}">` +
+          data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
           `<div class="ic-node-head"><div class="ic-node-title">${esc(n.label)}</div></div>` +
-          `<div class="ic-node-meta"><span>Manual activity</span><span class="ic-node-phone" data-quick-device="${esc(n.id)}"
+          `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><span class="ic-node-phone" data-quick-device="${esc(n.id)}"
           title="${esc(phoneLabel)} · Choose phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span>${esc(phoneLabel)}</span></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
           `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div></div>`;
@@ -859,7 +864,7 @@ export function createGraphRenderer({
         ? `<div class="ic-node-run-sliver" aria-hidden="true"><div class="ic-node-run-sliver-bar"></div></div>`
         : "";
       const compactHeadIcon = (density === "compact" && appIcon) ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
-      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}">` +
+      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
         `<div class="ic-node-head">${compactHeadIcon}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
         `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +

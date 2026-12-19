@@ -1,4 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#ECF6F2" stroke="#6F9892" stroke-width="1.15"/>
-<rect x="3.9" y="5" width="5" height="4.2" rx="1.2" fill="#157659" stroke="none" stroke-width="0"/><rect x="9.5" y="5" width="5" height="4.2" rx="1.2" fill="#145EA0" stroke="none" stroke-width="0"/><rect x="15.1" y="5" width="5" height="4.2" rx="1.2" fill="#A74B18" stroke="none" stroke-width="0"/><path d="M5.25 14.45v3.75h13.5v-3.75M12 11.6v3.9m-2.2-1.5 2.2 1.75 2.2-1.75" fill="none" stroke="#164F49" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 4.2 2.5 L 14.7 8.58 L 11.92 12 Z" fill="#00E676" stroke="#00E676" stroke-width="0.95" stroke-linejoin="round"/>
+<path d="M 4.2 21.5 L 11.92 12 L 14.7 15.42 Z" fill="#FF3A44" stroke="#FF3A44" stroke-width="0.95" stroke-linejoin="round"/>
+<path d="M 14.7 8.58 L 20.6 12 L 14.7 15.42 L 11.92 12 Z" fill="#FFCE00" stroke="#FFCE00" stroke-width="0.95" stroke-linejoin="round"/>
+<path d="M 4.2 2.5 L 11.92 12 L 4.2 21.5 Z" fill="#00C4FF" stroke="#00C4FF" stroke-width="0.95" stroke-linejoin="round"/>
+<path d="M 4.2 2.5 L 14.7 8.58 L 11.92 12 Z" fill="#34A853"/>
+<path d="M 4.2 21.5 L 11.92 12 L 14.7 15.42 Z" fill="#EA4335"/>
+<path d="M 14.7 8.58 L 20.6 12 L 14.7 15.42 L 11.92 12 Z" fill="#FBBC05"/>
+<path d="M 4.2 2.5 L 11.92 12 L 4.2 21.5 Z" fill="#00D2FF"/>
+<path d="M 4.2 2.5 L 11.92 12 L 4.2 12 Z" fill="#3B82F6" opacity="0.28"/>
 </svg>

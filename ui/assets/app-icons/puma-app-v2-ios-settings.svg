@@ -1,4 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#E7E9ED" stroke="#8E969E" stroke-width="1.15"/>
-<path d="M9.25 4.85h5.5l4.4 4.4v5.5l-4.4 4.4h-5.5l-4.4-4.4v-5.5z" fill="none" stroke="#404951" stroke-width="1.86" stroke-linecap="round" stroke-linejoin="round"/><rect x="7.75" y="9.7" width="8.5" height="4.6" rx="2.25" fill="#647085" stroke="none" stroke-width="0"/><circle cx="13.82" cy="11.99" r="1.54" fill="#E7E9ED"/>
+<rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#8E9299" stroke="#63666A" stroke-width="0.75"/>
+<circle cx="12" cy="12" r="8.65" fill="#3F4247" stroke="#C5C9CF" stroke-width="0.75"/>
+<path d="M 11.11 5.81 L 11.36 4.38 L 12.64 4.38 L 12.89 5.81 L 13.88 6.04 L 14.73 4.85 L 15.88 5.41 L 15.49 6.81 L 16.28 7.45 L 17.56 6.75 L 18.36 7.75 L 17.39 8.84 L 17.83 9.75 L 19.29 9.68 L 19.57 10.93 L 18.23 11.49 L 18.23 12.51 L 19.57 13.07 L 19.29 14.32 L 17.83 14.25 L 17.39 15.16 L 18.36 16.25 L 17.56 17.25 L 16.28 16.55 L 15.49 17.19 L 15.88 18.59 L 14.73 19.15 L 13.88 17.96 L 12.89 18.19 L 12.64 19.62 L 11.36 19.62 L 11.11 18.19 L 10.12 17.96 L 9.27 19.15 L 8.12 18.59 L 8.51 17.19 L 7.72 16.55 L 6.44 17.25 L 5.64 16.25 L 6.61 15.16 L 6.17 14.25 L 4.71 14.32 L 4.43 13.07 L 5.77 12.51 L 5.77 11.49 L 4.43 10.93 L 4.71 9.68 L 6.17 9.75 L 6.61 8.84 L 5.64 7.75 L 6.44 6.75 L 7.72 7.45 L 8.51 6.81 L 8.12 5.41 L 9.27 4.85 L 10.12 6.04 Z" fill="#D1D5DB" stroke="#9CA3AF" stroke-width="0.35" stroke-linejoin="round"/>
+<circle cx="12" cy="12" r="5.35" fill="#4B4F56"/>
+<circle cx="12" cy="12" r="4.65" stroke="#D1D5DB" stroke-width="0.95"/>
+<line x1="12" y1="12" x2="12" y2="6.3" stroke="#D1D5DB" stroke-width="1.55" stroke-linecap="round"/>
+<line x1="12" y1="12" x2="16.94" y2="14.85" stroke="#D1D5DB" stroke-width="1.55" stroke-linecap="round"/>
+<line x1="12" y1="12" x2="7.06" y2="14.85" stroke="#D1D5DB" stroke-width="1.55" stroke-linecap="round"/>
+<circle cx="12" cy="12" r="2.75" fill="#D1D5DB" stroke="#6B7280" stroke-width="0.45"/>
+<circle cx="12" cy="12" r="1.45" fill="#3F4247"/>
 </svg>

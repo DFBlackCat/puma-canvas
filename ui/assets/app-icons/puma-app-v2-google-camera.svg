@@ -1,4 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<rect x="1" y="1" width="22" height="22" rx="5.2" fill="#E4EAFD" stroke="#788DC6" stroke-width="1.15"/>
-<rect x="4" y="6.8" width="16" height="11.1" rx="3" fill="#23396C" stroke="none" stroke-width="0"/><rect x="6.2" y="5.4" width="5" height="2.8" rx="1" fill="#23396C" stroke="none" stroke-width="0"/><circle cx="12.1" cy="12.4" r="4.15" fill="#E4EAFD"/><circle cx="12.1" cy="12.4" r="2.85" fill="#6E56E3"/><circle cx="11.2" cy="11.05" r="1.03" fill="#E4EAFD"/><circle cx="17.35" cy="9.45" r="1" fill="#B3CAFE"/>
+<rect x="4.4" y="5.0" width="3.0" height="1.8" rx="0.7" fill="#475569" stroke="#64748B" stroke-width="0.35"/>
+<path d="M 7.1 7.0 L 8.5 4.3 Q 9.0 3.5 9.9 3.5 H 14.1 Q 15.0 3.5 15.5 4.3 L 16.9 7.0 Z" fill="#263238" stroke="#64748B" stroke-width="0.65" stroke-linejoin="round"/>
+<rect x="2.2" y="6.6" width="19.6" height="13.8" rx="3.3" fill="#263238" stroke="#64748B" stroke-width="0.65"/>
+<circle cx="12" cy="13.5" r="5.35" fill="#ECEFF1"/>
+<circle cx="12" cy="13.5" r="4.35" fill="#1E293B"/>
+<circle cx="12" cy="13.5" r="3.45" fill="#2563EB"/>
+<circle cx="12" cy="13.5" r="2.3" fill="#3B82F6"/>
+<circle cx="12" cy="13.5" r="1.25" fill="#0F172A"/>
+<circle cx="10.75" cy="12.05" r="0.92" fill="#FFFFFF"/>
+<circle cx="13.35" cy="14.75" r="0.4" fill="#93C5FD"/>
+<circle cx="18.55" cy="9.55" r="1.2" fill="#FBBC05"/>
 </svg>
