@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS journal_workspace_state (
   where_clause TEXT NOT NULL DEFAULT '',
   sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
   hidden_columns_json TEXT NOT NULL DEFAULT '[]',
+  column_order_json TEXT NOT NULL DEFAULT '[]',
   density TEXT NOT NULL DEFAULT 'compact',
   theme TEXT NOT NULL DEFAULT 'auto',
   hover_preview INTEGER NOT NULL DEFAULT 1,
@@ -258,6 +259,9 @@ def ensure_schema(db: sqlite3.Connection) -> None:
     for col_name, col_def in _V13_JOURNAL_COLUMNS:
         if col_name not in je_cols:
             db.execute(f"ALTER TABLE journal_entries ADD COLUMN {col_name} {col_def}")
+    ws_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_workspace_state)").fetchall()}
+    if "column_order_json" not in ws_cols:
+        db.execute("ALTER TABLE journal_workspace_state ADD COLUMN column_order_json TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_root ON journal_entries(root_entry_id, revision_n)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes ON journal_entries(supersedes_entry_id)")
 
@@ -1532,6 +1536,7 @@ def _fetch_workspace_row(db: sqlite3.Connection) -> dict[str, Any]:
         "where_clause": str(d.get("where_clause") or ""),
         "sort_spec": _safe_json_loads(d.get("sort_spec_json"), [{"col": "started_at", "dir": "desc"}]),
         "hidden_columns": _safe_json_loads(d.get("hidden_columns_json"), []),
+        "column_order": _safe_json_loads(d.get("column_order_json"), []),
         "density": str(d.get("density") or "detailed"),
         "theme": str(d.get("theme") or "auto"),
         "hover_preview": bool(d.get("hover_preview", 1)),
@@ -1569,6 +1574,19 @@ def update_workspace_state(patch: dict[str, Any]) -> dict[str, Any]:
     if "hidden_columns" in patch:
         sets.append("hidden_columns_json = ?")
         vals.append(json.dumps(patch["hidden_columns"] if isinstance(patch["hidden_columns"], list) else []))
+    if "column_order" in patch:
+        raw_order = patch["column_order"] if isinstance(patch["column_order"], list) else []
+        cleaned_order: list[str] = []
+        seen_cols: set[str] = set()
+        for item in raw_order:
+            cid = str(item or "").strip()
+            if cid and cid not in seen_cols:
+                seen_cols.add(cid)
+                cleaned_order.append(cid)
+            if len(cleaned_order) >= 24:
+                break
+        sets.append("column_order_json = ?")
+        vals.append(json.dumps(cleaned_order))
     if "density" in patch:
         dens = str(patch["density"] or "detailed").strip().lower()
         if dens not in {"compact", "detailed", "technical", "comfortable", "spacious"}:

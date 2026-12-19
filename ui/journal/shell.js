@@ -25,7 +25,7 @@ function defaultPurposeMeta(purpose) {
     return { label: "Sandbox", tone: "warn" };
   }
   if (key.includes("case") || key.includes("forens") || key.includes("ground")) {
-    return { label: "Ground Truth", tone: "accent" };
+    return { label: "Ground truth", tone: "accent" };
   }
   return { label: purpose ? String(purpose) : "Dataset", tone: "slate" };
 }
@@ -78,17 +78,6 @@ function formatDeviceTitle(d, aliasCounts) {
   return alias;
 }
 
-function buildOptionList(items) {
-  return asArray(items).map((item) => {
-    if (typeof item === "string") {
-      return { value: item, label: item };
-    }
-    const value = item?.value ?? item?.id ?? item?.tz ?? item?.name ?? "";
-    const label = item?.label ?? item?.name ?? value;
-    return { value: String(value), label: String(label) };
-  });
-}
-
 function isHiddenColumn(hiddenColumns, colId) {
   if (!hiddenColumns) return false;
   if (hiddenColumns instanceof Set) return hiddenColumns.has(colId);
@@ -107,7 +96,7 @@ export function renderShellSkeleton(mount) {
     <div class="ov-bar-2" id="ov-bar-2" role="region" aria-label="Journal filters and views"></div>
     <div class="ov-gtd-overview" id="ov-gtd-overview" hidden role="region" aria-label="Dataset overview">
     </div>
-    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="WHERE query editor"></div>
+    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor"></div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
       <aside class="ov-tree-pane" id="ov-tree-pane" aria-label="Runs and sessions"></aside>
@@ -116,7 +105,7 @@ export function renderShellSkeleton(mount) {
         <div class="ov-batch-bar" id="ov-batch-bar" hidden role="region" aria-label="Batch actions"></div>
         <footer class="ov-status-bar" id="ov-status-bar"></footer>
       </section>
-      <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Forensic inspector"></aside>
+      <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Entry inspector"></aside>
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>
     <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -306,18 +295,18 @@ export function renderGtdOverview({
   el.innerHTML = `
     <div class="ov-gtd-head">
       <div class="ov-gtd-head-left">
-        <span class="ov-gtd-title">Dataset Overview</span>
-        <span class="ov-pill is-accent">Ground Truth</span>
-        <span class="ov-pill is-slate">${devList.length} ${devList.length === 1 ? "device" : "devices"}</span>
+        <span class="ov-gtd-title">Dataset overview</span>
+        <span class="ov-pill is-accent">Ground truth</span>
+        <span class="ov-pill is-slate">${devList.length} ${devList.length === 1 ? "phone" : "phones"}</span>
         <span class="ov-pill is-slate">${mergedApps.length} ${mergedApps.length === 1 ? "app" : "apps"}</span>
         <span class="ov-pill is-slate">${runList.length} ${runList.length === 1 ? "run" : "runs"}</span>
       </div>
       <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-gtd" aria-label="Collapse dataset overview">Hide ▴</button>
     </div>
     <div class="ov-gtd-grid">
-      <!-- Card 1: Participating Devices -->
-      <section class="ov-gtd-card" aria-label="Participating devices">
-        <h3 class="ov-gtd-card-title">Participating Devices</h3>
+      <!-- Card 1: Phones -->
+      <section class="ov-gtd-card" aria-label="Phones">
+        <h3 class="ov-gtd-card-title">Phones</h3>
         <div class="ov-gtd-card-body">
           ${devList.length ? devList.map((d) => {
             const devId = String(d?.id || "");
@@ -332,45 +321,45 @@ export function renderGtdOverview({
               <div class="ov-gtd-device-row">
                 <div class="ov-gtd-row-top">
                   <span class="ov-gtd-name" title="${esc(title)}">${esc(title)}</span>
-                  <button type="button" class="ov-edit-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Edit device alias" aria-label="Edit alias for ${esc(title)}">
+                  <button type="button" class="ov-edit-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Edit phone name" aria-label="Edit name for ${esc(title)}">
                     ${editPencilSvg}
                   </button>
                 </div>
                 <div class="ov-gtd-meta">${metaParts.length ? esc(metaParts.join(" · ")) : "No hardware details recorded"}</div>
               </div>
             `;
-          }).join("") : `<div class="ov-gtd-empty">No devices registered in this dataset.</div>`}
+          }).join("") : `<div class="ov-gtd-empty">No phones registered in this dataset.</div>`}
         </div>
       </section>
 
-      <!-- Card 2: OS & Platform -->
+      <!-- Card 2: OS & platform -->
       <section class="ov-gtd-card" aria-label="OS and platform">
-        <h3 class="ov-gtd-card-title">OS &amp; Platform</h3>
+        <h3 class="ov-gtd-card-title">OS &amp; platform</h3>
         <div class="ov-gtd-card-body">
           ${osRows.length ? osRows.map((o) => `
             <div class="ov-gtd-kv-item">
               <div class="ov-gtd-row-top">
                 <span class="ov-gtd-name">${esc(o.platform)}${o.osVersion ? ` ${esc(o.osVersion)}` : ""}</span>
-                <span class="ov-pill is-slate">${o.deviceCount} ${o.deviceCount === 1 ? "dev" : "devs"}</span>
+                <span class="ov-pill is-slate">${o.deviceCount} ${o.deviceCount === 1 ? "phone" : "phones"}</span>
               </div>
               <div class="ov-gtd-meta">${o.build ? `Build ${esc(o.build)}` : "Build identifier unavailable"}</div>
             </div>
-          `).join("") : `<div class="ov-gtd-empty">Platform details pending device capture.</div>`}
+          `).join("") : `<div class="ov-gtd-empty">Platform details pending phone capture.</div>`}
           <div class="ov-gtd-divider"></div>
           <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label" title="Each epoch starts after a device reset or clock change so timestamps never mix across wipes.">Active clock epochs</span>
-            <span class="ov-pill is-accent" title="Each epoch starts after a device reset or clock change so timestamps never mix across wipes.">${activeEpochs}</span>
+            <span class="ov-gtd-label" title="Each phone baseline starts after a phone reset or clock change so timestamps never mix across wipes.">Active phone baselines</span>
+            <span class="ov-pill is-accent" title="Each phone baseline starts after a phone reset or clock change so timestamps never mix across wipes.">${activeEpochs}</span>
           </div>
           <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label">Display timezone</span>
+            <span class="ov-gtd-label">Time zone</span>
             <span class="ov-gtd-mono">${esc(timezone)}</span>
           </div>
         </div>
       </section>
 
-      <!-- Card 3: Application Inventory -->
+      <!-- Card 3: Application inventory -->
       <section class="ov-gtd-card" aria-label="Application inventory">
-        <h3 class="ov-gtd-card-title">Application Inventory</h3>
+        <h3 class="ov-gtd-card-title">Application inventory</h3>
         <div class="ov-gtd-card-body">
           ${mergedApps.length ? mergedApps.slice(0, 8).map((a) => {
             const verLabel = a.versions.length ? a.versions.map((v) => `v${v.replace(/^v/i, "")}`).join(", ") : "unversioned";
@@ -397,12 +386,12 @@ export function renderGtdOverview({
         </div>
       </section>
 
-      <!-- Card 4: Acquisition & Session Metadata -->
+      <!-- Card 4: Acquisition & session -->
       <section class="ov-gtd-card" aria-label="Acquisition and session metadata">
-        <h3 class="ov-gtd-card-title">Acquisition &amp; Session</h3>
+        <h3 class="ov-gtd-card-title">Acquisition &amp; session</h3>
         <div class="ov-gtd-card-body">
           <div class="ov-gtd-row-top">
-            <span class="ov-gtd-name" title="${esc(activeSession?.name || activeSession?.id || "All Sessions")}">${esc(activeSession?.name || activeSession?.id || "All Recorded Sessions")}</span>
+            <span class="ov-gtd-name" title="${esc(activeSession?.name || activeSession?.id || "All sessions")}">${esc(activeSession?.name || activeSession?.id || "All recorded sessions")}</span>
             ${pMeta ? `<span class="ov-pill is-${esc(pMeta.tone)}">${esc(pMeta.label)}</span>` : `<span class="ov-pill is-slate">Idle</span>`}
           </div>
           <div class="ov-gtd-kv-line">
@@ -417,7 +406,7 @@ export function renderGtdOverview({
             </span>` : `<span class="ov-gtd-mono">—</span>`}
           </div>
           <div class="ov-gtd-kv-line">
-            <span class="ov-gtd-label">Entries / Evidence</span>
+            <span class="ov-gtd-label">Entries / evidence</span>
             <span class="ov-gtd-mono"><strong>${entryList.length}</strong> entries · <strong>${evidenceCount}</strong> artefacts</span>
           </div>
         </div>
@@ -427,14 +416,16 @@ export function renderGtdOverview({
 }
 
 /**
- * Render the View & Settings popover contents.
+ * Render the View options popover contents.
  */
 export function renderSettingsPopover({
   esc = defaultEsc,
   popoverEl,
   prefs = {},
   columns = [],
-  timezone = "UTC",
+  timezone = "Europe/London",
+  tz = "",
+  tzLabel = "",
   timezones = [],
   tzList = [],
 } = {}) {
@@ -447,13 +438,14 @@ export function renderSettingsPopover({
   const showRetracted = Boolean(prefs?.show_retracted);
   const hiddenCols = prefs?.hidden_columns;
 
-  const tzOptionsRaw = asArray(tzList).length ? tzList : timezones;
-  const tzOptions = buildOptionList(tzOptionsRaw.length ? tzOptionsRaw : ["UTC", "Europe/London", "America/New_York", "America/Los_Angeles"]);
+  const tzDisplay = tzLabel || tz || timezone || "Europe/London";
+  void timezones;
+  void tzList;
 
   popoverEl.innerHTML = `
     <div class="ov-settings-head">
-      <strong>View &amp; Settings</strong>
-      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-close-settings="1" aria-label="Close settings">×</button>
+      <strong>View options</strong>
+      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-close-settings="1" aria-label="Close view options">×</button>
     </div>
 
     <div class="ov-settings-sec">
@@ -466,7 +458,7 @@ export function renderSettingsPopover({
     </div>
 
     <div class="ov-settings-sec">
-      <div class="ov-settings-title">Row Density</div>
+      <div class="ov-settings-title">Row density</div>
       <div class="ov-seg ov-seg-full" role="group" aria-label="Row density">
         ${[
           { id: "compact", label: "Compact" },
@@ -479,23 +471,26 @@ export function renderSettingsPopover({
     </div>
 
     <div class="ov-settings-sec">
-      <label class="ov-settings-title" for="ov-set-tz">Display Timezone</label>
-      <select class="ov-select ov-select-full" id="ov-set-tz">
-        ${tzOptions.map((opt) => `
-          <option value="${esc(opt.value)}"${opt.value === timezone ? " selected" : ""}>${esc(opt.label)}</option>
-        `).join("")}
-      </select>
+      <div class="ov-settings-title">Time zone</div>
+      <div class="ov-settings-tz-row">
+        <span class="ov-settings-tz-val" id="ov-settings-tz-label">${esc(tzDisplay)}</span>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-global-settings">Change in Settings…</button>
+      </div>
+      <div class="ov-settings-hint">Applies across Build, Journal, and exports.</div>
     </div>
 
     <div class="ov-settings-sec">
-      <div class="ov-settings-title">Display Options</div>
-      <label class="ov-check-row"><input type="checkbox" id="ov-set-hover"${hoverPreview ? " checked" : ""}> Hover-to-View Screenshots</label>
-      <label class="ov-check-row"><input type="checkbox" id="ov-set-audit"${showAudit ? " checked" : ""}> Show System Audit</label>
-      <label class="ov-check-row"><input type="checkbox" id="ov-set-retracted"${showRetracted ? " checked" : ""}> Show Retracted Entries</label>
+      <div class="ov-settings-title">Display options</div>
+      <label class="ov-check-row"><input type="checkbox" id="ov-set-hover"${hoverPreview ? " checked" : ""}> Hover previews for evidence</label>
+      <label class="ov-check-row"><input type="checkbox" id="ov-set-audit"${showAudit ? " checked" : ""}> Show system events</label>
+      <label class="ov-check-row"><input type="checkbox" id="ov-set-retracted"${showRetracted ? " checked" : ""}> Show removed entries</label>
     </div>
 
     <div class="ov-settings-sec">
-      <div class="ov-settings-title">Visible Columns</div>
+      <div class="ov-settings-title-row">
+        <div class="ov-settings-title">Visible columns</div>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="reset-col-order">Reset order</button>
+      </div>
       <div class="ov-col-checklist">
         ${asArray(columns).map((c) => `
           <label class="ov-check-row">
@@ -520,7 +515,7 @@ export function renderStatusBar({
   selectedCount = 0,
   sortMode = "utc",
   recordScope = "practitioner",
-  tz = "UTC",
+  tz = "Europe/London",
   clockCount = 0,
   showAudit = false,
 } = {}) {
@@ -529,19 +524,23 @@ export function renderStatusBar({
   const shown = Array.isArray(entries) ? entries.length : Number(entries || 0);
   const grandTotal = Number(total || shown || 0);
   const filtTotal = filteredTotal !== undefined && filteredTotal !== null ? Number(filteredTotal) : grandTotal;
-  const orderLabel = String(sortMode || "").toLowerCase() === "causal" ? "Causal order" : "Physical UTC";
+  const orderLabel = String(sortMode || "").toLowerCase() === "causal" ? "Linked order" : "Time order";
   const rawScope = String(recordScope || "all").trim().toLowerCase().replace(/\s+/g, "_");
   const scopeLabelMap = {
-    effective_only: "Latest revisions",
-    all_revisions: "All revisions",
-    include_revisions: "All revisions",
-    revisions: "All revisions",
+    effective_only: "Current versions",
+    latest_revisions: "Current versions",
+    all_revisions: "All versions",
+    include_revisions: "All versions",
+    include_superseded: "All versions",
+    revisions: "All versions",
+    retracted_only: "Removed only",
     practitioner: "Practitioner review",
     all: "All records",
-    audit: "Audit trail",
-    system_audit: "System audit",
+    audit: "System events",
+    system_audit: "System events",
   };
   const scopeText = scopeLabelMap[rawScope] || String(recordScope || "All records").replace(/_/g, " ");
+  const tzDisplay = tz || "Europe/London";
   const selN = Number(selectedCount || 0);
   const clockN = Number(clockCount || 0);
 
@@ -551,11 +550,11 @@ export function renderStatusBar({
       <span class="ov-status-sep" aria-hidden="true">·</span>
       <span>${esc(orderLabel)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>
-      <span>Scope: ${esc(scopeText)}</span>
+      <span>Showing: ${esc(scopeText)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>
-      <span>${esc(tz)}</span>
-      ${showAudit ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-flag">Audit visible</span>` : ""}
-      ${clockN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-warn">⚠ ${clockN} clock skew</span>` : ""}
+      <span>${esc(tzDisplay)}</span>
+      ${showAudit ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-flag">System events visible</span>` : ""}
+      ${clockN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-warn">⚠ ${clockN} clock mismatch</span>` : ""}
       ${selN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-accent">Selected: <strong>${selN}</strong></span>` : ""}
     </div>
     <div class="ov-status-right">

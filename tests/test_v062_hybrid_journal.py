@@ -1105,6 +1105,49 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             self.assertGreaterEqual(_contrast_ratio(tokens["--ov-text-secondary"], tokens["--ov-bg-surface"]), 4.5, f"{label} secondary")
             self.assertGreaterEqual(_contrast_ratio(tokens["--ov-text-muted"], tokens["--ov-bg-surface"]), 4.5, f"{label} muted")
 
+    def test_workspace_state_column_order_persistence_and_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_data = wb.DATA
+            wb.DATA = Path(td)
+            try:
+                wb.setup()
+                with wb.transaction() as db:
+                    # Simulate legacy journal_workspace_state without column_order_json
+                    db.execute("DROP TABLE IF EXISTS journal_workspace_state")
+                    db.execute(
+                        """CREATE TABLE journal_workspace_state (
+                            id INTEGER PRIMARY KEY CHECK (id = 1),
+                            record_scope TEXT NOT NULL DEFAULT 'effective_only',
+                            where_clause TEXT NOT NULL DEFAULT '',
+                            sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
+                            hidden_columns_json TEXT NOT NULL DEFAULT '[]',
+                            density TEXT NOT NULL DEFAULT 'detailed',
+                            theme TEXT NOT NULL DEFAULT 'auto',
+                            hover_preview INTEGER NOT NULL DEFAULT 1,
+                            show_system_audit INTEGER NOT NULL DEFAULT 0,
+                            sort_mode TEXT NOT NULL DEFAULT 'physical',
+                            inspector_open INTEGER NOT NULL DEFAULT 1,
+                            inspector_tab TEXT NOT NULL DEFAULT 'record',
+                            updated_at TEXT NOT NULL
+                        )"""
+                    )
+                    journal_store.ensure_schema(db)
+                    cols = {r[1] for r in db.execute("PRAGMA table_info(journal_workspace_state)").fetchall()}
+                    self.assertIn("column_order_json", cols)
+
+                st0 = journal_store.get_workspace_state()
+                self.assertEqual(st0["column_order"], [])
+
+                desired = ["id", "app", "device", "device", "", "activity", "timestamp", "state"]
+                st1 = journal_store.update_workspace_state({"column_order": desired})
+                self.assertEqual(st1["column_order"], ["id", "app", "device", "activity", "timestamp", "state"])
+                self.assertEqual(journal_store.get_workspace_state()["column_order"], st1["column_order"])
+
+                st2 = journal_store.update_workspace_state({"column_order": []})
+                self.assertEqual(st2["column_order"], [])
+            finally:
+                wb.DATA = old_data
+
 
 if __name__ == "__main__":
     unittest.main()

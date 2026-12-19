@@ -242,8 +242,8 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-backdrop[hidden]) { display: none !important; }
 :where(.ov-lightbox-backdrop.is-split) {
   inset: 0 0 0 auto;
-  width: min(580px, 50vw);
-  min-width: 360px;
+  width: min(760px, 56vw);
+  min-width: min(660px, 100vw);
   padding: 0;
   background: transparent;
   pointer-events: none;
@@ -283,11 +283,13 @@ function injectLightboxStylesOnce() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
+  gap: 10px;
+  flex-wrap: nowrap;
+  min-height: 46px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-elevated, #1c2430);
+  box-sizing: border-box;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-header) {
   border-bottom-color: var(--ov-border, #d0d7de);
@@ -298,10 +300,12 @@ function injectLightboxStylesOnce() {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 :where(.ov-lightbox-filename) {
   margin: 0;
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 700;
   white-space: nowrap;
@@ -324,10 +328,20 @@ function injectLightboxStylesOnce() {
   border-color: rgba(29, 78, 216, 0.24);
 }
 :where(.ov-lightbox-controls) {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-nav-group) {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  box-sizing: border-box;
 }
 :where(.ov-lightbox-btn) {
   display: inline-flex;
@@ -345,6 +359,66 @@ function injectLightboxStylesOnce() {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-controls .ov-lightbox-btn) {
+  height: 29px;
+  padding: 3px 6px;
+  text-align: center;
+  overflow: hidden;
+}
+:where(.ov-lightbox-controls .ov-lb-verify) {
+  width: 112px;
+  flex: 0 0 112px;
+  text-align: center;
+  justify-content: center;
+}
+:where(.ov-lightbox-controls .ov-lb-download) {
+  width: 84px;
+  flex: 0 0 84px;
+  text-align: center;
+  justify-content: center;
+}
+:where(.ov-lightbox-controls .ov-lb-prev),
+:where(.ov-lightbox-controls .ov-lb-next) {
+  width: 74px;
+  flex: 0 0 74px;
+  justify-content: center;
+}
+:where(.ov-lightbox-controls .ov-lb-split) {
+  width: 92px;
+  flex: 0 0 92px;
+  justify-content: center;
+}
+:where(.ov-lightbox-controls .ov-lb-close) {
+  width: 32px;
+  flex: 0 0 32px;
+  padding: 0;
+  justify-content: center;
+}
+:where(.ov-lightbox-controls .ov-lightbox-btn.is-close-split) {
+  width: 110px;
+  flex: 0 0 110px;
+  padding: 3px 8px;
+  justify-content: center;
+  background: #3a191e;
+  color: #ff9492;
+  border-color: #9e3f3b;
+}
+:where(.ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled)) {
+  background: #4d2128;
+  color: #ffb4b2;
+  border-color: #c9514c;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split) {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled)) {
+  background: #fecaca;
+  color: #7f1d1d;
+  border-color: #f87171;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-btn) {
   border-color: var(--ov-border, #d0d7de);
@@ -397,6 +471,44 @@ function injectLightboxStylesOnce() {
   min-width: 40px;
   text-align: center;
   white-space: nowrap;
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-counter) {
+  width: 56px;
+  flex: 0 0 56px;
+  font-variant-numeric: tabular-nums;
+}
+:where(.ov-stage-zoom-bar) {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(13, 17, 23, 0.82);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar) {
+  border-color: rgba(100, 116, 139, 0.34);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+:where(.ov-stage-zoom-bar .ov-lightbox-btn) {
+  min-height: 24px;
+  height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+:where(.ov-stage-zoom-bar .ov-lightbox-zoom-pct) {
+  min-width: 38px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-zoom-pct),
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-counter) {
@@ -651,6 +763,7 @@ export function createEvidenceLightbox({
   onReviewSaved,
   onAmendRequested,
   onRetractRequested,
+  onStateChange,
   playSound,
   toast,
   isPeekOpen,
@@ -664,6 +777,7 @@ export function createEvidenceLightbox({
   const reviewSavedCb = typeof onReviewSaved === "function" ? onReviewSaved : null;
   const amendCb = typeof onAmendRequested === "function" ? onAmendRequested : null;
   const retractCb = typeof onRetractRequested === "function" ? onRetractRequested : null;
+  const stateChangeCb = typeof onStateChange === "function" ? onStateChange : null;
   const soundCb = typeof playSound === "function" ? playSound : (() => {});
   const toastCb = typeof toast === "function" ? toast : (() => {});
   const isPeekOpenFn = typeof isPeekOpen === "function" ? isPeekOpen : null;
@@ -1005,6 +1119,18 @@ export function createEvidenceLightbox({
     const reviewMeta = [deviceAlias, entry?.action_label || entry?.intended_activity, tsLabel]
       .filter(Boolean)
       .join(" · ");
+    const zoomBarHtml = ev.isImage ? `
+      <div class="ov-stage-zoom-bar" role="group" aria-label="Image zoom controls">
+        <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-fit" ${zoomDisabled ? "disabled" : ""}>Fit</button>
+        <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-100" ${zoomDisabled ? "disabled" : ""}>100%</button>
+        <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-out" aria-label="Zoom out" ${zoomDisabled ? "disabled" : ""}>−</button>
+        <span class="ov-lightbox-zoom-pct">Fit</span>
+        <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-in" aria-label="Zoom in" ${zoomDisabled ? "disabled" : ""}>+</button>
+      </div>
+    ` : "";
+    const downloadHtml = dlUrl
+      ? `<a class="ov-lightbox-btn ov-lb-download" href="${safeEsc(dlUrl)}" download>Download</a>`
+      : `<button type="button" class="ov-lightbox-btn ov-lb-download" disabled>Download</button>`;
 
     dialogEl.innerHTML = `
       <header class="ov-lightbox-header">
@@ -1013,31 +1139,26 @@ export function createEvidenceLightbox({
           ${badge ? `<span class="ov-lightbox-badge">${safeEsc(badge)}</span>` : ""}
         </div>
         <div class="ov-lightbox-controls">
-          ${ev.isImage ? `
-            <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-fit" ${zoomDisabled ? "disabled" : ""}>Fit</button>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-100" ${zoomDisabled ? "disabled" : ""}>100%</button>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-out" aria-label="Zoom out" ${zoomDisabled ? "disabled" : ""}>−</button>
-            <span class="ov-lightbox-zoom-pct">Fit</span>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-in" aria-label="Zoom in" ${zoomDisabled ? "disabled" : ""}>+</button>
-          ` : ""}
-          <button type="button" class="ov-lightbox-btn" data-ov-action="prev" ${hasPrev ? "" : "disabled"}>← Prev</button>
-          <span class="ov-lightbox-counter">${activeItemIdx + 1} / ${total}</span>
-          <button type="button" class="ov-lightbox-btn" data-ov-action="next" ${hasNext ? "" : "disabled"}>Next →</button>
-          <button type="button" class="ov-lightbox-btn" data-ov-action="verify-sha" ${(!canVerify || verifyingSha) ? "disabled" : ""}>${verifyingSha ? "Verifying…" : "Verify SHA-256"}</button>
-          ${dlUrl ? `<a class="ov-lightbox-btn" href="${safeEsc(dlUrl)}" download>Download</a>` : ""}
-          <button type="button" class="ov-lightbox-btn" data-ov-action="toggle-split" aria-pressed="${splitMode ? "true" : "false"}">Split view</button>
-          <button type="button" class="ov-lightbox-btn" data-ov-action="close" aria-label="Close evidence viewer">×</button>
+          <button type="button" class="ov-lightbox-btn ov-lb-verify" data-ov-action="verify-sha" ${(!canVerify || verifyingSha) ? "disabled" : ""}>${verifyingSha ? "Verifying…" : "Verify SHA-256"}</button>
+          ${downloadHtml}
+          <div class="ov-lightbox-nav-group">
+            <button type="button" class="ov-lightbox-btn ov-lb-prev" data-ov-action="prev" ${hasPrev ? "" : "disabled"}>← Prev</button>
+            <span class="ov-lightbox-counter">${activeItemIdx + 1} / ${total}</span>
+            <button type="button" class="ov-lightbox-btn ov-lb-next" data-ov-action="next" ${hasNext ? "" : "disabled"}>Next →</button>
+          </div>
+          <button type="button" class="ov-lightbox-btn ov-lb-split" data-ov-action="toggle-split" aria-pressed="${splitMode ? "true" : "false"}">${splitMode ? "Full view" : "Split view"}</button>
+          <button type="button" class="ov-lightbox-btn ov-lb-close${splitMode ? " is-close-split" : ""}" data-ov-action="close" aria-label="${splitMode ? "Close split evidence viewer" : "Close evidence viewer"}">${splitMode ? "Close split ×" : "×"}</button>
         </div>
       </header>
       ${shaBannerHtml(ev)}
-      <div class="ov-lightbox-stage">${stageHtml}${stageDimsHtml}</div>
-      <section class="ov-lightbox-review" aria-label="Review Verdict">
+      <div class="ov-lightbox-stage">${stageHtml}${zoomBarHtml}${stageDimsHtml}</div>
+      <section class="ov-lightbox-review" aria-label="Review verdict">
         <div class="ov-review-top">
-          <span class="ov-review-heading">Review Verdict</span>
+          <span class="ov-review-heading">Review verdict</span>
           ${reviewMeta ? `<span class="ov-review-meta">${safeEsc(reviewMeta)}</span>` : ""}
           ${lastSavedFlash ? `<span class="ov-review-saved-badge">${safeEsc(lastSavedFlash)}</span>` : ""}
         </div>
-        <div class="ov-review-verdicts" role="group" aria-label="Review Verdict">
+        <div class="ov-review-verdicts" role="group" aria-label="Review verdict">
           ${OUTCOME_OPTIONS.map((opt) => `
             <button type="button" class="ov-verdict-btn" data-ov-outcome="${safeEsc(opt.key)}" data-tone="${safeEsc(opt.tone)}" aria-pressed="${selectedOutcome === opt.key ? "true" : "false"}" title="Shortcut: ${safeEsc(opt.shortcut)}">${safeEsc(opt.label)}</button>
           `).join("")}
@@ -1047,9 +1168,9 @@ export function createEvidenceLightbox({
           <div class="ov-review-actions">
             <span class="ov-review-hint"${showHint ? "" : " hidden"}>Select a verdict to save.</span>
             <button type="button" class="ov-lightbox-btn" data-ov-action="save" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save"}</button>
-            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-next" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save & Next"}</button>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="amend" ${hasEntryId ? "" : "disabled"}>Amend…</button>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="retract" ${hasEntryId ? "" : "disabled"}>Retract…</button>
+            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-next" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save & next"}</button>
+            <button type="button" class="ov-lightbox-btn" data-ov-action="amend" title="Save an updated version while keeping the original" ${hasEntryId ? "" : "disabled"}>Edit…</button>
+            <button type="button" class="ov-lightbox-btn" data-ov-action="retract" title="Mark this entry invalid while keeping it for audit" ${hasEntryId ? "" : "disabled"}>Mark invalid…</button>
           </div>
         </div>
       </section>
@@ -1430,6 +1551,10 @@ export function createEvidenceLightbox({
     }
   }
 
+  function notifyStateChange() {
+    if (stateChangeCb) stateChangeCb({ open: lightboxOpen, split: splitMode });
+  }
+
   function open(args = {}) {
     if (hidePeekFn) hidePeekFn();
     const { flat, startIdx } = normaliseOpenArgs(args);
@@ -1461,6 +1586,7 @@ export function createEvidenceLightbox({
     el.hidden = false;
     renderLightbox();
     dialogEl.focus();
+    notifyStateChange();
     return true;
   }
 
@@ -1489,6 +1615,7 @@ export function createEvidenceLightbox({
     if (toRestore && typeof toRestore.focus === "function" && toRestore.isConnected !== false) {
       try { toRestore.focus(); } catch {}
     }
+    notifyStateChange();
     return true;
   }
 
@@ -1497,9 +1624,19 @@ export function createEvidenceLightbox({
     if (backdropEl) backdropEl.classList.toggle("is-split", splitMode);
     if (dialogEl) {
       dialogEl.setAttribute("aria-modal", splitMode ? "false" : "true");
-      const btn = dialogEl.querySelector('[data-ov-action="toggle-split"]');
-      if (btn) btn.setAttribute("aria-pressed", splitMode ? "true" : "false");
+      const splitBtn = dialogEl.querySelector('[data-ov-action="toggle-split"]');
+      if (splitBtn) {
+        splitBtn.setAttribute("aria-pressed", splitMode ? "true" : "false");
+        splitBtn.textContent = splitMode ? "Full view" : "Split view";
+      }
+      const closeBtn = dialogEl.querySelector('[data-ov-action="close"]');
+      if (closeBtn) {
+        closeBtn.classList.toggle("is-close-split", splitMode);
+        closeBtn.setAttribute("aria-label", splitMode ? "Close split evidence viewer" : "Close evidence viewer");
+        closeBtn.textContent = splitMode ? "Close split ×" : "×";
+      }
     }
+    notifyStateChange();
     return splitMode;
   }
 

@@ -29,10 +29,12 @@ const VERDICT_META = {
 };
 
 const TRUTH_DOMAIN_LABELS = {
-  execution_reported: "Execution reported",
-  manual_observation: "Manual observation",
+  execution_reported: "Recorded by Canvas",
+  observed: "Manual note",
+  reviewed: "Reviewed",
+  manual_observation: "Manual note",
   automated_synthesis: "Automated action",
-  system_audit: "System audit",
+  system_audit: "System log",
   imported_artifact: "Imported artefact",
   environmental: "Environmental",
 };
@@ -51,10 +53,10 @@ const RELATION_TYPE_LABELS = {
   precedes: "Precedes",
   follows: "Follows",
   reply_to: "Reply to",
-  supersedes: "Supersedes",
-  superseded_by: "Superseded by",
-  amends: "Amends",
-  amended_by: "Amended by",
+  supersedes: "Replaces",
+  superseded_by: "Replaced by",
+  amends: "Edits",
+  amended_by: "Edited by",
   cites: "Cites",
   cited_by: "Cited by",
   references: "References",
@@ -77,7 +79,7 @@ function humaniseEnum(raw, labelMap, fallback) {
 }
 
 function formatTruthDomain(raw) {
-  return humaniseEnum(raw, TRUTH_DOMAIN_LABELS, "Execution reported");
+  return humaniseEnum(raw, TRUTH_DOMAIN_LABELS, "Recorded by Canvas");
 }
 
 function formatEntryKind(raw) {
@@ -197,7 +199,7 @@ function defaultFormatDur(ms) {
 }
 
 function executionOutcomeBadge(entry, retracted) {
-  if (retracted) return { label: "Retracted", tone: "bad" };
+  if (retracted) return { label: "Marked invalid", tone: "bad" };
   const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
   if (ro === "passed" || ro === "returned" || ro === "succeeded" || ro === "success" || ro === "ok") {
     return { label: "Passed", tone: "good" };
@@ -414,7 +416,7 @@ export function renderInspector(opts = {}) {
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
         </div>
       </div>
-      <div class="ov-empty-state">Select a journal row to inspect provenance, evidence, and lineage.</div>
+      <div class="ov-empty-state">Select a journal row to view its summary, evidence, details, and history.</div>
     `;
     if (el) el.innerHTML = emptyHtml;
     return emptyHtml;
@@ -468,7 +470,7 @@ export function renderInspector(opts = {}) {
 
     bodyHtml = `
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Execution Outcome &amp; Practitioner Verdict</span>
+        <span class="ov-stage-label">Outcome &amp; verdict</span>
         <div class="ov-stage-val ov-insp-badges" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <span class="ov-badge-group">
             <span class="ov-badge-key">Outcome</span>
@@ -479,20 +481,20 @@ export function renderInspector(opts = {}) {
             <span class="ov-pill is-${esc(verdictBadge.tone)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
           </span>
           <span class="ov-pill is-${esc(origin.tone)}">${esc(origin.label)}</span>
-          <span class="ov-pill" title="Provenance domain">${esc(formatTruthDomain(e.truthDomain))}</span>
-          <span class="ov-pill is-violet">r${revN}</span>
+          <span class="ov-pill" title="How this entry was recorded">${esc(formatTruthDomain(e.truthDomain))}</span>
+          <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
         </div>
         ${retracted && e.retractionReason ? `<div class="ov-form-error" style="margin-top:4px;">Reason: ${esc(e.retractionReason)}</div>` : ""}
       </div>
 
       <div class="ov-stage-card ov-insp-device-card">
-        <span class="ov-stage-label">Device, App &amp; Data Direction</span>
+        <span class="ov-stage-label">Phone, app &amp; direction</span>
         <div class="ov-stage-val">
           <div class="ov-insp-dev-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="ov-dev-dot" style="display:inline-block;width:9px;height:9px;border-radius:999px;background:${esc(devColor)};flex-shrink:0;" aria-hidden="true"></span>
             <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
             ${devId ? `<button type="button" class="ov-btn ov-btn-xs ov-insp-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
-            ${entry.device_epoch_id ? `<span class="ov-pill" title="Device epoch: ${esc(String(entry.device_epoch_id))}">Device epoch</span>` : ""}
+            ${entry.device_epoch_id ? `<span class="ov-pill" title="Phone state before wipe or reset">Phone baseline</span>` : ""}
           </div>
           <div class="ov-insp-app-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
             ${appIconHtml ? `<span class="ov-insp-app-icon" aria-hidden="true">${appIconHtml}</span>` : ""}
@@ -533,17 +535,17 @@ export function renderInspector(opts = {}) {
       </div>
 
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Expected Artefact</span>
+        <span class="ov-stage-label">Expected artefact</span>
         <div class="ov-stage-val">${e.expectedArtifact ? esc(e.expectedArtifact) : renderNull("none specified", esc)}</div>
       </div>
 
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Media Descriptor</span>
+        <span class="ov-stage-label">Media description</span>
         <div class="ov-stage-val">${e.mediaDescriptor ? esc(e.mediaDescriptor) : renderNull("none attached", esc)}</div>
       </div>
 
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Session &amp; Run</span>
+        <span class="ov-stage-label">Session &amp; run</span>
         <div class="ov-stage-val" style="display:flex;gap:5px;flex-wrap:wrap;">
           ${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : renderNull("no session", esc)}
           ${entry.scenario_run_id ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>` : ""}
@@ -551,14 +553,14 @@ export function renderInspector(opts = {}) {
       </div>
 
       <form class="ov-stage-card ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
-        <span class="ov-stage-label">Practitioner Verdict</span>
+        <span class="ov-stage-label">Practitioner review</span>
         <div class="ov-rev-actions" style="display:flex;flex-wrap:wrap;gap:4px;">
           ${buttons.map((b) => `<button type="button" class="ov-act-btn" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${e.outcome === b.key ? "true" : "false"}"${retracted ? " disabled" : ""}>${esc(b.label)}</button>`).join("")}
         </div>
         <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(e.outcome)}">
         <textarea class="ov-textarea" name="note" rows="3" maxlength="4000" placeholder="Add practitioner review note…"${retracted ? " disabled" : ""}>${esc(e.note)}</textarea>
         <div style="display:flex;justify-content:flex-end;">
-          <button type="submit" class="ov-btn ov-btn-primary ov-btn-xs"${retracted ? " disabled" : ""}>Save Review</button>
+          <button type="submit" class="ov-btn ov-btn-primary ov-btn-xs"${retracted ? " disabled" : ""}>Save review</button>
         </div>
       </form>
     `;
@@ -587,13 +589,13 @@ export function renderInspector(opts = {}) {
             </button>
           ` : ""}
           ${ref?.text ? `<pre class="ov-json-pre">${esc(String(ref.text))}</pre>` : ""}
-          ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded digest</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;">${esc(expectedSha)}</div></details>` : ""}
+          ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded file hash</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;">${esc(expectedSha)}</div></details>` : ""}
           ${safeFilePath ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
               <button type="button" class="ov-btn ov-btn-xs" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
               ${isSnip ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-snippet-path="${esc(rPath)}">${isLoadingSnip ? "Loading…" : "Preview snippet"}</button>` : ""}
             </div>
-          ` : (rPath ? `<div class="ov-form-error">Blocked unsupported evidence path scheme.</div>` : "")}
+          ` : (rPath ? `<div class="ov-form-error">Blocked unsupported evidence file path.</div>` : "")}
           ${vRes ? `
             <div class="ov-hash-mono">
               ${vRes.hash_match === true
@@ -612,7 +614,7 @@ export function renderInspector(opts = {}) {
             : `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`) : ""}
         </div>
       `;
-    }).join("") : `<div class="ov-empty-state">No evidence artefacts attached to this entry.</div>`;
+    }).join("") : `<div class="ov-empty-state">No evidence files attached to this entry.</div>`;
   } else if (activeTab === "values") {
     const params = e.params;
     const keys = Object.keys(params);
@@ -629,7 +631,7 @@ export function renderInspector(opts = {}) {
 
     bodyHtml = `
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Effective Parameters</span>
+        <span class="ov-stage-label">Current parameters</span>
         ${keys.length ? `
           <table class="ov-kv-table">
             <tbody>
@@ -646,7 +648,7 @@ export function renderInspector(opts = {}) {
       </div>
       <div class="ov-stage-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-          <span class="ov-stage-label">Read-Only JSON Payload</span>
+          <span class="ov-stage-label">Read-only JSON data</span>
           <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1">Copy JSON</button>
         </div>
         <pre class="ov-json-pre" id="ov-insp-json">${esc(prettyJson)}</pre>
@@ -663,32 +665,33 @@ export function renderInspector(opts = {}) {
 
     bodyHtml = `
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Revision Chain Identifiers</span>
+        <span class="ov-stage-label">Record history &amp; IDs</span>
+        <p class="ov-insp-hint">Original entry ID stays fixed. Each edit adds a new version (v2, v3…) without erasing history.</p>
         <table class="ov-kv-table">
           <tbody>
-            <tr><th>Original record</th><td class="ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("none", esc)}</td></tr>
-            <tr><th>Supersedes</th><td class="ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</td></tr>
-            <tr><th>Revision</th><td class="ov-hash-mono">r${esc(revN)}</td></tr>
+            <tr><th>Original entry</th><td class="ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("none", esc)}</td></tr>
+            <tr><th>Replaces version</th><td class="ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</td></tr>
+            <tr><th>Version</th><td class="ov-hash-mono">v${esc(revN)}</td></tr>
             <tr><th>Chain hash</th><td class="ov-hash-mono" title="${esc(ledgerHash)}">${ledgerHash ? esc(ledgerHash) : renderNull("none", esc)}</td></tr>
-            ${entry.device_epoch_id ? `<tr><th>Device epoch</th><td class="ov-hash-mono">${esc(String(entry.device_epoch_id))}</td></tr>` : ""}
+            ${entry.device_epoch_id ? `<tr><th title="Phone state before wipe or reset">Phone baseline</th><td class="ov-hash-mono">${esc(String(entry.device_epoch_id))}</td></tr>` : ""}
           </tbody>
         </table>
       </div>
 
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Session ↔ Run Hierarchy</span>
+        <span class="ov-stage-label">Session &amp; run</span>
         <div class="ov-stage-val">
-          Session: ${sessName ? esc(sessName) : renderNull("unbound", esc)}<br>
+          Session: ${sessName ? esc(sessName) : renderNull("Not in a session", esc)}<br>
           Run: ${entry.scenario_run_id ? esc(entry.scenario_name || entry.scenario_run_id) : renderNull("standalone", esc)}
         </div>
       </div>
 
       <div class="ov-stage-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-          <span class="ov-stage-label">Cross-Device &amp; Causal Relations</span>
-          <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-link">+ Add causal link</button>
+          <span class="ov-stage-label">Linked activities</span>
+          <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-link">+ Link activity</button>
         </div>
-        ${entry.clock_discrepancy ? `<div class="ov-form-error" style="border-color:var(--ov-warn);color:var(--ov-warn);">CONFLICT: raw timestamps invert this causal link (${esc(entry.clock_discrepancy.raw_inversion_ms ?? "")} ms). Raw UTC preserved.</div>` : ""}
+        ${entry.clock_discrepancy ? `<div class="ov-form-error" style="border-color:var(--ov-warn);color:var(--ov-warn);">Clock mismatch: raw timestamps put this linked activity out of order (${esc(entry.clock_discrepancy.raw_inversion_ms ?? "")} ms). Raw UTC kept.</div>` : ""}
         ${derived.length
           ? derived.map((rel) => renderRelationButton({
             esc,
@@ -702,7 +705,7 @@ export function renderInspector(opts = {}) {
       </div>
 
       <div class="ov-stage-card ov-reverse-citations" data-ov-reverse-citations="1">
-        <span class="ov-stage-label">Reverse Citations (${reverseCitations.length})</span>
+        <span class="ov-stage-label">Linked from (${reverseCitations.length})</span>
         ${reverseCitations.length
           ? reverseCitations.map((cit) => renderRelationButton({
             esc,
@@ -712,13 +715,13 @@ export function renderInspector(opts = {}) {
             deviceLabelById,
             eff,
           })).join("")
-          : `<div>${renderNull("no incoming citations", esc)}</div>`}
+          : `<div>${renderNull("no incoming links", esc)}</div>`}
       </div>
 
       <div class="ov-stage-card">
-        <span class="ov-stage-label">Append-Only Revision History</span>
+        <span class="ov-stage-label">Change history</span>
         <div class="ov-chain-item">
-          <div><strong>r${Number(entry.revision_n || 1)} · Original record</strong> (${esc(formatEntryKind(entry.entry_kind))})</div>
+          <div><strong>v${Number(entry.revision_n || 1)} · Original entry</strong> (${esc(formatEntryKind(entry.entry_kind))})</div>
           <div class="ov-hash-mono">${esc(entry.recorded_at || "")}</div>
           ${ledgerHash ? `<div class="ov-hash-mono" title="${esc(ledgerHash)}">SHA-256: ${esc(ledgerHash.slice(0, 20))}…</div>` : ""}
         </div>
@@ -727,7 +730,7 @@ export function renderInspector(opts = {}) {
           const amHash = String(am?.ledger_hash || "");
           return `
             <div class="ov-chain-item${isTomb ? " is-tombstone" : ""}">
-              <div><strong>r${Number(am?.revision_n || 2)} · ${isTomb ? "Retraction (tombstone)" : "Amendment"}</strong>${am?.practitioner_outcome ? ` · ${esc(practitionerVerdictBadge(am.practitioner_outcome).label)}` : ""}</div>
+              <div><strong>v${Number(am?.revision_n || 2)} · ${isTomb ? "Marked invalid (kept for audit)" : "Edited version"}</strong>${am?.practitioner_outcome ? ` · ${esc(practitionerVerdictBadge(am.practitioner_outcome).label)}` : ""}</div>
               <div>${esc(am?.amendment_reason || am?.retraction_reason || "")}</div>
               <div class="ov-hash-mono">${esc(am?.recorded_at || "")}</div>
               ${amHash ? `<div class="ov-hash-mono" title="${esc(amHash)}">SHA-256: ${esc(amHash.slice(0, 20))}…</div>` : ""}
@@ -739,10 +742,10 @@ export function renderInspector(opts = {}) {
   }
 
   const tabs = [
-    { id: "record", label: "Record View" },
+    { id: "record", label: "Summary" },
     { id: "evidence", label: `Evidence (${evCount})` },
-    { id: "values", label: "Values" },
-    { id: "lineage", label: "Lineage" },
+    { id: "values", label: "Details & JSON" },
+    { id: "lineage", label: "History & links" },
   ];
 
   const html = `
@@ -750,14 +753,14 @@ export function renderInspector(opts = {}) {
       <div class="ov-insp-head-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;">
         <span class="ov-insp-id" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
           <span>${esc(e.displayId)}</span>
-          <span class="ov-pill is-violet">r${revN}</span>
+          <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
         </span>
         <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
       </div>
       <div class="ov-insp-actions" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;width:100%;min-width:0;">
-        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-amend"${retracted ? " disabled" : ""}>Amend…</button>
-        <button type="button" class="ov-btn ov-btn-danger ov-btn-xs" data-ov-action="open-retract"${retracted ? " disabled" : ""}>Retract…</button>
-        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-bind-single"${retracted ? " disabled" : ""}>Bind…</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-amend" title="Save an updated version while keeping the original"${retracted ? " disabled" : ""}>Edit…</button>
+        <button type="button" class="ov-btn ov-btn-danger ov-btn-xs" data-ov-action="open-retract" title="Mark this entry invalid while keeping it for audit"${retracted ? " disabled" : ""}>Mark invalid…</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-bind-single" title="Link this entry to a recording session"${retracted ? " disabled" : ""}>Add to session…</button>
       </div>
     </div>
     <div class="ov-insp-tabs" role="tablist" aria-label="Inspector sections">

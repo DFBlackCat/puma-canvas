@@ -27,7 +27,7 @@ function defaultPurposeMeta(purpose) {
     return { label: "Sandbox", tone: "warn" };
   }
   if (key.includes("case") || key.includes("forens") || key.includes("ground")) {
-    return { label: "Ground Truth", tone: "accent" };
+    return { label: "Ground truth", tone: "accent" };
   }
   return { label: purpose ? String(purpose) : "Dataset", tone: "slate" };
 }
@@ -37,7 +37,7 @@ const DEFAULT_TRIAGE_ITEMS = [
   { key: "unreviewed", label: "Unreviewed", tone: "slate", group: "verdict" },
   { key: "confirmed", label: "Confirmed", tone: "good", group: "verdict" },
   { key: "partial", label: "Partial", tone: "warn", group: "verdict" },
-  { key: "failed", label: "Exec / Failed", tone: "bad", group: "exec", title: "Execution or review failed" },
+  { key: "failed", label: "Failed", tone: "bad", group: "exec", title: "Failed execution or review verdict" },
   { key: "manual", label: "Manual", tone: "violet", group: "origin", title: "Manually recorded observations" },
 ];
 
@@ -47,13 +47,13 @@ const DEFAULT_FILTER_OUTCOMES = [
   { value: "failed", label: "Failed" },
   { value: "inconclusive", label: "Inconclusive" },
   { value: "manual", label: "Manual" },
-  { value: "retracted", label: "Retracted" },
+  { value: "retracted", label: "Removed" },
 ];
 
 /**
  * Render Bar 1 (<= 44px):
- *   Active Session · Run pill + Start/Stop Session + compact clickable triage filter pills
- *   + GTD Info toggle + + Manual + Export + Settings.
+ *   Active Session · Run pill + Start/Stop + compact clickable triage filter pills
+ *   + optional Split view Close + Overview toggle + + Manual + Export + View options.
  */
 export function renderBarOne({
   esc = defaultEsc,
@@ -65,6 +65,7 @@ export function renderBarOne({
   exportOpen = false,
   settingsOpen = false,
   gtdOpen = false,
+  splitViewOpen = false,
   purposeMeta = defaultPurposeMeta,
   triageItems,
 } = {}) {
@@ -98,11 +99,8 @@ export function renderBarOne({
     const needSep = Boolean(prevGroup) && (item.groupStart === true || key === "failed" || key === "manual" || grp !== prevGroup);
     const sep = needSep ? `<span class="ov-triage-sep" aria-hidden="true">|</span>` : "";
     prevGroup = grp;
-    const rawLabel = String(item.label ?? "");
-    const label = key === "failed" && rawLabel.trim().toLowerCase() === "failed"
-      ? "Exec / Failed"
-      : rawLabel;
-    const titleText = item.title || (key === "failed" ? "Execution or review failed" : (key === "manual" ? "Manually recorded observations" : ""));
+    const label = String(item.label ?? "");
+    const titleText = item.title || (key === "failed" ? "Failed execution or review verdict" : (key === "manual" ? "Manually recorded observations" : ""));
     const titleAttr = titleText ? ` title="${esc(titleText)}"` : "";
     return `${sep}
       <button type="button" class="ov-triage-btn" data-ov-triage="${esc(key)}"${tone}${titleAttr} aria-pressed="${isActive ? "true" : "false"}">
@@ -129,21 +127,22 @@ export function renderBarOne({
     </div>
 
     <div class="ov-bar-1-right">
-      <button type="button" class="ov-btn${gtdOpen ? " is-active" : ""}" data-ov-action="toggle-gtd" aria-expanded="${gtdOpen ? "true" : "false"}" title="Dataset overview &amp; metadata">Dataset Info</button>
+      ${splitViewOpen ? `<button type="button" class="ov-btn ov-btn-split-close" data-ov-action="close-split-view" title="Close split evidence viewer">Split view · Close ×</button>` : ""}
+      <button type="button" class="ov-btn${gtdOpen ? " is-active" : ""}" data-ov-action="toggle-gtd" aria-expanded="${gtdOpen ? "true" : "false"}" title="Dataset overview and phone details">Overview</button>
       <button type="button" class="ov-btn ov-btn-primary" data-ov-action="open-manual">+ Manual</button>
       <button type="button" class="ov-btn${exportOpen ? " is-active" : ""}" data-ov-action="toggle-export" aria-pressed="${exportOpen ? "true" : "false"}">Export</button>
-      <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}">Settings</button>
+      <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}">View options</button>
     </div>
   `;
 }
 
 /**
  * Render Bar 2 (<= 42px):
- *   Compact selects (#ov-flt-device, #ov-flt-app, #ov-flt-sessrun, #ov-flt-outcome),
- *   #ov-flt-search (with subtle Ctrl+K hint inside), WHERE toggle button,
- *   View switcher (Ledger | Run-Step | App-Grouped),
- *   Density switcher (Compact | Detailed | Technical),
- *   Order toggle (UTC | Causal).
+ *   Multi-select Phones trigger (#ov-flt-device-btn), compact selects
+ *   (#ov-flt-app, #ov-flt-sessrun, #ov-flt-outcome), #ov-flt-search
+ *   (with subtle Ctrl+K hint inside), Filter query toggle button,
+ *   contextual Reset filters button, View switcher (Ledger | Run-Step | App-Grouped),
+ *   Density switcher (Compact | Detailed | Technical), Order toggle (Time order | Linked order).
  */
 export function renderBarTwo({
   esc = defaultEsc,
@@ -153,13 +152,15 @@ export function renderBarTwo({
   sessions = [],
   runs = [],
   filters = {},
+  selectedDeviceIds,
+  activeFilterCount = 0,
   whereOpen = false,
   whereApplied = false,
   viewMode = "ledger",
   density = "detailed",
   sortMode = "utc",
   filterOutcomes,
-  tz = "UTC",
+  tz = "Europe/London",
 } = {}) {
   if (!el) return;
 
@@ -169,6 +170,31 @@ export function renderBarTwo({
   const sessList = asArray(sessions);
   const runList = asArray(runs);
   const outcomeList = asArray(filterOutcomes).length ? filterOutcomes : DEFAULT_FILTER_OUTCOMES;
+
+  const selDevSet = new Set();
+  if (selectedDeviceIds instanceof Set || Array.isArray(selectedDeviceIds)) {
+    for (const id of selectedDeviceIds) {
+      if (id !== undefined && id !== null && String(id) !== "") {
+        selDevSet.add(String(id));
+      }
+    }
+  } else if (flt.device_id) {
+    selDevSet.add(String(flt.device_id));
+  }
+  const selDevCount = selDevSet.size;
+  const devLabelOf = (d) => String(d?.alias || d?.display_label || d?.label || d?.model || d?.id || "");
+  const selDevNames = Array.from(selDevSet).map((id) => {
+    const match = devList.find((d) => String(d?.id ?? "") === id);
+    return match ? devLabelOf(match) : id;
+  });
+  const phoneBtnLabel = selDevCount === 0
+    ? "Phones: All"
+    : (selDevCount === 1 ? `Phones: ${selDevNames[0]}` : `Phones: ${selDevCount} selected`);
+  const phoneBtnTitle = selDevCount === 0
+    ? "Filter by phones (all shown)"
+    : `Selected phones: ${selDevNames.join(", ")}`;
+
+  const fltCount = Math.max(0, Number(activeFilterCount || 0));
 
   const srVal = flt.session_id
     ? `sess:${flt.session_id}`
@@ -180,14 +206,7 @@ export function renderBarTwo({
 
   el.innerHTML = `
     <div class="ov-bar-2-filters">
-      <select class="ov-select ov-flt-sel" id="ov-flt-device" aria-label="Filter by device">
-        <option value="">Device: All</option>
-        ${devList.map((d) => {
-          const val = String(d?.id ?? "");
-          const lbl = d?.alias || d?.display_label || d?.label || d?.model || val;
-          return `<option value="${esc(val)}"${val === flt.device_id ? " selected" : ""}>${esc(lbl)}</option>`;
-        }).join("")}
-      </select>
+      <button type="button" class="ov-select ov-flt-sel ov-multi-btn${selDevCount > 0 ? " is-active" : ""}" id="ov-flt-device-btn" data-ov-action="toggle-device-filter" aria-haspopup="dialog" aria-expanded="false" aria-label="Filter by phones" title="${esc(phoneBtnTitle)}">${esc(phoneBtnLabel)}</button>
 
       <select class="ov-select ov-flt-sel" id="ov-flt-app" aria-label="Filter by app">
         <option value="">App: All</option>
@@ -205,14 +224,14 @@ export function renderBarTwo({
           const lbl = s?.name || sid;
           return `<option value="sess:${esc(sid)}"${srVal === `sess:${sid}` ? " selected" : ""}>${esc(lbl)}${s?.status === "recording" ? " ●" : ""}</option>`;
         }).join("")}</optgroup>` : ""}
-        ${runList.length ? `<optgroup label="Scenario Runs">${runList.map((r) => {
+        ${runList.length ? `<optgroup label="Scenario runs">${runList.map((r) => {
           const rid = String(r?.id ?? "");
           const lbl = r?.scenario_name || r?.name || rid;
           return `<option value="run:${esc(rid)}"${srVal === `run:${rid}` ? " selected" : ""}>${esc(lbl)}</option>`;
         }).join("")}</optgroup>` : ""}
       </select>
 
-      <select class="ov-select ov-flt-sel" id="ov-flt-outcome" aria-label="Filter by execution outcome">
+      <select class="ov-select ov-flt-sel" id="ov-flt-outcome" aria-label="Filter by outcome">
         ${outcomeList.map((o) => `
           <option value="${esc(o.value)}"${o.value === flt.outcome ? " selected" : ""}>${esc(o.label)}</option>
         `).join("")}
@@ -224,7 +243,8 @@ export function renderBarTwo({
       <span class="ov-kbd ov-search-kbd" aria-hidden="true">Ctrl+K</span>
     </div>
 
-    <button type="button" class="ov-btn ov-bar2-btn${whereOpen || whereApplied ? " is-active" : ""}" data-ov-action="toggle-where" aria-expanded="${whereOpen ? "true" : "false"}" title="Toggle WHERE query editor (Ctrl+L)">WHERE</button>
+    <button type="button" class="ov-btn ov-bar2-btn${whereOpen || whereApplied ? " is-active" : ""}" data-ov-action="toggle-where" aria-expanded="${whereOpen ? "true" : "false"}" title="Open filter query box (Ctrl+L)">Filter query</button>
+    ${fltCount > 0 ? `<button type="button" class="ov-btn ov-btn-reset" id="ov-reset-filters-btn" data-ov-action="reset-filters" title="Clear all filters and query">${fltCount > 1 ? `Reset filters (${fltCount})` : "Reset filters"}</button>` : ""}
 
     <div class="ov-bar-2-modes">
       <div class="ov-seg" role="group" aria-label="View mode">
@@ -239,7 +259,7 @@ export function renderBarTwo({
         <button type="button" class="ov-seg-btn" data-ov-density="technical" aria-pressed="${density === "technical" ? "true" : "false"}">Technical</button>
       </div>
 
-      <button type="button" class="ov-btn ov-bar2-btn${isCausal ? " is-active" : ""}" data-ov-action="toggle-sort" aria-pressed="${isCausal ? "true" : "false"}" title="Toggle chronological order (Display TZ: ${esc(tz)})">${isCausal ? "Causal" : "UTC"}</button>
+      <button type="button" class="ov-btn ov-bar2-btn${isCausal ? " is-active" : ""}" data-ov-action="toggle-sort" aria-pressed="${isCausal ? "true" : "false"}" title="Switch between time order and linked order (Time zone: ${esc(tz)})">${isCausal ? "Linked order" : "Time order"}</button>
     </div>
   `;
 

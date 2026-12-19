@@ -131,6 +131,19 @@ function normalisePeekItem(raw) {
   };
 }
 
+function formatKindLabel(kind) {
+  const k = String(kind || "").trim().toLowerCase();
+  if (!k || k === "file" || k === "artifact" || k === "artefact") return "Artefact";
+  if (k.includes("screenshot") || k.includes("image") || k.includes("photo")) return "Screenshot";
+  if (k.includes("gtl")) return "GTL log";
+  if (k.includes("xml") || k.includes("hierarchy")) return "UI layout (XML)";
+  if (k.includes("jsonl") || k.includes("json")) return "JSON data";
+  if (k.includes("csv")) return "CSV table";
+  if (k.includes("log") || k.includes("text") || k.includes("txt")) return "Log excerpt";
+  const cleaned = k.replace(/[_-]+/g, " ").trim();
+  return cleaned ? `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}` : "Artefact";
+}
+
 function clampTextSnippet(text, maxLines, maxBytes) {
   const raw = String(text ?? "");
   let truncated = false;
@@ -281,6 +294,10 @@ function injectPeekStylesOnce() {
   color: var(--ov-text-muted, #9aa8ba);
   border-top: 1px solid var(--ov-border, #2d3748);
   padding-top: 6px;
+}
+:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-foot) {
+  color: var(--ov-text-muted, #4f5d70);
+  border-top-color: var(--ov-border, #d0d7de);
 }
 `;
   document.head.appendChild(style);
@@ -454,8 +471,8 @@ export function createHoverPeek({
       ${metaParts.length ? `<div class="ov-peek-meta">${metaParts.join("")}</div>` : ""}
       <div class="ov-peek-body">${bodyHtml}</div>
       <div class="ov-peek-foot">
-        <span>Click to expand in viewer</span>
-        <span>${safeEsc(ev.kind || "artefact")}</span>
+        <span>Click to open full viewer</span>
+        <span>${safeEsc(formatKindLabel(ev.kind))}</span>
       </div>
     `;
   }
@@ -504,12 +521,12 @@ export function createHoverPeek({
           img.addEventListener("error", () => {
             if (mySeq !== reqSeq || el.hidden) return;
             const body = el.querySelector(".ov-peek-body");
-            if (body) body.innerHTML = `<div class="ov-peek-status">Preview unavailable</div>`;
+            if (body) body.innerHTML = `<div class="ov-peek-status">Image preview unavailable</div>`;
             positionPopover(targetEl);
           }, { once: true });
         }
       } else {
-        renderContent(norm, `<div class="ov-peek-status">Preview unavailable</div>`);
+        renderContent(norm, `<div class="ov-peek-status">Image preview unavailable</div>`);
       }
       el.hidden = false;
       positionPopover(targetEl);
@@ -529,7 +546,7 @@ export function createHoverPeek({
     }
 
     if (ev.isText && ev.path && snippetFetcher) {
-      renderContent(norm, `<div class="ov-peek-status">Loading snippet…</div>`);
+      renderContent(norm, `<div class="ov-peek-status">Loading preview…</div>`);
       el.hidden = false;
       positionPopover(targetEl);
       loadSnippetCached(ev.path)
@@ -553,7 +570,7 @@ export function createHoverPeek({
         })
         .catch(() => {
           if (mySeq !== reqSeq || el.hidden) return;
-          renderContent(norm, `<div class="ov-peek-status">Snippet unavailable</div>`);
+          renderContent(norm, `<div class="ov-peek-status">Text preview unavailable</div>`);
           positionPopover(targetEl);
         });
       return;

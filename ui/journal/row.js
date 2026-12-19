@@ -201,6 +201,78 @@ function summarizeParams(params) {
   return parts;
 }
 
+function plainLabel(value) {
+  let s = String(value ?? "");
+  if (!s) return s;
+  s = s.replace(/\bUnbound\b/g, "No session");
+  s = s.replace(/\bunbound\b/g, "no session");
+  s = s.replace(/\bRetracted\b/g, "Removed");
+  s = s.replace(/\bretracted\b/g, "removed");
+  s = s.replace(/\bDevice epoch\b/gi, "Phone baseline");
+  s = s.replace(/\bSystem [Aa]udit\b/g, "System event");
+  s = s.replace(/\bsystem audit\b/gi, "system event");
+  s = s.replace(/\bAudit\b/g, "System event");
+  return s;
+}
+
+function columnAliasId(id) {
+  if (id === "ts") return "timestamp";
+  if (id === "timestamp") return "ts";
+  return "";
+}
+
+function orderRowCols(cols, columnOrder) {
+  const colList = Array.isArray(cols) ? cols.filter((c) => c && c.id && c.id !== "chk") : [];
+  if (!colList.length) return [];
+
+  const byId = new Map();
+  const rest = [];
+  for (const col of colList) {
+    if (!byId.has(col.id)) {
+      byId.set(col.id, col);
+      rest.push(col);
+    }
+  }
+
+  if (!Array.isArray(columnOrder) || !columnOrder.length) return rest;
+
+  const ordered = [];
+  const used = new Set();
+  for (const rawId of columnOrder) {
+    const id = String(rawId || "").trim();
+    if (!id || id === "chk") continue;
+    let matchedId = byId.has(id) ? id : "";
+    if (!matchedId) {
+      const alias = columnAliasId(id);
+      if (alias && byId.has(alias)) matchedId = alias;
+    }
+    if (!matchedId || used.has(matchedId)) continue;
+    used.add(matchedId);
+    ordered.push(byId.get(matchedId));
+  }
+
+  for (const col of rest) {
+    if (!used.has(col.id)) ordered.push(col);
+  }
+  return ordered;
+}
+
+function resolveVerdictOptions(customOptions) {
+  const customLabels = new Map();
+  if (Array.isArray(customOptions)) {
+    for (const opt of customOptions) {
+      const k = normalizeVerdictKey(opt?.key ?? opt?.value);
+      if (k && opt?.label !== undefined && opt?.label !== null && String(opt.label).trim() !== "") {
+        customLabels.set(k, String(opt.label));
+      }
+    }
+  }
+  return DEFAULT_VERDICT_OPTIONS.map((def) => ({
+    key: def.key,
+    label: customLabels.get(def.key) || def.label,
+  }));
+}
+
 function fallbackOriginChip(entry) {
   const orig = String(
     entry?.effective_origin_class ||
@@ -213,13 +285,13 @@ function fallbackOriginChip(entry) {
   );
   if (orig === "environmental") return { label: "Env", tone: "warn", title: "Environmental observation" };
   if (orig === "manual_observation") return { label: "Manual", tone: "violet", title: "Manual practitioner observation" };
-  if (orig === "system_audit") return { label: "System", tone: "slate", title: "System audit / lifecycle event" };
+  if (orig === "system_audit") return { label: "System event", tone: "slate", title: "System event / lifecycle record" };
   if (orig === "imported_artifact") return { label: "Import", tone: "accent", title: "Imported artefact record" };
   return { label: "Auto", tone: "accent", title: "Automated execution synthesis" };
 }
 
 function fallbackStatePill(entry, retracted, outcome) {
-  if (retracted) return { label: "Retracted", tone: "bad" };
+  if (retracted) return { label: "Removed", tone: "bad" };
   const ro = String(entry?.run_outcome || "").toLowerCase();
   const po = String(outcome || "unreviewed").toLowerCase();
   if (ro === "failed") return { label: "Failed", tone: "bad" };
@@ -334,13 +406,13 @@ export function renderRelationLinks(entry, { esc = fallbackEsc, entriesById, dev
     }
 
     const detailParts = [
-      friendlyRel ? `Relation: ${friendlyRel}` : "",
+      friendlyRel ? `Linked: ${friendlyRel}` : "",
       `Target: ${peerDisp}`,
-      peerDevAlias ? `Device: ${peerDevAlias}` : "",
+      peerDevAlias ? `Phone: ${peerDevAlias}` : "",
       rel?.note ? String(rel.note) : "",
     ].filter(Boolean);
     const titleText = detailParts.join(" · ");
-    const ariaText = `Jump to related entry ${peerDisp}${friendlyRel ? ` (${friendlyRel})` : ""}${peerDevAlias ? ` on ${peerDevAlias}` : ""}`;
+    const ariaText = `Jump to linked entry ${peerDisp}${friendlyRel ? ` (${friendlyRel})` : ""}${peerDevAlias ? ` on ${peerDevAlias}` : ""}`;
 
     parts.push(
       `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(peerId)}" aria-label="${esc(ariaText)}" title="${esc(titleText)}">${esc(labelText)}</button>`,
@@ -348,7 +420,7 @@ export function renderRelationLinks(entry, { esc = fallbackEsc, entriesById, dev
   }
 
   if (derived.length > maxShown) {
-    parts.push(`<span class="ov-pill" title="${esc(`${derived.length - maxShown} more relations`)}">+${derived.length - maxShown}</span>`);
+    parts.push(`<span class="ov-pill" title="${esc(`${derived.length - maxShown} more linked entries`)}">+${derived.length - maxShown}</span>`);
   }
 
   return parts.length
@@ -371,12 +443,12 @@ function buildActivityCellHtml(entry, {
   retractionReason,
 }) {
   const sessionPill = sessId
-    ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(sessId)}" title="Filter to session">${esc(sessName || sessId)}</button>`
+    ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(sessId)}" title="Filter to session">${esc(plainLabel(sessName || sessId))}</button>`
     : "";
   const runPill = entry?.scenario_run_id
-    ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run">${esc(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12))}</button>`
+    ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run">${esc(plainLabel(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12)))}</button>`
     : "";
-  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(activityTitle)}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(origin.title)}">${esc(origin.label)}</span>${sessionPill}${runPill}</div>`;
+  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${sessionPill}${runPill}</div>`;
 
   if (density === "compact") {
     return line1;
@@ -385,7 +457,7 @@ function buildActivityCellHtml(entry, {
   if (density === "technical") {
     const chips = [
       `<span class="ov-tech-chip">${esc(dispId)}</span>`,
-      `<span class="ov-tech-chip is-violet">r${esc(revN)}</span>`,
+      `<span class="ov-tech-chip is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>`,
     ];
     if (entry?.exit_code !== null && entry?.exit_code !== undefined && entry?.exit_code !== "") {
       const exitNum = Number(entry.exit_code);
@@ -412,7 +484,7 @@ function buildActivityCellHtml(entry, {
   if (errMsg) {
     subParts.push(`<span class="ov-activity-err" title="${esc(errMsg)}">error: ${esc(truncateText(errMsg, 84))}</span>`);
   } else if (retracted && retractionReason) {
-    subParts.push(`<span class="ov-activity-err" title="${esc(retractionReason)}">retracted: ${esc(truncateText(retractionReason, 72))}</span>`);
+    subParts.push(`<span class="ov-activity-err" title="${esc(retractionReason)}">removed: ${esc(truncateText(retractionReason, 72))}</span>`);
   }
 
   if (!subParts.length) return line1;
@@ -421,7 +493,7 @@ function buildActivityCellHtml(entry, {
 
 export function renderEntryRow(entry, ctx = {}) {
   const esc = typeof ctx.esc === "function" ? ctx.esc : fallbackEsc;
-  const cols = Array.isArray(ctx.cols) ? ctx.cols : [];
+  const cols = orderRowCols(ctx.cols, ctx.columnOrder);
   const rowIndex = Number.isFinite(ctx.rowIndex) ? ctx.rowIndex : 2;
   const density = normaliseDensity(ctx.density);
   const selected = Boolean(ctx.selected);
@@ -430,9 +502,7 @@ export function renderEntryRow(entry, ctx = {}) {
   const devColorFor = typeof ctx.devColorFor === "function" ? ctx.devColorFor : () => "#3b82f6";
   const safeAppIcon = typeof ctx.safeAppIcon === "function" ? ctx.safeAppIcon : () => "";
   const directions = ctx.directions && typeof ctx.directions === "object" ? ctx.directions : DEFAULT_DIRECTIONS;
-  const verdictOptions = Array.isArray(ctx.verdictOptions) && ctx.verdictOptions.length
-    ? ctx.verdictOptions
-    : DEFAULT_VERDICT_OPTIONS;
+  const verdictOptions = resolveVerdictOptions(ctx.verdictOptions);
   const formatTs = typeof ctx.formatTs === "function"
     ? ctx.formatTs
     : (raw) => String(raw || "");
@@ -489,14 +559,15 @@ export function renderEntryRow(entry, ctx = {}) {
   const cells = cols.map((col) => {
     switch (col.id) {
       case "id":
-        return `<td role="gridcell" class="is-${esc(col.id)} is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet">r${esc(revN)}</span>` : ""}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
 
+      case "ts":
       case "timestamp":
         return `<td role="gridcell" class="is-${esc(col.id)} is-ts"><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span></div></td>`;
 
       case "device":
         if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
-        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(devLabel)}"><span class="ov-device-cell"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename device ${esc(devLabel)}" title="Rename device alias">${PENCIL_ICON_SVG}</button></span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(devLabel)}"><span class="ov-device-cell"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
 
       case "app":
         return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-app-cell" title="${esc(appLabel)}">${appSvg}${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
@@ -520,7 +591,7 @@ export function renderEntryRow(entry, ctx = {}) {
       case "state":
       case "execution": {
         const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
-        return `<td role="gridcell" class="${stateCls}"><span class="ov-pill is-${esc(st.tone)}">${esc(st.label)}</span></td>`;
+        return `<td role="gridcell" class="${stateCls}"><span class="ov-pill is-${esc(st.tone)}">${esc(plainLabel(st.label))}</span></td>`;
       }
 
       case "relations":
@@ -542,7 +613,7 @@ export function renderEntryRow(entry, ctx = {}) {
           const isSelected = po === optKey;
           return `<option value="${esc(optKey)}"${isSelected ? " selected" : ""}>${esc(optLabel)}</option>`;
         }).join("");
-        return `<td role="gridcell" class="${reviewCls}"><span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Practitioner verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span></td>`;
+        return `<td role="gridcell" class="${reviewCls}"><span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select="1" data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Review verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span></td>`;
       }
 
       case "notes":

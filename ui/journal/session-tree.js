@@ -124,7 +124,7 @@ function shortDisambiguator(device) {
 }
 
 /**
- * Renders the collapsible Runs, Sessions & Participating Phones tree pane.
+ * Renders the collapsible Runs, recording sessions, and phones tree pane.
  * Updates `el.innerHTML` when `el` is supplied and always returns the HTML string.
  */
 export function renderSessionTree({
@@ -135,6 +135,7 @@ export function renderSessionTree({
   devices = [],
   entries = [],
   filters = {},
+  selectedDeviceIds = null,
   selectedCount = 0,
   editingDeviceId = null,
   devColorFor,
@@ -229,13 +230,28 @@ export function renderSessionTree({
     if (key) aliasFreq.set(key, (aliasFreq.get(key) || 0) + 1);
   }
 
-  const isAllActive = !f.session_id && !f.scenario_run_id && !f.device_id;
+  const activeDevSet = new Set();
+  if (selectedDeviceIds instanceof Set) {
+    for (const id of selectedDeviceIds) {
+      const s = String(id ?? "").trim();
+      if (s) activeDevSet.add(s);
+    }
+  } else if (Array.isArray(selectedDeviceIds)) {
+    for (const id of selectedDeviceIds) {
+      const s = String(id ?? "").trim();
+      if (s) activeDevSet.add(s);
+    }
+  } else if (f.device_id != null && String(f.device_id).trim() !== "") {
+    activeDevSet.add(String(f.device_id).trim());
+  }
+
+  const isAllActive = !f.session_id && !f.scenario_run_id && activeDevSet.size === 0;
   const totalCount = entryList.length;
 
   const sessionsHtml = sessionList.length
     ? sessionList.map((sess) => {
       const sid = String(sess?.id ?? "");
-      const name = String(sess?.name || sid || "Unnamed Session");
+      const name = String(sess?.name || sid || "Unnamed session");
       const pm = resolvePurpose(sess?.dataset_purpose) || defaultPurposeMeta(sess?.dataset_purpose);
       const isRecording = String(sess?.status || "").toLowerCase() === "recording";
       const isActive = String(f.session_id || "") === sid && !f.scenario_run_id;
@@ -274,13 +290,13 @@ export function renderSessionTree({
           <div class="ov-tree-session-meta" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;">
             <span class="ov-pill is-${e(pm.tone || "accent")}" title="${e(pm.desc || pm.label)}">${e(pm.label)}</span>
             ${manualCount > 0 ? `<span class="ov-pill is-violet" title="${e(manualCount)} manual ${manualCount === 1 ? "observation" : "observations"}">${e(manualCount)} manual</span>` : ""}
-            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Edit dataset metadata &amp; environment snapshot" aria-label="Edit dataset metadata for ${e(name)}" style="margin-left:auto;flex:0 0 auto;white-space:nowrap;">Info</button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Recording session details" aria-label="Recording session details for ${e(name)}" style="margin-left:auto;flex:0 0 auto;white-space:nowrap;">Info</button>
           </div>
           ${childRunsHtml ? `<div class="ov-tree-session-runs">${childRunsHtml}</div>` : ""}
         </div>
       `;
     }).join("")
-    : `<div class="ov-tree-empty">No named sessions yet. Start one below to organise captures.</div>`;
+    : `<div class="ov-tree-empty">No recording sessions yet. Start one below to organise captures.</div>`;
 
   const unboundRunsHtml = unboundRuns.length
     ? unboundRuns.map((run) => {
@@ -307,11 +323,11 @@ export function renderSessionTree({
       const aliasKey = rawAlias.toLowerCase();
       const needsDisambig = aliasKey && (aliasFreq.get(aliasKey) || 0) > 1;
       const disambig = needsDisambig ? shortDisambiguator(d) : "";
-      const displayName = rawAlias || String(d?.model || did || "Unknown handset");
+      const displayName = rawAlias || String(d?.model || did || "Unknown phone");
       const subtitle = formatDeviceSubtitle(d);
       const dotColor = safeColour(resolveColor(did));
       const isEditing = editingDeviceId != null && String(editingDeviceId) === did;
-      const isActive = String(f.device_id || "") === did;
+      const isActive = activeDevSet.has(did);
       const devCount = Number.isFinite(Number(d?.entry_count))
         ? Number(d.entry_count)
         : (deviceEntryCounts.get(did) || 0);
@@ -336,7 +352,8 @@ export function renderSessionTree({
 
       return `
         <div class="ov-tree-device-row${isActive ? " is-active" : ""}" data-ov-device-row="${e(did)}" style="display:flex;align-items:center;gap:4px;">
-          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}" style="flex:1 1 auto;min-width:0;width:auto;">
+          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}" title="Click to toggle filter for ${e(displayName)}" style="flex:1 1 auto;min-width:0;width:auto;">
+            <span class="ov-tree-chk" aria-hidden="true">${isActive ? "✓" : ""}</span>
             <span class="ov-dev-dot" style="background:${e(dotColor)};" aria-hidden="true"></span>
             <span class="ov-tree-device-text" style="display:flex;flex-direction:column;flex:1 1 auto;min-width:0;">
               <span class="ov-tree-label" title="${e(displayName)}">${e(displayName)}${disambig ? ` <span class="ov-tree-disambig">(${e(disambig)})</span>` : ""}</span>
@@ -344,36 +361,36 @@ export function renderSessionTree({
             </span>
             ${devCount > 0 ? `<span class="ov-tree-count">${e(devCount)}</span>` : ""}
           </button>
-          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename device alias" aria-label="Rename device alias for ${e(displayName)}" style="flex:0 0 auto;">${EDIT_ICON_SVG}</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename phone alias" aria-label="Rename phone alias for ${e(displayName)}" style="flex:0 0 auto;">${EDIT_ICON_SVG}</button>
         </div>
       `;
     }).join("")
-    : `<div class="ov-tree-empty">No participating handsets recorded yet.</div>`;
+    : `<div class="ov-tree-empty">No phones recorded yet.</div>`;
 
   const html = `
     <div class="ov-pane-head">
-      <span class="ov-pane-title">RUNS &amp; SESSIONS</span>
+      <span class="ov-pane-title">Runs &amp; sessions</span>
       <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-tree" title="Collapse sessions pane" aria-label="Collapse sessions pane">×</button>
     </div>
-    <div class="ov-tree-scroll" role="navigation" aria-label="Sessions, runs, and participating phones">
+    <div class="ov-tree-scroll" role="navigation" aria-label="Recording sessions, standalone runs, and phones">
       <button type="button" class="ov-tree-node ov-tree-root${isAllActive ? " is-active" : ""}" data-ov-tree-all="1" aria-pressed="${isAllActive ? "true" : "false"}">
-        <span class="ov-tree-label">All Entries</span>
+        <span class="ov-tree-label">All entries</span>
         <span class="ov-tree-count">${e(totalCount)}</span>
       </button>
 
-      <div class="ov-tree-sec-label">Named Sessions</div>
+      <div class="ov-tree-sec-label">Recording sessions</div>
       <div class="ov-tree-sec-group">${sessionsHtml}</div>
 
-      <div class="ov-tree-sec-label">Unbound Scenario Runs</div>
+      <div class="ov-tree-sec-label" title="Runs not added to a recording session">Standalone runs</div>
       <div class="ov-tree-sec-group">${unboundRunsHtml}</div>
 
-      <div class="ov-tree-sec-label">Participating Phones</div>
+      <div class="ov-tree-sec-label" title="Click one or more phones to filter">Phones</div>
       <div class="ov-tree-sec-group">${devicesHtml}</div>
     </div>
     <div class="ov-tree-footer">
       <div class="ov-tree-footer-row">
-        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="start-session">+ New Session</button>
-        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="open-bind"${countSelected > 0 ? "" : " disabled"}>Bind (${e(countSelected)})</button>
+        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="start-session">+ New session</button>
+        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="open-bind"${countSelected > 0 ? "" : " disabled"}>Add to session (${e(countSelected)})</button>
       </div>
     </div>
   `;

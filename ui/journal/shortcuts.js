@@ -68,6 +68,8 @@ function isFocusedOnRow(target) {
  * interactive-control, and Escape dismissal-stack guards.
  *
  * @param {object} handlers
+ * @param {() => boolean} [handlers.onClosePopovers]
+ * @param {({ colId: string, delta: -1|1 }) => void} [handlers.onReorderColumn]
  * @param {() => boolean} [handlers.isAliasEditOpen]
  * @param {() => void} [handlers.closeAliasEdit]
  * @returns {() => void} unbind cleanup function
@@ -97,8 +99,12 @@ export function bindJournalShortcuts(handlers = {}) {
     }
 
     // Strict Escape dismissal stack:
-    // Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal
+    // Popovers -> Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal
     if (key === "Escape") {
+      if (handlers.onClosePopovers?.()) {
+        e.preventDefault();
+        return;
+      }
       if (handlers.isHoverOpen?.()) {
         e.preventDefault();
         handlers.closeHover?.();
@@ -133,6 +139,22 @@ export function bindJournalShortcuts(handlers = {}) {
         e.preventDefault();
         handlers.closeModal?.();
         return;
+      }
+      return;
+    }
+
+    // Accessible column reorder shortcut (Alt+ArrowLeft / Alt+ArrowRight on draggable header).
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (key === "ArrowLeft" || key === "ArrowRight")) {
+      if (isEditableTarget(e.target)) return;
+      if (handlers.isLightboxOpen?.() || handlers.isPaletteOpen?.() || handlers.isModalOpen?.()) return;
+      const th = e.target?.closest?.("th[data-ov-col-drag]");
+      if (th) {
+        const colId = String(th.getAttribute?.("data-ov-col-drag") || th.dataset?.ovColDrag || "").trim();
+        if (colId) {
+          e.preventDefault();
+          handlers.onReorderColumn?.({ colId, delta: key === "ArrowLeft" ? -1 : 1 });
+          return;
+        }
       }
       return;
     }

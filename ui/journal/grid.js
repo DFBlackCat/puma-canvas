@@ -98,8 +98,122 @@ function countEvidence(items) {
   return total;
 }
 
+const PLAIN_COLUMN_LABELS = {
+  id: "ID",
+  ts: "Time",
+  timestamp: "Time",
+  device: "Phone",
+  app: "App",
+  activity: "Activity",
+  state: "Execution",
+  execution: "Execution",
+  relations: "Linked",
+  evidence: "Evidence",
+  review: "Verdict",
+  verdict: "Verdict",
+  notes: "Notes",
+};
+
+const FILTERABLE_COLUMN_IDS = new Set([
+  "id",
+  "ts",
+  "timestamp",
+  "device",
+  "app",
+  "activity",
+  "state",
+  "execution",
+  "evidence",
+  "review",
+  "verdict",
+  "notes",
+]);
+
+function resolveColumnLabel(col) {
+  const id = String(col?.id || "");
+  if (Object.prototype.hasOwnProperty.call(PLAIN_COLUMN_LABELS, id)) {
+    return PLAIN_COLUMN_LABELS[id];
+  }
+  return String(col?.label || id);
+}
+
+function columnAliasId(id) {
+  if (id === "ts") return "timestamp";
+  if (id === "timestamp") return "ts";
+  return "";
+}
+
+function isColumnFiltered(activeColFilters, colId) {
+  if (!activeColFilters || !colId) return false;
+  const keys = [colId];
+  const alias = columnAliasId(colId);
+  if (alias) keys.push(alias);
+
+  for (const key of keys) {
+    if (typeof activeColFilters.get === "function") {
+      if (activeColFilters.get(key)) return true;
+    } else if (typeof activeColFilters.has === "function") {
+      if (activeColFilters.has(key)) return true;
+    } else if (Array.isArray(activeColFilters)) {
+      if (activeColFilters.includes(key)) return true;
+    } else if (typeof activeColFilters === "object") {
+      if (Object.prototype.hasOwnProperty.call(activeColFilters, key) && Boolean(activeColFilters[key])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function applyColumnOrder(cols, columnOrder) {
+  const colList = Array.isArray(cols) ? cols.filter((c) => c && c.id) : [];
+  if (!colList.length) return [];
+
+  const chkCols = [];
+  const byId = new Map();
+  const rest = [];
+  for (const col of colList) {
+    if (col.id === "chk") {
+      if (!chkCols.length) chkCols.push(col);
+      continue;
+    }
+    if (!byId.has(col.id)) {
+      byId.set(col.id, col);
+      rest.push(col);
+    }
+  }
+
+  if (!Array.isArray(columnOrder) || !columnOrder.length) {
+    return [...chkCols, ...rest];
+  }
+
+  const ordered = [];
+  const used = new Set();
+  for (const rawId of columnOrder) {
+    const id = String(rawId || "").trim();
+    if (!id || id === "chk") continue;
+    let matchedId = byId.has(id) ? id : "";
+    if (!matchedId) {
+      const alias = columnAliasId(id);
+      if (alias && byId.has(alias)) matchedId = alias;
+    }
+    if (!matchedId || used.has(matchedId)) continue;
+    used.add(matchedId);
+    ordered.push(byId.get(matchedId));
+  }
+
+  for (const col of rest) {
+    if (!used.has(col.id)) {
+      ordered.push(col);
+    }
+  }
+
+  return [...chkCols, ...ordered];
+}
+
 function buildTableHead(esc, cols, allChecked, options = {}) {
   const scoped = options && options.scoped ? options.scoped : null;
+  const activeColFilters = options ? options.activeColFilters : null;
   let chkAttr;
   if (scoped) {
     const idsAttr = Array.isArray(scoped.entryIds) ? scoped.entryIds.join(",") : "";
@@ -107,14 +221,28 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
   } else {
     chkAttr = 'id="ov-chk-all" aria-label="Select all visible rows"';
   }
-  return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${cols.map((c) => `<th role="columnheader" class="is-${esc(c.id)}">${esc(c.label)}</th>`).join("")}</tr></thead>`;
+  const dataCols = cols.filter((c) => c && c.id !== "chk");
+  const headCells = dataCols.map((c) => {
+    const colLabel = resolveColumnLabel(c);
+    const isFilterable = FILTERABLE_COLUMN_IDS.has(c.id);
+    const isFiltered = isFilterable && isColumnFiltered(activeColFilters, c.id);
+    const filterTitle = isFiltered
+      ? `Filtered by ${colLabel} — click to edit`
+      : `Filter by ${colLabel}`;
+    const filterBtnHtml = isFilterable
+      ? `<button type="button" class="ov-col-filter-btn${isFiltered ? " is-active" : ""}" data-ov-col-filter-btn="${esc(c.id)}" aria-label="Filter ${esc(colLabel)}" aria-haspopup="dialog" aria-expanded="false" title="${esc(filterTitle)}"><svg width="11" height="11" viewBox="0 0 16 16" fill="${isFiltered ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4.5l-3-1.5v-3L2 3z"/></svg></button>`
+      : "";
+    return `<th role="columnheader" class="is-${esc(c.id)} ov-th-draggable" draggable="true" data-ov-col-drag="${esc(c.id)}" tabindex="0" title="${esc(colLabel)} — drag to reorder, or press Alt+Left / Alt+Right"><div class="ov-th-inner"><span class="ov-th-label">${esc(colLabel)}</span>${filterBtnHtml}</div></th>`;
+  }).join("");
+  return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${headCells}</tr></thead>`;
 }
 
-function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry) {
+function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry, columnOrder) {
   return {
     ...baseCtx,
     esc: typeof baseCtx?.esc === "function" ? baseCtx.esc : fallbackEsc,
     cols,
+    columnOrder,
     rowIndex,
     density,
     selected,
@@ -125,18 +253,19 @@ function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry)
   };
 }
 
-export function computeVisibleColumns(columns, hiddenSet, entries, _density) {
+export function computeVisibleColumns(columns, hiddenSet, entries, _density, columnOrder) {
   const colList = Array.isArray(columns) ? columns : [];
   const rowList = Array.isArray(entries) ? entries : [];
   const anyRelations = rowList.some(
     (e) => (Array.isArray(e?.derived_relations) && e.derived_relations.length > 0) || Boolean(e?.clock_discrepancy),
   );
 
-  return colList.filter((col) => {
+  const filtered = colList.filter((col) => {
     if (!col || hasInSet(hiddenSet, col.id)) return false;
     if (col.id === "relations" && !anyRelations) return false;
     return true;
   });
+  return applyColumnOrder(filtered, columnOrder);
 }
 
 export function renderGrid({
@@ -144,6 +273,9 @@ export function renderGrid({
   el,
   entries = [],
   cols = [],
+  columnOrder,
+  activeColFilters,
+  activeFilterCount = 0,
   viewMode = "ledger",
   density = "detailed",
   selectedIds,
@@ -155,10 +287,20 @@ export function renderGrid({
   if (!el) return;
   const safeEsc = typeof esc === "function" ? esc : fallbackEsc;
   const rows = Array.isArray(entries) ? entries : [];
-  const visibleCols = Array.isArray(cols) ? cols : [];
+  const anyRelations = rows.some(
+    (e) => (Array.isArray(e?.derived_relations) && e.derived_relations.length > 0) || Boolean(e?.clock_discrepancy),
+  );
+  const rawCols = (Array.isArray(cols) ? cols : []).filter(
+    (col) => col && !(col.id === "relations" && !anyRelations),
+  );
+  const effectiveColumnOrder = Array.isArray(columnOrder)
+    ? columnOrder
+    : (Array.isArray(ctx?.columnOrder) ? ctx.columnOrder : undefined);
+  const visibleCols = applyColumnOrder(rawCols, effectiveColumnOrder);
+  const dataCols = visibleCols.filter((c) => c.id !== "chk");
 
   if (loading && !rows.length) {
-    el.innerHTML = '<div class="ov-empty-state" role="status">Loading ground-truth journal…</div>';
+    el.innerHTML = '<div class="ov-empty-state" role="status">Loading activity journal…</div>';
     return;
   }
   if (error) {
@@ -166,7 +308,12 @@ export function renderGrid({
     return;
   }
   if (!rows.length) {
-    el.innerHTML = '<div class="ov-empty-state"><strong>No journal entries match the current filters.</strong><span>Adjust filters, switch record scope, or add a manual observation.</span><button type="button" class="ov-btn" data-ov-action="clear-all-filters">Clear filters</button></div>';
+    const filterCount = Math.max(0, Number(activeFilterCount) || 0);
+    if (filterCount > 0) {
+      el.innerHTML = '<div class="ov-empty-state"><strong>No entries match your current filters.</strong><span>Try widening or resetting your filters to see all entries.</span><button type="button" class="ov-btn ov-btn-primary" data-ov-action="reset-filters">Reset all filters</button></div>';
+    } else {
+      el.innerHTML = '<div class="ov-empty-state"><strong>No journal entries yet.</strong><span>Adjust filters, switch record scope, or add a manual observation.</span><button type="button" class="ov-btn" data-ov-action="clear-all-filters">Clear filters</button></div>';
+    }
     return;
   }
 
@@ -176,7 +323,7 @@ export function renderGrid({
   const collapsedGroups = baseCtx.collapsedGroups;
   const runs = Array.isArray(baseCtx.runs) ? baseCtx.runs : [];
   const allChecked = rows.length > 0 && rows.every((e) => hasInSet(selectedIds, e.id));
-  const totalColspan = visibleCols.length + 1;
+  const totalColspan = dataCols.length + 1;
 
   if (viewMode === "apps") {
     const groups = new Map();
@@ -225,11 +372,13 @@ export function renderGrid({
           hasInSet(selectedIds, entry.id),
           focusedEntryId === entry.id,
           entry,
+          effectiveColumnOrder,
         ),
       )).join("");
 
       const headHtml = buildTableHead(safeEsc, visibleCols, sectionAllChecked, {
         scoped: { key: name, name, entryIds: groupEntryIds },
+        activeColFilters,
       });
       const iconHtml = safeAppIcon(sample?.app_id, name);
       const titlesHtml = `<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? ` <span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div>`;
@@ -276,6 +425,7 @@ export function renderGrid({
               hasInSet(selectedIds, entry.id),
               focusedEntryId === entry.id,
               entry,
+              effectiveColumnOrder,
             ),
           );
         }
@@ -293,12 +443,13 @@ export function renderGrid({
           hasInSet(selectedIds, entry.id),
           focusedEntryId === entry.id,
           entry,
+          effectiveColumnOrder,
         ),
       );
     }
   }
 
-  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked);
+  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked, { activeColFilters });
   const totalRowCount = rowIdx - 1;
-  el.innerHTML = `<table class="ov-grid-table" role="grid" aria-label="Ground-truth activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  el.innerHTML = `<table class="ov-grid-table" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
 }
