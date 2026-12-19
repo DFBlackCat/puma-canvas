@@ -86,6 +86,7 @@ SERVE = {
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
+    "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/upstream-updates.js": ("upstream-updates.js", "text/javascript"),
     "/pickers.js": ("pickers.js", "text/javascript"),
     "/uisfx-soft.js": ("uisfx-soft.js", "text/javascript"),

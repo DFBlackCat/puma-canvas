@@ -583,6 +583,273 @@ export function createGraphRenderer({
       ...Object.values(node.blueprint?.role_bindings || {})].filter(Boolean))];
   }
 
+  function projectionRunEntries(node) {
+    const prefix = `${node.id}__`;
+    return Object.entries(state.activeRun?.nodes || {}).filter(([k]) =>
+      k === node.id || k.startsWith(prefix) || state.activeRun?.node_meta?.[k]?.blueprint_node_id === node.id
+    );
+  }
+
+  function runNodeSignature(rn) {
+    if (!rn) return null;
+    const pr = rn.review?.practitioner_review;
+    const rs = rn.repetition_summary;
+    return [
+      rn.state || "",
+      rn.started_at || "",
+      rn.ended_at || "",
+      rn.duration_ms ?? rn.timing?.total_elapsed_ms ?? rn.timing?.runner_duration_ms ?? "",
+      rn.verification_status || "",
+      rn.review?.independently_verified ? 1 : 0,
+      rn.review?.available ? 1 : 0,
+      rn.review_outcome || pr?.verification_outcome || "",
+      rn.recovery_label || "",
+      rn.action_iteration ?? "",
+      rn.action_iteration_total ?? "",
+      rn.outcome || "",
+      rs ? [
+        rs.has_earlier_rejection ? 1 : 0,
+        rs.has_any_rejection ? 1 : 0,
+        rs.has_earlier_failure ? 1 : 0,
+        rs.has_earlier_review ? 1 : 0,
+        rs.has_earlier_inconclusive_review ? 1 : 0,
+      ] : null,
+    ];
+  }
+
+  function renderProjectionExec(n, showExecOnProjection) {
+    if (n.kind === "blueprint") {
+      const bp = n.blueprint || {};
+      const snap = bp.pinned_snapshot || {};
+      const steps = snap.steps || [];
+      const { actions: stepCount, repetitions: reps } = blueprintActionCount(bp);
+      const runEntries = showExecOnProjection ? projectionRunEntries(n) : [];
+      const runActive = ["running", "cancelling"].includes(state.activeRun?.state);
+      const runDone = runEntries.some(([, v]) => v.state && v.state !== "pending");
+      if (showExecOnProjection && (runDone || (runEntries.length > 0 && (runActive || ["failed", "cancelled", "completed", "completed_with_review"].includes(state.activeRun?.state))))) {
+        const derived = runEntries.map(([k, v]) => [k, v, deriveExecNodeBadge(v)]);
+        const total = derived.length;
+        const verifiedCnt = derived.filter(([, , b]) => b.key === "verified").length;
+        const confirmedCnt = derived.filter(([, , b]) => b.key === "confirmed").length;
+        const rejectedCnt = derived.filter(([, , b]) => b.key === "rejected").length;
+        const failedCnt = derived.filter(([, , b]) => b.key === "failed").length;
+        const reviewCnt = derived.filter(([, , b]) => b.key === "needs_review").length;
+        const runningCnt = derived.filter(([, , b]) => b.key === "running").length;
+        const passedCnt = derived.filter(([, v]) => v.state === "passed").length;
+        const cancelledCnt = derived.filter(([, , b]) => b.key === "cancelled").length;
+        const skippedCnt = derived.filter(([, , b]) => b.key === "skipped").length;
+        const execDoneCnt = derived.filter(([, v]) => ["passed", "failed", "inconclusive"].includes(v.state)).length;
+        const awaitingReviewCnt = derived.filter(([, v, b]) =>
+          b.key === "needs_review" || (v.state !== "failed" && v.review?.available && !v.review?.practitioner_review && !v.review?.independently_verified)
+        ).length;
+
+        const orderIdx = new Map((state.activeRun?.ordered_node_ids || []).map((id, i) => [id, i]));
+        const orderedDerived = [...derived].sort(([a], [b]) => {
+          const ia = orderIdx.has(a) ? orderIdx.get(a) : 999999;
+          const ib = orderIdx.has(b) ? orderIdx.get(b) : 999999;
+          return ia - ib;
+        });
+
+        const startTimes = orderedDerived.map(([, v]) => Date.parse(v.started_at || "")).filter(Number.isFinite);
+        const endTimes = orderedDerived.map(([, v]) => Date.parse(v.ended_at || "")).filter(Number.isFinite);
+        const firstStartIso = startTimes.length
+          ? orderedDerived
+              .filter(([, v]) => Number.isFinite(Date.parse(v.started_at || "")))
+              .sort(([, a], [, b]) => Date.parse(a.started_at) - Date.parse(b.started_at))[0]?.[1]?.started_at || ""
+          : "";
+        let durHtml = "";
+        if (runningCnt > 0 && firstStartIso) {
+          const liveElapsed = formatExecDuration(Math.max(0, Date.now() - Date.parse(firstStartIso)));
+          durHtml = `<span class="ic-node-exec-dur" data-live-started-at="${esc(firstStartIso)}">${esc(liveElapsed)}</span>`;
+        } else if (startTimes.length && endTimes.length) {
+          const aggMs = Math.max(0, Math.max(...endTimes) - Math.min(...startTimes));
+          durHtml = `<span class="ic-node-exec-dur">${esc(formatExecDuration(aggMs))}</span>`;
+        }
+
+        const runningChild = orderedDerived.find(([, , b]) => b.key === "running");
+        const nonPendingChildren = orderedDerived.filter(([, v]) => v.state && v.state !== "pending");
+        const activeRep = runningChild
+          ? bpEntryRepIndex(n.id, runningChild[0], state.activeRun)
+          : (nonPendingChildren.length ? Math.max(...nonPendingChildren.map(([k]) => bpEntryRepIndex(n.id, k, state.activeRun))) : 1);
+
+        let lbl = "";
+        let pillCls = "ic-st-pending";
+        let accentCls = "";
+        let headBadgeKey = "pending";
+        if (runningCnt > 0) {
+          lbl = `Running (${execDoneCnt}/${total})`;
+          pillCls = "ic-st-running";
+          accentCls = "ic-exec-running";
+          headBadgeKey = "running";
+        } else if (failedCnt > 0 || rejectedCnt > 0) {
+          lbl = rejectedCnt > 0 && failedCnt === 0 ? `Rejected (${rejectedCnt}/${total})` : `Failed (${failedCnt + rejectedCnt}/${total})`;
+          pillCls = "ic-st-failed";
+          accentCls = "ic-exec-red";
+          headBadgeKey = "failed";
+        } else if (reviewCnt > 0) {
+          lbl = `Needs review (${reviewCnt}/${total})`;
+          pillCls = "ic-st-needs-review";
+          accentCls = "ic-exec-amber";
+          headBadgeKey = "needs_review";
+        } else if (verifiedCnt > 0 && verifiedCnt === total) {
+          lbl = `Verified (${verifiedCnt}/${total})`;
+          pillCls = "ic-st-verified";
+          accentCls = "ic-exec-verified";
+          headBadgeKey = "verified";
+        } else if ((confirmedCnt + verifiedCnt) > 0 && (confirmedCnt + verifiedCnt) === total) {
+          const resolvedCnt = confirmedCnt + verifiedCnt;
+          lbl = verifiedCnt > 0 ? `Confirmed (${resolvedCnt}/${total}) · ${verifiedCnt} verified` : `Confirmed (${resolvedCnt}/${total})`;
+          pillCls = "ic-st-confirmed";
+          accentCls = "ic-exec-green";
+          headBadgeKey = "confirmed";
+        } else if (passedCnt === total) {
+          const extras = [];
+          if (verifiedCnt > 0) extras.push(`${verifiedCnt} verified`);
+          if (confirmedCnt > 0) extras.push(`${confirmedCnt} confirmed`);
+          lbl = extras.length ? `Returned (${passedCnt}/${total}) · ${extras.join(" · ")}` : `Returned (${passedCnt}/${total})`;
+          pillCls = "ic-st-returned";
+          accentCls = "ic-exec-returned";
+          headBadgeKey = "returned";
+        } else if (cancelledCnt > 0) {
+          lbl = `Cancelled (${execDoneCnt}/${total})`;
+          pillCls = "ic-st-cancelled";
+          accentCls = "ic-exec-muted ic-exec-cancelled";
+          headBadgeKey = "cancelled";
+        } else if (skippedCnt > 0) {
+          lbl = `skipped (${execDoneCnt}/${total})`;
+          pillCls = "ic-st-skipped";
+          accentCls = "ic-exec-muted ic-exec-skipped";
+          headBadgeKey = "skipped";
+        } else if (runActive) {
+          lbl = execDoneCnt > 0 ? `Running (${execDoneCnt}/${total})` : `Queued (0/${total})`;
+          pillCls = execDoneCnt > 0 ? "ic-st-running" : "ic-st-pending";
+          accentCls = execDoneCnt > 0 ? "ic-exec-running" : "ic-exec-muted";
+          headBadgeKey = execDoneCnt > 0 ? "running" : "pending";
+        } else {
+          lbl = `skipped (${execDoneCnt}/${total})`;
+          pillCls = "ic-st-skipped";
+          accentCls = "ic-exec-muted ic-exec-skipped";
+          headBadgeKey = "skipped";
+        }
+
+        const bpIterBadge = reps > 1
+          ? `<span class="ic-bp-iter-pill" title="Active blueprint repetition ${activeRep} of ${reps}">Iter ${activeRep}/${reps}</span>`
+          : "";
+        const childRep = runningChild ? parseActionRepetition(runningChild[1], 1) : null;
+        const bpActionRepBadge = childRep && childRep.total > 1
+          ? `<span class="ic-node-repeat ic-node-repeat-active" title="Executing repetition ${childRep.current} of ${childRep.total}">Rep ${childRep.current}/${childRep.total}</span>`
+          : "";
+        const bpReviewHtml = awaitingReviewCnt > 0
+          ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>` +
+            `<span class="ic-bp-review-chip" title="${awaitingReviewCnt} child action${awaitingReviewCnt === 1 ? "" : "s"} awaiting review">${awaitingReviewCnt} review</span>`
+          : "";
+        const rightInner = `${bpIterBadge}${bpActionRepBadge}${bpReviewHtml}${durHtml}`;
+        return {
+          accentCls,
+          rowHtml: `<span class="ic-projection-exec-row">` +
+            `<span class="ic-node-status ${pillCls}">${execBadgeIconSvg(headBadgeKey)}${esc(lbl)}</span>` +
+            (rightInner ? `<span class="ic-node-exec-right">${rightInner}</span>` : "") +
+            `</span>`,
+          isRunning: runningCnt > 0,
+        };
+      }
+
+      const prefix = `${n.id}__`;
+      const testEntries = !showExecOnProjection
+        ? (state.activeTest?.step_results || []).filter((r) => r.node_id === n.id || String(r.node_id || "").startsWith(prefix))
+        : [];
+      const bpRepBadge = reps > 1
+        ? `<span class="ic-bp-iter-pill" title="Repeats ${reps} times">×${reps}</span>`
+        : "";
+      if (testEntries.length) {
+        const matchesStepSuffix = (rawId, sid) => String(rawId || "") === `${n.id}__${sid}` || String(rawId || "").endsWith(`__${sid}`);
+        const firstFailEntry = testEntries.find((r) => r.status === "failed");
+        const hasInconc = testEntries.some((r) => r.status === "inconclusive");
+        const firstFailStepIdx = firstFailEntry ? steps.findIndex((st) => matchesStepSuffix(firstFailEntry.node_id, st.id)) : -1;
+        const cls = firstFailEntry ? "ic-st-failed" : (hasInconc ? "ic-st-stale" : (testEntries.length >= stepCount ? "ic-st-tested" : "ic-st-configured"));
+        const lbl = firstFailEntry
+          ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
+          : hasInconc
+            ? `needs review (${testEntries.length}/${stepCount})`
+            : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
+        const tip = firstFailEntry
+          ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
+          : testEntries.map((r) => `${r.label}: ${r.status}`).join("; ");
+        const accentCls = firstFailEntry ? "ic-exec-failed" : (hasInconc ? "ic-exec-inconclusive" : (testEntries.length >= stepCount ? "ic-exec-passed" : ""));
+        return {
+          accentCls,
+          rowHtml: `<span class="ic-projection-exec-row">` +
+            `<span class="ic-node-status ${cls}" title="${esc(tip)}">${esc(lbl)}</span>` +
+            (bpRepBadge ? `<span class="ic-node-exec-right">${bpRepBadge}</span>` : "") +
+            `</span>`,
+          isRunning: false,
+        };
+      }
+      if (bpRepBadge) {
+        return {
+          accentCls: "",
+          rowHtml: `<span class="ic-projection-exec-row"><span class="ic-node-exec-right">${bpRepBadge}</span></span>`,
+          isRunning: false,
+        };
+      }
+      return { accentCls: "", rowHtml: "", isRunning: false };
+    }
+
+    const runNode = showExecOnProjection ? (state.activeRun?.nodes?.[n.id] || null) : null;
+    const testStepRes = !showExecOnProjection ? (state.activeTest?.step_results || []).find((r) => r.node_id === n.id) : null;
+    const repCount = Math.max(1, Number(n.repeat?.count || 1));
+    const repDelay = Math.max(0, Number(n.repeat?.delay_ms || 0));
+    const repInfo = parseActionRepetition(runNode, repCount);
+    const showLiveRep = Boolean(runNode?.state === "running" && repInfo.total > 1);
+    const repBadge = showLiveRep
+      ? `<span class="ic-node-repeat ic-node-repeat-active" title="Executing repetition ${repInfo.current} of ${repInfo.total}">Rep ${repInfo.current}/${repInfo.total}</span>`
+      : (repCount > 1
+        ? `<span class="ic-node-repeat" title="Repeats ${repCount} times${repDelay > 0 ? ` (${repDelay} ms between)` : ""}">×${repCount}</span>`
+        : "");
+    if (runNode) {
+      const ex = deriveExecNodeBadge(runNode);
+      let accentCls = ex.accentCls;
+      if (!runNode.recovery_label && runNode.state === "skipped") accentCls += " ic-exec-skipped";
+      else if (!runNode.recovery_label && runNode.state === "cancelled") accentCls += " ic-exec-cancelled";
+      const revDotHtml = ex.needsConfirmDot
+        ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>`
+        : "";
+      const durSpan = ex.durationText
+        ? `<span class="ic-node-exec-dur"${ex.liveStartedAt ? ` data-live-started-at="${esc(ex.liveStartedAt)}"` : ""}>${esc(ex.durationText)}</span>`
+        : "";
+      const rightInner = `${repBadge}${revDotHtml}${durSpan}`;
+      return {
+        accentCls,
+        rowHtml: `<span class="ic-projection-exec-row">` +
+          `<span class="ic-node-status ${ex.pillCls}" title="${esc(ex.tooltip)}">${execBadgeIconSvg(ex.key)}${esc(ex.label)}</span>` +
+          (rightInner ? `<span class="ic-node-exec-right">${rightInner}</span>` : "") +
+          `</span>`,
+        isRunning: runNode.state === "running",
+      };
+    }
+    if (testStepRes) {
+      const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
+      const lbl = testStepRes.status === "inconclusive" ? "needs review" : `test: ${testStepRes.status}`;
+      const accentCls = testStepRes.status === "passed" ? "ic-exec-passed" : (testStepRes.status === "inconclusive" ? "ic-exec-inconclusive" : "ic-exec-failed");
+      return {
+        accentCls,
+        rowHtml: `<span class="ic-projection-exec-row">` +
+          `<span class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "")}">${esc(lbl)}</span>` +
+          (repBadge ? `<span class="ic-node-exec-right">${repBadge}</span>` : "") +
+          `</span>`,
+        isRunning: false,
+      };
+    }
+    if (repBadge) {
+      return {
+        accentCls: "",
+        rowHtml: `<span class="ic-projection-exec-row"><span class="ic-node-exec-right">${repBadge}</span></span>`,
+        isRunning: false,
+      };
+    }
+    return { accentCls: "", rowHtml: "", isRunning: false };
+  }
+
   function renderPlanProjection() {
     const panel = $("#plan-projection");
     const nodes = state.scenario.nodes || [];
@@ -623,7 +890,34 @@ export function createGraphRenderer({
     if (emptyBoard) viewport.setAttribute("aria-describedby", "board-caption");
     else viewport.removeAttribute("aria-describedby");
     if (panel.hidden) { projectionSignature = ""; return; }
-    const signature = JSON.stringify([planProjection,nodes.map(n=>[n.id,n.label,projectionPhones(n)]),edges,[...labels],roster.map(d=>[d.id,d.color,recordedPhoneStatus(d)]),state.phoneLanePlacement]);
+    const showExecOnProjection = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
+    const nodeExecSig = nodes.map(n => {
+      if (showExecOnProjection) {
+        if (n.kind === "blueprint") {
+          return [n.id, projectionRunEntries(n).map(([k, v]) => [k, runNodeSignature(v)])];
+        }
+        return [n.id, runNodeSignature(state.activeRun?.nodes?.[n.id] || null)];
+      }
+      const prefix = `${n.id}__`;
+      const testHits = (state.activeTest?.step_results || []).filter(r =>
+        n.kind === "blueprint" ? (r.node_id === n.id || String(r.node_id || "").startsWith(prefix)) : r.node_id === n.id
+      );
+      return [n.id, testHits.map(r => [r.node_id, r.status || "", r.observation || ""])];
+    });
+    const signature = JSON.stringify([
+      planProjection,
+      showExecOnProjection,
+      state.activeRun?.id || "",
+      state.activeRun?.state || "",
+      state.activeTest?.id || "",
+      state.activeTest?.status || "",
+      nodes.map(n => [n.id, n.label, n.kind, n.app_id || "", n.inputs?.application || "", n.repeat?.count || 1, n.repeat?.delay_ms || 0, projectionPhones(n)]),
+      nodeExecSig,
+      edges,
+      [...labels],
+      roster.map(d => [d.id, d.color, recordedPhoneStatus(d)]),
+      state.phoneLanePlacement,
+    ]);
     if (signature === projectionSignature) return;
     projectionSignature = signature;
     $("#plan-projection-title").textContent = lanes ? "Phone Lanes" : "Step Stack";
@@ -637,12 +931,23 @@ export function createGraphRenderer({
       const phones = projectionPhones(n).map(id => labels.get(id) || id);
       const device = other ? "Receiving phone · observation not established" : phones.join(" · ") || "No phone assigned";
       const manual = manualActivity(n);
-      const app = manual ? "Manual activity" : n.app_id && state.apps[n.app_id] ? inventoryAppName(state.apps[n.app_id]) : "";
-      return `<li><button class="ic-projection-card" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(lane)}">` +
+      const manualApp = String(n.inputs?.application || "").trim();
+      const app = manual ? (manualApp ? "Manual · " + manualApp : "Manual activity") : n.app_id && state.apps[n.app_id] ? inventoryAppName(state.apps[n.app_id]) : "";
+      const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
+      const cardStyle = appColor ? ` style="--app-color:${esc(appColor)};"` : "";
+      const exec = renderProjectionExec(n, showExecOnProjection);
+      const accentCls = exec.accentCls ? ` ${exec.accentCls}` : "";
+      const sliverHtml = exec.isRunning
+        ? `<span class="ic-node-run-sliver" aria-hidden="true"><span class="ic-node-run-sliver-bar"></span></span>`
+        : "";
+      return `<li><button class="ic-projection-card${accentCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(lane)}"${cardStyle}>` +
         `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
           ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
-        `<strong>${esc(n.label)}</strong><span class="ic-projection-meta">${esc([app, device].filter(Boolean).join(" · "))}</span></button>` +
+        `<strong>${esc(n.label)}</strong><span class="ic-projection-meta">${esc([app, device].filter(Boolean).join(" · "))}</span>` +
+        exec.rowHtml +
+        sliverHtml +
+        `</button>` +
         (related.length ? `<span class="ic-projection-link">Linked from ${esc(related.join(", "))}</span>` : "") + "</li>";
     }).join("") + "</ol>";
     $("#plan-projection-content").innerHTML = !nodes.length ? "<p>No cards on this plan yet.</p>" : lanes
