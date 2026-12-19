@@ -286,7 +286,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  transition: none;
 }
 .ov-btn:hover:not(:disabled) {
   background: var(--ov-bg-hover);
@@ -350,7 +350,7 @@
   color: var(--ov-text-primary);
   font: 500 var(--ov-text-sm)/1.2 var(--ov-font-sans);
   min-width: 0;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: none;
 }
 .ov-select {
   padding-inline-end: 20px;
@@ -504,7 +504,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: none;
 }
 .ov-seg-btn:hover {
   color: var(--ov-text-primary);
@@ -645,7 +645,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: none;
 }
 .ov-triage-btn:hover {
   background: var(--ov-bg-hover);
@@ -973,7 +973,7 @@
   color: var(--ov-text-secondary);
   cursor: pointer;
   flex: 0 0 22px;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: none;
 }
 .ov-gtd-overview .ov-edit-alias-btn:hover {
   background: var(--ov-accent-pill-bg);
@@ -1000,7 +1000,7 @@
   font: 600 var(--ov-text-xs)/1 var(--ov-font-sans);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: none;
 }
 .ov-insp-alias-btn:hover,
 .ov-edit-alias-btn.is-pill:hover,
@@ -1302,7 +1302,7 @@
   background: transparent;
   color: var(--ov-text-muted);
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: none;
 }
 .ov-alias-edit-btn:hover,
 .ov-alias-edit-btn:focus-visible {
@@ -1630,7 +1630,7 @@
 .ov-grid-row {
   background: var(--ov-bg-surface);
   cursor: pointer;
-  transition: background-color 0.08s ease;
+  transition: none;
 }
 .ov-grid-row:nth-child(even) {
   background: var(--ov-bg-subtle);
@@ -1720,7 +1720,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: none;
 }
 .ov-ev-icon-chip svg {
   width: 13px;
@@ -1734,9 +1734,11 @@
 /* Clickable Cross-Device / Causal Relation Jump Links */
 .ov-rel-link {
   appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-block;
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   height: 22px;
   padding: 0 8px;
   margin: 1px 3px 1px 0;
@@ -1744,9 +1746,10 @@
   border: 1px solid var(--ov-violet-border);
   background: var(--ov-violet-pill-bg);
   color: var(--ov-violet);
-  font: 600 var(--ov-text-badge)/1 var(--ov-font-mono);
+  font: 600 var(--ov-text-badge)/20px var(--ov-font-mono);
   white-space: nowrap;
   cursor: pointer;
+  transition: none;
 }
 .ov-rel-link:hover {
   background: var(--ov-violet-bg);
