@@ -154,8 +154,8 @@ const TRIAGE_ITEMS = [
   { key: "unreviewed", label: "Unreviewed", tone: "accent" },
   { key: "confirmed", label: "Confirmed", tone: "good" },
   { key: "partial", label: "Partial", tone: "warn" },
-  { key: "failed", label: "Failed", tone: "bad" },
-  { key: "manual", label: "Manual", tone: "violet" },
+  { key: "failed", label: "Exec / Failed", tone: "bad", groupStart: true },
+  { key: "manual", label: "Manual", tone: "violet", groupStart: true },
 ];
 
 const FALLBACK_COLORS = [

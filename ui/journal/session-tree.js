@@ -271,10 +271,10 @@ export function renderSessionTree({
             <span class="ov-tree-label" title="${e(name)}">${e(name)}</span>
             <span class="ov-tree-count" title="${e(entryCount)} entries">${e(entryCount)}</span>
           </button>
-          <div class="ov-tree-session-meta">
+          <div class="ov-tree-session-meta" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;">
             <span class="ov-pill is-${e(pm.tone || "accent")}" title="${e(pm.desc || pm.label)}">${e(pm.label)}</span>
             ${manualCount > 0 ? `<span class="ov-pill is-violet" title="${e(manualCount)} manual ${manualCount === 1 ? "observation" : "observations"}">${e(manualCount)} manual</span>` : ""}
-            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Edit dataset metadata &amp; environment snapshot" aria-label="Edit dataset metadata for ${e(name)}">Info</button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Edit dataset metadata &amp; environment snapshot" aria-label="Edit dataset metadata for ${e(name)}" style="margin-left:auto;flex:0 0 auto;white-space:nowrap;">Info</button>
           </div>
           ${childRunsHtml ? `<div class="ov-tree-session-runs">${childRunsHtml}</div>` : ""}
         </div>

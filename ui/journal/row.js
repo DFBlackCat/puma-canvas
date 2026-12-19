@@ -34,6 +34,8 @@ const RELATION_LABELS = {
   part_of: "part of",
 };
 
+const PENCIL_ICON_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.5 1.5 0 0 1 2.12 2.12L5.5 12.74 2 13.5l.76-3.5 8.74-7.5Z"/></svg>';
+
 const EVIDENCE_GROUPS = [
   {
     key: "image",
@@ -487,20 +489,20 @@ export function renderEntryRow(entry, ctx = {}) {
   const cells = cols.map((col) => {
     switch (col.id) {
       case "id":
-        return `<td role="gridcell" class="is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet">r${esc(revN)}</span>` : ""}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet">r${esc(revN)}</span>` : ""}</td>`;
 
       case "timestamp":
-        return `<td role="gridcell" class="is-ts"><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span></div></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-ts"><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span></div></td>`;
 
       case "device":
-        if (!devLabel) return '<td role="gridcell" class="is-device"><span class="ov-muted-cell">—</span></td>';
-        return `<td role="gridcell" class="is-device" title="${esc(devLabel)}"><span class="ov-device-cell"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename device ${esc(devLabel)}" title="Rename device alias">✎</button></span></td>`;
+        if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(devLabel)}"><span class="ov-device-cell"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename device ${esc(devLabel)}" title="Rename device alias">${PENCIL_ICON_SVG}</button></span></td>`;
 
       case "app":
-        return `<td role="gridcell" class="is-app"><span class="ov-app-cell" title="${esc(appLabel)}">${appSvg}${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-app-cell" title="${esc(appLabel)}">${appSvg}${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
 
       case "activity":
-        return `<td role="gridcell" class="is-activity">${buildActivityCellHtml(entry, {
+        return `<td role="gridcell" class="is-${esc(col.id)}">${buildActivityCellHtml(entry, {
           esc,
           density,
           origin,
@@ -516,35 +518,38 @@ export function renderEntryRow(entry, ctx = {}) {
         })}</td>`;
 
       case "state":
-      case "execution":
-        return `<td role="gridcell" class="is-state"><span class="ov-pill is-${esc(st.tone)}">${esc(st.label)}</span></td>`;
+      case "execution": {
+        const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
+        return `<td role="gridcell" class="${stateCls}"><span class="ov-pill is-${esc(st.tone)}">${esc(st.label)}</span></td>`;
+      }
 
       case "relations":
-        return `<td role="gridcell" class="is-relations">${renderRelationLinks(entry, {
+        return `<td role="gridcell" class="is-${esc(col.id)}">${renderRelationLinks(entry, {
           esc,
           entriesById: ctx.entriesById,
           deviceLabelById: ctx.deviceLabelById,
         })}</td>`;
 
       case "evidence":
-        return `<td role="gridcell" class="is-evidence">${renderEvidenceIcons(entry, { esc })}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}">${renderEvidenceIcons(entry, { esc })}</td>`;
 
       case "review":
       case "verdict": {
+        const reviewCls = col.id === "review" ? "is-review" : `is-${esc(col.id)} is-review`;
         const optsHtml = verdictOptions.map((opt) => {
           const optKey = normalizeVerdictKey(opt.key ?? opt.value);
           const optLabel = opt.label ?? optKey;
           const isSelected = po === optKey;
           return `<option value="${esc(optKey)}"${isSelected ? " selected" : ""}>${esc(optLabel)}</option>`;
         }).join("");
-        return `<td role="gridcell" class="is-review"><span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Practitioner verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span></td>`;
+        return `<td role="gridcell" class="${reviewCls}"><span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Practitioner verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span></td>`;
       }
 
       case "notes":
-        return `<td role="gridcell" class="is-notes" title="${esc(note)}">${note ? esc(note) : '<span class="ov-muted-cell">—</span>'}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(note)}">${note ? esc(note) : '<span class="ov-muted-cell">—</span>'}</td>`;
 
       default:
-        return '<td role="gridcell"><span class="ov-muted-cell">—</span></td>';
+        return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
     }
   }).join("");
 

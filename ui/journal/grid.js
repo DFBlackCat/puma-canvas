@@ -107,7 +107,7 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
   } else {
     chkAttr = 'id="ov-chk-all" aria-label="Select all visible rows"';
   }
-  return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${cols.map((c) => `<th role="columnheader">${esc(c.label)}</th>`).join("")}</tr></thead>`;
+  return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${cols.map((c) => `<th role="columnheader" class="is-${esc(c.id)}">${esc(c.label)}</th>`).join("")}</tr></thead>`;
 }
 
 function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry) {

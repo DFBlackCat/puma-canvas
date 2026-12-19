@@ -158,7 +158,7 @@ function entryDisplayBadge(entry) {
 
 function entryDeviceAlias(entry) {
   if (!entry) return "";
-  return String(entry.device_alias || entry.device_label || "").trim();
+  return String(entry.device_display_label || entry.device_alias || entry.device_label || entry.device_id || "").trim();
 }
 
 function entryReviewOutcome(entry) {
@@ -359,7 +359,13 @@ function injectLightboxStylesOnce() {
   background: var(--ov-bg-hover, #e6ecf3);
   border-color: var(--ov-border-strong, #9aa5b4);
 }
-:where(.ov-lightbox-btn:disabled) { opacity: 0.45; cursor: not-allowed; }
+:where(.ov-lightbox-btn:disabled) {
+  opacity: 1;
+  color: var(--ov-text-disabled, #576577);
+  background: var(--ov-bg-subtle, #eef2f6);
+  border-color: var(--ov-border, #d0d7de);
+  cursor: not-allowed;
+}
 :where(.ov-lightbox-btn[aria-pressed="true"]) {
   background: rgba(59, 130, 246, 0.22);
   border-color: var(--ov-accent, #79b8ff);
@@ -377,6 +383,13 @@ function injectLightboxStylesOnce() {
 }
 :where(.ov-lightbox-btn.is-primary:hover:not(:disabled)) {
   filter: brightness(1.08);
+}
+:where(.ov-lightbox-btn.is-primary:disabled) {
+  opacity: 1;
+  color: var(--ov-text-disabled, #576577);
+  background: var(--ov-bg-subtle, #eef2f6);
+  border-color: var(--ov-border, #d0d7de);
+  cursor: not-allowed;
 }
 :where(.ov-lightbox-zoom-pct), :where(.ov-lightbox-counter) {
   font: 600 11.5px/1.2 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;

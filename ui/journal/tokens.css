@@ -126,6 +126,25 @@
   --ov-row-h: 48px;
 }
 
+/* Explicit bright surface overrides for Light theme (prevent dark bleed) */
+#journal-workspace[data-journal-theme="light"],
+#journal-workspace[data-journal-theme="light"] #ov-shell,
+#journal-workspace[data-journal-theme="light"] #ov-grid-pane {
+  background: var(--ov-bg-base);
+  color: var(--ov-text-primary);
+}
+#journal-workspace[data-journal-theme="light"] #ov-bar-1,
+#journal-workspace[data-journal-theme="light"] #ov-tree-pane,
+#journal-workspace[data-journal-theme="light"] #ov-inspector-pane,
+#journal-workspace[data-journal-theme="light"] #ov-grid-scroll {
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-primary);
+}
+#journal-workspace[data-journal-theme="light"] #ov-bar-2 {
+  background: var(--ov-bg-elevated);
+  color: var(--ov-text-primary);
+}
+
 /* ---- Dark Theme Tokens ([data-journal-theme="dark"]) ---- */
 #journal-workspace[data-journal-theme="dark"],
 .ov-journal-root[data-journal-theme="dark"],
@@ -1161,13 +1180,17 @@
   gap: 2px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--ov-border);
+  overflow: hidden;
+  min-width: 0;
 }
 .ov-tree-session-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 4px;
-  padding: 0 8px 2px 20px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px 2px 16px;
 }
 .ov-tree-footer {
   flex: 0 0 auto;
@@ -1210,9 +1233,12 @@
   gap: 1px;
 }
 .ov-tree-gtd-btn {
+  margin-left: auto;
+  padding: 1px 7px;
+  font-size: 11px;
   flex: 0 0 auto;
   white-space: nowrap;
-  margin-inline-start: auto;
+  max-width: 100%;
 }
 .ov-tree-device-row {
   display: flex;
@@ -1385,8 +1411,8 @@
 }
 .ov-grid-table td.is-activity,
 .ov-grid td.is-activity {
-  min-width: 260px;
-  max-width: 480px;
+  min-width: 200px;
+  max-width: 440px;
   white-space: normal;
 }
 .ov-grid-table td.is-notes,
@@ -1758,6 +1784,79 @@
 }
 .ov-app-section > summary::-webkit-details-marker {
   display: none;
+}
+/* Neutralize legacy concept-shell.css `.ic-app details > summary` underline & Show/Hide badge */
+.ic-app details.ov-app-section > summary,
+.ic-dialog details.ov-app-section > summary,
+.ov-app-section > summary,
+.ic-app details.ov-ev-digest-details > summary,
+.ic-dialog details.ov-ev-digest-details > summary,
+.ov-ev-digest-details > summary {
+  list-style: none;
+  cursor: pointer;
+  text-decoration: none !important;
+  text-underline-offset: 0 !important;
+}
+.ic-app details.ov-ev-digest-details > summary::-webkit-details-marker,
+.ic-dialog details.ov-ev-digest-details > summary::-webkit-details-marker,
+.ov-ev-digest-details > summary::-webkit-details-marker,
+.ic-app details.ov-app-section > summary::marker,
+.ic-dialog details.ov-app-section > summary::marker,
+.ov-app-section > summary::marker,
+.ic-app details.ov-ev-digest-details > summary::marker,
+.ic-dialog details.ov-ev-digest-details > summary::marker,
+.ov-ev-digest-details > summary::marker {
+  content: "" !important;
+  display: none !important;
+}
+.ic-app details.ov-app-section > summary::after,
+.ic-dialog details.ov-app-section > summary::after,
+.ic-app details.ov-app-section[open] > summary::after,
+.ic-dialog details.ov-app-section[open] > summary::after,
+.ov-app-section > summary::after,
+.ov-app-section[open] > summary::after,
+.ic-app details.ov-ev-digest-details > summary::after,
+.ic-dialog details.ov-ev-digest-details > summary::after,
+.ic-app details.ov-ev-digest-details[open] > summary::after,
+.ic-dialog details.ov-ev-digest-details[open] > summary::after,
+.ov-ev-digest-details > summary::after,
+.ov-ev-digest-details[open] > summary::after {
+  content: none !important;
+  display: none !important;
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+.ic-app details.ov-app-section > summary::before,
+.ic-dialog details.ov-app-section > summary::before,
+.ov-app-section > summary::before {
+  content: "▸" !important;
+  display: inline-block;
+  flex: 0 0 auto;
+  margin-inline-end: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ov-text-muted);
+}
+.ic-app details.ov-app-section[open] > summary::before,
+.ic-dialog details.ov-app-section[open] > summary::before,
+.ov-app-section[open] > summary::before {
+  content: "▾" !important;
+}
+.ic-app details.ov-ev-digest-details > summary::before,
+.ic-dialog details.ov-ev-digest-details > summary::before,
+.ov-ev-digest-details > summary::before {
+  content: "▸" !important;
+  display: inline-block;
+  margin-inline-end: 5px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ov-text-muted);
+}
+.ic-app details.ov-ev-digest-details[open] > summary::before,
+.ic-dialog details.ov-ev-digest-details[open] > summary::before,
+.ov-ev-digest-details[open] > summary::before {
+  content: "▾" !important;
 }
 .ov-app-section[open] > summary,
 .ov-app-section[open] > .ov-app-section-head {
@@ -2496,6 +2595,100 @@
   .ov-status-hint {
     display: none;
   }
+  .ov-grid-table,
+  .ov-grid {
+    width: 100%;
+    table-layout: auto;
+  }
+  .ov-grid-table th,
+  .ov-grid-table td,
+  .ov-grid th,
+  .ov-grid td {
+    padding: 5px 5px;
+  }
+  .ov-grid-table th.is-chk,
+  .ov-grid-table td.is-chk,
+  .ov-grid th.is-chk,
+  .ov-grid td.is-chk {
+    width: 26px;
+    min-width: 26px;
+    max-width: 26px;
+    padding: 5px 3px;
+  }
+  .ov-grid-table td.is-id,
+  .ov-grid-table th.is-id,
+  .ov-grid-table td.is-mono,
+  .ov-grid td.is-id,
+  .ov-grid th.is-id,
+  .ov-grid td.is-mono {
+    width: 66px;
+    min-width: 62px;
+  }
+  .ov-grid-table td.is-ts,
+  .ov-grid-table th.is-ts,
+  .ov-grid td.is-ts,
+  .ov-grid th.is-ts {
+    max-width: 96px;
+    white-space: normal;
+  }
+  .ov-grid-table td.is-device,
+  .ov-grid-table th.is-device,
+  .ov-grid td.is-device,
+  .ov-grid th.is-device {
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ov-grid-table td.is-app,
+  .ov-grid-table th.is-app,
+  .ov-grid td.is-app,
+  .ov-grid th.is-app {
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ov-grid-table td.is-activity,
+  .ov-grid-table th.is-activity,
+  .ov-grid td.is-activity,
+  .ov-grid th.is-activity {
+    min-width: 165px;
+    max-width: 230px;
+    white-space: normal;
+  }
+  .ov-grid-table td.is-state,
+  .ov-grid-table th.is-state,
+  .ov-grid td.is-state,
+  .ov-grid th.is-state {
+    width: 66px;
+    min-width: 60px;
+  }
+  .ov-grid-table td.is-evidence,
+  .ov-grid-table th.is-evidence,
+  .ov-grid td.is-evidence,
+  .ov-grid th.is-evidence {
+    width: 48px;
+    min-width: 44px;
+  }
+  .ov-grid-table td.is-review,
+  .ov-grid-table th.is-review,
+  .ov-grid td.is-review,
+  .ov-grid th.is-review {
+    width: 104px;
+    min-width: 98px;
+  }
+  .ov-verdict-select {
+    min-width: 92px;
+    max-width: 102px;
+    padding: 0 18px 0 7px;
+  }
+  .ov-grid-table td.is-notes,
+  .ov-grid-table th.is-notes,
+  .ov-grid td.is-notes,
+  .ov-grid th.is-notes {
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 @media (max-width: 1440px) {
@@ -2563,22 +2756,6 @@
   .ov-inspector-pane {
     width: 284px;
     flex: 0 0 284px;
-  }
-  .ov-grid-table th,
-  .ov-grid-table td,
-  .ov-grid th,
-  .ov-grid td {
-    padding-inline: 7px;
-  }
-  .ov-grid-table td.is-activity,
-  .ov-grid td.is-activity {
-    min-width: 210px;
-    max-width: 310px;
-    white-space: normal;
-  }
-  .ov-verdict-select {
-    min-width: 104px;
-    max-width: 128px;
   }
 }
 

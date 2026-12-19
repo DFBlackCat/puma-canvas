@@ -95,13 +95,18 @@ export function renderBarOne({
     const tone = item.tone ? ` data-tone="${esc(item.tone)}"` : "";
     const dot = item.tone ? `<span class="ov-triage-dot" aria-hidden="true"></span>` : "";
     const grp = triageGroupOf(item);
-    const sep = prevGroup && grp !== prevGroup ? `<span class="ov-triage-sep" aria-hidden="true">|</span>` : "";
+    const needSep = Boolean(prevGroup) && (item.groupStart === true || key === "failed" || key === "manual" || grp !== prevGroup);
+    const sep = needSep ? `<span class="ov-triage-sep" aria-hidden="true">|</span>` : "";
     prevGroup = grp;
+    const rawLabel = String(item.label ?? "");
+    const label = key === "failed" && rawLabel.trim().toLowerCase() === "failed"
+      ? "Exec / Failed"
+      : rawLabel;
     const titleText = item.title || (key === "failed" ? "Execution or review failed" : (key === "manual" ? "Manually recorded observations" : ""));
     const titleAttr = titleText ? ` title="${esc(titleText)}"` : "";
     return `${sep}
       <button type="button" class="ov-triage-btn" data-ov-triage="${esc(key)}"${tone}${titleAttr} aria-pressed="${isActive ? "true" : "false"}">
-        ${dot}<span class="ov-triage-lbl">${esc(item.label)}</span><span class="ov-triage-count">${count}</span>
+        ${dot}<span class="ov-triage-lbl">${esc(label)}</span><span class="ov-triage-count">${count}</span>
       </button>
     `;
   }).join("");

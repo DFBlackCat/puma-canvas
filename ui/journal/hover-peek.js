@@ -103,7 +103,9 @@ function normalisePeekItem(raw) {
     entry?.display_id || entry?.id || raw.display_id || raw.entry_id || raw.entryId || ""
   ).trim();
   const deviceAlias = String(
-    entry?.device_alias || entry?.device_label || raw.device_alias || raw.device_label || ev.device_alias || ev.device_label || ""
+    entry?.device_display_label || entry?.device_alias || entry?.device_label || entry?.device_id
+    || raw.device_display_label || raw.device_alias || raw.device_label || raw.device_id
+    || ev.device_display_label || ev.device_alias || ev.device_label || ev.device_id || ""
   ).trim();
   const timestamp = String(
     entry?.started_at || entry?.timestamp || raw.started_at || raw.timestamp || ev.timestamp || ev.captured_at || ""
