@@ -76,6 +76,13 @@ CAUSAL_REVERSE_RELATIONS = frozenset({
 })
 
 _ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv"})
+_IMAGE_MIME_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 
 _CANONICAL_APP_ID_MAP: dict[str, str] = {
     "chrome": "chrome",
@@ -708,40 +715,54 @@ def _lookup_device_label(db: sqlite3.Connection, device_id: str, fallback: str =
 
 
 def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, str]], dict[str, str], dict[str, str]]:
-    """Return known_devices, device_display_map, and device_short_map with collision disambiguation."""
-    raw_rows = db.execute("SELECT id, alias, details FROM devices ORDER BY alias ASC").fetchall()
-    parsed: list[tuple[str, str, str]] = []
+    """Return known_devices, device_display_map, and device_short_map using persistent aliases."""
+    raw_rows = db.execute("SELECT id, serial, alias, details FROM devices ORDER BY alias ASC").fetchall()
+    parsed: list[dict[str, str]] = []
     alias_counts: dict[str, int] = {}
-    model_counts: dict[str, int] = {}
     for r in raw_rows:
         did = str(r["id"] or "")
+        serial = str(r["serial"] or "").strip()
         alias = str(r["alias"] or "").strip()
         det = _safe_json_loads(r["details"], {})
         model = str(det.get("model") or "").strip()
+        os_version = str(det.get("os_version") or det.get("android_version") or det.get("release") or "").strip()
+        platform = str(det.get("platform") or "android").strip()
+        transport = str(det.get("transport") or "").strip()
         base = alias or model or did
-        parsed.append((did, base, model))
+        parsed.append({
+            "id": did,
+            "serial": serial,
+            "alias": alias or base,
+            "base": base,
+            "model": model,
+            "os_version": os_version,
+            "platform": platform,
+            "transport": transport,
+        })
         ak = base.strip().lower()
         if ak:
             alias_counts[ak] = alias_counts.get(ak, 0) + 1
-        mk = model.strip().lower()
-        if mk:
-            model_counts[mk] = model_counts.get(mk, 0) + 1
 
     known_devices: list[dict[str, str]] = []
     display_map: dict[str, str] = {}
     short_map: dict[str, str] = {}
-    for did, base, model in parsed:
+    for item in parsed:
+        did = item["id"]
+        base = item["base"]
         short_id = _short_device_id(did)
-        collides = alias_counts.get(base.strip().lower(), 0) >= 2 or (
-            bool(model) and model_counts.get(model.strip().lower(), 0) >= 2
-        )
+        collides = alias_counts.get(base.strip().lower(), 0) >= 2
         disp = f"{base} · ID {short_id}" if (collides and short_id) else base
         short_map[did] = short_id
         display_map[did] = disp
         known_devices.append({
             "id": did,
+            "alias": item["alias"],
             "label": base,
-            "model": model,
+            "model": item["model"],
+            "serial": item["serial"],
+            "os_version": item["os_version"],
+            "platform": item["platform"],
+            "transport": item["transport"],
             "short_id": short_id,
             "display_label": disp,
         })
@@ -1511,7 +1532,7 @@ def _fetch_workspace_row(db: sqlite3.Connection) -> dict[str, Any]:
         "where_clause": str(d.get("where_clause") or ""),
         "sort_spec": _safe_json_loads(d.get("sort_spec_json"), [{"col": "started_at", "dir": "desc"}]),
         "hidden_columns": _safe_json_loads(d.get("hidden_columns_json"), []),
-        "density": str(d.get("density") or "compact"),
+        "density": str(d.get("density") or "detailed"),
         "theme": str(d.get("theme") or "auto"),
         "hover_preview": bool(d.get("hover_preview", 1)),
         "show_system_audit": bool(d.get("show_system_audit", 0)),
@@ -1549,9 +1570,9 @@ def update_workspace_state(patch: dict[str, Any]) -> dict[str, Any]:
         sets.append("hidden_columns_json = ?")
         vals.append(json.dumps(patch["hidden_columns"] if isinstance(patch["hidden_columns"], list) else []))
     if "density" in patch:
-        dens = str(patch["density"] or "compact").strip().lower()
-        if dens not in {"compact", "comfortable", "spacious"}:
-            dens = "compact"
+        dens = str(patch["density"] or "detailed").strip().lower()
+        if dens not in {"compact", "detailed", "technical", "comfortable", "spacious"}:
+            dens = "detailed"
         sets.append("density = ?")
         vals.append(dens)
     if "theme" in patch:
@@ -1737,6 +1758,24 @@ def read_evidence_snippet(raw_path: str, max_bytes: int = 16384, max_lines: int 
         "line_count": len(all_lines),
         "snippet": "\n".join(all_lines),
     }
+
+
+def read_evidence_image(raw_path: str, max_bytes: int = 24 * 1024 * 1024) -> tuple[bytes, str, str]:
+    """Read an allowlisted evidence image strictly confined inside wb.DATA."""
+    target, _rel_posix = _confine_data_path(raw_path)
+    suffix = target.suffix.lower()
+    media = _IMAGE_MIME_TYPES.get(suffix)
+    if not media:
+        raise ValueError(
+            f"Unsupported image extension '{suffix or '<none>'}'. "
+            f"Allowed: {', '.join(sorted(_IMAGE_MIME_TYPES))}"
+        )
+    if not target.exists() or not target.is_file():
+        raise LookupError("Evidence image not found.")
+    byte_size = target.stat().st_size
+    if byte_size > max_bytes:
+        raise ValueError(f"Evidence image exceeds {max_bytes} byte inline limit.")
+    return target.read_bytes(), media, target.name
 
 
 def verify_evidence_file(raw_path: str, expected_sha256: str = "") -> dict[str, Any]:

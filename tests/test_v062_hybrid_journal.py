@@ -621,6 +621,11 @@ class TestJournalLifecycleAndCausality(unittest.TestCase):
         self.assertIs(ws["hover_preview"], False)
         self.assertEqual(journal_store.get_workspace_state()["inspector_tab"], "evidence")
 
+        ws_det = journal_store.update_workspace_state({"density": "detailed"})
+        self.assertEqual(ws_det["density"], "detailed")
+        ws_tech = journal_store.update_workspace_state({"density": "technical"})
+        self.assertEqual(ws_tech["density"], "technical")
+
         sf = journal_store.save_filter({
             "name": "Failed Signal",
             "record_scope": "effective_only",
@@ -666,6 +671,24 @@ class TestJournalLifecycleAndCausality(unittest.TestCase):
         self.assertIn(short_map[d1], display_map[d1])
         self.assertIn(short_map[d2], display_map[d2])
         self.assertNotEqual(display_map[d1], display_map[d2])
+
+        # Distinct persistent aliases sharing the same model must NOT append truncated ID
+        with wb.transaction() as db:
+            db.execute("DELETE FROM devices")
+            db.execute(
+                "INSERT INTO devices (id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                ("deadbeef" + "0" * 56, "SN-USB-1", "Moto Primary (USB)", "2026-12-19T08:00:00Z", json.dumps({"model": "moto g32", "os_version": "13", "transport": "USB ADB"})),
+            )
+            db.execute(
+                "INSERT INTO devices (id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                ("cafebabe" + "1" * 56, "SN-WIFI-2", "Moto Lab (Wireless)", "2026-12-19T08:00:00Z", json.dumps({"model": "moto g32", "os_version": "13", "transport": "Wireless ADB"})),
+            )
+            known2, display_map2, _short_map2 = journal_store._build_device_display_maps(db)
+        self.assertEqual(display_map2["deadbeef" + "0" * 56], "Moto Primary (USB)")
+        self.assertEqual(display_map2["cafebabe" + "1" * 56], "Moto Lab (Wireless)")
+        by_serial = {d["serial"]: d for d in known2}
+        self.assertEqual(by_serial["SN-USB-1"]["os_version"], "13")
+        self.assertEqual(by_serial["SN-WIFI-2"]["transport"], "Wireless ADB")
 
 
 class TestJournalExportsV062(unittest.TestCase):
@@ -940,6 +963,52 @@ class TestJournalServerRoutesV062(unittest.TestCase):
         st, _, _ = self._request("POST", "/api/journal/evidence/verify", {"path": "../secret.log"})
         self.assertEqual(st, 403)
 
+    def test_evidence_file_image_serving_traversal_and_extension(self) -> None:
+        shots_dir = self.data_dir / "shots"
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n"
+            b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+            b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+            b"\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        (shots_dir / "moto.png").write_bytes(png_bytes)
+
+        # Valid PNG inline
+        q_ok = urllib.parse.urlencode({"path": "shots/moto.png"})
+        st, hdrs, raw = self._request("GET", f"/api/journal/evidence-file?{q_ok}", token=None)
+        self.assertEqual(st, 200, msg=raw)
+        self.assertEqual(hdrs.get("Content-Type"), "image/png")
+        self.assertEqual(raw, png_bytes)
+        self.assertNotIn("Content-Disposition", hdrs)
+
+        # Valid PNG download
+        q_dl = urllib.parse.urlencode({"path": "shots/moto.png", "download": "1"})
+        st_dl, hdrs_dl, raw_dl = self._request("GET", f"/api/journal/evidence-file?{q_dl}", token=None)
+        self.assertEqual(st_dl, 200, msg=raw_dl)
+        self.assertIn("attachment", hdrs_dl.get("Content-Disposition", ""))
+
+        # Relative traversal -> 403
+        q_trav = urllib.parse.urlencode({"path": "../escape.png"})
+        st_trav, _, _ = self._request("GET", f"/api/journal/evidence-file?{q_trav}", token=None)
+        self.assertEqual(st_trav, 403)
+
+        # Absolute path outside DATA -> 403
+        outside = Path(tempfile.gettempdir()) / "outside-puma-test.png"
+        q_abs = urllib.parse.urlencode({"path": str(outside)})
+        st_abs, _, _ = self._request("GET", f"/api/journal/evidence-file?{q_abs}", token=None)
+        self.assertEqual(st_abs, 403)
+
+        # Disallowed extension -> 400
+        q_exe = urllib.parse.urlencode({"path": "logs/binary.exe"})
+        st_exe, _, _ = self._request("GET", f"/api/journal/evidence-file?{q_exe}", token=None)
+        self.assertEqual(st_exe, 400)
+
+        # Missing PNG inside DATA -> 404
+        q_miss = urllib.parse.urlencode({"path": "shots/missing.png"})
+        st_miss, _, _ = self._request("GET", f"/api/journal/evidence-file?{q_miss}", token=None)
+        self.assertEqual(st_miss, 404)
+
 
 class TestV062StaticUiInvariants(unittest.TestCase):
     def test_journal_js_modules_safety_accessibility_and_keyboard_guards(self) -> None:
@@ -963,14 +1032,39 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             )
             self.assertIsNone(re.search(r"\bwindow\.open\s*\(", stripped), f"Forbidden window.open( in {name}")
 
+        # Also validate all modular ui/journal/*.js files
+        journal_dir = UI_DIR / "journal"
+        self.assertTrue(journal_dir.is_dir(), "Missing ui/journal directory")
+        for jpath in sorted(journal_dir.glob("*.js")):
+            jsrc = jpath.read_text(encoding="utf-8")
+            jstripped = _strip_js_comments(jsrc)
+            self.assertIsNone(re.search(r"\beval\s*\(", jstripped), f"Forbidden eval( in {jpath.name}")
+            self.assertIsNone(re.search(r"\bnew\s+Function\b", jstripped), f"Forbidden new Function in {jpath.name}")
+            self.assertIsNone(re.search(r"\bonclick\s*=", jstripped), f"Forbidden inline onclick= in {jpath.name}")
+            self.assertIsNone(re.search(r"\bwindow\.open\s*\(", jstripped), f"Forbidden window.open( in {jpath.name}")
+            self.assertIsNone(re.search(r'target\s*=\s*["\']_blank["\']', jstripped, re.IGNORECASE), f"Forbidden target=_blank in {jpath.name}")
+
         ws_code = stripped_map["journal-workspace.js"]
-        self.assertIn('role="grid"', ws_code)
-        self.assertIn("aria-multiselectable", ws_code)
-        self.assertIn("ctrlKey", ws_code)
-        self.assertIn("metaKey", ws_code)
-        self.assertIn("altKey", ws_code)
-        self.assertIn("isEditableTarget", ws_code)
-        self.assertIn("isContentEditable", ws_code)
+        self.assertIn("renderShellSkeleton", ws_code)
+        self.assertIn("bindJournalShortcuts", ws_code)
+        self.assertIn("createEvidenceLightbox", ws_code)
+        self.assertIn("createHoverPeek", ws_code)
+        grid_code = _strip_js_comments((journal_dir / "grid.js").read_text(encoding="utf-8"))
+        self.assertIn('role="grid"', grid_code)
+        self.assertIn("aria-multiselectable", grid_code)
+        sc_code = _strip_js_comments((journal_dir / "shortcuts.js").read_text(encoding="utf-8"))
+        self.assertIn("ctrlKey", sc_code)
+        self.assertIn("metaKey", sc_code)
+        self.assertIn("altKey", sc_code)
+        self.assertIn("isEditableTarget", sc_code)
+        self.assertIn("isContentEditable", sc_code)
+
+        # Also validate ui/journal/tokens.css dark & light WCAG AA contrast
+        tok_css = (journal_dir / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--ov-text-base", tok_css)
+        self.assertIn("--ov-bg-surface", tok_css)
+        self.assertIn("ov-bar-1", tok_css)
+        self.assertIn("ov-bar-2", tok_css)
 
         ev_code = stripped_map["journal-evidence.js"]
         self.assertIn("ctrlKey", ev_code)

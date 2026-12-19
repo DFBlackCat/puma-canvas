@@ -2250,7 +2250,13 @@
 .ov-insp-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+}
+.ov-insp-actions .ov-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+  min-height: 22px;
 }
 .ov-insp-tabs {
   flex: 0 0 30px;

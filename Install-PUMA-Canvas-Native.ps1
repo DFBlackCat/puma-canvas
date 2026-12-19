@@ -325,6 +325,12 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
         'canvas/journal_store.py','canvas/journal_query.py','canvas/ui/modules/journal-workspace.js',
         'canvas/ui/modules/journal-where.js','canvas/ui/modules/journal-evidence.js',
+        'canvas/ui/journal/journal-ui-contract.json','canvas/ui/journal/tokens.css',
+        'canvas/ui/journal/shell.js','canvas/ui/journal/toolbar.js',
+        'canvas/ui/journal/grid.js','canvas/ui/journal/row.js','canvas/ui/journal/batch-bar.js',
+        'canvas/ui/journal/session-tree.js','canvas/ui/journal/session-bind.js',
+        'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
+        'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js',
         'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {

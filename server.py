@@ -93,6 +93,19 @@ SERVE = {
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
+    "/journal/tokens.css": ("journal/tokens.css", "text/css"),
+    "/journal/journal-ui-contract.json": ("journal/journal-ui-contract.json", "application/json"),
+    "/journal/shell.js": ("journal/shell.js", "text/javascript"),
+    "/journal/toolbar.js": ("journal/toolbar.js", "text/javascript"),
+    "/journal/grid.js": ("journal/grid.js", "text/javascript"),
+    "/journal/row.js": ("journal/row.js", "text/javascript"),
+    "/journal/batch-bar.js": ("journal/batch-bar.js", "text/javascript"),
+    "/journal/session-tree.js": ("journal/session-tree.js", "text/javascript"),
+    "/journal/session-bind.js": ("journal/session-bind.js", "text/javascript"),
+    "/journal/hover-peek.js": ("journal/hover-peek.js", "text/javascript"),
+    "/journal/lightbox.js": ("journal/lightbox.js", "text/javascript"),
+    "/journal/inspector.js": ("journal/inspector.js", "text/javascript"),
+    "/journal/shortcuts.js": ("journal/shortcuts.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
@@ -382,6 +395,13 @@ class Handler(BaseHTTPRequestHandler):
                 max_bytes=max_bytes,
                 max_lines=max_lines,
             ))
+            return
+
+        if route == "/api/journal/evidence-file":
+            download = str(query.get("download") or "").strip().lower() in {"1", "true", "yes"}
+            data, media, name = journal_store.read_evidence_image(str(query.get("path") or ""))
+            safe_dl = re.sub(r"[^A-Za-z0-9._-]+", "_", name) if download else ""
+            self._send(data, media, filename=safe_dl)
             return
 
         if route == "/api/journal":

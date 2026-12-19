@@ -581,12 +581,24 @@ export function createEvidenceViewer(deps = {}) {
   let lastSavedFlash = "";
   let docKeyHandlerBound = false;
 
+  const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+  function isImagePath(raw) {
+    const clean = String(raw || "").trim().split(/[?#]/)[0];
+    return Boolean(clean && IMAGE_EXT_RE.test(clean));
+  }
+
   function resolveImageUrl(ev) {
     if (!ev) return "";
     const fromPath = ev.path ? safeCaptureUrl(ev.path) : "";
     if (fromPath) return fromPath;
     const fromUrl = ev.url ? safeCaptureUrl(ev.url) : "";
-    return fromUrl || "";
+    if (fromUrl) return fromUrl;
+    const rawPath = String(ev.path || "").trim();
+    if (rawPath && !/^[a-z]+:\/\//i.test(rawPath) && !rawPath.startsWith("//") && (isImagePath(rawPath) || String(ev.kind || "").toLowerCase() === "screenshot")) {
+      return `/api/journal/evidence-file?path=${encodeURIComponent(rawPath)}`;
+    }
+    return "";
   }
 
   function resolveDownloadUrl(ev) {
@@ -599,6 +611,10 @@ export function createEvidenceViewer(deps = {}) {
       if (cap) {
         return cap.includes("?download=1") ? cap : safeCaptureUrl(`${cap}?download=1`) || cap;
       }
+    }
+    const rawPath = String(ev.path || "").trim();
+    if (rawPath && isImagePath(rawPath)) {
+      return `/api/journal/evidence-file?path=${encodeURIComponent(rawPath)}&download=1`;
     }
     return "";
   }

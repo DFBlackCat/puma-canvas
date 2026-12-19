@@ -1,0 +1,188 @@
+/**
+ * Keyboard shortcuts and focus guards for PUMA Canvas x OpenVAL Journal.
+ * Pure ESM, zero side effects on import, British English comments.
+ */
+
+const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const INTERACTIVE_SELECTOR = "button, a, select, input, textarea, summary, [role='button']";
+const QUICK_VERDICTS = {
+  c: "confirmed",
+  p: "partial",
+  f: "failed",
+  u: "unable_to_confirm",
+};
+
+/**
+ * Determine whether an event target accepts text editing or native form input.
+ * @param {EventTarget|Element|null|undefined} el
+ * @returns {boolean}
+ */
+export function isEditableTarget(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (EDITABLE_TAGS.has(tag)) return true;
+  if (el.isContentEditable) return true;
+  if (typeof el.getAttribute === "function") {
+    const ce = el.getAttribute("contenteditable");
+    if (ce === "" || String(ce || "").toLowerCase() === "true") return true;
+  }
+  if (typeof el.closest === "function") {
+    if (el.closest('[contenteditable="true"], [contenteditable=""]')) return true;
+  }
+  return false;
+}
+
+function isInteractiveControl(target) {
+  if (!target || typeof target !== "object") return false;
+  const tag = String(target.tagName || "").toUpperCase();
+  if (tag === "BUTTON" || tag === "A" || tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SUMMARY") {
+    return true;
+  }
+  if (typeof target.getAttribute === "function" && String(target.getAttribute("role") || "").toLowerCase() === "button") {
+    return true;
+  }
+  if (typeof target.closest === "function" && target.closest(INTERACTIVE_SELECTOR)) {
+    return true;
+  }
+  return false;
+}
+
+function isFocusedOnRow(target) {
+  if (target && typeof target.closest === "function" && target.closest("[data-ov-row]")) {
+    return true;
+  }
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  if (
+    active
+    && (target === document || target === document.body || target === document.documentElement)
+    && typeof active.closest === "function"
+    && active.closest("[data-ov-row]")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Bind Journal keyboard shortcuts with strict modifier, editable-target,
+ * interactive-control, and Escape dismissal-stack guards.
+ *
+ * @param {object} handlers
+ * @returns {() => void} unbind cleanup function
+ */
+export function bindJournalShortcuts(handlers = {}) {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") {
+    return () => {};
+  }
+
+  const onKeyDown = (e) => {
+    if (!handlers?.isActive?.()) return;
+
+    const mod = Boolean(e.ctrlKey || e.metaKey);
+    const key = String(e.key || "");
+    const lower = key.toLowerCase();
+
+    // Global command shortcuts (allowed even while editing inside an input).
+    if (mod && lower === "k") {
+      e.preventDefault();
+      handlers.openPalette?.();
+      return;
+    }
+    if (mod && lower === "l") {
+      e.preventDefault();
+      handlers.toggleWhere?.();
+      return;
+    }
+
+    // Strict Escape dismissal stack:
+    // Hover -> Lightbox -> Palette -> Settings -> WHERE Drawer -> Modal
+    if (key === "Escape") {
+      if (handlers.isHoverOpen?.()) {
+        e.preventDefault();
+        handlers.closeHover?.();
+        return;
+      }
+      if (handlers.isLightboxOpen?.()) {
+        e.preventDefault();
+        handlers.closeLightbox?.();
+        return;
+      }
+      if (handlers.isPaletteOpen?.()) {
+        e.preventDefault();
+        handlers.closePalette?.();
+        return;
+      }
+      if (handlers.isSettingsOpen?.()) {
+        e.preventDefault();
+        handlers.closeSettings?.();
+        return;
+      }
+      if (handlers.isWhereOpen?.()) {
+        e.preventDefault();
+        handlers.closeWhere?.();
+        return;
+      }
+      if (handlers.isModalOpen?.()) {
+        e.preventDefault();
+        handlers.closeModal?.();
+        return;
+      }
+      return;
+    }
+
+    // Bare shortcuts are strictly blocked by modifiers, editable targets, or blocking overlays.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isEditableTarget(e.target)) return;
+    if (handlers.isLightboxOpen?.() || handlers.isPaletteOpen?.() || handlers.isModalOpen?.()) return;
+
+    if (key === "\\") {
+      e.preventDefault();
+      handlers.toggleInspector?.();
+      return;
+    }
+
+    if (key === "ArrowDown" || (key === "j" && !e.shiftKey)) {
+      e.preventDefault();
+      handlers.stepRow?.(1);
+      return;
+    }
+
+    if (key === "ArrowUp" || (key === "k" && !e.shiftKey)) {
+      e.preventDefault();
+      handlers.stepRow?.(-1);
+      return;
+    }
+
+    if (key === " " || key === "Spacebar") {
+      if (isInteractiveControl(e.target)) return;
+      if (!isFocusedOnRow(e.target)) return;
+      e.preventDefault();
+      handlers.toggleFocusedSelection?.();
+      return;
+    }
+
+    if (key === "Enter") {
+      if (isInteractiveControl(e.target)) return;
+      if (!isFocusedOnRow(e.target)) return;
+      e.preventDefault();
+      handlers.inspectFocused?.();
+      return;
+    }
+
+    if (!e.shiftKey && Object.prototype.hasOwnProperty.call(QUICK_VERDICTS, key)) {
+      if (isInteractiveControl(e.target)) return;
+      if (!isFocusedOnRow(e.target)) return;
+      e.preventDefault();
+      handlers.setFocusedVerdict?.(QUICK_VERDICTS[key]);
+    }
+  };
+
+  document.addEventListener("keydown", onKeyDown);
+
+  let active = true;
+  return function unbind() {
+    if (!active) return;
+    active = false;
+    document.removeEventListener("keydown", onKeyDown);
+  };
+}

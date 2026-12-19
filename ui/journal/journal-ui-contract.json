@@ -1,0 +1,195 @@
+{
+  "contract_version": "1.0.0",
+  "feature": "PUMA Canvas x OpenVAL Journal — Helium Adversarial UX/UI Redesign",
+  "release_target": "0.6.0-beta.2",
+  "orchestrator": "Neon Royal",
+  "worker_model": "Gemini Helium (High)",
+  "language": "en-GB",
+  "visual_continuity": {
+    "reference": "PUMA Canvas Build view (0.6.0-beta.1)",
+    "grammar": "Airy rounded pills (999px), soft rounded panels (8-10px), subtle 1px hairline dividers, zero rigid spreadsheet boxiness",
+    "font_sans": "\"Inter\", \"Segoe UI Variable\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+    "font_mono": "\"JetBrains Mono\", \"Cascadia Code\", \"SFMono-Regular\", Consolas, monospace",
+    "typography_px": {
+      "base": 13,
+      "sm": 12,
+      "xs": 11.5,
+      "mono": 12,
+      "table_header": 11,
+      "badge": 11
+    }
+  },
+  "chrome_budget": {
+    "max_top_bars": 2,
+    "target_px": 88,
+    "hard_cap_px": 98,
+    "viewports": [
+      { "width": 1366, "height": 768 },
+      { "width": 1920, "height": 1080 }
+    ],
+    "bar_1": {
+      "id": "ov-bar-1",
+      "target_height_px": 44,
+      "contents": [
+        "Active Session · Run pill",
+        "Start / Stop Session",
+        "Compact clickable triage pills (All, Unreviewed, Confirmed, Partial, Failed, Manual)",
+        "GTD Overview toggle",
+        "+ Manual Entry",
+        "Export",
+        "View & Settings"
+      ]
+    },
+    "bar_2": {
+      "id": "ov-bar-2",
+      "target_height_px": 42,
+      "contents": [
+        "Filter selects (Device, App, Session/Run, Outcome)",
+        "Search input with Ctrl+K hint",
+        "WHERE drawer toggle (Ctrl+L)",
+        "View mode segmented pill (Ledger | Run-Step | App-Grouped)",
+        "Density segmented pill (Compact | Detailed | Technical)",
+        "Order toggle (UTC | Causal)"
+      ]
+    }
+  },
+  "eight_user_refinements": {
+    "1_typography": "Bumped readable text scale (13px base, 12px secondary/mono, 11.5px chips, 11px uppercase headers). Never microscopic.",
+    "2_device_identity": "Display persistent editable devices.alias. Never append truncated '· ID ...xxxx' unless two devices share an identical alias. Provide inline edit button saving via POST /api/device-label.",
+    "3_state_separation": "Separate Execution Outcome column (Passed, Failed, Inconclusive, Manual, Retracted) from Practitioner Verdict column (Unreviewed, Confirmed, Partial, Failed, Unable).",
+    "4_review_actions": "Move the 4 repeated buttons (Confirmed | Partial | Failed | Unable) out of table rows into Forensic Inspector and Evidence Lightbox. Keep one compact inline verdict <select> per row.",
+    "5_evidence_icons": "Replace numbered chips (Shot 1, GTL 2) with crisp inline SVG icons + grouped counts per kind (image/camera, log/doc, xml/code, run/file). Hover opens Peek; click opens Lightbox.",
+    "6_gtd_header": "Collapsible GTD Dataset Overview header showing Devices (alias, edit, model, serial, transport), OS/Build, Application Inventory (icon, name, package, version, pin check), and Acquisition/Session metadata.",
+    "7_relations": "Render cross-device and causal relations as clickable <button data-ov-jump-entry> links that jump to, scroll, focus, flash-highlight, and inspect the target entry. Auto-collapse/hide RELATIONS column when empty across all visible rows.",
+    "8_app_grouping": "Expandable Hickman-style <details open> sections per application showing icon, name, package, recorded version(s) vs pin, participating device alias(es), and activity/evidence counts."
+  },
+  "row_schemas": {
+    "compact": {
+      "min_height_px": 30,
+      "lines": 1,
+      "summary": "High-density OpenVAL 1-line scan row"
+    },
+    "detailed": {
+      "default": true,
+      "min_height_px": 48,
+      "lines": 2,
+      "summary": "2-line activity cell: line 1 plain-English action + session/run pill; line 2 inline parameters and failure/error reason so narrative context is visible without opening Inspector"
+    },
+    "technical": {
+      "min_height_px": 54,
+      "lines": 2,
+      "summary": "Includes JRN-xxxx ID, revision, exit code, action_id, and short ledger SHA-256 hash inline"
+    }
+  },
+  "zero_clipping_and_overflow": {
+    "pills": "white-space: nowrap; flex-shrink: 0 (Ledger must never truncate to Ledge 4)",
+    "notes": "overflow: hidden; text-overflow: ellipsis; white-space: nowrap; full text in title attribute",
+    "relations": "Auto-hide column when zero visible rows have derived_relations or clock_discrepancy"
+  },
+  "contextual_batch_bar": {
+    "id": "ov-batch-bar",
+    "visible_when": "selectedIds.size >= 1",
+    "actions": ["Confirm all", "Bind to Session", "Export selected", "Clear"]
+  },
+  "evidence_ux": {
+    "hover_peek_delay_ms": 200,
+    "target_blank_forbidden": true,
+    "lightbox_controls": ["fit", "100%", "zoom_in", "zoom_out", "prev", "next", "verify_sha256", "split_toggle", "download"],
+    "inline_review": ["confirmed", "partial", "failed", "unable_to_confirm", "note", "save_and_next"],
+    "image_endpoint_fallback": "/api/journal/evidence-file?path=<encoded>"
+  },
+  "theme_tokens": {
+    "wcag_aa_min_ratio": 4.5,
+    "dark": {
+      "--ov-bg-base": "#0d1117",
+      "--ov-bg-surface": "#151b23",
+      "--ov-bg-elevated": "#1c2430",
+      "--ov-bg-subtle": "#11161d",
+      "--ov-bg-hover": "#232d3b",
+      "--ov-border": "#2d3748",
+      "--ov-border-strong": "#435066",
+      "--ov-text-primary": "#f0f4f8",
+      "--ov-text-secondary": "#c3cedc",
+      "--ov-text-muted": "#9aa8ba",
+      "--ov-accent": "#79b8ff",
+      "--ov-accent-strong": "#3b82f6",
+      "--ov-good": "#56d364",
+      "--ov-warn": "#e3b341",
+      "--ov-bad": "#ff7b72",
+      "--ov-violet": "#d2a8ff"
+    },
+    "light": {
+      "--ov-bg-base": "#f4f6f9",
+      "--ov-bg-surface": "#ffffff",
+      "--ov-bg-elevated": "#f8fafc",
+      "--ov-bg-subtle": "#eef2f6",
+      "--ov-bg-hover": "#e6ecf3",
+      "--ov-border": "#d0d7de",
+      "--ov-border-strong": "#9aa5b4",
+      "--ov-text-primary": "#17202a",
+      "--ov-text-secondary": "#334155",
+      "--ov-text-muted": "#4f5d70",
+      "--ov-accent": "#1d4ed8",
+      "--ov-accent-strong": "#2563eb",
+      "--ov-good": "#166534",
+      "--ov-warn": "#92400e",
+      "--ov-bad": "#b91c1c",
+      "--ov-violet": "#6d28d9"
+    }
+  },
+  "aria_and_keyboard": {
+    "grid_role": "grid",
+    "grid_attrs": ["aria-rowcount", "aria-multiselectable=true", "aria-label"],
+    "row_attrs": ["role=row", "aria-rowindex", "aria-selected", "tabindex"],
+    "live_region": "ov-live-announcer (aria-live=polite)",
+    "shortcuts": {
+      "Ctrl+K": "Open command palette / quick search",
+      "Ctrl+L": "Toggle WHERE expression drawer",
+      "\\": "Toggle Forensic Inspector",
+      "j/k/ArrowDown/ArrowUp": "Step rows when focus is not editable",
+      "Space": "Toggle row checkbox when row is focused (never hijack button/link/input)",
+      "Enter": "Inspect focused row (never hijack button/link/input)",
+      "c/p/f/u": "Quick verdict when row focused with no modifier and non-editable target",
+      "Escape": "Dismissal stack: Hover -> Lightbox -> Palette -> Settings -> Drawer -> Modal"
+    },
+    "guards": ["ctrlKey", "metaKey", "altKey", "INPUT", "TEXTAREA", "SELECT", "isContentEditable"]
+  },
+  "disjoint_workers": {
+    "B1-Shell": {
+      "files": ["ui/journal/shell.js", "ui/journal/toolbar.js", "ui/journal/tokens.css"],
+      "exports": {
+        "shell.js": ["renderShellSkeleton", "renderGtdOverview", "renderSettingsPopover", "renderStatusBar"],
+        "toolbar.js": ["renderBarOne", "renderBarTwo"]
+      }
+    },
+    "B2-Grid": {
+      "files": ["ui/journal/grid.js", "ui/journal/row.js", "ui/journal/batch-bar.js"],
+      "exports": {
+        "grid.js": ["computeVisibleColumns", "renderGrid"],
+        "row.js": ["renderEvidenceIcons", "renderRelationLinks", "renderEntryRow"],
+        "batch-bar.js": ["renderBatchBar"]
+      }
+    },
+    "B3-Tree": {
+      "files": ["ui/journal/session-tree.js", "ui/journal/session-bind.js"],
+      "exports": {
+        "session-tree.js": ["renderSessionTree"],
+        "session-bind.js": ["buildStartSessionModalHtml", "buildBindSessionModalHtml", "buildEditAliasModalHtml"]
+      }
+    },
+    "B4-Evidence": {
+      "files": ["ui/journal/hover-peek.js", "ui/journal/lightbox.js"],
+      "exports": {
+        "hover-peek.js": ["createHoverPeek"],
+        "lightbox.js": ["createEvidenceLightbox"]
+      }
+    },
+    "B5-Inspector": {
+      "files": ["ui/journal/inspector.js", "ui/journal/shortcuts.js"],
+      "exports": {
+        "inspector.js": ["pickSmartInspectorTab", "renderInspector"],
+        "shortcuts.js": ["isEditableTarget", "bindJournalShortcuts"]
+      }
+    }
+  }
+}
