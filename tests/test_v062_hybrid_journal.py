@@ -607,6 +607,10 @@ class TestJournalLifecycleAndCausality(unittest.TestCase):
         self.assertEqual(disc["classification"], "uncalibrated_clock_discrepancy")
 
     def test_workspace_saved_filters_and_query_history_persistence(self) -> None:
+        fresh = journal_store.get_workspace_state()
+        self.assertEqual(fresh["density"], "clean")
+        self.assertIs(fresh["inspector_open"], False)
+
         ws = journal_store.update_workspace_state({
             "record_scope": "all_revisions",
             "where_clause": "app = 'WhatsApp'",

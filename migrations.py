@@ -982,12 +982,12 @@ def apply_migrations(db: sqlite3.Connection) -> int:
                  where_clause TEXT NOT NULL DEFAULT '',
                  sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
                  hidden_columns_json TEXT NOT NULL DEFAULT '[]',
-                 density TEXT NOT NULL DEFAULT 'compact',
+                 density TEXT NOT NULL DEFAULT 'clean',
                  theme TEXT NOT NULL DEFAULT 'auto',
                  hover_preview INTEGER NOT NULL DEFAULT 1,
                  show_system_audit INTEGER NOT NULL DEFAULT 0,
                  sort_mode TEXT NOT NULL DEFAULT 'physical',
-                 inspector_open INTEGER NOT NULL DEFAULT 1,
+                 inspector_open INTEGER NOT NULL DEFAULT 0,
                  inspector_tab TEXT NOT NULL DEFAULT 'record',
                  updated_at TEXT NOT NULL
                )"""

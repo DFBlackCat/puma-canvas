@@ -224,7 +224,7 @@ CREATE TABLE IF NOT EXISTS journal_workspace_state (
   hover_preview INTEGER NOT NULL DEFAULT 1,
   show_system_audit INTEGER NOT NULL DEFAULT 0,
   sort_mode TEXT NOT NULL DEFAULT 'physical',
-  inspector_open INTEGER NOT NULL DEFAULT 1,
+  inspector_open INTEGER NOT NULL DEFAULT 0,
   inspector_tab TEXT NOT NULL DEFAULT 'record',
   updated_at TEXT NOT NULL
 );
@@ -1624,12 +1624,12 @@ def _fetch_workspace_row(db: sqlite3.Connection) -> dict[str, Any]:
         "sort_spec": _safe_json_loads(d.get("sort_spec_json"), [{"col": "started_at", "dir": "desc"}]),
         "hidden_columns": _safe_json_loads(d.get("hidden_columns_json"), []),
         "column_order": _safe_json_loads(d.get("column_order_json"), []),
-        "density": str(d.get("density") or "detailed"),
+        "density": str(d.get("density") or "clean"),
         "theme": str(d.get("theme") or "auto"),
         "hover_preview": bool(d.get("hover_preview", 1)),
         "show_system_audit": bool(d.get("show_system_audit", 0)),
         "sort_mode": str(d.get("sort_mode") or "physical"),
-        "inspector_open": bool(d.get("inspector_open", 1)),
+        "inspector_open": bool(d.get("inspector_open", 0)),
         "inspector_tab": str(d.get("inspector_tab") or "record"),
         "updated_at": str(d.get("updated_at") or ""),
     }
