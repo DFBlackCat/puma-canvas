@@ -726,6 +726,14 @@ def _check_v2_plan(plan, devices, bench, *, plan_digest=None, now=None):
                 raise PermissionError("Cross-device recipient targets are not permitted by this reviewed v2 bench profile.")
             if target_did not in targets:
                 raise PermissionError("Target device is outside the reviewed v2 bench targets.")
+            rtgt = targets[target_did]
+            rphone = devices.get(target_did) or {}
+            if (rphone.get("serial") != rtgt["target_serial"]
+                    or rphone.get("active_epoch_id") != rtgt["target_epoch"]
+                    or rtgt.get("target_id") != rtgt.get("hardware_serial_sha256")
+                    or rphone.get("device_origin") != "physical"
+                    or rphone.get("is_synthetic")):
+                raise PermissionError("The registered recipient phone differs from the reviewed v2 bench target.")
         if rscope:
             _check_recipient_scope(bench, rscope)
         app_id, action_id = node.get("app_id"), node.get("action_id")
@@ -818,6 +826,14 @@ def _check_v2_compiled(config, serial, bench, *, now=None):
                 continue
         matched = entry
         break
+    if "device_file_bindings" in config and config["device_file_bindings"] is not None:
+        dfb = config["device_file_bindings"]
+        if not isinstance(dfb, list):
+            raise PermissionError("Compiled device_file_bindings must be a list.")
+        for item in dfb:
+            if (not isinstance(item, dict)
+                    or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("receipt_id", "field"))):
+                raise PermissionError("Compiled device_file_bindings entry is missing receipt_id or field.")
     if matched is None:
         raise PermissionError("The compiled action differs from the exact reviewed v2 PUMA scope.")
 

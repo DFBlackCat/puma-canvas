@@ -351,7 +351,12 @@ def _verify(z, run_id, scenario_id, revision, digest, anchored):
             if history_status == "bound":
                 require(bool(epoch) and unreadable == 0,
                         "Bound phone observation lacks epoch or has unreadable entries.")
+                seen_hist_ids = set()
                 for idx, h in enumerate(history):
+                    hid = h.get("id")
+                    require(isinstance(hid, str) and bool(hid.strip()) and hid not in seen_hist_ids,
+                            "Bound phone observation history requires non-empty unique entry IDs.")
+                    seen_hist_ids.add(hid)
                     expected_prev = history[idx - 1].get("id") if idx else ""
                     require(h.get("device_id") == did and h.get("epoch_id") == epoch
                             and h.get("subject_sha256") == expected_subject and h.get("node_id") == record["node_id"]

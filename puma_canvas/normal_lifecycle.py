@@ -137,8 +137,8 @@ def _verify_same_run_step(folder, keys, serials, *, scenario_run_id, owned_plan_
             raise DeviceBusy("A previous physical lifecycle has a different run or plan digest. Reconcile the test phone before another run.")
         if obj.get("hardware_sha256") != hw_sha:
             raise DeviceBusy("Existing pending marker belongs to a different physical asset.")
-        if obj.get("keys") is not None and sorted(obj.get("keys")) != keys:
-            raise DeviceBusy("Existing pending marker endpoint binding differs from this step.")
+        if not isinstance(obj.get("keys"), list) or sorted(obj["keys"]) != keys:
+            raise DeviceBusy("Existing pending marker endpoint binding is missing or differs from this step.")
         prev_markers[key] = obj
         prev_shas[key] = digest
         prev_attempts.add(obj["attempt"])

@@ -98,6 +98,9 @@ def _reject_workstation_origin(value: str, label: str) -> None:
             )
 
 
+_SAFE_DEVICE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/\- +@:]+$")
+
+
 def _validate_device_locations(device_path: Any, content_uri: Any) -> tuple[str, str]:
     if not isinstance(device_path, str) or not isinstance(content_uri, str):
         raise ValueError("device_path and content_uri must be strings.")
@@ -113,10 +116,14 @@ def _validate_device_locations(device_path: Any, content_uri: Any) -> tuple[str,
             raise ValueError("device_path must be an absolute on-device POSIX path, not a URI.")
         if not device_path.startswith("/") or ".." in device_path.split("/"):
             raise ValueError("device_path must be a normalized absolute on-device path without '..'.")
+        if not _SAFE_DEVICE_PATH_RE.match(device_path):
+            raise ValueError("device_path contains disallowed shell metacharacters or control characters.")
     if content_uri:
         _reject_workstation_origin(content_uri, "content_uri")
         if not content_uri.startswith("content://"):
             raise ValueError("content_uri must use the Android 'content://' scheme.")
+        if any(ord(ch) < 32 or ch in ";|&$`<>\"'\\" for ch in content_uri):
+            raise ValueError("content_uri contains disallowed shell metacharacters or control characters.")
     return device_path, content_uri
 
 

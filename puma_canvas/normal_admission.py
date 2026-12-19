@@ -62,6 +62,7 @@ def describe_request(payload):
         from puma_canvas.normal_bench import is_v2_profile
         _v2 = is_v2_profile(bench)
         if (not _v2 and (mode != "complete" or recording)) or (
+                _v2 and (mode not in ("complete", "selected") or iterations != 1)) or (
                 _v2 and recording and bench.get("allow_recording") is not True) or (
                 (bench.get("exploratory_chrome") is True) != bool(payload.get("exploratory_grant"))):
             raise PermissionError("Use the reviewed complete bench plan with matching explicit version authorisation and no attached recorder.")

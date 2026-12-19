@@ -48,7 +48,8 @@ def _effect(cfg, serial):
     keys = ("id", "platform", "package", "version", "commit", "module", "class_name", "device_id", "appium",
             "normal_bench_sha256", "normal_target_profile_sha256", "steps", "repeat", "exploratory_installation",
             "recipient_scope", "session", "native_session_defaults", "bundle_path", "supervised_clock_scope",
-            "integration_class", "workbench_dir", "research", "needs_journal", "exploratory_target_installation")
+            "integration_class", "workbench_dir", "research", "needs_journal", "exploratory_target_installation",
+            "device_file_bindings")
     return _sha([serial, {key: cfg.get(key) for key in keys},
                  (cfg.get("policies") or {}).get("require_app_version"),
                  (cfg.get("provenance") or {}).get("node_id")])
@@ -126,8 +127,10 @@ def check(config, serial, phase, *, step=None, claim="", session_id=""):
                 try:
                     from puma_canvas.normal_bench import load_profile
                     bench_profile = load_profile(wb.DATA, project=wb.PROJECT)
-                except PermissionError:
-                    bench_profile = None
+                except PermissionError as error:
+                    raise OwnedPlanChanged("The reviewed bench profile is missing or no longer current. No new activity is admitted.") from error
+                if bench_profile.get("profile_sha256") != config.get("normal_bench_sha256"):
+                    raise OwnedPlanChanged("The reviewed bench profile changed after approval. No new activity is admitted.")
             live = recheck_worker(proof["scenario"], proof["revision"], proof["digest"], bench_profile=bench_profile)
             if (approved.get("digest") != proof["digest"] or live.get("blockers")
                     or not any(n["id"] == proof["node"] and n["target"]["digest"] == _sha(row["actor_device_id"])

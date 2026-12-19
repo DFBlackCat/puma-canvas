@@ -469,7 +469,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             else f"{srun_id}_it{it_idx}_{nid}_r{action_iter}_a{attempt}"
                         )
                         node_out = wb.DATA / "executions" / out_name
-                        _admit_dispatch(cancel_event)
+                        _admit_dispatch(cancel_event, device_id=did)
                         with state_lock:
                             if _device_halt_reason_locked(did) or global_halted:
                                 raise DispatchPrevented("Stopped before runner dispatch.")

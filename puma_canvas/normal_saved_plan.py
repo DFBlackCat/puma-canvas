@@ -94,7 +94,10 @@ def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=N
                     break
         versions = sorted((str(x.get("app_version") or ""), str(x.get("app_build") or ""))
                           for x in p.get("packages", []) if pkg and x.get("package") == pkg)
-        facts[n["id"]] = [did, p.get("serial"), p.get("active_epoch_id"), p.get("device_origin"), versions]
+        rphone = devices.get(tdid) if tdid else None
+        rfacts = ([tdid, rphone.get("serial"), rphone.get("active_epoch_id"), rphone.get("device_origin")]
+                  if isinstance(rphone, dict) else ([tdid] if tdid else None))
+        facts[n["id"]] = [did, p.get("serial"), p.get("active_epoch_id"), p.get("device_origin"), versions, rfacts]
         bp_ref = _ref(bp)
         capture_policy = {
             "capture_screenshot": bool(gt.get("capture_screenshot", False)),

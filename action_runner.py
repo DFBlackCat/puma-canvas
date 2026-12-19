@@ -1033,18 +1033,20 @@ def _execute(config, cls, session, device, output, version, android):
                         # Pre-consume verification for exact device-produced file bindings (fail-closed)
                         _df_bindings = config.get("device_file_bindings") or []
                         if _df_bindings:
+                            import shlex
                             import workbench as _wb_df
                             from puma_canvas.engine.device_file_chain import resolve_and_verify_consumer_input
                             def _adb_file_probe(dev_path, content_uri):
                                 target_path = str(dev_path or "").strip()
                                 if not target_path:
                                     return None
+                                quoted_path = shlex.quote(target_path)
                                 sz = int(subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "stat", "-c", "%s", target_path],
+                                    ["adb", "-s", device, "shell", "stat", "-c", "%s", quoted_path],
                                     text=True, encoding="utf-8", timeout=10,
                                 ).strip())
                                 dg_line = subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "sha256sum", target_path],
+                                    ["adb", "-s", device, "shell", "sha256sum", quoted_path],
                                     text=True, encoding="utf-8", timeout=20,
                                 ).strip()
                                 dg = dg_line.split()[0] if dg_line else ""

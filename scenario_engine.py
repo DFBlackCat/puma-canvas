@@ -894,7 +894,9 @@ def _step_branch_selected(scn: dict, node_id: str, prior_steps: list[dict]) -> b
     for wave in waves:
         for nid in wave:
             edges = incoming[nid]
-            selected = _incoming_join_satisfied(edges, outcomes)
+            selected = _incoming_join_satisfied(
+                edges, outcomes, _edge_is_eligible, _predecessor_completed_without_error,
+            )
             if nid == node_id:
                 return selected
             if nid in controls:
@@ -1128,7 +1130,9 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         from puma_canvas.normal_bench import is_v2_profile, load_profile as _load_bench
         _loaded_bench = _load_bench(wb.DATA, project=wb.PROJECT)
         _allow_v2_modes = is_v2_profile(_loaded_bench)
-        if rehearsal_fingerprint or (not _allow_v2_modes and (mode != "complete" or iterations != 1 or selected_node_ids)):
+        if (rehearsal_fingerprint
+                or (not _allow_v2_modes and (mode != "complete" or iterations != 1 or selected_node_ids))
+                or (_allow_v2_modes and (mode not in {"complete", "selected"} or iterations != 1))):
             raise PermissionError("The supervised Normal bench is only for one complete approved action.")
     if rehearsal_fingerprint:
         import rehearsal
@@ -1336,68 +1340,87 @@ def resume_mixed_plan(
     Already-entered or executed upstream nodes cannot replay.
     """
     from puma_canvas.engine.manual_checkpoint import consume_resume_authorization
-    from puma_canvas.engine.scheduler import _execute_scenario_worker
 
-    with wb.transaction() as db:
-        run_row = db.execute(
-            "SELECT id, scenario_id, scenario_revision, state, validation_json, fitness_json FROM scenario_runs WHERE id = ?",
-            (srun_id,),
-        ).fetchone()
-        if not run_row:
-            raise LookupError(f"Scenario run '{srun_id}' not found.")
-        rev_row = db.execute(
-            "SELECT body FROM scenario_revisions WHERE scenario_id = ? AND revision = ?",
-            (run_row["scenario_id"], run_row["scenario_revision"]),
-        ).fetchone()
-        if not rev_row:
-            raise LookupError("Frozen scenario revision for this run is missing.")
-        allowed_remaining = consume_resume_authorization(
-            db,
-            scenario_run_id=srun_id,
-            node_id=node_id,
-            resume_token=resume_token,
-            entered_or_completed_node_ids=list(entered_or_completed_node_ids or []),
-        )
-        saved_scn = json.loads(rev_row["body"])
-        val = json.loads(run_row["validation_json"] or "{}")
-        fit = json.loads(run_row["fitness_json"] or "{}")
-        db.execute(
-            "UPDATE scenario_runs SET state = 'running', summary = 'Resuming remaining steps after verified manual boundary...' WHERE id = ?",
-            (srun_id,),
-        )
-    if not allowed_remaining:
-        return get_scenario_run(srun_id)
-    exec_scn = expand_scenario_blueprints(saved_scn)
-    remaining_set = set(allowed_remaining)
-    active_nodes = [n for n in exec_scn["nodes"] if n["id"] in remaining_set]
-    devs_now = {d["id"]: d for d in wb.devices()}
-    assigned = {n.get(f) for n in active_nodes for f in ("device_id", "target_device_id")} - {"", None}
-    device_serials = {d["id"]: d.get("serial", "") for d in devs_now.values() if d["id"] in assigned}
-    cancel_ev = ExecutionStop()
-    with _SCENARIO_LOCK:
-        _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
-    kwargs = {
-        "node_executor": node_executor,
-        "owns_worker_tickets": bool(fit.get("continuation_protocol")),
-        "synthetic_profile": wb.DATA if fit.get("execution_channel") == "synthetic" else None,
-        "mode": "selected",
-        "selected_node_ids": list(allowed_remaining),
-        "fingerprint": str(val.get("fingerprint") or fit.get("fingerprint") or ""),
-        "skip_live_check": skip_live_check,
-    }
-    args = (srun_id, exec_scn, cancel_ev, device_serials)
-    if synchronous:
-        _execute_scenario_worker(*args, **kwargs)
+    with ExitStack() as owner:
+        owner.enter_context(claim_scenario_owner(wb.DATA, srun_id))
+        with wb.transaction() as db:
+            run_row = db.execute(
+                "SELECT id, scenario_id, scenario_revision, state, validation_json, fitness_json FROM scenario_runs WHERE id = ?",
+                (srun_id,),
+            ).fetchone()
+            if not run_row:
+                raise LookupError(f"Scenario run '{srun_id}' not found.")
+            rev_row = db.execute(
+                "SELECT body FROM scenario_revisions WHERE scenario_id = ? AND revision = ?",
+                (run_row["scenario_id"], run_row["scenario_revision"]),
+            ).fetchone()
+            if not rev_row:
+                raise LookupError("Frozen scenario revision for this run is missing.")
+            saved_scn = json.loads(rev_row["body"])
+            val = json.loads(run_row["validation_json"] or "{}")
+            fit = json.loads(run_row["fitness_json"] or "{}")
+            exec_scn = expand_scenario_blueprints(saved_scn)
+            allowed_remaining = consume_resume_authorization(
+                db,
+                scenario_run_id=srun_id,
+                node_id=node_id,
+                resume_token=resume_token,
+                entered_or_completed_node_ids=list(entered_or_completed_node_ids or []),
+            )
+            retained_markers = test_markers.retained(db, srun_id)
+            if not allowed_remaining:
+                db.execute(
+                    "UPDATE scenario_runs SET state = 'completed', ended_at = ?, summary = 'Completed at verified manual boundary (no remaining steps).' WHERE id = ?",
+                    (wb.now(), srun_id),
+                )
+            else:
+                db.execute(
+                    "UPDATE scenario_runs SET state = 'running', summary = 'Resuming remaining steps after verified manual boundary...' WHERE id = ?",
+                    (srun_id,),
+                )
+        if not allowed_remaining:
+            return get_scenario_run(srun_id)
+        remaining_set = set(allowed_remaining)
+        active_nodes = [n for n in exec_scn["nodes"] if n["id"] in remaining_set]
+        devs_now = {d["id"]: d for d in wb.devices()}
+        assigned = {n.get(f) for n in active_nodes for f in ("device_id", "target_device_id")} - {"", None}
+        device_serials = {d["id"]: d.get("serial", "") for d in devs_now.values() if d["id"] in assigned}
+        cancel_ev = ExecutionStop()
         with _SCENARIO_LOCK:
-            _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
-    else:
-        def _bg():
+            _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
+        normal_bench_sha256 = str(val.get("normal_bench_sha256") or fit.get("normal_bench_sha256") or "")
+        normal_plan_digest = str((val.get("owned_plan") or {}).get("digest") or "")
+        kwargs = {
+            "node_executor": node_executor,
+            "owns_worker_tickets": bool(fit.get("continuation_protocol")),
+            "synthetic_profile": wb.DATA if fit.get("execution_channel") == "synthetic" else None,
+            "planned_markers": test_markers.lookup(retained_markers) if retained_markers else None,
+            "mode": "selected",
+            "selected_node_ids": list(allowed_remaining),
+            "fingerprint": str(val.get("fingerprint") or fit.get("fingerprint") or ""),
+            "skip_live_check": skip_live_check,
+            "confirmed_recipient_scopes": val.get("confirmed_recipient_scopes", {}),
+            "normal_bench_sha256": normal_bench_sha256,
+            "normal_plan_digest": normal_plan_digest,
+        }
+        args = (srun_id, exec_scn, cancel_ev, device_serials)
+        worker_owner = owner.pop_all()
+        if synchronous:
+            _run_with_device_ownership(*args, owner=worker_owner, **kwargs)
+        else:
             try:
-                _execute_scenario_worker(*args, **kwargs)
-            finally:
+                threading.Thread(
+                    target=_run_with_device_ownership,
+                    args=args,
+                    kwargs=kwargs | {"owner": worker_owner},
+                    daemon=True,
+                ).start()
+            except Exception:
+                worker_owner.close()
                 with _SCENARIO_LOCK:
                     _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
-        threading.Thread(target=_bg, daemon=True).start()
+                wb.recover_scenario_owners()
+                raise
     return get_scenario_run(srun_id)
 
 

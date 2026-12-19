@@ -1436,18 +1436,26 @@ class Handler(BaseHTTPRequestHandler):
             parts = route.split("/")
             if len(parts) != 6 or not isinstance(body, dict):
                 raise ValueError("Invalid manual boundary verification path.")
-            from puma_canvas.engine.manual_checkpoint import verify_boundary_and_authorize_resume
+            supplied_epoch = str(body.get("device_epoch_id") or "")
+            from puma_canvas.engine.manual_checkpoint import list_boundaries, verify_boundary_and_authorize_resume
             with wb.transaction() as db:
+                b_node_id = str(body.get("node_id") or "")
+                b_row = next((b for b in list_boundaries(db, parts[3]) if b["node_id"] == b_node_id), None)
+                if b_row and b_row.get("device_id"):
+                    live_dev = next((d for d in wb.devices() if d["id"] == b_row["device_id"]), None)
+                    live_epoch = str((live_dev or {}).get("active_epoch_id") or "")
+                    if not live_dev or not live_epoch or live_epoch != supplied_epoch:
+                        raise PermissionError("The active device epoch changed or is unavailable; re-establish phone identity before resuming.")
                 result = verify_boundary_and_authorize_resume(
                     db,
                     scenario_run_id=parts[3],
-                    node_id=str(body.get("node_id") or ""),
+                    node_id=b_node_id,
                     operator=str(body.get("operator") or ""),
                     outcome=str(body.get("outcome") or ""),
                     note=str(body.get("note") or ""),
                     fresh_state_check=str(body.get("fresh_state_check") or ""),
                     fresh_state_sha256=str(body.get("fresh_state_sha256") or ""),
-                    device_epoch_id=str(body.get("device_epoch_id") or ""),
+                    device_epoch_id=supplied_epoch,
                 )
             self._json(result)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/resume"):
@@ -1455,11 +1463,18 @@ class Handler(BaseHTTPRequestHandler):
             parts = route.split("/")
             if len(parts) != 5 or not isinstance(body, dict):
                 raise ValueError("Invalid mixed-plan resume path.")
+            raw_entered = body.get("entered_or_completed_node_ids")
+            if raw_entered is None:
+                entered_ids = []
+            elif isinstance(raw_entered, list) and all(isinstance(x, str) for x in raw_entered):
+                entered_ids = list(raw_entered)
+            else:
+                raise ValueError("entered_or_completed_node_ids must be a list of node ID strings.")
             res = scenario_engine.resume_mixed_plan(
                 parts[3],
                 str(body.get("node_id") or ""),
                 str(body.get("resume_token") or ""),
-                entered_or_completed_node_ids=list(body.get("entered_or_completed_node_ids") or []),
+                entered_or_completed_node_ids=entered_ids,
             )
             self._json(res, 202)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/cancel"):
