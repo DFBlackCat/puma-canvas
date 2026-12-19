@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PUMA Standardised Application Integration Manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "app_id",
+    "name",
+    "platform",
+    "package",
+    "integration_version",
+    "supported_version",
+    "entrypoint",
+    "actions",
+    "safety",
+    "ground_truth"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "app_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "name": { "type": "string", "minLength": 1 },
+    "platform": { "enum": ["android", "ios"] },
+    "package": { "type": "string", "minLength": 3 },
+    "integration_version": { "type": "string", "minLength": 1 },
+    "supported_version": { "type": "string", "minLength": 1 },
+    "supported_builds": { "type": "array", "items": { "type": "string" } },
+    "entrypoint": {
+      "type": "object",
+      "required": ["module", "class_name"],
+      "properties": {
+        "module": { "type": "string", "minLength": 1 },
+        "class_name": { "type": "string", "minLength": 1 },
+        "code_file": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\).+$"
+        }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "required": ["requires_account", "writes_authorized_default"],
+      "properties": {
+        "requires_account": { "type": "boolean" },
+        "writes_authorized_default": { "type": "boolean" },
+        "account_session_fields": { "type": "array", "items": { "type": "object" } },
+        "human_gates": { "type": "array", "items": { "type": "string" } },
+        "blockers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ground_truth": {
+      "type": "object",
+      "required": ["records_gtl", "captures_screenshots"],
+      "properties": {
+        "records_gtl": { "type": "boolean" },
+        "captures_screenshots": { "type": "boolean" },
+        "evidence_notes": { "type": "string" }
+      }
+    },
+    "state_graph": {
+      "type": "object",
+      "properties": {
+        "is_state_graph": { "type": "boolean" },
+        "initial_state": { "type": "string" },
+        "states": { "type": "object" },
+        "shortest_paths": { "type": "object" }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "fields", "effect"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "label": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "kind": { "enum": ["action", "verification_predicate"] },
+          "entry_state": { "type": "string" },
+          "end_state": { "type": "string" },
+          "self_navigating": { "type": "boolean" },
+          "navigation_mode": { "type": "string" },
+          "effect": { "enum": ["read_only", "state_changing", "unclassified"] },
+          "requires_recipient": { "type": "boolean" },
+          "modifies_external_state": { "type": "boolean" },
+          "fields": { "type": "array", "items": { "type": "object" } },
+          "preconditions": { "type": "array", "items": { "type": "string" } },
+          "postconditions": { "type": "array", "items": { "type": "string" } },
+          "assertions": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "verification_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["integration_version", "app_version", "status", "recorded_at"],
+        "properties": {
+          "integration_version": { "type": "string" },
+          "app_version": { "type": "string" },
+          "status": { "enum": ["verified", "unverified", "regression_failed", "imported"] },
+          "recorded_at": { "type": "string" },
+          "device_model": { "type": "string" },
+          "pass_rate": { "type": "number" },
+          "notes": { "type": "string" }
+        }
+      }
+    }
+  }
+}

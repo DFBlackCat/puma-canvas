@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "size_px": 24,
+  "built_by": "Canvas v2 original familiarity symbols",
+  "notice": "Independent symbols. Exact labels identify actual integrations. No official artwork.",
+  "packages": {
+    "com.google.android.GoogleCamera": {
+      "key": "google_camera",
+      "file": "puma-app-v2-google-camera.svg",
+      "status": "generic",
+      "name": "Google Camera",
+      "platform": "android",
+      "sha256_svg": "ce441a7202c4b5e38fc6f3ca339041551ae392429c32a6318d5160bdc907c005"
+    },
+    "com.android.chrome": {
+      "key": "google_chrome",
+      "file": "puma-app-v2-google-chrome.svg",
+      "status": "generic",
+      "name": "Google Chrome",
+      "platform": "android",
+      "sha256_svg": "7e7c9f0ed4927eabcd7943d400e14715dd41d8d09c695fba144b9cd2d646acb2"
+    },
+    "com.google.android.apps.maps": {
+      "key": "google_maps",
+      "file": "puma-app-v2-google-maps.svg",
+      "status": "generic",
+      "name": "Google Maps",
+      "platform": "android",
+      "sha256_svg": "8f57ddf2451757b0f3fa9ab9f0753ed2434faed6e664798bc882436386250848"
+    },
+    "com.android.vending": {
+      "key": "google_play_store",
+      "file": "puma-app-v2-google-play-store.svg",
+      "status": "generic",
+      "name": "Google Play Store",
+      "platform": "android",
+      "sha256_svg": "cc774757aae4e76345d934950fa96e4ca356cc71e69694631e933aa12d7d7cde"
+    },
+    "net.sourceforge.opencamera": {
+      "key": "open_camera",
+      "file": "puma-app-v2-open-camera.svg",
+      "status": "generic",
+      "name": "Open Camera",
+      "platform": "android",
+      "sha256_svg": "99e5c55484f08dd1ee57a5c1cc43ecd2e3e23e808acb05f3b8dd87b8a9bdd696"
+    },
+    "com.android.settings": {
+      "key": "settings",
+      "file": "puma-app-v2-settings.svg",
+      "status": "generic",
+      "name": "Android Settings",
+      "platform": "android",
+      "sha256_svg": "fd3d316200d2fd79a5d5cbd5671a9271711a1021f06df04240ddeee3e9ae33ef"
+    },
+    "com.Slack": {
+      "key": "slack",
+      "file": "puma-app-v2-slack.svg",
+      "status": "generic",
+      "name": "Slack",
+      "platform": "android",
+      "sha256_svg": "89fbd1e0039b2c30a223b8c69b65f37b1403269df9d3584695f3366e1647ef78"
+    },
+    "com.snapchat.android": {
+      "key": "snapchat",
+      "file": "puma-app-v2-snapchat.svg",
+      "status": "generic",
+      "name": "Snapchat",
+      "platform": "android",
+      "sha256_svg": "aae7c3254b94548c35e1aeffd2399b1c25cdb7194c61752a8dc1a40ff9399429"
+    },
+    "org.telegram.messenger": {
+      "key": "telegram",
+      "file": "puma-app-v2-telegram.svg",
+      "status": "generic",
+      "name": "Telegram",
+      "platform": "android",
+      "sha256_svg": "410c80914e381047b2e980e914e8e5f43c2080ca7b9a2808936cec0dd58284ba"
+    },
+    "org.telegram.messenger.web": {
+      "key": "telegram_web",
+      "file": "puma-app-v2-telegram-web.svg",
+      "status": "generic",
+      "name": "Telegram Web",
+      "platform": "android",
+      "sha256_svg": "1f950e8a9e6fbb73cb2b0df246fd4af6de8aa8f246374d87a00a6ef3f0bc04dc"
+    },
+    "ch.swisscows.messenger.teleguardapp": {
+      "key": "teleguard",
+      "file": "puma-app-v2-teleguard.svg",
+      "status": "generic",
+      "name": "TeleGuard",
+      "platform": "android",
+      "sha256_svg": "f854c79aa3158727ba8185809f3debcf6273248f8cae2eb27b8d8443283d0cea"
+    },
+    "com.whatsapp": {
+      "key": "whatsapp",
+      "file": "puma-app-v2-whatsapp.svg",
+      "status": "generic",
+      "name": "WhatsApp",
+      "platform": "android",
+      "sha256_svg": "e028d99408c4fdf63634ec074bebb111a69e19e9d8808d384754700d4a53340a"
+    },
+    "com.whatsapp.w4b": {
+      "key": "whatsapp_business",
+      "file": "puma-app-v2-whatsapp-business.svg",
+      "status": "generic",
+      "name": "WhatsApp Business",
+      "platform": "android",
+      "sha256_svg": "3f9072a5b2ed324bb9602664152b75ca2b5f6911a4c2ea66cc4bb50e01a4d511"
+    },
+    "com.apple.AppStore": {
+      "key": "ios_app_store",
+      "file": "puma-app-v2-ios-app-store.svg",
+      "status": "generic",
+      "name": "App Store",
+      "platform": "ios",
+      "sha256_svg": "46cd0a13efee174fd7c690622c815be79e392da16a0f59944a6dd0685b41828f"
+    },
+    "com.apple.Maps": {
+      "key": "ios_apple_maps",
+      "file": "puma-app-v2-ios-apple-maps.svg",
+      "status": "generic",
+      "name": "Apple Maps",
+      "platform": "ios",
+      "sha256_svg": "a11539f08a574edcd3e00d78088735fb9aa3241d7154623fe533d5b1ee3008b7"
+    },
+    "com.apple.mobilecal": {
+      "key": "ios_calendar",
+      "file": "puma-app-v2-ios-calendar.svg",
+      "status": "generic",
+      "name": "Calendar",
+      "platform": "ios",
+      "sha256_svg": "f39ee58eab9d1ad430cf2b4bf47041eab249ee65d24eeb50c1777372c3502fa3"
+    },
+    "com.apple.MobileAddressBook": {
+      "key": "ios_contacts",
+      "file": "puma-app-v2-ios-contacts.svg",
+      "status": "generic",
+      "name": "Contacts",
+      "platform": "ios",
+      "sha256_svg": "9cf175d0925865125d768819cca73d7ad1c67679bc62bf999ebdb2bc29689956"
+    },
+    "com.apple.MobileSMS": {
+      "key": "ios_messages",
+      "file": "puma-app-v2-ios-messages.svg",
+      "status": "generic",
+      "name": "Messages",
+      "platform": "ios",
+      "sha256_svg": "a337e596f3cdcc9625ea14430275f2ba459664c206b9334c5fe546ed9fdd24a8"
+    },
+    "com.apple.reminders": {
+      "key": "ios_reminders",
+      "file": "puma-app-v2-ios-reminders.svg",
+      "status": "generic",
+      "name": "Reminders",
+      "platform": "ios",
+      "sha256_svg": "0813a49f8afc9ddd0751d0f53e4cff0b4355c8b4e5fb8e2c571b937e3c222421"
+    },
+    "com.apple.mobilesafari": {
+      "key": "ios_safari",
+      "file": "puma-app-v2-ios-safari.svg",
+      "status": "generic",
+      "name": "Safari",
+      "platform": "ios",
+      "sha256_svg": "1c90eb1a856c6e60f8eb417dd84ca528925922a1d17c5751cbd10ddbc653a8ea"
+    },
+    "com.apple.Preferences": {
+      "key": "ios_settings",
+      "file": "puma-app-v2-ios-settings.svg",
+      "status": "generic",
+      "name": "Settings",
+      "platform": "ios",
+      "sha256_svg": "a1e2da644c315fcfcb6867f8858cbf7fc1773682904f161668af56eaf7c3530e"
+    },
+    "ph.telegra.Telegraph": {
+      "key": "ios_telegram",
+      "file": "puma-app-v2-ios-telegram.svg",
+      "status": "generic",
+      "name": "Telegram",
+      "platform": "ios",
+      "sha256_svg": "c2313cf6d80eedfb9817a15f936d948a6fe552dfd332302076b136a01704bc7d"
+    },
+    "net.whatsapp.WhatsApp": {
+      "key": "ios_whatsapp",
+      "file": "puma-app-v2-ios-whatsapp.svg",
+      "status": "generic",
+      "name": "WhatsApp",
+      "platform": "ios",
+      "sha256_svg": "2827f78e1df02b0749906ab82088f21c91271b22171a4d0652689c283f5e5c64"
+    }
+  }
+}

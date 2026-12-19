@@ -1,0 +1,99 @@
+{
+  "id": "bp-builtin-message-lifecycle",
+  "book_id": "book-multi-device",
+  "category": "Multi-device communication",
+  "name": "WhatsApp message send and check",
+  "description": "Send to a named test contact. Look for one grey tick on the visible message. A missed tick does not prove failure. This is not a delivery or read check.",
+  "version": "1.1",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "sender",
+      "label": "Sender phone",
+      "capabilities": [
+        "android"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "send_msg",
+      "kind": "action",
+      "role_id": "sender",
+      "app_id": "whatsapp",
+      "action_id": "send_message",
+      "label": "Send message",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "conversation": "{{bp_in.recipient}}",
+        "message_text": "{{bp_in.message_text}}"
+      }
+    },
+    {
+      "id": "check_sent",
+      "kind": "action",
+      "role_id": "sender",
+      "app_id": "whatsapp",
+      "action_id": "is_message_marked_sent",
+      "label": "Look for a sent mark",
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Check for one grey tick in the current conversation. Review other or missing indicators separately."
+      },
+      "x": 240,
+      "y": 0,
+      "inputs": {
+        "message_text": "{{bp_in.message_text}}"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "send_msg",
+      "to": "check_sent",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "recipient",
+      "label": "Recipient",
+      "kind": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "Authorised test contact",
+      "bindings": [
+        {
+          "step_id": "send_msg",
+          "target": "inputs",
+          "field": "conversation"
+        }
+      ]
+    },
+    {
+      "name": "message_text",
+      "label": "Message text",
+      "kind": "multiline",
+      "required": true,
+      "default": "Synthetic validation check",
+      "placeholder": "Synthetic message body",
+      "bindings": [
+        {
+          "step_id": "send_msg",
+          "target": "inputs",
+          "field": "message_text"
+        },
+        {
+          "step_id": "check_sent",
+          "target": "inputs",
+          "field": "message_text"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": []
+}

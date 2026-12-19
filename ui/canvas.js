@@ -1,0 +1,1887 @@
+import { createManualActivity } from "/modules/manual-activity.js";
+import { bindPreparedFileChain } from "/modules/prepared-file-chain.js";
+import { createPlanAuthoring } from "/modules/plan-authoring.js";
+import { captureRunStatusScope, createRunStatus, rememberRunStatusCheck } from "/modules/run-status.js";
+import { createRunOverlay } from "/modules/run-overlay.js";
+import { createWorkbenchSettings, setWorkbenchReady } from "/modules/workbench-settings.js";
+import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
+import { createRecorderControls } from "/modules/recorder-controls.js";
+import { createRunControls } from "/modules/run-controls.js";
+import { bindDialogInteractions } from "/modules/dialog-interactions.js";
+import { bindToolbarInteractions, bindToolbarPopup, toolbarPopupSelector } from "/modules/toolbar-interactions.js";
+import { bindNodeEditorInteractions } from "/modules/node-editor-interactions.js";
+import { bindInventoryInteractions } from "/modules/inventory-interactions.js";
+import { createDeviceWorkspaceActions, createPhoneProfileLoader } from "/modules/device-workspace-actions.js";
+import { createDeviceWorkspace } from "/modules/device-workspace.js";
+import { actionOrigin, appPlatformOf, connectedDevicePlatform, createActionCatalogue, inventoryAppName, originBadge } from "/modules/action-catalogue.js";
+import { createRunHistory } from "/modules/run-history.js";
+import { createRunInspector } from "/modules/run-inspector.js";
+import { createExecutionDiagnostics } from "/modules/execution-diagnostics.js";
+import { bindBoardInteractions } from "/modules/board-interactions.js";
+import { createNodeEditor } from "/modules/node-editor.js";
+import { createBlueprintLibrary } from "/modules/blueprint-library.js";
+import { createGraphRenderer } from "/modules/graph-renderer.js";
+"use strict";
+
+import { appLogo, inferUniqueAppIcons, libraryIconOptions, loadAppIconRegistry, renderIconSlotGrid, setAppPackages } from "/icons.js";
+
+
+import { openPlanRoles } from "/modules/phone-roles.js";
+import { actionSequenceLabel, esc, phoneDisplayName, formatExecDuration, formatShortTimestamp, formatTimingOrNotRecorded, safeArtifactDownloadUrl, safeCaptureUrl, captureDownloadUrl } from "/modules/text.js";
+import { renderIntendedActivityCard } from "/modules/trace-inspector.js";
+
+
+import { formatTimestampSource, formatPractitionerTimestamp, formatIsoUtcTimestamp,
+  parseRecordedTimestamp, recordedTimestampNow, recordedTimestampPrefill } from "/modules/recording-clock.js";
+export { parseRecordedTimestamp, recordedTimestampNow, recordedTimestampPrefill };
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+// Mirrors action_catalog.RECIPIENT_INPUTS / ACCOUNT_INPUTS. Suggestions only; manual text stays valid.
+const RECIPIENT_FIELDS = new Set([
+  "conversation", "recipient", "recipients", "receiver", "to", "to_chat",
+  "chat_name", "chat", "contact", "peer_display", "peer_username",
+  "approved_username", "username", "user", "email", "phone", "telephone",
+  "phone_number", "mobile", "msisdn", "person",
+]);
+const ACCOUNT_FIELDS = new Set(["own_username", "own_display"]);
+const IDENTITY_SESSION_FIELDS = ["own_username", "own_display", "peer_username", "peer_display", "approved_username"];
+
+const state = {
+  config: null,
+  apps: {},
+  stateModels: {},
+  appIds: [],
+  selectedAppId: "",
+  platformFilter: "all",
+  originFilter: "all",
+  platformChosen: false,
+  inventoryApplied: false,
+  search: "",
+  actSearch: "",
+  bpSearch: "",
+  devices: [],
+  personas: [],
+  pendingReconciliations: [],
+  defaultDeviceId: "",
+  nodeDensity: "detailed",
+  savedScenarios: [],
+  nodeConfigRequest: 0,
+  savedTemplates: [],
+  inventoryTab: "actions",
+  blueprintBooks: [],
+  blueprints: [],
+  recording: null,
+  recActiveId: "",
+  recPanelOpen: false,
+  recFormOpen: false,
+  recCorrectOf: "",
+  currentBookId: "",
+  bpViewMode: "grid",
+  bpNextCompat: null,
+  bpCompatOnly: false,
+  scenario: {
+    id: "",
+    name: "Untitled scenario",
+    seed: 42,
+    revision: 0,
+    defaults: {
+      timeout_s: 120, delay_before_ms: 0, max_attempts: 1, backoff_ms: 500,
+      on_failure: "stop", capture_screenshot: true, record_gtl: true,
+      require_app_version: true, writes_authorized: false,
+    },
+    nodes: [],
+    edges: [],
+    groups: [],
+    metadata: { generation: 0, parent_ids: [] },
+  },
+  panX: 0,
+  panY: 0,
+  zoom: 1,
+  selectedNodes: new Set(),
+  selectedEdgeId: "",
+  activeRunId: "",
+  lastRunId: "",
+  activeRun: null,
+  activeTest: null,
+  execPopoverNodeId: "",
+  inspSelectedNodeId: "",
+  inspViewLogs: false,
+  inspBatchChecked: new Set(),
+  bpActiveRep: {},
+  cleanScenarioSnapshot: "",
+  lastValidation: null,
+  nextCompat: null,
+  compatibleOnly: false,
+  nodeIssues: {},
+  nodeFixes: {},
+  activeFixList: [],
+  runMode: "complete",
+  repeatIterations: 3,
+  undoStack: [],
+  redoStack: [],
+};
+
+
+const pointerState = {
+  dragMode: null, wireTemp: null, draggingInventory: null, snapTarget: null, inventoryGestureActive: false,
+  inventoryPressId: null, inventoryRenderDeferred: false,
+  quickSearchAnchor: null, quickDeviceNodeId: "",
+};
+let toastTimer = null;
+let pollTimer = null;
+let validationTimer = null;
+let validationRequest = 0;
+const reviewValidationSnapshots = new WeakMap();
+let latestAuthoringCheck = null;
+
+const REVIEWER_PREF_KEY = "puma.canvas.reviewer.v2";
+
+function getStoredReviewer() {
+  try {
+    return sessionStorage.getItem(REVIEWER_PREF_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setStoredReviewer(val) {
+  try {
+    const clean = String(val || "").trim();
+    if (clean) sessionStorage.setItem(REVIEWER_PREF_KEY, clean);
+  } catch { /* ignore storage errors */ }
+}
+
+function scenarioDirtyFingerprint(scn = state.scenario) {
+  const s = scn || {};
+  return JSON.stringify({
+    name: String(s.name || "Untitled scenario").trim() || "Untitled scenario",
+    seed: Number(s.seed ?? 42),
+    defaults: s.defaults || {}, defaults_overrides: s.defaults_overrides || [],
+    params: s.params || {}, metadata: s.metadata || {}, phone_roles:s.phone_roles || [],
+    nodes: (s.nodes || []).map((n) => ({
+      id: n.id, kind: n.kind, app_id: n.app_id, action_id: n.action_id,
+      label: n.label, device_id: n.device_id, target_device_id: n.target_device_id, device_role_id:n.device_role_id, target_device_role_id:n.target_device_role_id,
+      x: n.x, y: n.y, inputs: n.inputs, session_inputs: n.session_inputs,
+      overrides: n.overrides, timing: n.timing, preconditions: n.preconditions,
+      assertions: n.assertions, retry: n.retry, repeat: n.repeat,
+      on_failure: n.on_failure, ground_truth: n.ground_truth,
+      advanced: n.advanced, control: n.control, blueprint: n.blueprint,
+    })),
+    edges: (s.edges || []).map((e) => ({ id: e.id, from: e.from, to: e.to, condition: e.condition || "always" })),
+    groups: (s.groups || []).map((g) => ({ id: g.id, name: g.name, node_ids: g.node_ids, collapsed: g.collapsed })),
+  });
+}
+
+function syncDirtyIndicator() {
+  const dirty = isScenarioDirty();
+  const btn = $("#save-btn");
+  const dot = $("#save-dirty-dot");
+  if (btn) {
+    btn.classList.toggle("ic-pill-dirty", dirty);
+    btn.dataset.dirty = String(dirty);
+    btn.title = dirty ? "Save unsaved changes (Ctrl+S)" : "Save scenario (Ctrl+S)";
+    btn.setAttribute("aria-label", dirty ? "Save scenario (unsaved changes)" : "Save scenario");
+  }
+  if (dot) dot.hidden = !dirty;
+  const baseTitle = state.canvasTabTitle || "PUMA Canvas";
+  document.title = dirty ? `• ${baseTitle}` : baseTitle;
+}
+
+function markScenarioClean() {
+  state.cleanScenarioSnapshot = scenarioDirtyFingerprint(state.scenario);
+  syncDirtyIndicator();
+}
+
+function isScenarioDirty() {
+  if (!state.cleanScenarioSnapshot) return false;
+  return scenarioDirtyFingerprint(state.scenario) !== state.cleanScenarioSnapshot;
+}
+
+function confirmUnsavedScenarioChanges(onProceed, onCancel = null) {
+  if (!isScenarioDirty()) {
+    void onProceed();
+    return;
+  }
+  const dlg = $("#aux-dialog");
+  dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+  const body = $("#aux-dialog-body");
+  if (body) body.dataset.runInspector = "";
+  $("#aux-dialog-title").textContent = "Unsaved scenario changes";
+  body.innerHTML = `
+    <p>You have unsaved edits to <strong>${esc(state.scenario.name || "Untitled scenario")}</strong>. Save before continuing or discard your changes?</p>
+    <div id="unsaved-error" class="ic-form-error" role="alert" hidden></div>
+    <div class="ic-dialog-actions">
+      <button type="button" id="unsaved-cancel-btn" class="ic-pill">Cancel</button>
+      <button type="button" id="unsaved-discard-btn" class="ic-pill ic-pill-danger">Discard changes</button>
+      <button type="button" id="unsaved-save-btn" class="ic-pill ic-pill-run">Save &amp; continue</button>
+    </div>
+  `;
+  dlg._onCancelCallback = () => {
+    dlg._onCancelCallback = null;
+    if (typeof onCancel === "function") onCancel();
+  };
+  if (!dlg.open) dlg.showModal();
+  $("#unsaved-cancel-btn").onclick = () => {
+    const cb = dlg._onCancelCallback;
+    dlg._onCancelCallback = null;
+    dlg.close();
+    if (typeof cb === "function") cb();
+  };
+  $("#unsaved-discard-btn").onclick = () => {
+    dlg._onCancelCallback = null;
+    dlg.close();
+    void onProceed();
+  };
+  $("#unsaved-save-btn").onclick = async () => {
+    const errEl = $("#unsaved-error");
+    if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
+    try {
+      const saved = await saveCurrentScenario();
+      if (!saved || isScenarioDirty()) {
+        if (errEl) {
+          errEl.textContent = saved ? "You made another change. Save again before continuing."
+            : "Could not save this version. Check for a newer revision before continuing.";
+          errEl.hidden = false;
+        }
+        return;
+      }
+      dlg._onCancelCallback = null;
+      dlg.close();
+      void onProceed();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || "Failed to save scenario.";
+        errEl.hidden = false;
+      } else {
+        toast(err.message, true);
+      }
+    }
+  };
+}
+
+function resetToBlankScenario() {
+  rememberView();
+  resetPlanProjection();
+  state.panX = state.panY = 0;
+  state.zoom = 1;
+  state.undoStack = [];
+  state.redoStack = [];
+  state.scenario = {
+    id: "", name: "Untitled scenario", seed: 42, revision: 0,
+    defaults: {
+      timeout_s: 120, delay_before_ms: 0, max_attempts: 1, backoff_ms: 500,
+      on_failure: "stop", capture_screenshot: true, record_gtl: true,
+      require_app_version: true, writes_authorized: false,
+    },
+    nodes: [], edges: [], groups: [], metadata: { generation: 0, parent_ids: [] },
+  };
+  state.selectedNodes.clear();
+  state.selectedEdgeId = "";
+  clearInterval(pollTimer);
+  pollTimer = null;
+  state.activeRun = null;
+  state.activeRunId = "";
+  state.lastRunId = "";
+  state.bpActiveRep = {};
+  state.activeTest = null;
+  state.lastValidation = null;
+  state.nextCompat = null;
+  state.bpNextCompat = null;
+  state.nodeIssues = {};
+  state.nodeFixes = {};
+  if ($("#logs-btn")) $("#logs-btn").hidden = true;
+  if ($("#run-btn")) $("#run-btn").hidden = false;
+  if ($("#run-mode-btn")) $("#run-mode-btn").hidden = false;
+  if ($("#cancel-btn")) $("#cancel-btn").hidden = true;
+  closeNodeCard();
+  closeExecNodePopover();
+  markScenarioClean();
+  $("#load-popover").hidden = true;
+  $("#load-btn").setAttribute("aria-expanded", "false");
+  renderInventory();
+  renderCanvas();
+}
+
+function scheduleValidation(delay = 160) {
+  clearTimeout(validationTimer);
+  validationTimer = setTimeout(() => {
+    void validateCurrentScenario(true);
+  }, delay);
+}
+
+function playSound(category, event) {
+  try {
+    return Boolean(window.PumaSound?.play(category, event));
+  } catch {
+    return false;
+  }
+}
+
+function toast(msg, error = false) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.toggle("ic-toast-error", error);
+  el.hidden = false;
+  if (error) playSound("alerts", "error");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, error ? 7000 : 3200);
+}
+
+async function api(route, data) {
+  const opts = data === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-PUMA-Token": state.config?.token || "" },
+    body: JSON.stringify(data),
+  };
+  const resp = await fetch("/api/" + route, opts);
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(body.error || `Request failed (${resp.status})`);
+    err.status = resp.status;
+    err.current = body.current || null;
+    throw err;
+  }
+  return body;
+}
+
+function draftSnapshot() {
+  const { name, seed, nodes, edges, groups, defaults, defaults_overrides, metadata } = state.scenario;
+  return JSON.stringify({ name, seed, nodes, edges, groups, defaults, defaults_overrides, metadata, phone_roles:state.scenario.phone_roles || [],
+    selection: Array.from(state.selectedNodes), edge: state.selectedEdgeId });
+}
+
+function snapshotHistory() {
+  state.undoStack.push(draftSnapshot());
+  if (state.undoStack.length > 60) state.undoStack.shift();
+  state.redoStack = [];
+}
+
+function restoreSnapshot(rawJson) {
+  const { selection = [], edge = "", ...snap } = JSON.parse(rawJson);
+  Object.assign(state.scenario, snap);
+  state.lastValidation = null;
+  state.selectedNodes = new Set(selection.filter((id) => snap.nodes.some((n) => n.id === id)));
+  state.selectedEdgeId = snap.edges.some((e) => e.id === edge) ? edge : "";
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+}
+
+function isMatchingRunOverlayActive() {
+  return Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
+}
+
+function guardMatchingRunOverlayEdit(actionName = "edit the scenario") {
+  if (!isMatchingRunOverlayActive()) return false;
+  toast(`Viewing execution results — click 'Edit canvas' to ${actionName}.`);
+  return true;
+}
+
+function undo() {
+  if (guardMatchingRunOverlayEdit("undo changes")) return;
+  if (!state.undoStack.length) return;
+  state.redoStack.push(draftSnapshot());
+  restoreSnapshot(state.undoStack.pop());
+}
+
+function redo() {
+  if (guardMatchingRunOverlayEdit("redo changes")) return;
+  if (!state.redoStack.length) return;
+  state.undoStack.push(draftSnapshot());
+  restoreSnapshot(state.redoStack.pop());
+}
+
+$("#plan-phone-roles").addEventListener("click", () => openPlanRoles({
+  $, state, closePopovers, guardMatchingRunOverlayEdit, renderCanvas, snapshotHistory, scheduleValidation, toast,
+}));
+
+function lanePlacementView() {
+  return $("#plan-projection")?.dataset.view === "lanes";
+}
+
+function placePhoneLaneItem(phoneId, item, { point, keyboard = false } = {}) {
+  const guard = () => {
+    if (!lanePlacementView() || guardMatchingRunOverlayEdit("add a lane step")) return false;
+    if (!phoneId) {
+      toast("Choose Add step on a phone lane first.");
+      return false;
+    }
+    if (!deviceById(phoneId) || !$(`[data-phone-lane="${CSS.escape(phoneId)}"]`)) {
+      toast("That phone lane is no longer in this plan.");
+      return false;
+    }
+    return true;
+  };
+  if (!guard()) return;
+  const blueprint = item.kind === "blueprint" ? state.blueprints.find(b => b.id === item.bpId) : null;
+  const roles = blueprint?.roles || [];
+  if (item.kind === "blueprint" && (!blueprint || !roles[0]?.id)) {
+    toast("This blueprint has no phone role to assign.");
+    return;
+  }
+  const add = () => {
+    if (!guard()) return;
+    const board = $("#canvas-viewport").getBoundingClientRect();
+    const offset = (state.scenario.nodes.length % 5) * 24;
+    const pos = point || screenToCanvas(board.left + board.width * .42 + offset, board.top + board.height * .42 + offset);
+    state.phoneLanePlacement = "";
+    const opts = { laneDeviceId: phoneId };
+    const node = blueprint
+      ? spawnBlueprintNode(blueprint, pos.x, pos.y, "", opts)
+      : spawnActionNode(item.appId, item.actionId, pos.x, pos.y, "", null, opts);
+    settlePointerDrop(node);
+    if (node && keyboard) {
+      $(`[data-projection-node="${CSS.escape(node.id)}"][data-projection-lane="${CSS.escape(phoneId)}"]`)?.focus();
+    }
+  };
+  if (roles.length <= 1) { add(); return; }
+  // A single destination cannot specify several roles. Ask before creating a copy.
+  const dlg = $("#aux-dialog");
+  if (dlg.open) return;
+  const fingerprint = scenarioDirtyFingerprint();
+  const roleName = role => role.label || role.id;
+  const phone = phoneDisplayName(deviceById(phoneId), state.devices);
+  $("#aux-dialog-title").textContent = "Assign one blueprint role";
+  $("#aux-dialog-body").innerHTML = `
+    <p><strong>${esc(roleName(roles[0]))}</strong> will use <strong>${esc(phone)}</strong>.</p>
+    <p>Assign the remaining roles after placement: ${roles.slice(1).map(role => esc(roleName(role))).join(", ")}.</p>
+    <p>The saved blueprint and other copies will not change.</p>
+    <div class="ic-dialog-actions"><button type="button" class="ic-pill" id="lane-blueprint-cancel">Cancel</button>
+    <button type="button" class="ic-pill ic-pill-run" id="lane-blueprint-confirm">Place draft</button></div>`;
+  $("#lane-blueprint-cancel").onclick = () => dlg.close();
+  $("#lane-blueprint-confirm").onclick = () => {
+    dlg.close();
+    if (scenarioDirtyFingerprint() !== fingerprint) {
+      toast("The plan changed. Choose the phone lane again.");
+      return;
+    }
+    add();
+  };
+  dlg.showModal();
+  $("#lane-blueprint-cancel").focus();
+}
+
+function screenToCanvas(clientX, clientY) {
+  const rect = $("#canvas-viewport").getBoundingClientRect();
+  return {
+    x: (clientX - rect.left - state.panX) / state.zoom,
+    y: (clientY - rect.top - state.panY) / state.zoom,
+  };
+}
+
+// Keep newly dropped cards reachable without moving previously authored cards.
+function settlePointerDrop(node) {
+  if (!node) return;
+  const board = $("#canvas-viewport").getBoundingClientRect();
+  const placed = $(`.ic-node[data-node-id="${CSS.escape(node.id)}"]`);
+  if (!placed) return;
+  const card = placed.getBoundingClientRect();
+  const pad = 12;
+  const minX = board.left + pad, maxX = board.right - card.width - pad;
+  const minY = board.top + pad, maxY = board.bottom - card.height - pad;
+  if (maxX < minX || maxY < minY) return;
+  const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
+  const homeX = clamp(card.left,minX,maxX), homeY = clamp(card.top,minY,maxY);
+  const obstacles = [...$$(".ic-node")].filter(el => el !== placed).map(el => el.getBoundingClientRect());
+  const overlap = ({x,y}) => obstacles.some(r => x + card.width + 8 > r.left && x < r.right + 8 &&
+    y + card.height + 8 > r.top && y < r.bottom + 8);
+  const xs = [homeX,minX,maxX], ys = [homeY,minY,maxY];
+  for (const r of obstacles) {
+    xs.push(clamp(r.left-card.width-pad,minX,maxX),clamp(r.right+pad,minX,maxX));
+    ys.push(clamp(r.top-card.height-pad,minY,maxY),clamp(r.bottom+pad,minY,maxY));
+  }
+  const spots = [...new Set(xs)].flatMap(x=>[...new Set(ys)].map(y=>({x,y,d:(x-homeX)**2+(y-homeY)**2})));
+  const best = spots.sort((a,b)=>a.d-b.d).find(p=>!overlap(p)) || {x:homeX,y:homeY};
+  if (Math.abs(best.x-card.left)<1 && Math.abs(best.y-card.top)<1) return;
+  node.x += (best.x-card.left)/state.zoom;
+  node.y += (best.y-card.top)/state.zoom;
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+}
+
+function deviceById(id) {
+  return state.devices.find((d) => d.id === id) || null;
+}
+
+function matchesOrigin(app) {
+  const origin = state.originFilter;
+  return origin === "all" || app.integration_class === origin ||
+    app.actions.some((action) => actionOrigin(app, action) === origin);
+}
+
+const INVENTORY_PREF_KEY = "puma.canvas.inventory.v1";
+
+function readInventoryPref() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INVENTORY_PREF_KEY) || "null");
+    if (!raw || !["all", "android", "ios"].includes(raw.platform)) return null;
+    return { platform: raw.platform, apps: raw.apps && typeof raw.apps === "object" ? raw.apps : {} };
+  } catch {
+    return null;
+  }
+}
+
+function saveInventoryPref() {
+  const prev = readInventoryPref() || { platform: state.platformFilter, apps: {} };
+  const apps = { ...(prev.apps || {}) };
+  apps[state.platformFilter] = state.selectedAppId || "";
+  localStorage.setItem(INVENTORY_PREF_KEY, JSON.stringify({ platform: state.platformFilter, apps }));
+  state.platformChosen = true;
+}
+
+function appVisibleOn(plat, id) {
+  if (!id) return false;
+  const app = state.apps[id];
+  if (!app) return false;
+  return plat === "all" || appPlatformOf(app) === plat;
+}
+
+function defaultAppId(plat) {
+  return plat !== "ios" && state.apps.firefox ? "firefox" : "";
+}
+
+function resolveAppSelection(plat, remembered) {
+  if (typeof remembered === "string") {
+    if (!remembered || appVisibleOn(plat, remembered)) return remembered || "";
+  }
+  return defaultAppId(plat);
+}
+
+function ensureInventorySelection() {
+  if (!state.inventoryApplied) {
+    const pref = readInventoryPref();
+    if (pref) {
+      state.platformFilter = pref.platform;
+      state.platformChosen = true;
+      state.selectedAppId = resolveAppSelection(pref.platform, pref.apps?.[pref.platform]);
+    } else {
+      state.platformFilter = connectedDevicePlatform(state.devices);
+      state.platformChosen = false;
+      state.selectedAppId = defaultAppId(state.platformFilter);
+    }
+    state.inventoryApplied = true;
+    return;
+  }
+  if (state.selectedAppId && !appVisibleOn(state.platformFilter, state.selectedAppId)) {
+    const pref = readInventoryPref();
+    state.selectedAppId = resolveAppSelection(state.platformFilter, pref?.apps?.[state.platformFilter]);
+  }
+}
+
+function installCatalog(config) {
+  state.config = config;
+  const build = String(config.app_version || "");
+  const versionCue = $("#canvas-build-label");
+  if (build && versionCue) {
+    const candidate = /\+candidate\.(\d+)$/.exec(build);
+    const label = candidate ? "Candidate " + candidate[1] : (config.release_stage === "preliminary_v1_candidate" ? build + " · Preliminary" : config.release_stage === "offline_v1" ? build + " · Offline" : build);
+    const mode = config.preview ? "Demo" : "Normal";
+    versionCue.textContent = label;
+    versionCue.dataset.canvasBuild = build;
+    versionCue.title = build + " · " + mode;
+    versionCue.hidden = false;
+    state.canvasTabTitle = "PUMA Canvas · " + label + " · " + mode;
+    syncDirtyIndicator();
+  }
+  state.apps = config.action_apps || {};
+  setAppPackages(state.apps);
+  state.stateModels = config.state_models || {};
+  state.appIds = Object.keys(state.apps).sort((a, b) => inventoryAppName(state.apps[a]).localeCompare(inventoryAppName(state.apps[b])));
+  state.devices = config.devices || [];
+  state.personas = config.personas || [];
+  ensureInventorySelection();
+}
+
+function revealCatalogue() {
+  const body = $("#inv-catalogue");
+  if (body) body.hidden = false;
+  const status = $("#inv-catalogue-status");
+  if (status) status.hidden = true;
+  $("#inv-actions-pane")?.setAttribute("aria-busy", "false");
+}
+
+function personaForDevice(dev) {
+  if (!dev) return null;
+  const pid = dev.profile?.persona_id || dev.persona_id || "";
+  if (pid) {
+    const found = (state.personas || []).find((p) => p.id === pid);
+    if (found) return found;
+  }
+  return (state.personas || []).find((p) => p.default_device_id === dev.id) || null;
+}
+
+function appFriendlyNameByPackage(pkg) {
+  if (!pkg) return "";
+  for (const aid of state.appIds) {
+    const a = state.apps[aid];
+    if (a?.package === pkg) return inventoryAppName(a);
+  }
+  return pkg;
+}
+
+function appIdByPackage(pkg) {
+  if (!pkg) return "";
+  for (const aid of state.appIds) {
+    if (state.apps[aid]?.package === pkg) return aid;
+  }
+  return "";
+}
+
+async function refreshDevicesAndReconciliations() {
+  try {
+    const [devs, personas, recs] = await Promise.all([
+      api("devices"),
+      api("personas").catch(() => state.personas || []),
+      api("reconciliations?status=pending").catch(() => []),
+    ]);
+    state.devices = Array.isArray(devs) ? devs : [];
+    state.personas = Array.isArray(personas) ? personas : [];
+    state.pendingReconciliations = Array.isArray(recs) ? recs : [];
+    renderDeviceControl();
+    renderCanvas();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderReconcileBannerHtml(recs, scopePrefix = "pop") {
+  if (!recs || !recs.length) return "";
+  const devOptions = (rec) => {
+    const matchedIds = new Set(rec.matched_device_ids || []);
+    const matched = (rec.matched_devices || []).map((m) =>
+      `<option value="${esc(m.id)}">${esc(phoneDisplayName(m, state.devices))} (matched · ${esc(m.model || m.serial || m.id)})</option>`
+    );
+    const others = (state.devices || []).filter((d) => !matchedIds.has(d.id)).map((d) =>
+      `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))} (${esc(d.model || d.serial || d.id)})</option>`
+    );
+    return matched.concat(others).join("") || `<option value="">No existing profiles</option>`;
+  };
+  return `<div><strong>Identity reconciliation needed (${recs.length})</strong> — confirm whether this discovered handset matches an existing profile or is a new device.</div>` +
+    recs.map((rec) => {
+      const hasMatches = (rec.matched_devices || []).length > 0 || (state.devices || []).length > 0;
+      const defaultAlias = [rec.candidate_props?.manufacturer, rec.candidate_model || rec.candidate_serial].filter(Boolean).join(" ") || "New device";
+      return `<div class="ic-reconcile-item" data-rec-item="${esc(rec.id)}">` +
+        `<div><strong>${esc(rec.candidate_model || "Discovered device")}</strong> · <code>${esc(rec.candidate_serial)}</code>${rec.candidate_transport ? ` · ${esc(rec.candidate_transport)}` : ""}</div>` +
+        `<div class="ic-reconcile-controls">` +
+          (hasMatches
+            ? `<select id="${scopePrefix}-rec-sel-${esc(rec.id)}" aria-label="Target existing device profile">${devOptions(rec)}</select>` +
+              `<button type="button" class="ic-btn-xs ic-btn-primary-xs" data-rec-associate="${esc(rec.id)}" data-rec-scope="${esc(scopePrefix)}">Associate with existing profile</button>`
+            : "") +
+          `<input id="${scopePrefix}-rec-alias-${esc(rec.id)}" type="text" value="${esc(defaultAlias)}" placeholder="New device alias" aria-label="New device friendly name">` +
+          `<button type="button" class="ic-btn-xs" data-rec-new="${esc(rec.id)}" data-rec-scope="${esc(scopePrefix)}">Register as new device</button>` +
+        `</div>` +
+      `</div>`;
+    }).join("");
+}
+
+function renderDeviceControl() {
+  const active = deviceById(state.defaultDeviceId) || null;
+  // The first discovered row is not a default selected by the practitioner.
+  const onlineCount = state.devices.filter((d) => d.state === "device").length;
+  const pendingRecs = state.pendingReconciliations || [];
+  const activeOnline = active ? active.state === "device" : false;
+  $("#active-device-dot").style.backgroundColor = pendingRecs.length ? "#d97706" : (!active ? "#94a3b8" : (activeOnline ? active.color : "#f59e0b"));
+  const synthetic = state.config?.rehearsal_available;
+  $("#active-device-label").textContent = !active ? (state.devices.length ? "Choose phone" : "No phone")
+    : synthetic ? phoneDisplayName(active, state.devices).replace("Synthetic Handset ", "Fixture ")
+    : (activeOnline ? phoneDisplayName(active, state.devices) : `${phoneDisplayName(active, state.devices)} (offline)`);
+  $("#device-pill").title = active
+    ? `${phoneDisplayName(active, state.devices)} · default for new steps · ${activeOnline ? "online" : (active.state || "offline")} (${onlineCount} online entries in the list)`
+    : "No default phone selected";
+  $("#device-count-badge").textContent = pendingRecs.length
+    ? `${onlineCount} online entries · ${pendingRecs.length} to review`
+    : `${onlineCount} online entries`;
+
+  if (synthetic) $("#device-count-badge").textContent = "";
+
+  const recBanner = $("#device-reconcile-banner");
+  if (recBanner) {
+    if (pendingRecs.length) {
+      recBanner.innerHTML = renderReconcileBannerHtml(pendingRecs, "pop");
+      recBanner.hidden = false;
+    } else {
+      recBanner.hidden = true;
+      recBanner.innerHTML = "";
+    }
+  }
+
+  const listEl = $("#device-list");
+  if (!listEl) return;
+  const focused = listEl.contains(document.activeElement) ? document.activeElement : null;
+  if (!state.devices.length) {
+    listEl.innerHTML = `<div class="ic-muted" style="padding:8px;">No phones registered. Find a connected phone, register an offline phone, or close Phones and keep planning.</div>`;
+    if (focused) $("#discover-btn")?.focus({ preventScroll: true });
+    return;
+  }
+
+  const focusedPick = focused?.dataset.pickDevice;
+  const focusedConfigure = focused?.dataset.configureDevice;
+  listEl.innerHTML = state.devices.map((d) => {
+    const isOnline = d.state === "device";
+    const isNewly = d.state === "newly_discovered";
+    const isSynthetic = Boolean(d.is_synthetic || d.transport === "Simulated fixture");
+    const needsAssoc = !isSynthetic && pendingRecs.some((r) =>
+      (r.matched_device_ids || []).includes(d.id) || (d.serial && r.candidate_serial === d.serial)
+    );
+    const platStr = d.platform === "ios"
+      ? `iOS ${d.os_version || ""}`.trim()
+      : (d.android || d.os_version ? `Android ${d.android || d.os_version}` : "Android");
+    const hwLine = [d.manufacturer, d.model].filter(Boolean).join(" ") || (isSynthetic ? "Simulated handset" : "Registered handset");
+    const connBadge = needsAssoc
+      ? `<span class="ic-dev-badge ic-dev-badge-warn">Needs association</span>`
+      : isSynthetic
+        ? `<span class="ic-dev-badge ic-dev-badge-persona">Simulated fixture${isOnline ? " · Ready" : " · Offline"}</span>`
+        : isNewly
+          ? `<span class="ic-dev-badge ic-dev-badge-warn">Newly discovered</span>`
+          : isOnline
+            ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(d.recorded_device_kind === "emulator" ? "Emulator" : d.transport || "Transport not recorded")}</span>`
+            : `<span class="ic-dev-badge ic-dev-badge-offline">Offline${d.last_seen ? ` · Last seen ${esc(formatShortTimestamp(d.last_seen))}` : ""} · unavailable for execution</span>`;
+    const persona = personaForDevice(d);
+    const personaBadge = persona
+      ? `<span class="ic-dev-badge ic-dev-badge-persona">Persona: ${esc(persona.name)}</span>`
+      : `<span class="ic-dev-badge">No persona</span>`;
+    const comp = d.profile_completeness || (d.profile_configured ? "ready" : "unconfigured");
+    const needsConfiguration = comp === "unconfigured";
+    const compLabel = d.profile_completeness_label || (comp === "ready" ? "Profile ready" : comp === "basic" ? "Basic profile" : "Unconfigured");
+    const cfgCls = comp === "ready" ? "ic-dev-badge-ok" : comp === "basic" ? "" : "ic-dev-badge-warn";
+    const cfgBadge = `<span class="ic-dev-badge ${cfgCls}">${esc(compLabel)}</span>`;
+    const isActive = d.id === state.defaultDeviceId;
+
+    return `<div class="ic-dev-row${isActive ? " ic-dev-row-active" : ""}${!isOnline ? " ic-dev-row-offline" : ""}">` +
+      `<button type="button" class="ic-dev-row-select" data-pick-device="${esc(d.id)}" aria-pressed="${isActive}" title="Set ${esc(phoneDisplayName(d, state.devices))} as the default phone for new steps">` +
+        `<div class="ic-dev-row-top">` +
+          `<span class="ic-dot" style="background-color:${esc(d.color || "#94a3b8")}"></span>` +
+          `<span class="ic-dev-row-name">${esc(phoneDisplayName(d, state.devices))}</span>` +
+          (isActive ? `<span class="ic-phone-default-badge">Default</span>` : "") +
+        `</div>` +
+        `<div class="ic-dev-row-sub"><span>${esc(hwLine)}</span><span>·</span><span>${esc(platStr)}</span></div>` +
+        `<div class="ic-dev-row-badges">${connBadge}${personaBadge}${cfgBadge}</div>` +
+      `</button>` +
+      `<div class="ic-dev-row-actions">` +
+        `<button type="button" class="ic-btn-xs${needsConfiguration ? " ic-phone-config-recommended" : ""}" data-configure-device="${esc(d.id)}" aria-label="${needsConfiguration ? "Configure (recommended):" : "Edit profile:"} ${esc(phoneDisplayName(d, state.devices))}">${needsConfiguration ? "Configure (recommended)" : "Edit profile"}</button>` +
+      `</div>` +
+    `</div>`;
+  }).join("");
+  if (focusedPick || focusedConfigure) {
+    const id = CSS.escape(focusedPick || focusedConfigure);
+    const selector = focusedPick ? `[data-pick-device="${id}"]` : `[data-configure-device="${id}"]`;
+    (listEl.querySelector(selector) || $("#device-popover-close"))?.focus({ preventScroll: true });
+  }
+}
+
+let devModal = {
+  mode: "device",
+  deviceId: "",
+  returnDeviceId: "",
+  returnToTab: "",
+  epochId: "",
+  tab: "overview",
+  workspace: null,
+  personas: [],
+  dirty: false,
+  confirmDiscard: false,
+  pendingAction: null,
+  pendingDelete: null,
+  conflictError: "",
+  conflictCurrent: null,
+  appFilter: "all",
+  appSearch: "",
+  showSystemPackages: false,
+  recipAppFilter: "all",
+  recipSearch: "",
+  showAddAccountForm: false,
+  showQuickRecipAccount: false,
+  editingAccountId: "",
+  editingPersonaId: "",
+  personaHandlesDraft: [],
+  draftOverview: null,
+  draftDefaults: null,
+  initialOverviewJson: "",
+  initialDefaultsJson: "",
+  defaultsTouched: false,
+  loadGeneration: 0,
+};
+
+function seedDevModalDrafts(ws) {
+  const ov = ws?.overview?.manual || {};
+  const dev = ws?.device || {};
+  const defVals = ws?.defaults?.values || {};
+  const ip = defVals.interruption_policy || {};
+  devModal.draftOverview = {
+    alias: ov.friendly_name ?? dev.alias ?? "",
+    purpose: ov.purpose ?? "",
+    persona_id: ov.persona_id ?? "",
+    category: dev.category ?? "Research phone",
+    custodian: ov.custodian ?? "",
+    location: ov.location ?? "",
+    asset_tag: ov.asset_tag ?? dev.asset_tag ?? "",
+    notes: ov.notes ?? dev.notes ?? "",
+  };
+  devModal.draftDefaults = {
+    timeout_s: Number(defVals.timeout_s ?? 120),
+    capture_screenshot: defVals.capture_screenshot !== false,
+    record_gtl: defVals.record_gtl !== false,
+    require_app_version: defVals.require_app_version !== false,
+    on_failure: String(defVals.on_failure || "stop"),
+    interruption_policy: {
+      default_app: ip.default_app || "dismiss",
+      notifications: ip.notifications || "dismiss",
+      permissions: ip.permissions || "stop",
+      whats_new: ip.whats_new || "dismiss",
+      onboarding: ip.onboarding || "dismiss",
+      updates: ip.updates || "dismiss",
+      session: ip.session || "stop",
+    },
+  };
+  devModal.initialOverviewJson = JSON.stringify(devModal.draftOverview);
+  devModal.initialDefaultsJson = JSON.stringify(devModal.draftDefaults);
+  devModal.dirty = false;
+  devModal.defaultsTouched = false;
+  devModal.confirmDiscard = false;
+  devModal.pendingAction = null;
+  devModal.pendingDelete = null;
+  devModal.conflictError = "";
+  devModal.conflictCurrent = null;
+}
+
+function recomputeDevModalDirty() {
+  const ovDirty = Boolean(devModal.draftOverview) && JSON.stringify(devModal.draftOverview) !== devModal.initialOverviewJson;
+  const defDirty = Boolean(devModal.draftDefaults) && JSON.stringify(devModal.draftDefaults) !== devModal.initialDefaultsJson;
+  devModal.defaultsTouched = defDirty;
+  devModal.dirty = ovDirty || defDirty;
+  if (!devModal.dirty) devModal.confirmDiscard = false;
+  const pill = $("#dev-modal-dirty-pill");
+  if (pill) pill.hidden = !devModal.dirty;
+  const saveBtn = $("#dev-save-profile-btn");
+  if (saveBtn) saveBtn.disabled = !devModal.dirty;
+  const footNote = $("#dev-modal-foot-note");
+  if (footNote && devModal.workspace) {
+    if (devModal.dirty) {
+      footNote.textContent = "Overview & defaults have unsaved changes";
+    } else if (devModal.workspace.is_historical_epoch) {
+      footNote.textContent = "Viewing historical lifecycle epoch · Accounts & recipients save immediately";
+    } else {
+      footNote.textContent = "Accounts & recipients save immediately · Overview & defaults saved";
+    }
+  }
+}
+
+function markDevModalDirty() {
+  recomputeDevModalDirty();
+}
+
+async function openDeviceConfigModal(deviceId, initialTab = "overview", epochId = "") {
+  if (!deviceId) return;
+  closePopovers();
+  if ($("#aux-dialog")?.open) $("#aux-dialog").close();
+  devModal.mode = "device";
+  devModal.workspace = null;
+  devModal.dirty = false;
+  devModal.confirmDiscard = false;
+  devModal.deviceId = deviceId;
+  devModal.tab = initialTab || "overview";
+  devModal.epochId = epochId || "";
+  devModal.returnToTab = "";
+  devModal.showAddAccountForm = false;
+  devModal.showQuickRecipAccount = false;
+  devModal.editingAccountId = "";
+  devModal.pendingAction = null;
+  devModal.pendingDelete = null;
+  const dlg = $("#device-config-modal");
+  const shell = $("#dev-modal-shell");
+  if (!dlg || !shell) return;
+  showDeviceProfilePending(shell);
+  if (!dlg.open) dlg.showModal();
+  await reloadDeviceModalWorkspace({ preserveDirty: false });
+}
+
+async function openPersonasManagerModal(returnDeviceId = "", startCreate = false) {
+  closePopovers();
+  if ($("#aux-dialog")?.open) $("#aux-dialog").close();
+  devModal.loadGeneration++;
+  devModal.mode = "personas";
+  devModal.returnDeviceId = returnDeviceId || "";
+  devModal.editingPersonaId = "";
+  devModal.dirty = false;
+  devModal.confirmDiscard = false;
+  devModal.conflictError = "";
+  const dlg = $("#device-config-modal");
+  const shell = $("#dev-modal-shell");
+  if (!dlg || !shell) return;
+  if (!dlg.open) dlg.showModal();
+  try {
+    const [personas, devs] = await Promise.all([
+      api("personas"),
+      api("devices").catch(() => state.devices),
+    ]);
+    devModal.personas = Array.isArray(personas) ? personas : [];
+    state.personas = devModal.personas;
+    if (Array.isArray(devs)) state.devices = devs;
+    devModal.personaHandlesDraft = startCreate
+      ? [{ pkg: "", login_identifier: "", display_name: "" }]
+      : [];
+    renderDeviceConfigModal();
+    if (startCreate) $("#per-form-name")?.focus();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function refreshLinkedRecipientChoices() {
+  const sel = $("#recip-peer-account");
+  const form = $("#dev-recip-form");
+  const pkg = $("#recip-app-pkg")?.value || "";
+  if (!sel || !form || !pkg) return;
+  const none = "No linked account";
+  sel.replaceChildren(new Option(none, ""));
+  sel.disabled = true;
+  const note = $("#recip-peer-help");
+  if (note) note.textContent = "Looking up confirmed test accounts…";
+  try {
+    const peers = await api(`accounts?recipient_app=${encodeURIComponent(pkg)}&exclude_device=${encodeURIComponent(devModal.deviceId)}`);
+    if (!sel.isConnected || $("#recip-app-pkg")?.value !== pkg) return;
+    for (const peer of peers) {
+      const opt = new Option(`${peer.display_name || "Account"} · ${peer.alias || "Test phone"} (${peer.login_identifier || peer.id})`, peer.id);
+      opt.dataset.phoneId = peer.device_id;
+      sel.add(opt);
+    }
+    if (note) note.textContent = peers.length ? "Choose the matching account on the other phone. Use the name shown in the sender’s app." : "No other confirmed account for this app. You can still save an unlinked contact.";
+  } catch (_) {
+    if (note && note.isConnected) note.textContent = "Other accounts could not be loaded. No link will be saved.";
+  } finally {
+    if (sel.isConnected && $("#recip-app-pkg")?.value === pkg) sel.disabled = false;
+  }
+}
+
+function attemptCloseDeviceModal() {
+  const dlg = $("#device-config-modal");
+  if (!dlg?.open) return;
+  if (devModal.mode === "device" && devModal.dirty) {
+    devModal.confirmDiscard = true;
+    devModal.pendingAction = null;
+    renderDeviceConfigModal();
+    return;
+  }
+  devModal.dirty = false;
+  devModal.confirmDiscard = false;
+  devModal.pendingAction = null;
+  devModal.pendingDelete = null;
+  dlg.close();
+}
+
+async function saveDeviceModalProfile(closeAfter = false) {
+  const ws = devModal.workspace;
+  if (!ws || !devModal.deviceId) return false;
+  const ov = devModal.draftOverview || {};
+  const df = devModal.draftDefaults || {};
+  const payload = {
+    expected_version: ws.profile_revision,
+    epoch_id: ws.selected_epoch_id || ws.active_epoch_id || "",
+    alias: String(ov.alias || "").trim(),
+    purpose: String(ov.purpose || "").trim(),
+    persona_id: String(ov.persona_id || "").trim(),
+    category: String(ov.category || "").trim(),
+    custodian: String(ov.custodian || "").trim(),
+    location: String(ov.location || "").trim(),
+    asset_tag: String(ov.asset_tag || "").trim(),
+    notes: String(ov.notes || "").trim(),
+  };
+  if (devModal.defaultsTouched) {
+    payload.defaults = df;
+  }
+  try {
+    const updated = await api(`devices/${encodeURIComponent(devModal.deviceId)}/update`, payload);
+    devModal.workspace = updated;
+    devModal.personas = updated.personas || devModal.personas;
+    seedDevModalDrafts(updated);
+    await refreshDevicesAndReconciliations();
+    scheduleValidation(20);
+    playSound("interface", "save");
+    toast(`Saved profile for '${updated.device?.alias || devModal.deviceId}' (rev ${updated.profile_revision}).`);
+    if (closeAfter) {
+      $("#device-config-modal")?.close();
+    } else {
+      renderDeviceConfigModal();
+    }
+    return true;
+  } catch (err) {
+    if (err.status === 409) {
+      devModal.conflictError = err.message;
+      devModal.conflictCurrent = err.current || null;
+      renderDeviceConfigModal();
+    } else {
+      toast(err.message, true);
+    }
+    return false;
+  }
+}
+
+const renderDeviceConfigModal = createDeviceWorkspace({
+  $, state, devModal, RECIPIENT_FIELDS, appFriendlyNameByPackage, appIdByPackage,
+  formatShortTimestamp, inventoryAppName, renderReconcileBannerHtml,
+});
+
+const { showDeviceProfilePending, reloadDeviceModalWorkspace } = createPhoneProfileLoader({
+  $, state, devModal, api, seedDevModalDrafts, renderDeviceConfigModal,
+  recomputeDevModalDirty, refreshLinkedRecipientChoices
+});
+
+const { resolveReconciliationFromUi, bindDeviceConfigModal } = createDeviceWorkspaceActions({
+  $, state, devModal, api, attemptCloseDeviceModal, markDevModalDirty, openDeviceConfigModal,
+  openPersonasManagerModal, playSound, recomputeDevModalDirty, refreshDevicesAndReconciliations,
+  refreshLinkedRecipientChoices, reloadDeviceModalWorkspace, renderDeviceConfigModal,
+  saveDeviceModalProfile, scheduleValidation, seedDevModalDrafts, toast,
+});
+
+const { switchInventoryTab, renderBookOptionsHtml, canonicalFieldNumber, renderBlueprintInventory, renderInventory } = createActionCatalogue({
+  $, $$, state, actionOrigin, appPlatformOf, inventoryAppName, matchesOrigin, originBadge,
+  deferInventoryRender: () => {
+    if (pointerState.inventoryGestureActive) return true;
+    if (pointerState.inventoryPressId === null) return false;
+    pointerState.inventoryRenderDeferred = true;
+    return true;
+  },
+  revealCatalogue, scenarioDirtyFingerprint,
+});
+
+const { detectScenarioTargetMix, renderRunModeControl, syncStopButtonVisibility, renderStatusIndicators,
+    stepObservedState, renderTestStepper, renderSuggestionBar } = createRunStatus({
+  $, $$, state, deviceById, formatExecDuration, isRunHistoricalAgainstCanvas: (...args) => isRunHistoricalAgainstCanvas(...args),
+  readDispatchPending: () => dispatchState.pending,
+});
+
+const { refreshNextCompat, spawnBlueprintNode, toggleBlueprintExpanded, expandAllBlueprints,
+    insertSuggestedIntermediate, spawnActionNode, spawnControlNode } = createPlanAuthoring({
+  state, api, guardMatchingRunOverlayEdit, playSound, renderCanvas: () => renderCanvas(), renderInventory, renderSuggestionBar: () => renderSuggestionBar(),
+  scenarioDirtyFingerprint, scheduleValidation, snapshotHistory, toast, validateCurrentScenario,
+});
+
+const { execBadgeIconSvg, parseActionRepetition, bpEntryRepIndex, deriveExecNodeBadge, derivePractitionerReviewSummary,
+    computeRunElapsedText, runDeviceAliasesText, isRunHistoricalAgainstCanvas, humanNodeLabelFromRun,
+    positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover } = createRunOverlay({
+  $, $$, state, deviceById, formatExecDuration, isScenarioDirty, renderCanvas: () => renderCanvas(),
+  syncStopButtonVisibility: () => syncStopButtonVisibility(),
+});
+
+const { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderTimingGridHtml,
+    buildConciseDiagnosticText, copyDiagnosticSummary, renderConfigSnapshotHtml, renderStepReviewFormHtml,
+    submitStepReview, execToneClassForBadge, openExecNodePopover } = createExecutionDiagnostics({
+  $, $$, state, api, captureDownloadUrl, closeExecNodePopover, closePopovers, deriveExecNodeBadge,
+  derivePractitionerReviewSummary, deviceById, formatPractitionerTimestamp, formatTimestampSource,
+  formatTimingOrNotRecorded, getStoredReviewer, openExecutionInspector: (...args) => openExecutionInspector(...args),
+  playSound, positionExecNodePopover,
+  refreshRecording: () => refreshRecording(), refreshRunsSummaryBadge: () => refreshRunsSummaryBadge(), renderCanvas: () => renderCanvas(),
+  safeCaptureUrl, setStoredReviewer, toast,
+  validateCurrentScenario,
+});
+
+const { effectiveNodeDensity, rememberView, restoreView, fitPlan, zoomAround, zoomAtCentre, applyCamera, renderPlanProjection, renderCanvas, resetPlanProjection, setPlanProjection, planProjectionActive } = createGraphRenderer({
+  $, $$, state, bpEntryRepIndex, deriveExecNodeBadge, deviceById, execBadgeIconSvg, formatExecDuration,
+  formatMagicVarInfo: (...args) => formatMagicVarInfo(...args), inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty, parseActionRepetition,
+  positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators, syncDirtyIndicator,
+  readSnapTarget: () => pointerState.snapTarget, readWire: () => pointerState.wireTemp,
+});
+
+const { isNodeCardDirty, syncNodeCardDirtyIndicator, captureNodeCardCleanSnapshot, closeNodeCard,
+  requestCloseNodeCard, revealEditedNode, positionInspectorPopover, setInventoryOpen,
+  autosizeTokenInput, describeFieldSource, formatMagicVarInfo, syncMagicVarDisplay, openVariablePicker } = createNodeDraftControls({ $, state, RECIPIENT_FIELDS, applyCamera, deviceById });
+
+const { refreshBlueprintLibrary, openSaveBlueprintModal, openBookModal, openInspectBlueprintModal,
+    openTrialQueues, openExportBlueprintModal, openImportBlueprintModal, openBlueprintDiffModal } = createBlueprintLibrary({
+  $, $$, state, api, closeNodeCard, deviceById, guardMatchingRunOverlayEdit, playSound,
+  renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
+  snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast,
+});
+
+const openManualActivity = createManualActivity({
+  $, state, api, closePopovers, closeNodeCard, isScenarioDirty, guardMatchingRunOverlayEdit,
+  snapshotHistory, renderCanvas, scheduleValidation, renderRecorderPanel: () => renderRecorderPanel(),
+});
+
+const { getBlueprintParamMeta, _clonePreservedValue, openNodeConfig, openOverridePicker,
+    openInheritedSettingsModal, openCardMoreMenu } = createNodeEditor({
+  $, $$, state, api, IDENTITY_SESSION_FIELDS, RECIPIENT_FIELDS, actionOrigin, autosizeTokenInput,
+  captureNodeCardCleanSnapshot, closeNodeCard, closePopovers, deleteSelected, describeFieldSource,
+  deviceById, formatMagicVarInfo, inventoryAppName, isNodeCardDirty, openDefaultsModal: (...args) => openDefaultsModal(...args),
+  openExportBlueprintModal, openManualActivity, originBadge, positionInspectorPopover, requestCloseNodeCard,
+  revealEditedNode, syncMagicVarDisplay, syncNodeCardDirtyIndicator,
+});
+
+function autoArrange() {
+  if (guardMatchingRunOverlayEdit("rearrange nodes")) return;
+  const nodes = state.scenario.nodes;
+  if (!nodes.length) return;
+  snapshotHistory();
+  const indeg = Object.fromEntries(nodes.map((n) => [n.id, 0]));
+  const adj = Object.fromEntries(nodes.map((n) => [n.id, []]));
+  for (const e of state.scenario.edges) {
+    if (adj[e.from] && e.to in indeg) {
+      adj[e.from].push(e.to);
+      indeg[e.to]++;
+    }
+  }
+  const layer = {};
+  let q = nodes.filter((n) => indeg[n.id] === 0).map((n) => n.id);
+  let col = 0;
+  const seen = new Set();
+  while (q.length) {
+    const next = [];
+    q.forEach((id, row) => {
+      seen.add(id);
+      layer[id] = { col, row };
+      for (const nxt of adj[id]) {
+        indeg[nxt]--;
+        if (indeg[nxt] === 0) next.push(nxt);
+      }
+    });
+    q = next;
+    col++;
+  }
+  const cols = new Map();
+  let extraRow = 0;
+  for (const n of nodes) {
+    const pos = layer[n.id] || { col, row: extraRow++ };
+    if (!cols.has(pos.col)) cols.set(pos.col, []);
+    cols.get(pos.col).push({ node: n, row: pos.row });
+  }
+  const colNums = Array.from(cols.keys()).sort((a, b) => a - b);
+  const density = typeof effectiveNodeDensity === "function" ? effectiveNodeDensity() : "detailed";
+  const vGap = density === "technical" ? 52 : (density === "compact" ? 28 : 36);
+  const hGap = density === "technical" ? 80 : 64;
+  let curX = 90;
+  for (const c of colNums) {
+    const entries = cols.get(c).sort((a, b) => a.row - b.row);
+    let maxW = density === "technical" ? 280 : 210;
+    let curY = 130;
+    for (const { node: n } of entries) {
+      const el = $(`.ic-node[data-node-id="${CSS.escape(n.id)}"]`);
+      const fallbackW = n.kind === "blueprint"
+        ? (n.blueprint?.expanded ? (density === "technical" ? 360 : 310) : 250)
+        : (density === "technical" ? 280 : 200);
+      const fallbackH = n.kind === "blueprint"
+        ? (n.blueprint?.expanded ? (density === "technical" ? 280 : 220) : (density === "technical" ? 156 : 112))
+        : (density === "technical" ? 176 : 96);
+      const w = el?.offsetWidth || fallbackW;
+      const h = el?.offsetHeight || fallbackH;
+      maxW = Math.max(maxW, w);
+      n.x = curX;
+      n.y = curY;
+      curY += h + vGap;
+    }
+    curX += maxW + hGap;
+  }
+  renderCanvas();
+}
+
+async function saveCurrentScenario() {
+  const button = $("#save-btn");
+  if (button.disabled) return;
+  const scenario = state.scenario;
+  scenario.name = $("#scenario-name").value.trim() || "Untitled scenario";
+  const snapshot = JSON.stringify(scenario);
+  const submitted = scenarioDirtyFingerprint(scenario);
+  button.disabled = true;
+  try {
+    const payload = (scenario.id && Number(scenario.revision) > 0)
+      ? { ...scenario, expected_revision: Number(scenario.revision) }
+      : scenario;
+    const saved = await api("scenarios", payload);
+    if (state.scenario === scenario) {
+      if (JSON.stringify(scenario) === snapshot) {
+        state.scenario = saved;
+      } else {
+        scenario.id = saved.id;
+        scenario.revision = saved.revision;
+      }
+    }
+    state.savedScenarios = [
+      { id: saved.id, name: saved.name, revision: saved.revision, node_count: saved.nodes.length },
+      ...state.savedScenarios.filter((entry) => entry.id !== saved.id),
+    ];
+    if (state.scenario === saved || state.scenario === scenario) {
+      // The response acknowledges the submitted draft only. Keep later edits
+      // (or another loaded plan) separate from the acknowledged revision.
+      state.cleanScenarioSnapshot = state.scenario === saved ? scenarioDirtyFingerprint(saved) : submitted;
+      syncDirtyIndicator();
+      renderCanvas();
+      scheduleValidation(0);
+      playSound("interface", "save");
+      toast(isScenarioDirty() ? `Saved r${saved.revision}. Newer changes still need saving.`
+        : `Saved "${saved.name}" (r${saved.revision}).`);
+    }
+    return saved;
+  } catch (err) {
+    if (err && err.status === 409) {
+      toast(err.message || "Scenario conflict (409): reload the latest revision before saving.", true);
+      return null;
+    }
+    throw err;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function validateCurrentScenario(silent = false) {
+  const snapshot = JSON.stringify(state.scenario);
+  const readinessScope = captureRunStatusScope(state);
+  const request = ++validationRequest;
+  const current = () => request === validationRequest && JSON.stringify(state.scenario) === snapshot;
+  let val;
+  try {
+    val = await api("scenarios/validate", { ...state.scenario, require_live_devices: false });
+  } catch (error) {
+    if (current()) {
+      state.validationUnavailable = true;
+      state.lastValidation = null;
+      state.nodeIssues = {};
+      state.nodeFixes = {};
+      renderCanvas();
+    }
+    if (!silent) throw error;
+    return null;
+  }
+  if (!current()) return val;
+  state.validationUnavailable = false;
+  reviewValidationSnapshots.set(val, snapshot);
+  state.lastValidation = val;
+  rememberRunStatusCheck(state, val, readinessScope);
+  latestAuthoringCheck = { snapshot, validation: val };
+  state.nodeIssues = val.node_issues || {};
+  state.nodeFixes = val.node_fixes || {};
+  renderCanvas();
+  if (!silent) {
+    showValidationDialog(val, {plan: JSON.parse(snapshot), draft: !state.scenario.id || isScenarioDirty()});
+  }
+  return val;
+}
+
+async function openCurrentPlanCheck() {
+  const snapshot = JSON.stringify(state.scenario);
+  const checked = state.lastValidation;
+  if (checked && ((reviewValidationSnapshots.get(checked) === snapshot && state.config?.preview) || (state.runStatusCheck?.value === checked && state.runStatusCheck.current()))) {
+    showValidationDialog(checked, {plan: JSON.parse(snapshot), draft: !state.scenario.id || isScenarioDirty()});
+    return;
+  }
+  await validateCurrentScenario(false);
+}
+
+const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, openAboutModal, openHistoricalCleanup,
+    showValidationDialog, openTestDevicePledge, openRegisterDeviceModal, applyFix, refreshBootstrapCatalog, openIntegrationsModal } = createWorkbenchSettings({
+  $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
+  openDefaultsModal: (...args) => openDefaultsModal(...args), openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
+  renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
+  toast, validateCurrentScenario,
+});
+
+const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
+    watchCompatibility, dispatchState, runScenario } = createRunControls({
+  $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
+  refreshRunsSummaryBadge: () => refreshRunsSummaryBadge(), renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
+  scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
+});
+
+function applyLoadedScenario(scn, {draft = false} = {}) {
+  rememberView();
+  resetPlanProjection();
+  // Undo belongs to one draft. Never insert a prior scenario into this ID.
+  state.undoStack = [];
+  state.redoStack = [];
+  state.scenario = draft ? {...scn, id: "", revision: 0} : scn;
+  const hadInventoryState = state.selectedNodes.size > 0 || Boolean(state.nextCompat || state.bpNextCompat || state.compatibleOnly);
+  state.selectedNodes.clear();
+  state.selectedEdgeId = "";
+  state.nodeIssues = {};
+  state.nodeFixes = {};
+  state.lastValidation = null;
+  state.nextCompat = null;
+  state.bpNextCompat = null;
+  state.activeRun = null;
+  state.activeRunId = "";
+  state.lastRunId = "";
+  state.activeTest = null;
+  closeExecNodePopover();
+  markScenarioClean();
+  if (draft) state.cleanScenarioSnapshot = "new-draft";
+  const restored = !draft && restoreView(scn);
+  if (hadInventoryState || state.selectedNodes.size) renderInventory();
+  renderCanvas();
+  if (!restored) fitPlan();
+  else if (state.selectedNodes.size) void refreshNextCompat();
+  void validateCurrentScenario(true);
+}
+
+const { refreshRunsSummaryBadge, duplicateRunScenario, openPackageCheck,
+    openRunExportModal, openRunsHistoryModal, openRunHistory } = createRunHistory({
+  $, $$, state, api, applyLoadedScenario, confirmUnsavedScenarioChanges, isScenarioDirty,
+  getCurrentPlanCheck: () => state.runStatusCheck?.current() && latestAuthoringCheck && latestAuthoringCheck.validation === state.lastValidation &&
+      latestAuthoringCheck.snapshot === JSON.stringify(state.scenario) ? latestAuthoringCheck.validation : null,
+  openExecutionInspector: (...args) => openExecutionInspector(...args), openTrialQueues, toast, validateCurrentScenario,
+});
+
+const openExecutionInspector = createRunInspector({
+  $, $$, state, api, buildConciseDiagnosticText, collectNodeEvidence, computeRunElapsedText,
+  copyDiagnosticSummary, deriveExecNodeBadge, derivePractitionerReviewSummary, deviceById,
+  duplicateRunScenario, execBadgeIconSvg, execToneClassForBadge, formatPractitionerTimestamp,
+  getStoredReviewer, humanNodeLabelFromRun, isRunHistoricalAgainstCanvas, isScenarioDirty,
+  openHistoricalCleanup, openRunExportModal, openRunsHistoryModal, playSound, refreshRecording: () => refreshRecording(), refreshRunsSummaryBadge,
+  renderCanvas, renderConfigSnapshotHtml, renderEvidenceBarHtml, renderIntendedActivityCard,
+  renderStepReviewFormHtml, renderTimingGridHtml, runDeviceAliasesText, safeArtifactDownloadUrl,
+  setStoredReviewer, showEvidencePreview, submitStepReview, toast, validateCurrentScenario,
+});
+
+function countRunFinishedNodes(run) {
+  return Object.values(run?.nodes || {}).filter((v) =>
+    ["passed", "failed", "inconclusive", "skipped", "cancelled"].includes(v?.state)
+  ).length;
+}
+
+function startRunPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    const expectedRunId = state.activeRunId;
+    if (!expectedRunId) return;
+    try {
+      const prevFinished = countRunFinishedNodes(state.activeRun);
+      const srun = await api(`scenario-runs/${encodeURIComponent(expectedRunId)}`);
+      if (state.activeRunId !== expectedRunId) return;
+      state.activeRun = srun;
+      state.lastRunId = srun.id;
+      renderCanvas();
+      if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
+        const pop = $("#exec-node-popover");
+        if (!pop.contains(document.activeElement)) {
+          openExecNodePopover(state.execPopoverNodeId);
+        }
+      }
+      if (state.recording?.status === "recording") void refreshRecording();
+      if (!["running", "cancelling"].includes(srun.state)) {
+        clearInterval(pollTimer);
+        $("#run-btn").hidden = false;
+        $("#run-mode-btn").hidden = false;
+        $("#cancel-btn").hidden = true;
+        const nodesVals = Object.values(srun.nodes || {});
+        const anyFailedNode = nodesVals.some((v) => v?.state === "failed" || v?.review?.practitioner_review?.verification_outcome === "contradicted");
+        const hasInconc = nodesVals.some((v) =>
+          v?.state === "inconclusive" || v?.review?.practitioner_review?.verification_outcome === "inconclusive"
+        );
+        const verStatus = srun.fitness?.verification_status || srun.verification_status;
+        if (srun.state === "cancelled") {
+          playSound("execution", "stop");
+        } else if (srun.state === "failed" || anyFailedNode) {
+          playSound("alerts", "error");
+        } else if (srun.state === "completed_with_review" || hasInconc || verStatus === "needs_review") {
+          playSound("execution", "review");
+        } else if (srun.state === "completed") {
+          playSound("execution", "complete");
+        }
+        toast(`Scenario finished: ${srun.summary}`);
+        void validateCurrentScenario(true);
+        void refreshRecording();
+        void refreshRunsSummaryBadge();
+      } else if (countRunFinishedNodes(srun) > prevFinished) {
+        playSound("execution", "step");
+      }
+      if ($("#aux-dialog").open && $("#run-log-pre")) {
+        const body = $("#aux-dialog-body");
+        if (body.dataset.runInspector === srun.id) {
+          if (!["running", "cancelling"].includes(srun.state)) openExecutionInspector(srun, body._runHistory);
+          else $("#run-log-pre").textContent = srun.log_text || "Waiting for output...";
+        }
+      }
+    } catch { /* keep polling */ }
+  }, 1500);
+}
+
+function closeToolbarPopup(panel, restoreFocus = false) {
+  panel.hidden = true;
+  // Recording controls the activity drawer while a session is active, not the start popup.
+  const trigger = $(`button[aria-controls="${CSS.escape(panel.id)}"]`);
+  trigger?.setAttribute("aria-expanded", "false");
+  if (restoreFocus) trigger?.focus({ preventScroll: true });
+}
+
+function closePopovers(except = "") {
+  for (const panel of $$(toolbarPopupSelector)) {
+    if (panel.id !== except) closeToolbarPopup(panel);
+  }
+  for (const id of ["quick-search-pop", "quick-device-pop", "var-picker-pop", "override-picker-pop", "card-more-pop"]) {
+    if (id !== except) $(`#${id}`)?.setAttribute("hidden", "");
+  }
+  if (except !== "exec-node-popover") closeExecNodePopover();
+  if (except !== "card-more-pop") $("#node-card-more")?.setAttribute("aria-expanded", "false");
+}
+
+function renderQuickSearchList() {
+  const list = $("#quick-search-list");
+  if (!list) return;
+  const q = ($("#quick-search-input")?.value || "").trim().toLowerCase();
+  const compatApps = state.selectedNodes.size === 1 ? state.nextCompat?.apps : null;
+  const rank = { compatible: 0, prerequisite: 1, unknown: 2, incompatible: 3 };
+  const items = [];
+  const quickPlat = state.platformFilter || "all";
+  for (const aid of state.appIds) {
+    const app = state.apps[aid];
+    if (quickPlat !== "all" && appPlatformOf(app) !== quickPlat) continue;
+    for (const act of app.actions) {
+      if (q && !act.label.toLowerCase().includes(q) && !app.name.toLowerCase().includes(q) && !act.id.includes(q)) continue;
+      const compat = compatApps?.[aid]?.[act.id];
+      if (state.compatibleOnly && compatApps && compat?.status !== "compatible") continue;
+      items.push({ aid, appName: quickPlat === "all" ? app.name : inventoryAppName(app), act, compat });
+    }
+  }
+  if (compatApps) {
+    items.sort((a, b) => (rank[a.compat?.status] ?? 4) - (rank[b.compat?.status] ?? 4) || a.act.label.localeCompare(b.act.label));
+  }
+  list.innerHTML = items.slice(0, 18).map(({ aid, appName, act, compat }) => {
+    const tone = compat ? (compat.tone || (compat.status === "compatible" ? "green" : compat.status === "incompatible" ? "grey" : "amber")) : "";
+    const dot = tone ? `<span class="ic-compat-dot ic-dot-${tone}" aria-hidden="true"></span>` : "";
+    return `<button type="button" class="ic-menu-item" data-qs-app="${esc(aid)}" data-qs-action="${esc(act.id)}" title="${esc(actionSequenceLabel(compat?.status) || act.description || "")}">` +
+      `<span class="ic-with-logo">${dot}${appLogo(aid, 14)}<span>${esc(act.label)}</span></span><span class="ic-muted">${esc(appName)}</span></button>`;
+  }).join("") || `<div class="ic-muted">No matching actions.</div>`;
+}
+
+function openQuickSearch(clientX, clientY) {
+  closePopovers("quick-search-pop");
+  const vpRect = $("#canvas-viewport").getBoundingClientRect();
+  const pop = $("#quick-search-pop");
+  const left = Math.max(12, Math.min(vpRect.width - 266, clientX - vpRect.left));
+  const top = Math.max(54, Math.min(vpRect.height - 260, clientY - vpRect.top));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+  pop.style.right = "auto";
+  pop.hidden = false;
+  pointerState.quickSearchAnchor = screenToCanvas(clientX, clientY);
+  $("#quick-search-input").value = "";
+  renderQuickSearchList();
+  $("#quick-search-input").focus();
+}
+
+function openQuickDevicePicker(nodeId, anchorEl) {
+  closePopovers("quick-device-pop");
+  pointerState.quickDeviceNodeId = nodeId;
+  const node = state.scenario.nodes.find((n) => n.id === nodeId);
+  if (!node) return;
+  const vpRect = $("#canvas-viewport").getBoundingClientRect();
+  const r = anchorEl.getBoundingClientRect();
+  const pop = $("#quick-device-pop");
+  pop._returnFocusEl = anchorEl || null;
+  pop.innerHTML = `<div class="ic-pop-head"><strong>Choose a role or phone</strong></div>` +
+    (state.scenario.phone_roles || []).map(r => `<button type="button" class="ic-menu-item" data-qd-pick="" data-qd-role="${esc(r.role_id)}"><span>${esc(r.label)} · ${esc(r.device_id && deviceById(r.device_id) ? phoneDisplayName(deviceById(r.device_id),state.devices) : "No assigned phone")}</span></button>`).join("") +
+    (state.devices.length
+      ? state.devices.map((d) =>
+          `<button type="button" class="ic-menu-item" data-qd-pick="${esc(d.id)}">` +
+          `<span><span class="ic-dot" style="background-color:${esc(d.color)}"></span> ${esc(phoneDisplayName(d, state.devices))}</span>` +
+          `<span class="ic-muted">${d.id === node.device_id ? "active" : (d.state === "device" ? "online" : "offline")}</span></button>`
+        ).join("")
+      : `<div class="ic-muted">No phones registered.</div>`);
+  const topBar = $(".ic-top-controls");
+  const minTop = topBar ? Math.max(58, Math.round(topBar.getBoundingClientRect().bottom - vpRect.top + 8)) : 58;
+  pop.style.left = `${Math.max(12, Math.min(vpRect.width - 230, r.left - vpRect.left))}px`;
+  pop.style.top = `${Math.max(minTop, Math.min(vpRect.height - 190, r.bottom - vpRect.top + 6))}px`;
+  pop.style.right = "auto";
+  pop.hidden = false;
+}
+
+function renderLoadChoices() {
+  const demoExample = state.config?.rehearsal_available && state.savedScenarios.find(s => s.id === "scn-demo-native");
+  $("#demo-open").hidden = !demoExample;
+  $("#demo-open-label").textContent = demoExample?.revision > 1 ? "Resume example · r" + demoExample.revision : "Open example";
+  const scnItems = state.savedScenarios.filter(s => !demoExample || s.id !== demoExample.id).map((s) =>
+    `<button type="button" class="ic-menu-item" role="menuitem" tabindex="-1" data-load-scenario="${esc(s.id)}">` +
+    `<span>${esc(s.name)}</span><span class="ic-muted">r${s.revision} · ${s.node_count} action${s.node_count === 1 ? "" : "s"}</span></button>`
+  ).join("");
+  const tplItems = state.savedTemplates.map((t) =>
+    `<button type="button" class="ic-menu-item" role="menuitem" tabindex="-1" data-load-template="${esc(t.id)}">` +
+    `<span>${esc(t.name)}</span><span class="ic-muted">template</span></button>`
+  ).join("");
+  $("#load-list").innerHTML = (scnItems || `<div class="ic-muted">No saved scenarios yet.</div>`) +
+    (tplItems ? `<div role="group" aria-label="Convert template"><div class="ic-pop-head" aria-hidden="true"><strong>Convert template</strong></div>${tplItems}</div>` : "");
+}
+
+function openEvolutionModal() {
+  $("#aux-dialog")?.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+  $("#aux-dialog-title").textContent = "Evolution & control flow";
+  $("#aux-dialog-body").innerHTML = `
+    <p class="ic-muted">Evolutionary scenario generation and workspace control-flow status.</p>
+    <section class="ic-form-section">
+      <h3>Control-flow blocks (unavailable)</h3>
+      <p class="ic-capability-note" style="margin-bottom:8px;">Loop, Condition, and Parallel blocks cannot be executed in this experimental alpha and are disabled. Use per-action <strong>Repeat</strong> overrides, <strong>Run ×N</strong>, or conditional edges (<code>on_success</code> / <code>on_failure</code>) instead.</p>
+      <div class="ic-chip-pool">
+        <button type="button" class="ic-chip is-unsupported" data-ctrl="loop" disabled aria-disabled="true" title="Loop blocks cannot be executed in this alpha; use action Repeat overrides or Run ×N.">Loop</button>
+        <button type="button" class="ic-chip is-unsupported" data-ctrl="condition" disabled aria-disabled="true" title="Condition blocks cannot be executed in this alpha; use edge conditions on connections.">Condition</button>
+        <button type="button" class="ic-chip is-unsupported" data-ctrl="parallel" disabled aria-disabled="true" title="Parallel blocks cannot be executed in this alpha.">Parallel</button>
+      </div>
+    </section>
+    <section class="ic-form-section">
+      <h3>Evolutionary generation</h3>
+      <div class="ic-field"><label>Deterministic seed</label>
+        <input id="evo-seed" type="number" value="${state.scenario.seed || 42}">
+      </div>
+      <div class="ic-dialog-actions">
+        <button type="button" id="evo-generate-btn" class="ic-pill">Generate seeded</button>
+        <button type="button" id="evo-mutate-btn" class="ic-pill ic-pill-run">Mutate current</button>
+      </div>
+    </section>
+  `;
+  $("#aux-dialog").showModal();
+}
+
+// --- Event Wiring ---
+function setupEvents() {
+  bindInventoryInteractions({
+    $, $$, state, api, closePopovers, expandAllBlueprints, guardMatchingRunOverlayEdit,
+    isMatchingRunOverlayActive, matchesOrigin, openBookModal, openExecNodePopover, openImportBlueprintModal,
+    openInspectBlueprintModal, openIntegrationsModal, openNodeConfig, openSaveBlueprintModal, pointerState,
+    readInventoryPref, refreshBlueprintLibrary, refreshNextCompat, renderBlueprintInventory, renderInventory,
+    renderQuickSearchList, resolveAppSelection, saveInventoryPref, screenToCanvas, setInventoryOpen, lanePlacementView, placePhoneLaneItem,
+    spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast,
+  });
+
+  bindBoardInteractions({
+    $, $$, pointerState, state, api, applyCamera, applyFix, closeNodeCard, closePopovers,
+    guardMatchingRunOverlayEdit, isMatchingRunOverlayActive, isNodeCardDirty, openBlueprintDiffModal,
+    openExecNodePopover, openNodeConfig, openQuickDevicePicker, openQuickSearch, playSound,
+    positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
+    renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
+    screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport: (...args) => showPortableImport(...args), snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
+    toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
+  });
+
+  window.addEventListener("beforeunload", (e) => {
+    const hasUnsavedDev = Boolean($("#device-config-modal")?.open) && devModal.mode === "device" && devModal.dirty;
+    if (isScenarioDirty() || isNodeCardDirty() || hasUnsavedDev) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if ($("#device-config-modal")?.open) {
+        if (devModal.mode === "device" && devModal.dirty) void saveDeviceModalProfile(false);
+        return;
+      }
+      if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open) return;
+      if (!$("#node-card")?.hidden && isNodeCardDirty()) {
+        const form = $("#node-config-form");
+        if (form) {
+          form._afterApplyCallback = () => {
+            void saveCurrentScenario().catch((err) => toast(err.message, true));
+          };
+          form.requestSubmit();
+        }
+        return;
+      }
+      void saveCurrentScenario().catch((err) => toast(err.message, true));
+      return;
+    }
+    if (e.key === "Escape") {
+      if ($("#picker-dialog")?.open || $("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#device-config-modal")?.open) return;
+      const execPop = $("#exec-node-popover");
+      if (execPop && !execPop.hidden) {
+        closeExecNodePopover();
+        return;
+      }
+      const toolbarPopup = $$(toolbarPopupSelector).find(panel => !panel.hidden);
+      if (toolbarPopup) {
+        e.preventDefault();
+        closeToolbarPopup(toolbarPopup, true);
+        return;
+      }
+      const popTriggerMap = {
+        "var-picker-pop": () => {
+          const vpop = $("#var-picker-pop");
+          const ret = vpop?._returnFocusEl;
+          if (ret && ret.isConnected) return ret;
+          const form = $("#node-config-form");
+          return form?.querySelector('[data-open-var]') || form;
+        },
+        "override-picker-pop": () => $("#sc-add-ovr-btn"),
+        "card-more-pop": () => $("#node-card-more"),
+        "quick-device-pop": () => {
+          const ret = $("#quick-device-pop")?._returnFocusEl;
+          pointerState.quickDeviceNodeId = "";
+          return ret && ret.isConnected ? ret : null;
+        },
+        "quick-search-pop": () => null,
+      };
+      for (const popId of Object.keys(popTriggerMap)) {
+        const p = $(`#${popId}`);
+        if (p && !p.hidden) {
+          p.hidden = true;
+          const trig = popTriggerMap[popId]?.();
+          if (trig?.hasAttribute("aria-expanded")) trig.setAttribute("aria-expanded", "false");
+          trig?.focus?.();
+          return;
+        }
+      }
+      const card = $("#node-card");
+      if (card && !card.hidden) {
+        requestCloseNodeCard(null, { restoreFocus: true });
+        return;
+      }
+      const recPanel = $("#rec-panel");
+      if (recPanel && !recPanel.hidden) {
+        hideRecordingPanel();
+        return;
+      }
+    }
+    if (($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || e.target.closest(`input,textarea,select,${toolbarPopupSelector}`)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      e.preventDefault(); redo();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+      e.preventDefault(); duplicateSelected();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+      e.preventDefault(); groupSelected();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      state.selectedNodes = new Set(state.scenario.nodes.map((n) => n.id));
+      renderCanvas();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      deleteSelected();
+    }
+  });
+
+  bindPreparedFileChain({ $, state, api, isScenarioDirty, closePopovers });
+  $("#manual-activity-chip").hidden = Boolean(state.config?.preview);
+  const { showPortableImport } = bindToolbarInteractions({
+    $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
+    confirmUnsavedScenarioChanges, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
+    guardMatchingRunOverlayEdit, insertSuggestedIntermediate, inventoryAppName, openAboutModal, openDefaultsModal,
+    openDeviceConfigModal, openEvolutionModal, openNodeConfig, openPackageCheck, openPersonasManagerModal,
+    openCurrentPlanCheck, openQuickGuide, openRegisterDeviceModal, openRunHistory, openRunsHistoryModal, openStepInspectDialog, planProjectionActive,
+    playSound, redo, refreshDevicesAndReconciliations, refreshRunsSummaryBadge, rememberView, renderCanvas, renderDeviceControl,
+    renderInventory, renderLoadChoices, renderPlanProjection, renderRunModeControl, resetToBlankScenario, resolveReconciliationFromUi,
+    runScenario, saveCurrentScenario, scheduleValidation, setInventoryOpen, setPlanProjection,
+    snapshotHistory, syncDirtyIndicator, toast, undo, zoomAtCentre,
+  });
+  bindNodeEditorInteractions({
+    $, $$, state, _clonePreservedValue, api, autosizeTokenInput, canonicalFieldNumber, closeNodeCard,
+    closePopovers, getBlueprintParamMeta, openBlueprintDiffModal, openCardMoreMenu, openDeviceConfigModal,
+    openInheritedSettingsModal, openOverridePicker, openVariablePicker, playSound, refreshNextCompat,
+    renderCanvas, requestCloseNodeCard, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
+    spawnActionNode, syncNodeCardDirtyIndicator, toast, toggleBlueprintExpanded, validateCurrentScenario,
+  });
+
+  bindDialogInteractions({
+    $, $$, state, api, applyFix, applyLoadedScenario, confirmUnsavedScenarioChanges, dispatchState,
+    guardMatchingRunOverlayEdit, insertSuggestedIntermediate, isScenarioDirty, loadProfileIntoModal, openEvolutionModal,
+    openIntegrationsModal, openStepInspectDialog, playSound, refreshBootstrapCatalog, registerReviewedBundle, renderCanvas,
+    renderDeviceControl, runScenario, scheduleValidation, snapshotHistory, spawnControlNode, toast,
+    validateCurrentScenario, watchCompatibility,
+  });
+
+}
+
+function deleteSelected() {
+  if (!state.selectedNodes.size && !state.selectedEdgeId) return;
+  if (guardMatchingRunOverlayEdit("delete selected items")) return;
+  snapshotHistory();
+  closeExecNodePopover();
+  if (state.selectedEdgeId) {
+    state.scenario.edges = state.scenario.edges.filter((e) => e.id !== state.selectedEdgeId);
+    state.selectedEdgeId = "";
+  }
+  if (state.selectedNodes.size) {
+    state.scenario.nodes = state.scenario.nodes.filter((n) => !state.selectedNodes.has(n.id));
+    state.scenario.edges = state.scenario.edges.filter((e) => !state.selectedNodes.has(e.from) && !state.selectedNodes.has(e.to));
+    state.selectedNodes.clear();
+  }
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+}
+
+function duplicateSelected() {
+  if (!state.selectedNodes.size) return;
+  if (guardMatchingRunOverlayEdit("duplicate selected items")) return;
+  snapshotHistory();
+  const remap = {};
+  const newSel = new Set();
+  for (const nid of state.selectedNodes) {
+    const orig = state.scenario.nodes.find((n) => n.id === nid);
+    if (!orig) continue;
+    const copy = structuredClone(orig);
+    copy.id = "n-" + Math.random().toString(36).slice(2, 8);
+    copy.x += 36;
+    copy.y += 36;
+    remap[nid] = copy.id;
+    newSel.add(copy.id);
+    state.scenario.nodes.push(copy);
+  }
+  for (const e of [...state.scenario.edges]) {
+    if (remap[e.from] && remap[e.to]) {
+      state.scenario.edges.push({
+        id: "e-" + Math.random().toString(36).slice(2, 7),
+        from: remap[e.from], to: remap[e.to], condition: e.condition,
+      });
+    }
+  }
+  state.selectedNodes = newSel;
+  renderCanvas();
+  scheduleValidation(40);
+}
+
+function groupSelected() {
+  if (guardMatchingRunOverlayEdit("group selected items")) return;
+  if (state.selectedNodes.size < 2) {
+    toast("Select at least 2 boxes (Shift+Click) to group.", true);
+    return;
+  }
+  snapshotHistory();
+  state.scenario.groups.push({
+    id: "grp-" + Math.random().toString(36).slice(2, 6),
+    name: `Group ${state.scenario.groups.length + 1}`,
+    node_ids: Array.from(state.selectedNodes),
+    collapsed: false,
+  });
+  renderCanvas();
+}
+
+const { renderRecorderPanel, refreshRecording, bindRecorder, hideRecordingPanel,
+  manualActivitySuggestions } = createRecorderControls({ $, state, api, closePopovers, toast });
+export { manualActivitySuggestions };
+
+function bindSoundControls() {
+  const sfx = window.PumaSound;
+  const btn = $("#sound-btn");
+  const pop = $("#sound-popover");
+  if (!btn || !pop) return;
+
+  const syncUi = (cfg) => {
+    if (!cfg) return;
+    const muteEl = $("#sound-master-mute");
+    const volEl = $("#sound-master-volume");
+    const volLbl = $("#sound-master-volume-value");
+    if (muteEl) muteEl.checked = Boolean(cfg.muted);
+    const masterPct = Math.round(Number(cfg.masterVolume ?? 0.5) * 100);
+    if (volEl) volEl.value = String(masterPct);
+    if (volLbl) volLbl.textContent = `${masterPct}%`;
+    btn.classList.toggle("ic-sound-muted", Boolean(cfg.muted || masterPct === 0));
+    btn.textContent = cfg.muted ? "Sound (muted)" : "Sound";
+    for (const cat of ["alerts", "execution", "interface"]) {
+      const enEl = $(`#sound-${cat}-enabled`);
+      const cVolEl = $(`#sound-${cat}-volume`);
+      if (enEl && cfg[cat]) enEl.checked = Boolean(cfg[cat].enabled);
+      if (cVolEl && cfg[cat]) cVolEl.value = String(Math.round(Number(cfg[cat].volume ?? 0.5) * 100));
+    }
+  };
+
+  sfx?.subscribe(syncUi);
+
+  bindToolbarPopup({ trigger: btn, panel: pop, closePopovers,
+    focusTarget: () => $("#sound-master-mute") });
+
+  $("#sound-master-mute")?.addEventListener("change", (e) => {
+    sfx?.setMuted(e.target.checked);
+  });
+  $("#sound-master-volume")?.addEventListener("input", (e) => {
+    sfx?.setMasterVolume(Number(e.target.value) / 100);
+  });
+  for (const cat of ["alerts", "execution", "interface"]) {
+    $(`#sound-${cat}-enabled`)?.addEventListener("change", (e) => {
+      sfx?.setCategoryEnabled(cat, e.target.checked);
+    });
+    $(`#sound-${cat}-volume`)?.addEventListener("input", (e) => {
+      sfx?.setCategoryVolume(cat, Number(e.target.value) / 100);
+    });
+  }
+  for (const prevBtn of $$("[data-sound-preview]", pop)) {
+    prevBtn.addEventListener("click", () => {
+      sfx?.preview(prevBtn.dataset.soundPreview);
+    });
+  }
+}
+
+async function boot() {
+  try {
+    const [config, templates] = await Promise.all([
+      api("bootstrap"),
+      api("templates"),
+      loadAppIconRegistry(),
+    ]);
+    installCatalog(config);
+    restoreBoardSkin();
+    showStartupRuntimeReview(config.runtime_preflight);
+    window.PumaUpstreamUpdates?.bind(api, config.action_apps);
+    state.recording = config.recording_session || null;
+    state.recActiveId = state.recording?.id || "";
+    state.recPanelOpen = false;
+    state.savedScenarios = config.scenarios || [];
+    state.blueprintBooks = config.blueprint_library?.books || [];
+    state.blueprints = config.blueprint_library?.blueprints || [];
+    const chromeStarter = state.blueprints.find(bp => bp.id === "bp-builtin-browser-activity"
+      && (bp.steps || []).length > 0 && bp.steps.every(step => step.app_id === "google_chrome"
+        && state.apps.google_chrome?.actions?.some(action => action.id === step.action_id)));
+    const starterButton = $("#browser-starter-btn");
+    if (starterButton && chromeStarter) {
+      starterButton.hidden = false;
+      starterButton.onclick = () => void openInspectBlueprintModal(chromeStarter.id, { starter: true });
+    }
+
+    state.savedTemplates = templates;
+    setupEvents();
+    bindDeviceConfigModal();
+    markScenarioClean();
+    $("#load-btn").disabled = false;
+    bindRecorder();
+    bindSoundControls();
+    renderDeviceControl();
+    renderInventory();
+    renderCanvas();
+    renderRecorderPanel();
+    setWorkbenchReady(true);
+    void refreshDevicesAndReconciliations();
+    void refreshRunsSummaryBadge();
+    if (config.owned_compatibility_batch) {
+      void api("compatibility-runs/" + encodeURIComponent(config.owned_compatibility_batch))
+        .then((batch) => watchCompatibility(batch, null)).catch((error) => toast(error.message, true));
+    }
+    if (Array.isArray(config.active_scenario_runs) && config.active_scenario_runs.length) {
+      const ar = config.active_scenario_runs[0];
+      try {
+        const [scn, srun] = await Promise.all([
+          ar.scenario_id ? api(`scenarios/${encodeURIComponent(ar.scenario_id)}`) : Promise.resolve(null),
+          api(`scenario-runs/${encodeURIComponent(ar.id)}`),
+        ]);
+        if (scn && scn.id) state.scenario = scn;
+        state.activeRun = srun;
+        state.activeRunId = srun.id;
+        state.lastRunId = srun.id;
+        markScenarioClean();
+        const isActive = ["running", "cancelling"].includes(srun.state);
+        if ($("#run-btn")) $("#run-btn").hidden = isActive;
+        if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
+        if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
+        renderCanvas();
+        if (isActive) {
+          startRunPolling();
+          toast("Reconnected to active execution.");
+        }
+      } catch { /* ignore stale active run reconnection failure */ }
+    }
+    if (state.config.preview) {
+      const pBadge = $("#preview-mode-badge");
+      if (pBadge) pBadge.hidden = false;
+      if (state.config.rehearsal_available) {
+        document.body.classList.add("ic-demo");
+        pBadge.textContent = "Demo · no phone";
+      } else {
+        toast("Preview only. No physical actions will run.");
+      }
+    }
+  } catch (err) {
+    setWorkbenchReady(false, err.message || "The catalogue did not load.");
+    toast(err.message || "Failed to load PUMA.", true);
+  }
+}
+
+void boot();

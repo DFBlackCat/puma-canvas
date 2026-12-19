@@ -1,0 +1,1371 @@
+"""Graph-based multi-device PUMA scenario compiler, validator, executor, and evolutionary engine."""
+
+import copy
+import hashlib
+import json
+import logging
+import sqlite3
+from copy import deepcopy
+from dataclasses import dataclass
+import random
+import re
+import subprocess
+import threading
+import time
+import uuid
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+from functools import wraps
+from typing import Any
+
+import action_catalog
+import evidence
+from device_ownership import DeviceBusy, claim_devices, claim_scenario_owner, runner_activity_gate
+import farm_domain
+from puma_canvas.engine.bindings import (
+    RECIPIENT_WARNING_FIELDS,
+    _BASELINE_SCENARIO_DEFAULTS,
+    _extract_persona_handle,
+    list_recipient_suggestions,
+    _merge_assigned_contacts,
+    _profile_bundle_for_device_app,
+    _copy_profile_bundle,
+    _cached_profile_bundle,
+    _cached_recipient_suggestions,
+    _count_magic_variables,
+    _resolve_policies,
+    _build_account_context,
+    _check_recipient_warning,
+    _resolve_blueprint_node_configuration,
+    _single_recipient_field,
+    _recipient_check,
+    _whatsapp_follow_up_scope,
+    reciprocal_message_draft,
+    resolve_node_configuration,
+    _upstream_edge_paths,
+)
+from puma_canvas.engine.blueprint_compiler import expand_scenario_blueprints, unlink_blueprint_node, upgrade_blueprint_node
+from puma_canvas.engine.compiler import compile_node_config, compile_scenario_to_python
+from puma_canvas.engine.diagnostics import (
+    _STAGE_LABELS, _TIMESTAMP_PROVENANCE_LABELS, _TIMING_BOUNDARIES_NOTE,
+    _artifact_timestamp_entry, _build_attempt_timing, _build_evidence_items,
+    _detect_known_compatibility_issue, _elapsed_ms, _execution_stage_label, _extract_action_id_from_case_id,
+    _load_corroborating_ui_xml, _parse_utc_dt, _resolve_app_name, build_node_diagnostic_summary,
+)
+from puma_canvas.engine.evolution import (
+    _sample_inputs, crossover_scenarios, generate_seeded_scenario, mutate_scenario,
+    _OUTCOME_LABELS, _outcome_counts, _execution_summary, evaluate_fitness,
+)
+from puma_canvas.engine.portable import (
+    _PORTABLE_SENSITIVE_SESSION_KEYS, _sanitize_portable_text, export_portable_scenario, import_portable_scenario,
+)
+from puma_canvas.engine.executor import (
+    _REAL_PHYSICAL_NODE_EXECUTOR, _RunnerCompletion, _assert_admitted_recipient,
+    _default_node_executor, _verify_recipient_scope,
+)
+from puma_canvas.engine.models import normalize_scenario
+from puma_canvas.engine.planning import (
+    _HAZARDOUS_PREREQ_TOKENS, _SAFE_NAV_PREFIXES, _SENDER_INDICATOR_ACTIONS, _SENDER_INDICATOR_APPS,
+    _ctx_satisfied_by_action, _find_recovery_action_for_state, _find_state_changing_helper,
+    _is_safe_navigation_prerequisite, _simulate_scenario_states, _verification_plan_gate,
+    classify_blueprints_next, classify_next_actions, classify_placed_blueprint_link,
+)
+from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance
+from puma_canvas.engine.result_recording import (
+    _ExecutionResult, _extract_step_diagnostics, _persist_partial_evidence_on_exception,
+    _resolve_runner_outcome, _result_for_execution,
+)
+from puma_canvas.engine.run_history import (
+    _recorded_execution_channel, duplicate_historical_scenario, get_scenario_run, list_all_scenario_runs,
+)
+from puma_canvas.engine.scheduler import _execute_scenario_worker
+from puma_canvas.engine.step_execution import (
+    _claim_and_step,
+    _flush_unattempted_step_recordings,
+    _hydrate_test_row,
+    _record_abort_unattempted_nodes,
+    _start_scenario_test,
+    _step_scenario_test,
+    abort_scenario_test,
+    get_scenario_test,
+    pause_scenario_test,
+)
+from puma_canvas.engine.variable_context import (
+    _peer_device_bindings,
+    _validate_node_variables,
+    available_node_variables,
+)
+from puma_canvas.engine.review_projection import (
+    _aggregate_reviews_for_run_ids,
+    _collect_reviews_for_run_ids,
+    _reconcile_verification_status,
+    _summarize_node_review_outcomes,
+    latest_execution_for_scenario,
+    latest_test_for_scenario,
+)
+from puma_canvas.engine.scenario_store import (
+    delete_scenario,
+    get_scenario,
+    list_scenarios,
+    save_scenario,
+    template_to_scenario,
+)
+from puma_canvas.engine.blueprint_readiness import (
+    _precheck_blueprint_nodes,
+)
+from puma_canvas.engine.validator import _topological_waves, validate_scenario
+from puma_canvas.engine.variable_resolver import _resolve_seeded_value
+import observations
+import workbench as wb
+from puma_canvas.engine import test_markers
+
+_LOG = logging.getLogger(__name__)
+
+DEVICE_PALETTE = [
+    "#2563eb",  # blue
+    "#059669",  # emerald
+    "#d97706",  # amber
+    "#7c3aed",  # violet
+    "#db2777",  # pink
+    "#0891b2",  # cyan
+    "#4f46e5",  # indigo
+    "#b45309",  # ochre
+]
+
+_ACTIVE_SCENARIO_RUNS: dict[str, dict[str, Any]] = {}
+_SCENARIO_LOCK = threading.Lock()
+_DEVICE_LOCKS: dict[str, threading.Lock] = {}
+_ACTIVE_STEPS: dict[str, "ExecutionStop"] = {}
+_EXPLORATORY_GRANTS: dict[str, tuple[float, str]] = {}
+_GRANT_LOCK = threading.Lock()
+_SIMULATION_EXECUTOR: Any = None
+_SIM_EXEC_LOCK = threading.Lock()
+
+
+def set_simulation_executor(executor: Any) -> None:
+    """Explicitly register or clear the deterministic simulation executor (defaults to None in production)."""
+    global _SIMULATION_EXECUTOR
+    with _SIM_EXEC_LOCK:
+        _SIMULATION_EXECUTOR = executor
+
+
+def get_simulation_executor() -> Any:
+    """Return the explicitly registered deterministic simulation executor, or None."""
+    with _SIM_EXEC_LOCK:
+        return _SIMULATION_EXECUTOR
+
+
+def _pending_reconciliations_for_devices(target_devs: dict[str, dict]) -> set[str]:
+    """Check SQLite directly for any pending identity reconciliation affecting target devices."""
+    pending: set[str] = {
+        did for did, dev in target_devs.items()
+        if int(dev.get("pending_reconciliation_count") or 0) > 0
+    }
+    serial_to_ids: dict[str, list[str]] = {}
+    for did, dev in target_devs.items():
+        ser = str(dev.get("serial") or "").strip()
+        if ser:
+            serial_to_ids.setdefault(ser, []).append(did)
+    try:
+        with wb.transaction() as db:
+            rows = db.execute(
+                "SELECT candidate_serial, matched_device_ids_json FROM device_reconciliations WHERE status = 'pending'"
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        rows = []
+    for row in rows:
+        cser = str(row["candidate_serial"] or "").strip()
+        for did in serial_to_ids.get(cser, []):
+            pending.add(did)
+        try:
+            mids = json.loads(row["matched_device_ids_json"] or "[]")
+        except (ValueError, TypeError):
+            mids = []
+        for mid in mids:
+            if mid in target_devs:
+                pending.add(mid)
+    return pending
+
+
+def _derive_device_origin(dev: dict) -> str:
+    raw_origin = str(dev.get("device_origin") or "").strip().lower()
+    origin_prov = str(dev.get("origin_provenance") or "").strip().lower()
+    transport = str(dev.get("transport") or "").strip()
+    serial = str(dev.get("serial") or "").strip()
+    if bool(dev.get("is_synthetic") or raw_origin == "synthetic" or transport == "Simulated fixture"):
+        return "synthetic"
+    if origin_prov == "manual_registration" or raw_origin == "unknown":
+        return "unknown"
+    if origin_prov == "adb_discovery" or raw_origin == "physical" or (
+        transport in {"USB", "USB ADB", "Wireless ADB", "adb"}
+        and bool(serial)
+        and serial.casefold() not in getattr(wb, "GENERIC_SERIALS", {"", "unknown"})
+    ):
+        return "physical"
+    return "unknown"
+
+
+def classify_execution_devices(
+    device_ids: list[str],
+    devs: dict[str, dict],
+    *,
+    allow_unknown_for_mock_test: bool = False,
+) -> dict[str, Any]:
+    """Classify participating devices fail-closed across synthetic, physical, and unknown origins."""
+    unique_ids = list(dict.fromkeys(str(did) for did in device_ids if did))
+    if not unique_ids:
+        raise ValueError("At least one assigned device is required for execution.")
+    target_devs: dict[str, dict] = {}
+    for did in unique_ids:
+        dev = devs.get(did)
+        if not dev:
+            raise ValueError(f"Assigned device '{did}' is no longer registered.")
+        target_devs[did] = dev
+    pending_ids = _pending_reconciliations_for_devices(target_devs)
+    if pending_ids:
+        aliases = ", ".join(str(target_devs[d].get("alias") or d) for d in sorted(pending_ids))
+        raise PermissionError(
+            f"Device identity ambiguity is unresolved ({aliases}). Reconcile the identity before executing."
+        )
+    origins: dict[str, str] = {did: _derive_device_origin(dev) for did, dev in target_devs.items()}
+    origin_set = set(origins.values())
+    if "synthetic" in origin_set and any(o != "synthetic" for o in origin_set):
+        raise PermissionError(
+            "Mixed synthetic and physical execution is not permitted within a single workflow."
+        )
+    if "unknown" in origin_set and not allow_unknown_for_mock_test:
+        bad = ", ".join(str(target_devs[d].get("alias") or d) for d, o in origins.items() if o == "unknown")
+        raise PermissionError(
+            f"Device '{bad}' has unknown or unverified origin provenance. "
+            "Physical execution requires live hardware discovery; simulated runs require explicit synthetic fixtures."
+        )
+    channel = "synthetic" if origin_set == {"synthetic"} else "physical"
+    return {
+        "execution_channel": channel,
+        "is_synthetic_simulation": channel == "synthetic",
+        "device_origins": origins,
+    }
+
+
+def _resolve_execution_channel_and_executor(
+    active_nodes: list[dict],
+    devs: dict[str, dict],
+    *,
+    node_executor: Any = None,
+    skip_live_check: bool = False,
+    for_step_start: bool = False,
+    normal_bench_sha256: str = "",
+    plan_edges: list[dict] | None = None,
+) -> tuple[dict[str, Any], Any]:
+    """Fail-closed selection of execution channel and executor before admission or dispatch."""
+    device_ids = [
+        str(n.get(field))
+        for n in active_nodes
+        if isinstance(n, dict) and n.get("kind") == "action"
+        for field in ("device_id", "target_device_id")
+        if n.get(field)
+    ]
+    explicit_arg = (
+        node_executor
+        if node_executor is not None
+        and node_executor is not _default_node_executor
+        and node_executor is not _REAL_PHYSICAL_NODE_EXECUTOR
+        else None
+    )
+    classification = classify_execution_devices(
+        device_ids,
+        devs,
+        allow_unknown_for_mock_test=bool(skip_live_check and (explicit_arg is not None or for_step_start)),
+    )
+    channel = classification["execution_channel"]
+    if explicit_arg is not None:
+        import rehearsal
+        if explicit_arg is rehearsal.execute:
+            if channel != "synthetic":
+                raise PermissionError("A rehearsal cannot be assigned to a real or unknown device.")
+            rehearsal.check_plan(active_nodes, devs)
+    if channel == "synthetic":
+        sim_exec = explicit_arg or get_simulation_executor()
+        if sim_exec is None:
+            raise PermissionError(
+                "Synthetic fixture execution requires an explicitly configured deterministic simulation executor; "
+                "physical runner dispatch is blocked."
+            )
+        return classification, sim_exec
+    if explicit_arg is None and not (for_step_start and skip_live_check):
+        if normal_bench_sha256:
+            from puma_canvas.normal_bench import check_plan, load_profile
+            bench = load_profile(wb.DATA, project=wb.PROJECT)
+            if bench["profile_sha256"] != normal_bench_sha256:
+                raise PermissionError("The exact supervised bench profile changed.")
+            if plan_edges is None:
+                raise PermissionError("Review the complete saved dependency graph before running.")
+            check_plan({"nodes": active_nodes, "edges": plan_edges}, devs, bench)
+        else:
+            wb.require_qualified_physical_transport()
+    phys_exec = explicit_arg or _default_node_executor
+    return classification, phys_exec
+
+
+class DispatchPrevented(Exception):
+    pass
+
+
+class ExecutionStop(threading.Event):
+    """Serialize stop acknowledgement with admission and local runner creation."""
+
+    def __init__(self):
+        super().__init__()
+        self.dispatch_lock = threading.Lock()
+        self.transport_failed = False
+        self.runner_directories = set()
+
+    def set(self):
+        with self.dispatch_lock:
+            super().set()
+            for output_dir in self.runner_directories:
+                with runner_activity_gate(output_dir):
+                    (output_dir / ".cancel").write_text("cancelled", encoding="utf-8")
+
+    def block_transport(self):
+        with self.dispatch_lock:
+            self.transport_failed = True
+
+    def check_dispatch(self):
+        if self.is_set() or self.transport_failed:
+            raise DispatchPrevented("Stopped before runner dispatch.")
+
+
+def _admit_dispatch(stop):
+    with stop.dispatch_lock:
+        stop.check_dispatch()
+
+
+def transport_failure(*diagnostic_values):
+    messages = "\n".join(str(value or "").casefold() for value in diagnostic_values)
+    return any(fragment in messages for fragment in (
+        "socket hang up", "econnreset", "econnrefused", "connection refused",
+        "connection reset", "connection aborted", "broken pipe", "device offline",
+        "instrumentation process is not running", "could not proxy command to the remote server",
+        "failed to establish a new connection", "remote end closed connection",
+        "appium server is not reachable", "unable to connect to the appium server",
+    ))
+
+
+def device_color(device_id: str) -> str:
+    """Return a deterministic subtle accent color for a device identifier."""
+    if not device_id:
+        return "#94a3b8"
+    idx = int(hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:8], 16) % len(DEVICE_PALETTE)
+    return DEVICE_PALETTE[idx]
+
+
+def _get_device_lock(device_id: str) -> threading.Lock:
+    with _SCENARIO_LOCK:
+        if device_id not in _DEVICE_LOCKS:
+            _DEVICE_LOCKS[device_id] = threading.Lock()
+        return _DEVICE_LOCKS[device_id]
+
+
+def _build_intended_activity(
+    app_def: dict | None,
+    act_def: dict | None,
+    provenance: dict,
+    *,
+    session_inputs: dict[str, Any] | None = None,
+    scenario_revision: int | None = None,
+    blueprint_provenance: dict | None = None,
+) -> dict[str, Any]:
+    """Build deterministic, redacted intended-activity metadata reusing Canvas block summaries."""
+    if not isinstance(act_def, dict) or not act_def.get("id"):
+        return {
+            "available": False,
+            "summary": "",
+            "compact": "",
+            "unavailable_reason": "Intended activity details are unavailable for this historical execution.",
+            "scenario_revision": scenario_revision,
+            "source": "unavailable",
+        }
+
+    snap = provenance.get("configuration_snapshot") if isinstance(provenance.get("configuration_snapshot"), dict) else {}
+    raw_inputs = dict(provenance.get("raw_inputs") or {})
+    resolved_inputs = dict(provenance.get("resolved_inputs") or {})
+    bindings_used = provenance.get("bindings_used") if isinstance(provenance.get("bindings_used"), dict) else {}
+    param_sources = snap.get("parameter_sources") if isinstance(snap.get("parameter_sources"), dict) else {}
+    input_sources = {
+        k: str(v.get("source") or "")
+        for k, v in param_sources.items()
+        if isinstance(v, dict)
+    }
+
+    fields = list(act_def.get("fields") or [])
+    fmap = {f["name"]: f for f in fields if isinstance(f, dict) and f.get("name")}
+    safe_resolved = {
+        k: ("[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else v)
+        for k, v in resolved_inputs.items()
+    }
+    safe_raw = {
+        k: ("[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else v)
+        for k, v in raw_inputs.items()
+    }
+    safe_session = {
+        k: ("[REDACTED]" if _is_sensitive_param(k) else v)
+        for k, v in (session_inputs or {}).items()
+    }
+
+    bp_prov = blueprint_provenance if isinstance(blueprint_provenance, dict) else {}
+    bp_planned = bp_prov.get("planned_inputs") if isinstance(bp_prov.get("planned_inputs"), dict) else {}
+    combined_planned = dict(safe_raw)
+    for k, v in bp_planned.items():
+        if k not in combined_planned or "{{" not in str(combined_planned.get(k) or ""):
+            combined_planned[k] = "[REDACTED]" if _is_sensitive_param(k, fmap.get(k)) else str(v)
+
+    device_alias = str(snap.get("device_alias") or "")
+    persona_name = str(((snap.get("assigned_persona") or {}).get("name")) or "")
+    app_name = str((app_def or {}).get("name") or (app_def or {}).get("id") or "")
+
+    summary_obj = action_catalog.build_node_instruction_summary(
+        app_def,
+        act_def,
+        safe_resolved,
+        safe_session,
+        device_alias=device_alias,
+        persona_name=persona_name,
+        mask_secrets=True,
+        input_sources=input_sources,
+    )
+    detailed = str(summary_obj.get("detailed_instruction") or summary_obj.get("instruction") or "").strip()
+    compact = str(summary_obj.get("compact_instruction") or detailed or act_def.get("label") or "").strip()
+
+    # Preserve full non-secret URL in the inspector detail sentence when Canvas card summary truncated it
+    if detailed:
+        for url_field in ("url_string", "url"):
+            full_url = str(safe_resolved.get(url_field) or "").strip()
+            if full_url and full_url != "[REDACTED]" and full_url not in detailed:
+                for seg in summary_obj.get("segments") or []:
+                    if isinstance(seg, dict) and seg.get("field") == url_field and seg.get("text"):
+                        seg_txt = str(seg["text"])
+                        if seg_txt and seg_txt in detailed:
+                            detailed = detailed.replace(seg_txt, full_url, 1)
+                            break
+
+    base_sentence = detailed or str(act_def.get("label") or act_def.get("id") or "Action").strip()
+    sentence = base_sentence.rstrip(".")
+    if app_name and app_name.lower() not in sentence.lower():
+        sentence = f"{sentence} using {app_name}"
+    if device_alias and device_alias.lower() not in sentence.lower():
+        sentence = f"{sentence} on {device_alias}"
+    sentence = f"{sentence}."
+
+    # Distinguish planned Magic Variable / blueprint expressions from resolved values
+    parameter_resolutions: list[dict[str, str]] = []
+    all_keys = list(dict.fromkeys([*combined_planned.keys(), *safe_resolved.keys()]))
+    for fn in all_keys:
+        if _is_sensitive_param(fn, fmap.get(fn)):
+            continue
+        planned_val = str(combined_planned.get(fn) or "")
+        resolved_val = str(safe_resolved.get(fn) or "")
+        has_expr = "{{" in planned_val and "}}" in planned_val
+        if not has_expr and planned_val == resolved_val:
+            continue
+        if not planned_val or not resolved_val or planned_val == resolved_val:
+            continue
+        fdef = fmap.get(fn) or {}
+        pm = fdef.get("presentation") if isinstance(fdef.get("presentation"), dict) else {}
+        label = str(pm.get("display_name") or fdef.get("label") or fn)
+        if fn in bp_planned:
+            src_kind = "blueprint_parameter"
+        elif any(tok in planned_val for tok in bindings_used):
+            src_kind = "magic_variable"
+        elif has_expr:
+            src_kind = "magic_variable"
+        else:
+            src_kind = "resolved"
+        parameter_resolutions.append({
+            "field": fn,
+            "label": label,
+            "planned": planned_val,
+            "resolved": resolved_val,
+            "source": src_kind,
+        })
+
+    planned_summary = ""
+    if parameter_resolutions:
+        planned_obj = action_catalog.build_node_instruction_summary(
+            app_def,
+            act_def,
+            combined_planned,
+            safe_session,
+            device_alias=device_alias,
+            persona_name=persona_name,
+            mask_secrets=True,
+            input_sources=input_sources,
+        )
+        planned_summary = str(planned_obj.get("detailed_instruction") or planned_obj.get("instruction") or "").strip()
+
+    acct = snap.get("configured_account") if isinstance(snap.get("configured_account"), dict) else {}
+    acct_display = ""
+    if str(acct.get("status") or "") not in {"", "not_configured"}:
+        d_txt = str(acct.get("display") or "").strip()
+        i_txt = str(acct.get("identifier") or "").strip()
+        if d_txt and i_txt and d_txt != i_txt:
+            acct_display = f"{d_txt} ({i_txt})"
+        else:
+            acct_display = d_txt or i_txt
+
+    recipient = ""
+    for rf in (*action_catalog.TARGETS, *RECIPIENT_WARNING_FIELDS):
+        if _is_sensitive_param(rf, fmap.get(rf)):
+            continue
+        rv = str(safe_resolved.get(rf) or "").strip()
+        if rv and rv != "[REDACTED]":
+            recipient = rv
+            break
+
+    return _redact_mapping({
+        "available": True,
+        "summary": sentence,
+        "instruction": base_sentence,
+        "compact": compact,
+        "planned_summary": planned_summary,
+        "parameter_resolutions": parameter_resolutions,
+        "app_name": app_name,
+        "device_alias": device_alias,
+        "account_display": acct_display,
+        "recipient": recipient if (recipient and recipient.lower() not in sentence.lower()) else "",
+        "scenario_revision": scenario_revision,
+        "blueprint_name": str(bp_prov.get("blueprint_name") or ""),
+        "blueprint_revision": bp_prov.get("blueprint_revision"),
+        "source": "recorded_attempt",
+    })
+
+
+def scenario_fingerprint(
+    scn: dict,
+    devs: dict[str, dict] | None = None,
+    defs: dict[str, dict] | None = None,
+    *,
+    db=None,
+    profile_cache: dict | None = None,
+    resolved: dict[str, dict] | None = None,
+    already_expanded: bool = False,
+) -> str:
+    """Compute canonical SHA-256 fingerprint covering graph, effective configs, versions, and devices."""
+    devs = devs if devs is not None else {d["id"]: d for d in wb.devices()}
+    defs = defs if defs is not None else action_catalog.definitions(wb.RESEARCH)
+    if not already_expanded:
+        try:
+            scn = expand_scenario_blueprints(scn)
+        except (ValueError, LookupError):
+            pass
+    if resolved is None:
+        pcache = profile_cache if profile_cache is not None else {}
+        if db is not None:
+            resolved = {
+                n["id"]: resolve_node_configuration(n, scn, devs, db=db, defs=defs, profile_cache=pcache)
+                for n in scn["nodes"]
+            }
+        else:
+            with wb.transaction() as tmp_db:
+                resolved = {
+                    n["id"]: resolve_node_configuration(n, scn, devs, db=tmp_db, defs=defs, profile_cache=pcache)
+                    for n in scn["nodes"]
+                }
+    payload = {
+        "seed": scn["seed"],
+        **({"phone_roles": sorted(scn["phone_roles"], key=lambda row: row["role_id"])}
+           if scn.get("phone_roles") else {}),
+        "defaults": scn.get("defaults", {}),
+        "nodes": [
+            {
+                "id": n["id"], "kind": n["kind"], "app_id": n["app_id"], "action_id": n["action_id"],
+                "device_id": n["device_id"], "target_device_id": n["target_device_id"],
+                **({key: n[key] for key in ("device_role_id", "target_device_role_id") if n.get(key)}
+                   if scn.get("phone_roles") else {}),
+                "inputs": resolved[n["id"]]["inputs"],
+                "session_inputs": resolved[n["id"]]["session_inputs"],
+                "policies": resolved[n["id"]]["policies"],
+                **({"recipient_check": resolved[n["id"]]["recipient_check"]}
+                   if resolved[n["id"]].get("recipient_check") else {}),
+                **(
+                    {"repeat": n["repeat"]}
+                    if isinstance(n.get("repeat"), dict)
+                    and (int(n["repeat"].get("count") or 1) > 1 or int(n["repeat"].get("delay_ms") or 0) > 0)
+                    else {}
+                ),
+                "assertions": n["assertions"],
+                "blueprint_provenance": n.get("blueprint_provenance", {}),
+                "app_commit": (defs.get(n["app_id"]) or {}).get("commit", ""),
+                "app_version": (defs.get(n["app_id"]) or {}).get("version", ""),
+                "device_serial": (devs.get(n["device_id"]) or {}).get("serial", ""),
+                "device_epoch": (devs.get(n["device_id"]) or {}).get("active_epoch_id", ""),
+                "installed_ver": next(
+                    (p.get("app_version", "") for p in ((devs.get(n["device_id"]) or {}).get("packages") or [])
+                     if p.get("package") == (defs.get(n["app_id"]) or {}).get("package")),
+                    "",
+                ),
+            }
+            for n in sorted(scn["nodes"], key=lambda x: x["id"])
+        ],
+        "edges": sorted(
+            [{"from": e["from"], "to": e["to"], "condition": e["condition"]} for e in scn["edges"]],
+            key=lambda x: (x["from"], x["to"]),
+        ),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _saved_app_version_finding(app, device):
+    """Describe saved inventory only; never establish live compatibility or admission."""
+    expected = str(app.get("version") or "")
+    package = app.get("package")
+    entry = next((p for p in (device.get("packages") or []) if package and p.get("package") == package), {})
+    observed = str(entry.get("app_version") or "")
+    origin = _derive_device_origin(device) if device else "unknown"
+    source = {"physical": "stored_phone_inventory", "synthetic": "demo_fixture"}.get(origin, "unknown")
+    comparison = ("not_established" if not expected or not observed else
+                  "matches_pin" if expected == observed else "differs_from_pin")
+    return {
+        "comparison": comparison, "source": source, "recorded_version": observed, "pinned_version": expected,
+        "observed_at": str(device.get("package_scan") or "") if observed or device.get("package_inventory_complete") is True else "",
+        "latest_scan_failed": bool(device.get("package_scan_error")),
+    }
+
+
+def _planned_app_compatibility(node, app, device):
+    """Compare exact catalogue and stored inventory facts, never probe or qualify a phone."""
+    action = next((a for a in app.get("actions", []) if a.get("id") == node.get("action_id")), None)
+    expected = str(app.get("version") or "")
+    platform = str(app.get("platform") or "")
+    device_os = str(device.get("platform") or device.get("platform_family") or "").lower()
+    installed = next((p for p in (device.get("packages") or []) if p.get("package") == app.get("package")), {})
+    observed = str(installed.get("app_version") or "")
+    origin = _derive_device_origin(device) if device else "unknown"
+    source = {"synthetic": "demo_fixture", "physical": "stored_phone_inventory"}.get(origin,"unknown")
+    if not action:
+        status = "action_not_declared"
+    elif device_os and platform and platform != device_os:
+        status = "platform_mismatch"
+    elif not device_os or not platform or not expected or not observed or source == "unknown":
+        status = "version_not_established"
+    elif expected != observed:
+        status = "differs_from_pin"
+    else:
+        status = "matches_pin"
+    return {"status":status, "source":source, "app_platform":platform,
+            "expected_version":expected,"inventory_version":observed,"action_declared":bool(action),
+            "physical_qualified":False}
+
+
+def _describe_planned_bindings(scn, devs, defs, resolved, waves, configured, version_findings=None):
+    """Read-only projection. A binding and a declared graph are not device readiness or approval."""
+    nodes = {n["id"]: n for n in scn["nodes"] if n["kind"] == "action"}
+    ordered = [nid for wave in waves for nid in wave if nid in nodes]
+    ordered.extend(nid for nid in nodes if nid not in ordered)
+    ids = [nodes[nid][field] for nid in ordered for field in ("device_id", "target_device_id")
+           if nodes[nid].get(field)]
+    channel, issue = "unassigned", ""
+    if ids:
+        try:
+            channel = classify_execution_devices(ids, devs)["execution_channel"]
+        except (ValueError, PermissionError) as err:
+            channel, issue = "blocked", str(err)
+    def phone(did):
+        dev = devs.get(did, {})
+        return {"id": did, "label": dev.get("alias", ""),
+                "origin": dev.get("recorded_device_kind", wb.recorded_device_kind(dev)),
+                "transport": dev.get("transport", "")} if did else None
+    kinds = sorted({phone(did)["origin"] for did in ids})
+    if issue == "Mixed synthetic and physical execution is not permitted within a single workflow.":
+        issue = "These recorded device types cannot share one execution channel. Review the assignments."
+    rows = []
+    for nid in ordered[:32]:
+        n = nodes[nid]
+        binding = (resolved.get(nid, {}).get("recipient_check") or {}).get("binding") or {}
+        app = defs.get(n["app_id"]) or {}
+        did = n.get("device_id")
+        dev = devs.get(did) or {}
+        version = (version_findings or {}).get((did, n["app_id"]))
+        rows.append({"id":nid, "label":n["label"], "app":app.get("name") or n["app_id"],
+                     "phone":phone(did), "peer":phone(n.get("target_device_id")),
+                     "compatibility":_planned_app_compatibility(n, app, dev),
+                     "app_version":version if version is not None else _saved_app_version_finding(app, dev),
+                     "recipient": "saved_contact_match" if binding.get("selection") == "configured_contact" else "not_established"})
+    return {"status":"review_only", "channel":channel, "channel_issue":issue, "plan_configured":bool(configured),
+            "total_steps":len(ordered), "steps":rows, "recorded_device_kinds":kinds, "live_checked":False, "execution_authorized":False,
+            "scope":"Local plan bindings only. No command was issued."}
+
+
+def preview_run_bindings(raw: dict) -> dict:
+    validated = validate_scenario(raw, local_binding_review=True)
+    review = validated.get("binding_review") or {
+        "status":"review_only", "channel":"unassigned", "channel_issue":"", "plan_configured":False,
+        "total_steps":0, "steps":[], "live_checked":False, "execution_authorized":False,
+        "scope":"Local plan bindings only. No command was issued.",
+    }
+    return review
+
+
+def validate_selected_subset(raw: dict, selected_node_ids: list[str]) -> dict:
+    """Verify selected nodes for subset execution against DAG upstream prerequisites."""
+    scn = normalize_scenario(raw)
+    sel_set = [str(nid) for nid in selected_node_ids if nid]
+    if not sel_set:
+        raise ValueError("Select at least one action box to run.")
+    node_map = {n["id"]: n for n in scn["nodes"]}
+    missing = [nid for nid in sel_set if nid not in node_map]
+    if missing:
+        raise ValueError(f"Unknown selected node(s): {', '.join(missing)}")
+
+    preds_map: dict[str, list[str]] = {n["id"]: [] for n in scn["nodes"]}
+    for e in scn["edges"]:
+        preds_map[e["to"]].append(e["from"])
+
+    ancestors: list[str] = []
+    seen = set()
+    stack = list(sel_set)
+    while stack:
+        cur = stack.pop()
+        for p in preds_map.get(cur, []):
+            if p not in seen:
+                seen.add(p)
+                ancestors.append(p)
+                stack.append(p)
+
+    excluded_prereqs = [aid for aid in ancestors if aid not in set(sel_set)]
+    if excluded_prereqs:
+        labels = ", ".join(node_map[aid]["label"] for aid in excluded_prereqs)
+        return {
+            "valid": False,
+            "selected_node_ids": sel_set,
+            "missing_prerequisite_ids": excluded_prereqs,
+            "expanded_node_ids": list(dict.fromkeys(excluded_prereqs + sel_set)),
+            "message": f"Selected action(s) depend on excluded upstream prerequisite(s): {labels}.",
+        }
+    return {
+        "valid": True,
+        "selected_node_ids": sel_set,
+        "missing_prerequisite_ids": [],
+        "expanded_node_ids": sel_set,
+        "message": "Selected action subgraph has all upstream prerequisites included.",
+    }
+
+
+def _expand_selected_node_ids(expanded_scn: dict, selected_node_ids: list[str] | None) -> list[str]:
+    """Expand any blueprint node ID in selected_node_ids into its constituent expanded action node IDs."""
+    raw_sel = [str(nid) for nid in (selected_node_ids or []) if nid]
+    sel_set = set(raw_sel)
+    expanded_sel: list[str] = []
+    for n in expanded_scn["nodes"]:
+        bp_src = (n.get("blueprint_provenance") or {}).get("source_blueprint_node_id", "")
+        if n["id"] in sel_set or (bp_src and bp_src in sel_set):
+            expanded_sel.append(n["id"])
+    return expanded_sel or raw_sel
+
+
+def _capture_recording(session_id: str, logs: list | None = None, **kwargs) -> None:
+    """Append one attempted activity to the open Canvas recording. Never changes the run result."""
+    if not session_id:
+        return
+    try:
+        import session_recorder
+        session_recorder.record_automated_attempt(session_id=session_id, **kwargs)
+    except Exception as exc:
+        if logs is not None:
+            logs.append(f"[recording] {type(exc).__name__}: {exc}")
+
+
+def _reserve_recording_attempt(session_id: str, srun_id: str, node_id: str, iteration: int, attempt: int) -> str:
+    if not session_id:
+        return ""
+    import session_recorder
+
+    return session_recorder.begin_attempt(
+        session_id, scenario_run_id=srun_id, node_id=node_id, iteration=iteration, attempt=attempt,
+    )
+
+
+def _recording_evidence(diag: dict | None, shot_path: str, run_id: str) -> tuple[list, str, str, str]:
+    diag = diag or {}
+    evidence = []
+    if shot_path:
+        evidence.append({"kind": "screenshot", "path": shot_path})
+    if run_id:
+        evidence.append({"kind": "run", "run_id": run_id})
+    if diag.get("gtl_log_url"):
+        evidence.append({"kind": "gtl", "url": diag.get("gtl_log_url")})
+    ledger = diag.get("ledger_integrity") or {}
+    if isinstance(ledger, dict) and ledger.get("present"):
+        evidence.append({"kind": "ledger", "head": ledger.get("head_sha256", ""), "valid": bool(ledger.get("valid"))})
+    from session_recorder import parameter_description
+    detail = parameter_description(diag.get("parameters") or {})
+    return evidence, detail, str(diag.get("app_version") or ""), str(diag.get("supported_version") or "")
+
+
+def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionStop, device_serials: dict,
+                               *, owner: ExitStack, synthetic_profile=None, **kwargs):
+    try:
+        with claim_devices(device_serials.values(), synthetic_profile=synthetic_profile):
+            devs = {d["id"]: d for d in wb.devices()}
+            if any(devs.get(did, {}).get("serial", "") != serial for did, serial in device_serials.items()):
+                raise DeviceBusy("A device assignment changed while waiting to acquire execution ownership.")
+            if synthetic_profile is not None and any(
+                _derive_device_origin(devs.get(did, {})) != "synthetic" for did in device_serials
+            ):
+                raise DeviceBusy("The synthetic device origin changed after confirmation.")
+            _execute_scenario_worker(srun_id, scn, cancel_event, devices=devs, **kwargs)
+    except Exception as err:
+        from puma_canvas.normal_saved_plan import OwnedPlanChanged
+        message = str(err) if isinstance(err, (DeviceBusy, OwnedPlanChanged)) else "Execution ended unexpectedly. Inspect the run log and device."
+        with wb.transaction() as db:
+            db.execute("""UPDATE scenario_runs SET state='failed', ended_at=?, summary=?, log_text=?
+                          WHERE id=? AND state IN ('running', 'cancelling')""", (wb.now(), message, str(err), srun_id))
+            db.execute("""UPDATE scenario_node_runs SET state='skipped', outcome=?
+                          WHERE scenario_run_id=? AND state='pending'""", (message, srun_id))
+            db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
+                          WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
+    finally:
+        with _SCENARIO_LOCK:
+            _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
+        owner.close()
+
+
+def _predecessor_completed_without_error(predecessor: dict) -> bool:
+    """Return True when predecessor passed or returned cleanly pending manual review."""
+    state = predecessor.get("state", "")
+    if state == "passed":
+        return True
+    if state == "inconclusive":
+        out_st = predecessor.get("outcome_status") or predecessor.get("execution_disposition") or ""
+        return (
+            out_st in {"reported_result", "activity_returned"}
+            and not predecessor.get("retry_prevented")
+        )
+    return False
+
+
+def _edge_is_eligible(edge: dict, predecessor: dict) -> bool:
+    state = predecessor.get("state", "")
+    if state not in {"passed", "inconclusive", "failed"}:
+        return False
+    if state == "failed" and predecessor.get("on_failure") == "skip_dependents":
+        return False
+    condition = edge["condition"]
+    return (
+        condition == "always"
+        or condition == "on_success" and _predecessor_completed_without_error(predecessor)
+        or condition == "on_failure" and state == "failed"
+        or condition.startswith("if_contains:") and condition[12:] in predecessor.get("outcome", "")
+    )
+
+
+def _step_branch_selected(scn: dict, node_id: str, prior_steps: list[dict]) -> bool:
+    incoming = {node["id"]: [] for node in scn["nodes"]}
+    for edge in scn["edges"]:
+        incoming[edge["to"]].append(edge)
+    outcomes = {
+        step["node_id"]: {
+            "state": step["status"],
+            "outcome": step.get("observation", ""),
+            "on_failure": step.get("on_failure"),
+            "outcome_status": step.get("outcome_status") or step.get("execution_disposition", ""),
+            "retry_prevented": bool(
+                step.get("retry_prevented")
+                or (step.get("execution_disposition") in {"uncertain_outcome", "partial_completion", "interruption_blocked", "cancelled"})
+            ),
+        }
+        for step in prior_steps
+    }
+    controls = {node["id"] for node in scn["nodes"] if node["kind"] in {"group", "loop", "condition", "parallel"}}
+    waves, _ = _topological_waves(scn["nodes"], scn["edges"])
+    for wave in waves:
+        for nid in wave:
+            edges = incoming[nid]
+            selected = not edges or any(_edge_is_eligible(edge, outcomes.get(edge["from"], {})) for edge in edges)
+            if nid == node_id:
+                return selected
+            if nid in controls:
+                outcomes[nid] = {"state": "passed" if selected else "skipped", "outcome": "Control node"}
+    return False
+
+
+def _write_node_db(db, srun_id: str, nid: str, device_id: str, attempt: int, state: str,
+                   started_at: str, ended_at: str, outcome: str = "", error: str = "",
+                   run_id: str = "", gtl_log: str = "", shot_path: str = "") -> None:
+    db.execute(
+        """INSERT INTO scenario_node_runs
+           (scenario_run_id, node_id, device_id, attempt, state, started_at, ended_at,
+            outcome, error, run_id, gtl_log, screenshot_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scenario_run_id, node_id) DO UPDATE SET
+             attempt=excluded.attempt, state=excluded.state,
+             started_at=COALESCE(NULLIF(excluded.started_at, ''), scenario_node_runs.started_at),
+             ended_at=excluded.ended_at, outcome=excluded.outcome, error=excluded.error,
+             run_id=COALESCE(NULLIF(excluded.run_id, ''), scenario_node_runs.run_id),
+             gtl_log=CASE WHEN excluded.gtl_log != '' THEN excluded.gtl_log ELSE scenario_node_runs.gtl_log END,
+             screenshot_path=COALESCE(NULLIF(excluded.screenshot_path, ''), scenario_node_runs.screenshot_path)""",
+        (srun_id, nid, device_id, attempt, state, started_at, ended_at, outcome, error, run_id, gtl_log, shot_path),
+    )
+
+
+def _update_node_db(srun_id: str, nid: str, device_id: str, attempt: int, state: str,
+                    started_at: str, ended_at: str, outcome: str = "", error: str = "",
+                    run_id: str = "", gtl_log: str = "", shot_path: str = "", *, receipt=None) -> None:
+    with wb.transaction() as db:
+        _write_node_db(db, srun_id, nid, device_id, attempt, state, started_at, ended_at,
+                       outcome, error, run_id, gtl_log, shot_path)
+        if receipt:
+            from puma_canvas.engine.recovery import finish
+            receipt_id, terminal = receipt
+            finish(db, receipt_id, **terminal)
+            if run_id:
+                row = db.execute("SELECT run_ids_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                links = json.loads(row["run_ids_json"] or "[]")
+                if run_id not in links:
+                    db.execute("UPDATE scenario_runs SET run_ids_json = ? WHERE id = ?",
+                               (json.dumps([*links, run_id]), srun_id))
+
+
+def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=None):
+    expanded = expand_scenario_blueprints(scn)
+    selected = set(_expand_selected_node_ids(expanded, selected_node_ids)) if mode == "selected" else None
+    devices = {d["id"]: d for d in wb.devices()}
+    definitions = action_catalog.definitions(wb.RESEARCH)
+    bindings = {}
+    for node in expanded["nodes"]:
+        nid = node["id"]
+        if node["kind"] != "action" or (selected is not None and nid not in selected):
+            continue
+        app = definitions[node["app_id"]]
+        device = devices.get(node["device_id"], {})
+        target = devices.get(node["target_device_id"], {})
+        installed = next((p for p in device.get("packages") or [] if p["package"] == app["package"]), {})
+        target_installed = next((p for p in target.get("packages") or [] if p["package"] == app["package"]), {})
+        version = installed.get("app_version", "")
+        drift = bool(version and version != app["version"])
+        if drift and (app.get("bundle_path") or not re.fullmatch(r"[a-f0-9]{40}", app.get("commit", ""))):
+            raise PermissionError("Exploratory execution needs an immutable Git-backed integration revision.")
+        bindings[nid] = {
+            "commit": app["commit"], "package": app["package"], "pinned": app["version"],
+            "version": version, "build": installed.get("app_build", ""),
+            "device": [device.get("serial"), device.get("active_epoch_id")],
+            "target": [target.get("serial"), target.get("active_epoch_id"),
+                       target_installed.get("app_version"), target_installed.get("app_build")],
+            "drift": drift,
+        }
+    runtime = {}
+    for path in (wb.PYTHON, wb.PYTHON.parent.parent / "pyvenv.cfg",
+                 wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock"):
+        runtime[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+    digest = hashlib.sha256(json.dumps(
+        [str(wb.DATA), fingerprint, mode, iterations, bindings, runtime], sort_keys=True,
+    ).encode()).hexdigest()
+    return digest, bindings
+
+
+def _drift_validation(scn, skip_live_check):
+    val = validate_scenario(scn, require_live_devices=not skip_live_check)
+    drift = [item for item in val["errors"] + val["warnings"] if item.get("code") == "version_drift"]
+    if not drift:
+        raise PermissionError("Exploratory authorisation requires a current version-drift blocker.")
+    other = [item for item in val["errors"] if item.get("code") != "version_drift"]
+    if other:
+        raise ValueError("; ".join(item["message"] for item in other))
+    return val
+
+
+def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterations=1,
+                                    selected_node_ids=None, skip_live_check=False):
+    scn = normalize_scenario(raw)
+    val = _drift_validation(scn, skip_live_check)
+    if not fingerprint or fingerprint != val["fingerprint"]:
+        raise PermissionError("The scenario or observed app installation changed. Review the drift again.")
+    if mode not in {"complete", "selected", "repeat", "step"}:
+        raise ValueError("Invalid exploratory execution mode.")
+    if mode == "selected" and (not selected_node_ids or not validate_selected_subset(scn, selected_node_ids)["valid"]):
+        raise ValueError("Select a valid action subset before authorising drift.")
+    binding, nodes = _grant_binding(
+        scn, fingerprint, mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+    )
+    if not any(node["drift"] for node in nodes.values()):
+        raise PermissionError("There are no drifted actions in the approved scope.")
+    grant = uuid.uuid4().hex + uuid.uuid4().hex
+    now = time.monotonic()
+    with _GRANT_LOCK:
+        for key, (expiry, _) in list(_EXPLORATORY_GRANTS.items()):
+            if expiry <= now:
+                del _EXPLORATORY_GRANTS[key]
+        if len(_EXPLORATORY_GRANTS) >= 128:
+            raise ValueError("Too many pending exploratory authorisations. Wait for earlier grants to expire.")
+        _EXPLORATORY_GRANTS[grant] = (now + 120, binding)
+    return grant
+
+
+def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1, selected_node_ids=None):
+    if not grant:
+        return validate_scenario(scn, require_live_devices=not skip_live_check), "", {}
+    with _GRANT_LOCK:
+        issued = _EXPLORATORY_GRANTS.pop(grant, None)
+    if not issued or issued[0] <= time.monotonic():
+        raise PermissionError("Exploratory authorisation is expired, unknown, or already used.")
+    val = _drift_validation(scn, skip_live_check)
+    binding, nodes = _grant_binding(
+        scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+    )
+    if binding != issued[1]:
+        raise PermissionError("The approved execution scope, app, device, or environment changed.")
+    authorised = validate_scenario(scn, require_live_devices=not skip_live_check, allow_version_drift=True)
+    if authorised["fingerprint"] != val["fingerprint"]:
+        raise PermissionError("The approved execution changed during validation.")
+    return authorised, binding, nodes
+
+
+def _apply_exploratory_policy(cfg, node_id, bindings, *, enforce_pin):
+    expected = bindings.get(node_id, {})
+    if enforce_pin or bindings:
+        cfg["policies"]["require_app_version"] = True
+    if expected.get("drift"):
+        if (cfg["commit"], cfg["package"], cfg["version"]) != (expected["commit"], expected["package"], expected["pinned"]):
+            raise PermissionError("The authorised integration changed before dispatch.")
+        cfg["policies"]["require_app_version"] = False
+        cfg["exploratory_installation"] = {"version": expected["version"], "build": expected["build"]}
+        serial, _, version, build = expected["target"]
+        if serial:
+            if not version:
+                raise PermissionError("Observe the target device installation before exploratory execution.")
+            cfg["exploratory_target_installation"] = {"serial": serial, "version": version, "build": build}
+
+
+def _catalogue_admission(fn):
+    @wraps(fn)
+    def protected(*args, **kwargs):
+        from integration_hub import integration_catalogue_lock
+        with integration_catalogue_lock():
+            return fn(*args, **kwargs)
+    return protected
+
+
+def _scenario_body_matches_existing(cand: dict, stored_body: str) -> bool:
+    try:
+        stored = normalize_scenario(json.loads(stored_body))
+    except (ValueError, TypeError):
+        return False
+    keys = ("name", "seed", "device_id", "defaults", "defaults_overrides", "params",
+            "nodes", "edges", "groups", "metadata")
+    return all(cand.get(k) == stored.get(k) for k in keys)
+
+
+def _ensure_scenario_saved_for_execution(raw_or_id: dict | str) -> dict:
+    if isinstance(raw_or_id, str):
+        return get_scenario(raw_or_id)
+    cand = normalize_scenario(raw_or_id)
+    if cand.get("id"):
+        with wb.transaction() as db:
+            row = db.execute("SELECT revision, body FROM scenarios WHERE id = ?", (cand["id"],)).fetchone()
+        if row:
+            revision = raw_or_id.get("expected_revision", raw_or_id.get("revision"))
+            if type(revision) is not int or revision != row["revision"]:
+                raise wb.ConflictError("Another tab changed this plan. Reload the current revision or save a copy.")
+            if _scenario_body_matches_existing(cand, row["body"]):
+                # The checked snapshot is authoritative. A second read by ID might
+                # return another tab's new revision after the comparison.
+                return normalize_scenario(json.loads(row["body"]))
+            return save_scenario(raw_or_id | {"expected_revision": revision})
+        if raw_or_id.get("id") and raw_or_id.get("revision"):
+            with wb.transaction() as db:
+                if db.execute("SELECT 1 FROM scenario_revisions WHERE scenario_id = ?", (cand["id"],)).fetchone():
+                    raise wb.ConflictError("This plan was deleted. Save a new copy before continuing.")
+    return save_scenario(raw_or_id)
+
+
+def rehearse_saved_plan(payload: dict, *, synchronous: bool = False) -> dict:
+    """Admit only an exact, inspected revision, never a supplied graph or callback."""
+    if not wb.PREVIEW_ONLY or not action_catalog.native_distribution(wb.RESEARCH):
+        raise PermissionError("Rehearsal requires a separate Native demonstration profile.")
+    if (set(payload) != {"scenario_id", "revision", "fingerprint"}
+            or type(payload["revision"]) is not int or not isinstance(payload["scenario_id"], str)
+            or not isinstance(payload["fingerprint"], str) or not payload["fingerprint"]):
+        raise ValueError("Check a saved plan before rehearsing it.")
+    scn = get_scenario(payload["scenario_id"])
+    if scn.get("revision") != payload["revision"] or scn.get("fingerprint") != payload["fingerprint"]:
+        raise wb.ConflictError("The checked plan has changed. Reload and check it again.")
+    if any((n.get("advanced") or {}).get("thread_review_only") for n in scn["nodes"]):
+        raise ValueError("This thread is a draft. Rehearsal cannot verify the receiving phone.")
+    return start_scenario_execution(
+        scn, rehearsal_fingerprint=payload["fingerprint"],
+        confirmed_physical_artifacts=False, synchronous=synchronous,
+    )
+
+
+@_catalogue_admission
+def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", iterations: int = 1,
+                             selected_node_ids: list[str] | None = None,
+                             confirmed_physical_artifacts: bool = True,
+                             synchronous: bool = False, node_executor=None,
+                             skip_live_check: bool = False,
+                             recording_session_id: str = "", exploratory_grant: str = "",
+                             rehearsal_fingerprint: str = "", checked_fingerprint: str = "", normal_bench_sha256: str = "",
+                             normal_plan_digest: str = "", normal_device_permissions=None, marker_replay=None) -> dict:
+    """Native physical execution and bounded, opt-in demonstration rehearsal."""
+    if normal_bench_sha256 and not normal_plan_digest:
+        raise PermissionError("Review the exact saved plan and its assigned phones before confirming this run.")
+    if normal_plan_digest and not normal_bench_sha256:
+        raise PermissionError("A saved-plan seal is not physical execution authority.")
+    if normal_bench_sha256 and (rehearsal_fingerprint or mode != "complete" or iterations != 1 or selected_node_ids):
+        raise PermissionError("The supervised Normal bench is only for one complete approved action.")
+    if rehearsal_fingerprint:
+        import rehearsal
+        import session_recorder
+        if (not wb.PREVIEW_ONLY or confirmed_physical_artifacts or node_executor is not None
+                or mode != "complete" or selected_node_ids or iterations != 1
+                or recording_session_id or exploratory_grant or session_recorder.active_session_id()):
+            raise PermissionError("Use a separate demonstration profile with no recording in progress.")
+        node_executor, skip_live_check = rehearsal.execute, True
+    elif not confirmed_physical_artifacts or wb.PREVIEW_ONLY:
+        raise PermissionError("Confirm that scenario execution may create real artefacts before starting.")
+    exec_mode = mode if mode in {"complete", "step", "repeat", "selected"} else "complete"
+    if exec_mode == "step":
+        return _start_scenario_test(
+            raw_or_id,
+            confirmed_physical_artifacts=confirmed_physical_artifacts,
+            node_executor=node_executor,
+            skip_live_check=skip_live_check,
+            recording_session_id=recording_session_id,
+            exploratory_grant=exploratory_grant,
+            checked_fingerprint=checked_fingerprint, marker_replay=marker_replay,
+        )
+
+    scn = _ensure_scenario_saved_for_execution(raw_or_id)
+    exec_scn_pre = expand_scenario_blueprints(scn)
+    from puma_canvas.engine.manual_checkpoint import refuse_automatic
+    refuse_automatic(exec_scn_pre["nodes"])
+    if exec_mode == "selected":
+        sub = validate_selected_subset(scn, list(selected_node_ids or []))
+        if not sub["valid"]:
+            raise ValueError(sub["message"])
+
+    expanded_sel = _expand_selected_node_ids(exec_scn_pre, selected_node_ids)
+    active_nodes_pre = [n for n in exec_scn_pre["nodes"] if (exec_mode != "selected" or n["id"] in set(expanded_sel))]
+    devs_now = {d["id"]: d for d in wb.devices()}
+    exec_cls, _ = _resolve_execution_channel_and_executor(
+        active_nodes_pre, devs_now, node_executor=node_executor, skip_live_check=skip_live_check,
+        normal_bench_sha256=normal_bench_sha256, plan_edges=exec_scn_pre["edges"],
+    )
+
+    val, binding, bindings = _validation_for_execution(
+        scn, exploratory_grant, skip_live_check, mode=exec_mode, iterations=iterations,
+        selected_node_ids=selected_node_ids,
+    )
+    if not val["valid"]:
+        raise ValueError("; ".join(e["message"] for e in val["errors"]))
+    if normal_bench_sha256:
+        from puma_canvas.normal_owned_dispatch import reviewed_run_evidence
+        val.update(reviewed_run_evidence(scn, exec_scn_pre, devs_now, val["fingerprint"],
+                                         normal_plan_digest, normal_device_permissions))
+
+    if checked_fingerprint and checked_fingerprint != val["fingerprint"]:
+        raise wb.ConflictError("The plan, device or app changed after confirmation. Check the plan again.")
+    if rehearsal_fingerprint and (val["fingerprint"] != rehearsal_fingerprint
+                                  or exec_cls["execution_channel"] != "synthetic"):
+        raise wb.ConflictError("The rehearsal target changed. Reload and check the plan again.")
+    exec_scn = expand_scenario_blueprints(scn)
+    expanded_sel = _expand_selected_node_ids(exec_scn, selected_node_ids)
+    srun_id = f"srun-{uuid.uuid4().hex[:12]}"
+    ts = wb.now()
+    active_nodes = [n for n in exec_scn["nodes"] if (exec_mode != "selected" or n["id"] in set(expanded_sel))]
+    bp_used = {
+        n["id"]: n["blueprint_provenance"]
+        for n in active_nodes
+        if isinstance(n.get("blueprint_provenance"), dict)
+    }
+    active_ids = {node["id"] for node in active_nodes}
+    active_edges = [edge for edge in exec_scn["edges"] if edge["from"] in active_ids and edge["to"] in active_ids]
+    waves, _ = _topological_waves(active_nodes, active_edges)
+    init_excluded = [
+        {
+            "id": n["id"],
+            "node_id": n["id"],
+            "label": str(n.get("label") or n.get("action_id") or n["id"]),
+            "app_id": str(n.get("app_id") or ""),
+            "action_id": str(n.get("action_id") or ""),
+            "device_id": str(n.get("device_id") or ""),
+            "reason": "excluded_by_selection",
+        }
+        for n in scn["nodes"]
+        if n["id"] not in {nid for wave in waves for nid in wave}
+    ]
+    init_fit = {
+        "execution_mode": exec_mode,
+        "canvas_build": wb.CANVAS_BUILD,
+        "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
+        "rehearsal_fixture": rehearsal.FIXTURE if rehearsal_fingerprint else "",
+        "execution_channel": exec_cls["execution_channel"],
+        "is_synthetic_simulation": exec_cls["is_synthetic_simulation"],
+        "ordered_node_ids": [nid for wave in waves for nid in wave],
+        "owner_protocol": 1,
+        "iterations_requested": max(1, min(50, int(iterations or 1))) if exec_mode == "repeat" else 1,
+        "selected_node_ids": list(selected_node_ids or []),
+        "expanded_selected_node_ids": expanded_sel if exec_mode == "selected" else [],
+        "excluded_node_ids": [x["id"] for x in init_excluded],
+        "excluded_nodes": init_excluded,
+        "blueprint_nodes": bp_used,
+        "fingerprint": val["fingerprint"],
+        "exploratory_version_drift": bool(binding),
+        "authorised_fingerprint": val["fingerprint"] if binding else "",
+        "exploratory_scope": binding,
+    }
+    with ExitStack() as owner:
+        owner.enter_context(claim_scenario_owner(wb.DATA, srun_id))
+        try:
+            import session_recorder
+            bound_recording = "" if rehearsal_fingerprint else session_recorder.attach_execution(
+                "scenario_run", srun_id, recording_session_id,
+            )
+        except Exception:
+            bound_recording = ""
+        if bound_recording:
+            init_fit["recording_session_id"] = bound_recording
+        with wb.transaction() as db:
+            db.execute(
+                """INSERT OR IGNORE INTO scenario_revisions(scenario_id, revision, name, body, saved_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (scn["id"], scn.get("revision", 1), scn.get("name", "Untitled scenario"), json.dumps(scn, ensure_ascii=False), ts),
+            )
+            from puma_canvas.engine.continuation import enroll
+            owns_worker_tickets = enroll(db, srun_id, scn, init_fit, active_nodes)
+            db.execute(
+                """INSERT INTO scenario_runs
+                   (id, scenario_id, scenario_revision, state, started_at, summary, validation_json, fitness_json)
+                   VALUES (?, ?, ?, 'running', ?, 'Executing scenario...', ?, ?)""",
+                (srun_id, scn["id"], scn.get("revision", 1), ts, json.dumps(val), json.dumps(init_fit)),
+            )
+            reserved_markers = test_markers.reserve(
+                db, srun_id, val["fingerprint"],
+                test_markers.plan(active_nodes, init_fit["iterations_requested"]),
+                replay=marker_replay,
+            )
+            for n in active_nodes:
+                db.execute(
+                    "INSERT INTO scenario_node_runs(scenario_run_id, node_id, device_id, attempt, state) VALUES (?, ?, ?, 1, 'pending')",
+                    (srun_id, n["id"], n["device_id"]),
+                )
+        cancel_ev = ExecutionStop()
+        with _SCENARIO_LOCK:
+            _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
+
+        kwargs = {
+            "node_executor": node_executor,
+            "owns_worker_tickets": owns_worker_tickets,
+            "synthetic_profile": wb.DATA if exec_cls["execution_channel"] == "synthetic" else None,
+            "planned_markers": test_markers.lookup(reserved_markers),
+            "mode": exec_mode,
+            "iterations": iterations,
+            "selected_node_ids": selected_node_ids,
+            "fingerprint": val["fingerprint"],
+            "exploratory_scope": binding,
+            "exploratory_bindings": bindings,
+            "skip_live_check": skip_live_check,
+            "confirmed_recipient_scopes": val.get("confirmed_recipient_scopes", {}),
+            "normal_bench_sha256": normal_bench_sha256,
+            "normal_plan_digest": normal_plan_digest,
+        }
+        assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
+        device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
+        args = (srun_id, exec_scn, cancel_ev, device_serials)
+        worker_owner = owner.pop_all()
+        if synchronous:
+            _run_with_device_ownership(*args, owner=worker_owner, **kwargs)
+        else:
+            try:
+                thread = threading.Thread(target=_run_with_device_ownership, args=args,
+                                          kwargs=kwargs | {"owner": worker_owner}, daemon=True)
+                thread.start()
+            except Exception:
+                worker_owner.close()
+                with _SCENARIO_LOCK:
+                    _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
+                wb.recover_scenario_owners()
+                raise
+    return get_scenario_run(srun_id)
+
+
+def start_scenario_run(raw_or_id: dict | str, *, synchronous: bool = False,
+                       node_executor=None, skip_live_check: bool = False) -> dict:
+    """Validate, persist, and execute a scenario across its assigned devices."""
+    return start_scenario_execution(
+        raw_or_id,
+        mode="complete",
+        synchronous=synchronous,
+        node_executor=node_executor,
+        skip_live_check=skip_live_check,
+    )
+
+
+def list_scenario_runs(scenario_id: str) -> list[dict]:
+    with wb.transaction() as db:
+        rows = db.execute(
+            """SELECT id, scenario_revision, state, started_at, ended_at, summary, fitness_json
+               FROM scenario_runs WHERE scenario_id = ? ORDER BY started_at DESC, id DESC LIMIT 100""",
+            (scenario_id,),
+        ).fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        fit = json.loads(item.pop("fitness_json") or "{}")
+        if isinstance(fit, dict) and fit.get("recovery_state") == "interrupted":
+            item.update(recovery_state="interrupted", recovery_detected_at=item["ended_at"], ended_at="")
+        out.append(item)
+    return out
+
+
+def list_active_scenario_runs() -> list[dict]:
+    """Return actively running or cancelling scenario runs tracked in memory."""
+    with _SCENARIO_LOCK:
+        active_ids = list(_ACTIVE_SCENARIO_RUNS.keys())
+    if not active_ids:
+        return []
+    out: list[dict] = []
+    with wb.transaction() as db:
+        for srun_id in active_ids:
+            row = db.execute(
+                "SELECT id, scenario_id, scenario_revision, state, started_at, summary FROM scenario_runs WHERE id = ?",
+                (srun_id,),
+            ).fetchone()
+            if row and row["state"] in {"running", "cancelling"}:
+                out.append(dict(row))
+    return out
+
+
+def cancel_scenario_run(srun_id: str) -> dict:
+    with _SCENARIO_LOCK:
+        entry = _ACTIVE_SCENARIO_RUNS.get(srun_id)
+    if entry:
+        entry["cancel"].set()
+        with wb.transaction() as db:
+            db.execute("UPDATE scenario_runs SET state = 'cancelling' WHERE id = ? AND state = 'running'", (srun_id,))
+    elif get_scenario_run(srun_id)["state"] in {"running", "cancelling"}:
+        raise PermissionError("This listener does not own the run. Reconcile the execution owner before stopping it.")
+    return get_scenario_run(srun_id)
+
+
+# --- Controlled Physical Device Test (Single-Step / Observed State & Staleness) ---
+
+start_scenario_test = _catalogue_admission(_start_scenario_test)
+
+@_catalogue_admission
+def step_scenario_test(test_id: str, *, node_executor=None, skip_live_check: bool = False) -> dict:
+    cancel = ExecutionStop()
+    with claim_scenario_owner(wb.DATA, f"srun-{test_id}"):
+        with _SCENARIO_LOCK:
+            _ACTIVE_STEPS[test_id] = cancel
+        try:
+            return _claim_and_step(test_id, cancel, node_executor=node_executor, skip_live_check=skip_live_check)
+        finally:
+            with _SCENARIO_LOCK:
+                _ACTIVE_STEPS.pop(test_id, None)
+
+
+# --- Evolutionary & Seeded Extensibility Operators ---

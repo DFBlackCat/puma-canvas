@@ -1,0 +1,286 @@
+{
+  "$description": "PUMA Farm Classic \u2014 Lambton-derived visual tokens",
+  "color": {
+    "$type": "color",
+    "blue": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.501961
+        ],
+        "hex": "#000080"
+      }
+    },
+    "blue-bright": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.721569
+        ],
+        "hex": "#0000B8"
+      }
+    },
+    "blue-deep": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.4
+        ],
+        "hex": "#000066"
+      }
+    },
+    "white": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "hex": "#FFFFFF"
+      }
+    },
+    "off-white": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.972549,
+          0.980392,
+          1.0
+        ],
+        "hex": "#F8FAFF"
+      }
+    },
+    "cyan": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          1.0,
+          1.0
+        ],
+        "hex": "#00FFFF"
+      }
+    },
+    "yellow": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          1.0,
+          0.0
+        ],
+        "hex": "#FFFF00"
+      }
+    },
+    "ink": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.4
+        ],
+        "hex": "#000066"
+      }
+    },
+    "line": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.658824
+        ],
+        "hex": "#0000A8"
+      }
+    },
+    "green": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.419608,
+          0.12549
+        ],
+        "hex": "#006B20"
+      }
+    },
+    "red": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.690196,
+          0.0,
+          0.12549
+        ],
+        "hex": "#B00020"
+      }
+    },
+    "amber-ink": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.4,
+          0.282353,
+          0.0
+        ],
+        "hex": "#664800"
+      }
+    },
+    "focus": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.847059,
+          0.0
+        ],
+        "hex": "#FFD800"
+      }
+    },
+    "muted-panel": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.929412,
+          0.94902,
+          1.0
+        ],
+        "hex": "#EDF2FF"
+      }
+    },
+    "outline": {
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.658824
+        ],
+        "hex": "#0000A8"
+      }
+    }
+  },
+  "spacing": {
+    "$type": "dimension",
+    "xxs": {
+      "$value": {
+        "value": 2,
+        "unit": "px"
+      }
+    },
+    "xs": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "sm": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    },
+    "lg": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      }
+    },
+    "xl": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      }
+    },
+    "panel-border": {
+      "$value": {
+        "value": 2,
+        "unit": "px"
+      }
+    },
+    "corner-radius": {
+      "$value": {
+        "value": 0,
+        "unit": "px"
+      }
+    },
+    "nav-width": {
+      "$value": {
+        "value": 184,
+        "unit": "px"
+      }
+    },
+    "compact-row": {
+      "$value": {
+        "value": 30,
+        "unit": "px"
+      }
+    },
+    "comfortable-row": {
+      "$value": {
+        "value": 38,
+        "unit": "px"
+      }
+    }
+  },
+  "font": {
+    "body": {
+      "$type": "fontFamily",
+      "$value": [
+        "Consolas",
+        "Lucida Console",
+        "DejaVu Sans Mono",
+        "monospace"
+      ]
+    },
+    "body-size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 14,
+        "unit": "px"
+      }
+    },
+    "table-size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 13,
+        "unit": "px"
+      }
+    },
+    "panel-title-size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 15,
+        "unit": "px"
+      }
+    },
+    "screen-title-size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 17,
+        "unit": "px"
+      }
+    },
+    "status-size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    }
+  }
+}

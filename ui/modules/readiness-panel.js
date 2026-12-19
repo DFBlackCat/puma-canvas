@@ -1,0 +1,305 @@
+import { esc as escapeText, phoneDisplayName, renderAppVersionSection } from "/modules/text.js";
+
+export function renderBlueprintPlanReview(plan, val, selectedIds = null) {
+  const scope = selectedIds === null ? null : new Set(selectedIds);
+  const groups = (plan?.nodes || []).filter(node => node.kind === "blueprint").map(node => {
+    const children = val.blueprint_step_states?.[node.id] || [];
+    const full = !scope || scope.has(node.id);
+    return { node, full, steps: children.filter(step => step.action_id &&
+      (full || scope.has(step.expanded_node_id))) };
+  }).filter(group => group.full || group.steps.length);
+  if (!groups.length) return "";
+
+  const count = (number, item) => `${number} ${item}${number === 1 ? "" : "s"}`;
+  const rows = groups.flatMap(({ node, steps }) => steps.map(step => ({ node, step })));
+  const displayRows = rows.slice(0, 32).map(({ node, step }) => {
+    const params = node.blueprint?.pinned_snapshot?.exposed_params || [];
+    const blockInputs = val.resolved_configs?.[node.id]?.inputs || {};
+    const actionInputs = val.resolved_configs?.[step.expanded_node_id]?.inputs || {};
+    const urls = params.filter(param => param.kind === "url").flatMap(param =>
+      (param.bindings || []).filter(binding => binding.step_id === step.internal_step_id && binding.target === "inputs")
+        .map(binding => {
+          const raw = blockInputs[param.name];
+          const effective = actionInputs[binding.field];
+          const label = escapeText(param.label || param.name);
+          // A cleared required blueprint value blocks the plan. Do not display
+          // an app/schema fallback as though the operator selected that URL.
+          if (param.required && typeof raw === "string" && !raw.trim()) return `<div>${label}: <strong>Missing required URL</strong></div>`;
+          if (typeof effective !== "string" || !effective.trim()) return `<div>${label}: Not set</div>`;
+          if (/\{\{[a-zA-Z0-9_.-]+\}\}/.test(effective)) return `<div>${label}: <code>${escapeText(effective)}</code> (resolved during the run)</div>`;
+          return `<div>${label}: <code>${escapeText(effective)}</code></div>`;
+        }));
+    return `<li><strong>${escapeText(step.label)}</strong>${groups.length > 1 ? " · " + escapeText(node.label) : ""}${urls.join("")}</li>`;
+  });
+  return `<section class="ic-check-section ic-blueprint-run-review" aria-label="Planned blueprint actions">
+    <h3>Planned blueprint actions</h3>
+    <div>${count(groups.length, "blueprint")} · ${count(rows.length, "action")}</div>
+    ${displayRows.length ? `<ol>${displayRows.join("")}</ol>` : "<p>No expanded blueprint actions are available in these checks.</p>"}
+    ${rows.length > 32 ? "<p>Showing the first 32 planned blueprint actions.</p>" : ""}
+  </section>`;
+}
+
+// Detailed stage information remains available without repeating each stage as a verdict
+// or putting unrelated repair controls back in the guided review.
+export function renderRunCheckDetails(val, phoneFor) {
+  const {semantic, configuration, operational} = val.layers || {};
+  const label = (flag, yes, no) => flag === true ? yes : flag === false ? no : "Not established";
+  const stages = [
+    ["Plan logic", label(semantic?.valid, "No errors reported", "Needs attention"), semantic],
+    ["Required inputs", label(configuration?.valid, "No errors reported", "Needs attention"), configuration],
+    ["Phone readiness", label(operational?.ready, "Checks passed", "Not established"), operational],
+  ];
+  const execution = {
+    not_run:"Not started", running:"Running", completed:"Runner finished",
+    completed_with_review:"Needs review", failed:"Run failed", stale:"From another plan revision"
+  }[val.execution_status] || "Not established";
+  const verification = {
+    untested:"Not checked", needs_review:"Needs review", returned_unconfirmed:"Returned; not confirmed",
+    verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed", stale_test:"From another plan revision"
+  }[val.verification_status] || "Not established";
+  const list = (items) => items.map(i => {
+    const phone = i.device_id ? phoneFor(i) + " · " : "";
+    return `<li>${escapeText(phone + (i.display_message || i.message || "Details not available."))}</li>`;
+  }).join("");
+  const versions = operational?.recorded_app_pins || val.normal_run_readiness?.versions || [];
+  const pinList = versions.map(i => `<li>${escapeText(phoneFor(i) + " · " + i.app)}:
+        recorded <strong>${escapeText(i.installed || "not recorded")}</strong>,
+        PUMA pin <strong>${escapeText(i.required || "not recorded")}</strong>
+        ${i.observed_at ? " · " + escapeText(i.observed_at) : ""}</li>`).join("");
+  const hostStatus = {
+    ready: "Appium listener reachable",
+    responded_not_ready: "Appium listener responded but was not ready",
+    not_reachable: "Appium listener did not respond",
+  }[val.normal_run_readiness?.server_status] || "Appium listener status not checked";
+  return `<details class="ic-run-check-details" id="review-technical">
+    <summary id="review-technical-toggle">Check details</summary>
+    <div class="ic-check-meta"><span>Last recorded execution: ${escapeText(execution)}</span><span>Verification: ${escapeText(verification)}</span></div>
+    ${stages.map(([title, status, layer]) => {
+      const rows = list([...(layer?.errors || []), ...(layer?.warnings || [])]);
+      return `<section class="ic-check-section"><h3>${escapeText(title)}</h3><p>${escapeText(status)}</p>${rows ? `<ul>${rows}</ul>` : ""}</section>`;
+    }).join("")}
+    ${pinList ? `<section class="ic-check-section"><h3>Recorded app versions</h3><ul>${pinList}</ul></section>` : ""}
+    <p class="ic-muted">${escapeText(hostStatus)}. This check did not open a phone session.</p>
+  </details>`;
+}
+import { renderRunPlanReview } from "/modules/run-review.js";
+
+// Read-only plans and deliberate local pledge edits; no connection or dispatch.
+export function createReadinessPanel({ $, esc, state, api, validateCurrentScenario, reviewPlannedBindings }) {
+  function showValidationDialog(val, context = {}) {
+    const blueprintReview = renderBlueprintPlanReview(context.plan || state.scenario, val, context.mode === "selected" ? context.selectedIds : null);
+    const {liveCheck = false, fullPlan = false} = context;
+    const planReview = renderRunPlanReview(state, val, context);
+    const mode = context.mode || (state.config?.rehearsal_available ? "complete" : state.runMode);
+    const dlg = $("#aux-dialog");
+    if (mode === "selected") {
+      $("#aux-dialog-title").textContent = "Review selected actions";
+      $("#aux-dialog-body").innerHTML = planReview +
+        '<p>Check the complete plan separately for detailed device findings.</p>' +
+        '<div class="ic-dialog-actions"><button type="button" id="return-selected-review" class="ic-pill">Return to plan</button></div>';
+      $("#return-selected-review").onclick = () => dlg.close();
+      if (!dlg.open) dlg.showModal();
+      $("#return-selected-review").focus();
+      return;
+    }
+    const inventoryButton = '<button type="button" id="preview-bindings-btn" class="ic-pill">Inspect saved assignments and app versions</button>';
+    const bindInventoryButton = () => {
+      const btn = $("#preview-bindings-btn");
+      if (!btn) return;
+      btn.onclick = () => void reviewPlannedBindings(() => {
+        showValidationDialog(val, context);
+        $("#preview-bindings-btn")?.focus();
+      });
+    };
+    const l = val.layers || {};
+    const sem = l.semantic || { valid: true, status: "valid", errors: [], warnings: [] };
+    const cfg = l.configuration || { valid: true, status: "valid", errors: [], warnings: [] };
+    const op = l.operational || { valid: false, ready: false, errors: [], warnings: [], devices: [] };
+    const operationalReady = val.operational_ready === true && op.ready === true;
+    state.activeFixList = [];
+
+    const reviewedPhone = (id) => {
+      const exact = (state.devices || []).find(device => id && device.id === id);
+      return exact ? phoneDisplayName(exact, state.devices) : "Phone identity not established";
+    };
+
+    const renderRows = (items, kindLabel, tone) => items.map((it) => {
+      const fix = it.fix;
+      const fIdx = fix ? state.activeFixList.push(fix) - 1 : -1;
+      const btn = fix ? `<button type="button" class="ic-btn-xs" data-fix-idx="${fIdx}">${esc(fix.label || "Resolve")}</button>` : "";
+      const detail = it.code === "version_drift" ? "App version differs from pin. See app versions on file." : (it.display_message || it.message || "Details not available");
+      return `<div class="ic-check-row"><span class="ic-issue-mark ${tone === "warn" ? "ic-mark-warn" : "ic-mark-bad"}" aria-hidden="true"></span>` +
+        `<span class="ic-check-copy"><strong>${esc((it.device_id ? reviewedPhone(it.device_id) + ": " : "") + detail)}</strong><span class="ic-muted">${esc(kindLabel)}</span></span>${btn}</div>`;
+    }).join("");
+
+    const renderLayer = (title, layerObj, empty = "No issues found.") => {
+      const errs = layerObj.errors || [];
+      const warns = layerObj.warnings || [];
+      return `<section class="ic-check-section">` +
+        `<h3>${esc(title)}</h3>` +
+        (errs.length || warns.length
+          ? `${renderRows(errs, "Required")}${renderRows(warns, "Warning", "warn")}`
+          : `<div class="ic-muted">${esc(empty)}</div>`) +
+        `</section>`;
+    };
+
+    const cfgIssues = (cfg.errors || []).length;
+    const opErrs = (op.errors || []).length;
+    const opWarns = (op.warnings || []).length;
+    const cfgLine = cfgIssues ? `${cfgIssues} issue${cfgIssues === 1 ? "" : "s"} to resolve` : "No issues";
+    const devLine = opErrs
+      ? `${opErrs} blocking${opWarns ? `, ${opWarns} warning${opWarns === 1 ? "" : "s"}` : ""}`
+      : opWarns ? `${opWarns} warning${opWarns === 1 ? "" : "s"}`
+        : operationalReady ? "Preflight checks clear" : "Phone readiness not established";
+    const serverLabels = { ready:"Appium reports ready", not_ready:"Appium not ready",
+      not_reachable:"Appium not reachable", not_checked:"Host status not checked", demo_no_driver:"Demo · no device driver" };
+    const driverCards = (op.devices || []).map(d => `<li><strong>${esc(reviewedPhone(d.device_id))}</strong>
+      <span>${d.receiving_only ? "Receiving phone · no steps run on this phone" : (d.online ? "Phone has a connected record" : "Phone not connected in the record")}</span>
+      <span>${esc(serverLabels[d.server_status] || "Host status not checked")}${d.server_version ? " · " + esc(d.server_version) : ""}</span>${d.transport_qualification === "not_qualified" ? "<span>Driver session not qualified</span>" : ""}
+      ${d.recorded_device_kind === "physical" ? (d.test_device_pledge === "recorded" ? "<span>Test phone pledge recorded</span>" : `<button type="button" class="ic-btn-xs" data-pledge-phone="${esc(d.device_id)}">Review test phone pledge</button>`) : ""}
+      ${d.has_saved_test_device_pledge ? `<button type="button" class="ic-btn-xs" data-remove-pledge-phone="${esc(d.device_id)}">Remove test phone pledge</button>` : ""}</li>`).join("");
+
+    const appPins = op.recorded_app_pins || [];
+    const incompatible = appPins.some(item => ["version_mismatch", "outside_provider_scope"].includes(item.status));
+    const unknownPin = appPins.some(item => item.status === "not_recorded");
+    if (state.config?.rehearsal_available) {
+      $("#aux-dialog-title").textContent = val.rehearsal?.supported ? "Ready to rehearse" :
+        val.logical_valid ? "Plan only · not rehearsed" : "Check the plan";
+      $("#aux-dialog-body").innerHTML =
+        '<p id="demo-check-result">' + esc(val.rehearsal?.reason || "Resolve the following before rehearsal.") + '</p>' +
+        (val.rehearsal?.supported === false ? '<p class="ic-muted">You can save and edit this plan. No attempt was made.</p>' : "") +
+        planReview + blueprintReview + renderLayer("Plan checks", sem) + renderLayer("Settings", cfg) +
+        '<div class="ic-dialog-actions">' + inventoryButton + '<button id="demo-check-close" class="ic-pill ic-pill-run">Back to plan</button></div>';
+      $("#demo-check-close").onclick = () => dlg.close();
+      bindInventoryButton();
+      if (!dlg.open) dlg.showModal();
+      return;
+    }
+    $("#aux-dialog-title").textContent = "Scenario checks";
+    const transportUnqualified = (op.devices || []).some(phone => phone.transport_qualification === "not_qualified");
+    const nextStep = cfgIssues ? "Fix the required plan settings below, then check the same revision again."
+      : incompatible ? "Keep the saved plan. Select an already prepared test phone and app that match the listed provider; no phone run was started."
+      : unknownPin ? "Review the recorded app version on the selected test phone. This check does not scan other phones."
+      : transportUnqualified ? "This driver is not qualified for the selected phone. You can save the plan, but Canvas will not start a phone session."
+      : !op.devices?.length ? "Assign a registered test phone to each action that needs one."
+      : !operationalReady ? "Review the assigned phone and the readiness details below before running."
+      : "Review the proposed action and named phones before you confirm a run.";
+    const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Needs review", failed:"Run failed"};
+    const outcomeLabel = {untested:"Not checked", needs_review:"Needs review", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
+
+
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-check-next"><strong>Next:</strong> ${esc(nextStep)}</p>
+      ${planReview}
+      <div class="ic-check-summary">
+        <div><div class="ic-check-kicker">Configuration</div><div class="ic-check-count ${cfgIssues ? "ic-check-bad" : "ic-check-ok"}">${esc(cfgLine)}</div></div>
+        <div><div class="ic-check-kicker">Device readiness</div><div class="ic-check-count ${opErrs || opWarns || !operationalReady ? "ic-check-warn" : "ic-check-ok"}">${esc(devLine)}</div></div>
+      </div>
+      <div class="ic-check-meta">
+        <span>Logical: ${val.logical_valid ? "Valid" : "Blocked"}</span>
+        <span>Operational: ${operationalReady ? "Ready" : "Not established"}</span>
+        <span>Execution: ${esc(runLabel[val.execution_status] || "Not started")}</span>
+        <span>Verification: ${esc(outcomeLabel[val.verification_status] || "Not checked")}</span>
+      </div>
+      ${blueprintReview}
+      ${renderLayer("Order of actions", sem)}
+      ${renderLayer("Required configuration", cfg)}
+      ${renderAppVersionSection(val, item => reviewedPhone(item.device_id), {liveCheck, fullPlan})}
+      ${driverCards ? `<section class="ic-check-section"><h3>Assigned phones</h3><ul class="ic-driver-checks">${driverCards}</ul>
+        <p class="ic-muted">No driver session opened. Server status does not prove admission, app compatibility or an observed outcome.</p></section>` : ""}
+      ${renderLayer("Device readiness", op, operationalReady ? "No issues found." : "This plan has not been cleared to run on a phone.")}
+      <div class="ic-dialog-actions">${inventoryButton}</div>
+    `;
+    for (const button of $("#aux-dialog-body").querySelectorAll("[data-pledge-phone]")) {
+      button.onclick = () => openTestDevicePledge(button.dataset.pledgePhone);
+    }
+    for (const button of $("#aux-dialog-body").querySelectorAll("[data-remove-pledge-phone]")) {
+      button.onclick = () => openRemovePledge(button.dataset.removePledgePhone);
+    }
+    bindInventoryButton();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function openTestDevicePledge(deviceId, guided = null) {
+    $("#aux-dialog-title").textContent = "Confirm a dedicated test phone";
+    $("#aux-dialog-body").innerHTML = `
+      ${guided ? `<p><strong>${esc(guided.label)}</strong></p>` : ""}
+      <p>This records the operator’s pledge against the latest phone discovery. It does not start a driver or qualify the connection.</p>
+      <label for="test-pledge-id">Exact phone identifier from your discovery record</label>
+      <input id="test-pledge-id" type="text" autocomplete="off" aria-describedby="test-pledge-id-error">
+      <small id="test-pledge-id-error" class="ic-evidence-error" hidden></small>
+      <label><input id="test-pledge-consent" type="checkbox" aria-describedby="test-pledge-consent-error"> TEST DEVICE ONLY</label>
+      <small id="test-pledge-consent-error" class="ic-evidence-error" hidden></small>
+      <div class="ic-dialog-actions"><button type="button" class="ic-pill" id="test-pledge-cancel">${guided ? "Back to run review" : "Cancel"}</button>
+      <button type="button" class="ic-pill ic-pill-run" id="test-pledge-save">Record pledge</button></div>
+      <p id="test-pledge-result" role="status"></p>`;
+    $("#test-pledge-cancel").onclick = () => guided ? guided.recheck() : $("#aux-dialog").close();
+    const identifier = $("#test-pledge-id"), consent = $("#test-pledge-consent");
+    const setError = (input, message) => {
+      if (message) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+      const hint = $("#" + input.id + "-error");
+      hint.textContent = message;
+      hint.hidden = !message;
+    };
+    for (const el of [identifier, consent]) el.addEventListener("input", () => setError(el, ""));
+    identifier.focus();
+    $("#test-pledge-save").onclick = async () => {
+      const result = $("#test-pledge-result");
+      const button = $("#test-pledge-save");
+      if (guided && !guided.current()) { guided.recheck(); return; }
+      const missingId = !identifier.value.trim(), missingConsent = !consent.checked;
+      setError(identifier, missingId ? "Enter this phone’s exact identifier as recorded at discovery." : "");
+      setError(consent, missingConsent ? "Confirm TEST DEVICE ONLY before recording the pledge." : "");
+      if (missingId || missingConsent) { (missingId ? identifier : consent).focus(); return; }
+      button.disabled = true;
+      try {
+        await api(`devices/${encodeURIComponent(deviceId)}/test-device-pledge`, {
+          confirmed_serial: identifier.value, pledge: "TEST DEVICE ONLY"
+        });
+        if (guided) {
+          if (result.isConnected && $("#aux-dialog").open) await guided.recheck();
+          return;
+        }
+        state.lastValidation = null;
+        try { await validateCurrentScenario(true); } catch { /* the saved pledge is independent of this refresh */ }
+        if (result.isConnected) result.textContent = "Pledge recorded. Driver session still not qualified.";
+      } catch (error) {
+        if (result.isConnected) {
+          result.textContent = error.message;
+          if (String(error.message).includes("exact phone identifier")) {
+            setError(identifier, "Use the exact identifier for this phone, not one from a different connection.");
+            identifier.focus();
+          }
+        }
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+  }
+
+  function openRemovePledge(deviceId) {
+    $("#aux-dialog-title").textContent = "Remove a test phone pledge";
+    $("#aux-dialog-body").innerHTML = `
+      <p>This removes the recorded test-only pledge for this phone. It does not change the phone or remove past records.</p>
+      <div class="ic-dialog-actions"><button type="button" id="pledge-remove-cancel" class="ic-pill">Cancel</button>
+      <button type="button" id="pledge-remove-confirm" class="ic-pill ic-pill-danger">Remove pledge</button></div>
+      <p id="pledge-remove-result" role="status"></p>`;
+    $("#pledge-remove-cancel").onclick = () => $("#aux-dialog").close();
+    $("#pledge-remove-cancel").focus();
+    $("#pledge-remove-confirm").onclick = async () => {
+      const result = $("#pledge-remove-result");
+      const button = $("#pledge-remove-confirm");
+      button.disabled = true;
+      try {
+        await api(`devices/${encodeURIComponent(deviceId)}/revoke-test-device-pledge`, {confirm:true});
+        state.lastValidation = null;
+        try { await validateCurrentScenario(true); } catch { /* the recorded action already succeeded */ }
+        if (result.isConnected) result.textContent = "Test phone pledge removed. Earlier records are unchanged.";
+      } catch (error) {
+        if (result.isConnected) result.textContent = error.message;
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+  }
+  return { showValidationDialog, openTestDevicePledge };
+}

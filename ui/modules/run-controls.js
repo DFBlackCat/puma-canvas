@@ -1,0 +1,1014 @@
+import { manualActivity } from "/modules/manual-activity.js";
+import { esc, phoneDisplayName, renderAppVersionSection } from "/modules/text.js";
+import { renderBlueprintPlanReview } from "/modules/readiness-panel.js";
+import { appLogo } from "/icons.js";
+import { renderRunCheckDetails } from "/modules/readiness-panel.js";
+import { captureRunStatusScope, isExplicitFixtureScope, normalModeNeedsComplete, rememberRunStatusCheck } from "/modules/run-status.js";
+import { renderRunPlanReview } from "/modules/run-review.js";
+
+export function createRunControls({
+  $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
+  refreshRunsSummaryBadge, renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
+  scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast
+}) {
+  function openStepRunConfirmDialog(exploratoryFingerprint = "", checkedFingerprint = "", phones = [], planReview = "", effectsHtml = "") {
+    if (state.config?.preview) {
+      toast("Preview mode disables physical device execution (connect handsets & Appium in live mode).", true);
+      return;
+    }
+    $("#aux-dialog-title").textContent = "Step through scenario on physical handset";
+    $("#aux-dialog-body").innerHTML = `
+      ${scopedPhoneList(phones)}
+      ${planReview}
+      <p>You choose when to dispatch each checked step. A runner result is not an independent phone observation.</p>
+      ${effectsHtml}
+      ${exploratoryFingerprint ? "<p><strong>Exploratory version drift:</strong> the original scenario runs without promoting compatibility verification.</p>" : ""}
+      <label class="ic-field-inline"><input type="checkbox" id="test-confirm-real"> I confirm the assigned handsets &amp; accounts are authorised and may generate real artefacts.</label>
+      <div class="ic-dialog-actions">
+        <button type="button" id="test-begin-btn" data-checked-fingerprint="${esc(checkedFingerprint)}" class="ic-pill ic-pill-run" data-exploratory-fingerprint="${esc(exploratoryFingerprint)}">Start step-through run</button>
+      </div>
+    `;
+    $("#aux-dialog").showModal();
+  }
+
+  async function loadStepOperatorReview(result, target) {
+    try {
+      const run = await api(`runs/${encodeURIComponent(result.run_id)}`);
+      if (!target.isConnected) return;
+      const row = run.case_rows?.find((item) => item.id === result.result_case_id &&
+        item.verification_subject_sha256 === result.result_subject_sha256);
+      if (!row || run.attempt_id !== result.result_attempt_id || !run.operator_review_available) {
+        target.textContent = "Operator review unavailable for this evidence snapshot.";
+        return;
+      }
+      const current = row.operator_review;
+      const labels = { confirmed: "Confirmed", contradicted: "Rejected", inconclusive: "Inconclusive" };
+      target.innerHTML = `
+        <p><strong>Operator review</strong> ${current ? esc(labels[current.verification_outcome] || "Inconclusive") : "Awaiting review"}</p>
+        <p>${row.independent_corroboration?.corroborated ? "Independently corroborated" : "No independent corroboration"}</p>
+        <form class="ic-field">
+          <label>Reviewer <input name="actor" required maxlength="80" value="${esc(current?.actor || "")}"></label>
+          <label>Verdict <select name="verdict" required><option value="">Choose verdict</option>
+            ${Object.entries(labels).map(([value, label]) =>
+              `<option value="${value}"${current?.verification_outcome === value ? " selected" : ""}>${label}</option>`).join("")}
+          </select></label>
+          <label>Evidence note <input name="note" maxlength="400" value="${esc(current?.observed_note || "")}"></label>
+          <button class="ic-pill" type="submit">Save operator verdict</button>
+        </form>`;
+      target.querySelector("form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const button = event.currentTarget.querySelector("button");
+        button.disabled = true;
+        try {
+          await api(`runs/${encodeURIComponent(result.run_id)}/verify-step`, {
+            attempt_id: result.result_attempt_id, step_id: result.result_case_id,
+            subject_sha256: result.result_subject_sha256, operator_verdict: fields.get("verdict"),
+            actor: fields.get("actor"), observed_note: fields.get("note"),
+          });
+          result.operator_review_state = "reviewed";
+          renderTestStepper();
+          await loadStepOperatorReview(result, target);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    } catch (err) {
+      target.textContent = err.message;
+    }
+  }
+
+  function openStepInspectDialog(stepIndex = -1) {
+    const results = state.activeTest?.step_results || [];
+    const plan = state.activeTest?.step_plan || [];
+    if (!results.length) return;
+    const selIdx = stepIndex >= 0 && stepIndex < results.length ? stepIndex : results.length - 1;
+    const res = results[selIdx];
+    if (!res) return;
+    const diag = res.diagnostics || {};
+    const durTxt = diag.duration_ms != null ? `${(Number(diag.duration_ms) / 1000).toFixed(2)}s` : "—";
+    const obsStatesTxt = stepObservedState(res);
+    const reportedReturn = Object.hasOwn(res, "reported_returned") ? res.reported_returned : res.returned;
+    const failHeadline = (diag.exception_type || diag.exception_message)
+      ? `<div class="ic-fail-banner"><strong>${esc(diag.exception_type || "Execution error")}:</strong> ${esc(diag.exception_message || res.observation || "")}</div>`
+      : "";
+    const ints = Array.isArray(diag.interruptions) ? diag.interruptions : [];
+    const intSummary = ints.length
+      ? `<p class="ic-muted"><strong>Interruptions (${ints.length}):</strong> ${ints.map((it) => `${esc(it.category)} (${esc(it.action_taken)})`).join(", ")}</p>`
+      : "";
+    const ledgerBadge = diag.ledger_integrity?.present
+      ? `<span class="ic-badge-pill">${diag.ledger_integrity.valid ? "Ledger verified" : "Ledger mismatch"} · ${Number(diag.ledger_integrity.entry_count || 0)} events</span>`
+      : "";
+    const failStepPos = results.findIndex((r) => r.status === "failed");
+    const testStatus = state.activeTest?.status || "";
+    const timelineRows = plan.map((pm, idx) => {
+      const r = results[idx];
+      const stepIcon = (r?.app_id || pm.app_id) ? appLogo(r?.app_id || pm.app_id, 14) : "";
+      if (r) {
+        const actCls = idx === selIdx ? "font-weight:700;" : "";
+        const stTxt = r.status === "inconclusive" ? "needs review" : r.status;
+        return `<div class="ic-issue-row" style="${actCls}">` +
+          `<span class="ic-with-logo">${stepIcon}<span><strong>${idx + 1}. ${esc(pm.label)}</strong> · <code>${esc(stTxt)}</code>` +
+          `${r.observation ? ` — <span class="ic-muted">${esc(r.observation.slice(0, 90))}</span>` : ""}</span></span>` +
+          `<button type="button" class="ic-btn-xs" data-inspect-step-idx="${idx}">${idx === selIdx ? "Viewing" : "Inspect"}</button>` +
+          `</div>`;
+      }
+      const haltedReason = (testStatus === "failed" || failStepPos >= 0)
+        ? `Halted — skipped after step ${failStepPos >= 0 ? failStepPos + 1 : results.length} failure`
+        : (testStatus === "aborted" ? "Aborted — not executed" : "Pending (step not yet reached)");
+      return `<div class="ic-issue-row" style="opacity:0.7;">` +
+        `<span class="ic-with-logo">${stepIcon}<span><strong>${idx + 1}. ${esc(pm.label)}</strong> · <code>${esc(testStatus === "paused" ? "pending" : "halted")}</code> — <span class="ic-muted">${esc(haltedReason)}</span></span></span>` +
+        `</div>`;
+    }).join("");
+    const seqPanel = plan.length > 1 ? `
+      <details class="ic-step-details" open>
+        <summary>Sequence timeline &amp; remaining steps (${results.length}/${plan.length} executed)</summary>
+        <div class="ic-details-inner">${timelineRows}</div>
+      </details>
+    ` : "";
+    const pend = diag.pending_interruption || (diag.outcome_status === "interruption_blocked" || res.observed_state === "runtime_state_mismatch" ? {
+      category: "app_popup", title: diag.exception_message || res.observation || "",
+      package: diag.foreground_package || "", matched_signals: [], reason: diag.exception_message || res.observation || "",
+    } : null);
+    const resPanel = pend ? `
+      <details class="ic-step-details" open>
+        <summary>Resolve interruption (Gmail-style filter &amp; authorisation gate)</summary>
+        <div class="ic-details-inner">
+          <p class="ic-muted"><strong>Detected:</strong> ${esc(pend.category || "unknown")} · <code>${esc(pend.package || diag.foreground_package || "unknown package")}</code>${pend.matched_signals?.length ? ` · Signals: ${esc(pend.matched_signals.join(", "))}` : ""}</p>
+          <div class="ic-field"><label>Category</label>
+            <select id="int-res-category">
+              ${["app_popup", "notifications", "default_app", "whats_new", "onboarding", "updates", "permissions", "consent", "session", "payments", "account", "security"]
+                .map((c) => `<option value="${esc(c)}"${c === (pend.category || "app_popup") ? " selected" : ""}>${esc(c)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="ic-field"><label>Match text / title pattern</label><input id="int-res-text" type="text" value="${esc(pend.title || "")}"></div>
+          <div class="ic-field"><label>Resource IDs (comma-separated, optional)</label><input id="int-res-rids" type="text" placeholder="e.g. com.app:id/promo_title"></div>
+          <div class="ic-field"><label>Package scope</label><input id="int-res-pkg" type="text" value="${esc(pend.package || diag.foreground_package || "")}"></div>
+          <div class="ic-field"><label>Version scope</label>
+            <select id="int-res-ver-scope">
+              <option value="${esc(diag.app_version || "*")}" selected>Current app version only (${esc(diag.app_version || "exact")})</option>
+              <option value="*">All versions (non-sensitive dismiss rules only)</option>
+            </select>
+          </div>
+          <div class="ic-field"><label>Resolution action</label>
+            <select id="int-res-strategy">
+              <option value="click_label">Dismiss by button label</option>
+              <option value="deny">Deny / Decline</option>
+              <option value="stop">Stop &amp; report diagnostic</option>
+              <option value="manual">Pause for operator handling</option>
+            </select>
+          </div>
+          <div class="ic-field"><label>Dismiss button label or selector</label><input id="int-res-selector" type="text" value="Not now" placeholder="Not now, Cancel, Dismiss"></div>
+          <div class="ic-field"><label>Explicit authorisation ref (required for permissions/consent/account/payments)</label><input id="int-res-auth" type="text" placeholder="e.g. AUTH-TICKET-2026-01"></div>
+          <label class="ic-field-inline"><input id="int-res-remember" type="checkbox"> Remember this rule for subsequent runs (non-sensitive / explicitly authorised)</label>
+          <div class="ic-dialog-actions">
+            <button type="button" id="int-res-apply-btn" class="ic-pill ic-pill-run" data-app-id="${esc(res.app_id || "")}" data-app-ver="${esc(diag.app_version || "")}" data-dev-id="${esc(res.device_id || "")}">Apply resolution</button>
+            <button type="button" id="int-res-manual-btn" class="ic-pill">Handled manually</button>
+            <button type="button" id="int-res-stop-btn" class="ic-pill">Stop execution</button>
+            ${diag.ui_hierarchy_xml ? `<button type="button" id="int-res-ai-btn" class="ic-pill" data-app-id="${esc(res.app_id || "")}" data-app-ver="${esc(diag.app_version || "")}">Propose rule (optional AI)</button>` : ""}
+          </div>
+          <div id="int-res-status" class="ic-muted"></div>
+        </div>
+      </details>
+    ` : "";
+    const stepAppName = state.apps[res.app_id]?.name || res.app_id || "";
+    const stepAppHtml = res.app_id
+      ? `<p class="ic-with-logo">${appLogo(res.app_id, 22)}<strong>${esc(stepAppName)}</strong></p>`
+      : "";
+    $("#aux-dialog-title").textContent = `Execution step: ${res.label}`;
+    $("#aux-dialog-body").innerHTML = `
+      ${stepAppHtml}
+      <p><strong>Execution result:</strong> <code>${esc(res.status)}</code> · <strong>Duration:</strong> ${esc(durTxt)} · <strong>Device:</strong> ${esc(res.device_alias || res.device_id)} ${ledgerBadge}</p>
+      <p><strong>Predicted state:</strong> <code>${esc(res.expected_entry_state || "—")}</code> → <code>${esc(res.expected_end_state || "—")}</code><br>
+         <strong>Observed state:</strong> <code>${esc(obsStatesTxt)}</code>${diag.execution_stage ? ` · <strong>Stage:</strong> <code>${esc(diag.execution_stage)}</code>` : ""}${diag.outcome_status ? ` · <strong>Reconciliation:</strong> <code>${esc(diag.outcome_status)}</code>` : ""}</p>
+      ${diag.reconciliation_reason ? `<p class="ic-muted">${esc(diag.reconciliation_reason)}</p>` : ""}
+      ${failHeadline}
+      <p><strong>Outcome:</strong> ${esc(res.observation || "—")}</p>
+      ${seqPanel}
+      ${reportedReturn != null ? `<p><strong>Returned:</strong> <code>${esc(typeof reportedReturn === "string" ? reportedReturn : JSON.stringify(reportedReturn))}</code></p>` : ""}
+      ${res.result_subject_sha256 ? '<div id="step-operator-review" aria-live="polite">Loading operator review…</div>' : ""}
+      ${intSummary}
+      ${res.screenshot_url ? `
+        <div class="ic-shot-wrap">
+          <img id="ic-step-shot-img" class="ic-test-shot" src="${esc(res.screenshot_url)}" alt="Captured step screenshot (click to enlarge)" title="Click to toggle enlarged view">
+        </div>
+      ` : ""}
+      ${resPanel}
+      <details class="ic-step-details">
+        <summary>Technical diagnostics (Appium, version &amp; redacted inputs)</summary>
+        <div class="ic-details-inner">
+          <p><strong>App version:</strong> <code>${esc(diag.app_version || "—")}</code> (pinned: <code>${esc(diag.supported_version || "—")}</code>${diag.version_mode ? `, ${esc(diag.version_mode)}` : ""}) · <strong>Commit:</strong> <code>${esc((diag.commit || "").slice(0, 12) || "—")}</code> · <strong>Registry:</strong> v${Number(diag.registry_version || 1)}</p>
+          ${diag.appium_error ? `<p><strong>Appium / WebDriver error:</strong></p><pre class="ic-log-pre">${esc(diag.appium_error)}</pre>` : ""}
+          <p><strong>Redacted parameters:</strong></p>
+          <pre class="ic-log-pre">${esc(JSON.stringify(diag.parameters || res.provenance?.resolved_inputs || {}, null, 2))}</pre>
+          ${ints.length ? `<p><strong>Interruption events:</strong></p><pre class="ic-log-pre">${esc(JSON.stringify(ints, null, 2))}</pre>` : ""}
+          ${diag.traceback ? `<p><strong>Exception traceback:</strong></p><pre class="ic-log-pre">${esc(diag.traceback)}</pre>` : ""}
+        </div>
+      </details>
+      ${(diag.ui_hierarchy_xml || diag.ui_hierarchy_url) ? `
+        <details class="ic-step-details">
+          <summary>UI hierarchy XML</summary>
+          <div class="ic-details-inner">
+            ${diag.ui_hierarchy_url ? `<p><a href="${esc(diag.ui_hierarchy_url)}" target="_blank" rel="noopener">Open full UI hierarchy XML</a></p>` : ""}
+            ${diag.ui_hierarchy_xml ? `<pre id="int-step-xml-pre" class="ic-log-pre">${esc(diag.ui_hierarchy_xml)}</pre>` : ""}
+          </div>
+        </details>
+      ` : ""}
+      <details class="ic-step-details">
+        <summary>Ground-truth run &amp; logs${res.run_id ? ` (${esc(res.run_id)})` : ""}</summary>
+        <div class="ic-details-inner">
+          ${diag.gtl_log_url ? `<p><a href="${esc(diag.gtl_log_url)}" target="_blank" rel="noopener">Open full GTL log</a> · <a href="${esc(diag.gtl_log_url)}?download=1">Download GTL log</a></p>` : ""}
+          <pre class="ic-log-pre">${esc(res.gtl_log || "No GTL log captured.")}</pre>
+        </div>
+      </details>
+    `;
+    const reviewTarget = $("#step-operator-review");
+    if (reviewTarget) void loadStepOperatorReview(res, reviewTarget);
+    $("#aux-dialog").showModal();
+  }
+
+  async function openDefaultsModal(prefDev = "", prefApp = "") {
+    const def = state.scenario.defaults || {};
+    const ipol = def.interruption_policy || {};
+    const devId = prefDev || state.defaultDeviceId;
+    const appId = prefApp || state.selectedAppId;
+    const devsOpts = state.devices.map((d) => `<option value="${esc(d.id)}"${d.id === devId ? " selected" : ""}>${esc(runPhoneLabel(d))}</option>`).join("");
+    const appsOpts = state.appIds.map((aid) => `<option value="${esc(aid)}"${aid === appId ? " selected" : ""}>${esc(state.apps[aid].name)}</option>`).join("");
+    $("#aux-dialog-title").textContent = "Defaults & profiles";
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-muted">Individual actions inherit these values unless an action overrides them.</p>
+      <section class="ic-form-section">
+        <h3>Scenario defaults</h3>
+        <div class="ic-field-row">
+          <div class="ic-field"><label>Timeout (seconds)</label><input id="def-timeout" type="number" min="5" max="600" value="${Number(def.timeout_s || 120)}"></div>
+          <div class="ic-field"><label>Maximum retries</label><input id="def-retries" type="number" min="1" max="5" value="${Number(def.max_attempts || 1)}"></div>
+        </div>
+        <div class="ic-field"><label>On failure</label>
+          <select id="def-onfail">
+            <option value="stop"${def.on_failure === "stop" ? " selected" : ""}>Stop scenario</option>
+            <option value="continue"${def.on_failure === "continue" ? " selected" : ""}>Continue other branches</option>
+            <option value="skip_dependents"${def.on_failure === "skip_dependents" ? " selected" : ""}>Skip dependents</option>
+          </select>
+        </div>
+        <label class="ic-switch"><span>Capture screenshots</span><input id="def-shot" type="checkbox"${def.capture_screenshot !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <label class="ic-switch"><span>Record GTL logs</span><input id="def-gtl" type="checkbox"${def.record_gtl !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <label class="ic-switch"><span>Enforce pinned app versions</span><input id="def-ver" type="checkbox"${def.require_app_version !== false ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <label class="ic-switch"><span>Authorise synthetic writes</span><input id="def-writes" type="checkbox"${def.writes_authorized ? " checked" : ""}><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <details class="ic-step-details ic-disclosure">
+          <summary>Interruption handling policy</summary>
+          <div class="ic-details-inner">
+            <p class="ic-muted">Runtime prompts and modals. Permission dialogs are never granted automatically.</p>
+            <div class="ic-field"><label>Default-app / link prompts</label>
+              <select id="def-int-default-app"><option value="dismiss"${(ipol.default_app || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Cancel / Not now)</option><option value="stop"${ipol.default_app === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+            </div>
+            <div class="ic-field"><label>Notification prompts</label>
+              <select id="def-int-notifications"><option value="dismiss"${(ipol.notifications || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Not now / Don't allow)</option><option value="deny"${ipol.notifications === "deny" ? " selected" : ""}>Deny notifications</option><option value="stop"${ipol.notifications === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+            </div>
+            <div class="ic-field"><label>OS permission dialogs (never blindly granted)</label>
+              <select id="def-int-permissions"><option value="stop"${(ipol.permissions || "stop") === "stop" ? " selected" : ""}>Stop with diagnostic (Recommended)</option><option value="deny"${ipol.permissions === "deny" ? " selected" : ""}>Deny (Decline)</option><option value="manual"${ipol.permissions === "manual" ? " selected" : ""}>Pause for operator review</option></select>
+            </div>
+            <div class="ic-field"><label>What's new &amp; onboarding prompts</label>
+              <select id="def-int-onboarding"><option value="dismiss"${(ipol.onboarding || "dismiss") === "dismiss" ? " selected" : ""}>Dismiss (Skip / Close)</option><option value="stop"${ipol.onboarding === "stop" ? " selected" : ""}>Stop with diagnostic</option></select>
+            </div>
+            <div class="ic-field"><label>Session expiry / verification prompts</label>
+              <select id="def-int-session"><option value="stop"${(ipol.session || "stop") === "stop" ? " selected" : ""}>Stop with diagnostic</option><option value="manual"${ipol.session === "manual" ? " selected" : ""}>Pause for operator handling</option></select>
+            </div>
+            <div class="ic-dialog-actions"><button type="button" id="int-reg-manage-btn" class="ic-btn-xs">View versioned registry rules &amp; rollbacks</button></div>
+            <div id="int-reg-list"></div>
+          </div>
+        </details>
+        <div class="ic-dialog-actions"><button type="button" id="save-defaults-btn" class="ic-pill ic-pill-run">Apply defaults</button></div>
+      </section>
+      <section class="ic-form-section">
+        <h3>Device &amp; application profile</h3>
+        <div class="ic-field"><label>Phone</label><select id="prof-dev">${devsOpts}</select></div>
+        <div class="ic-field"><label class="ic-with-logo"><span data-app-icon-for="prof-app">${appLogo(appId, 16)}</span><span>Application</span></label><select id="prof-app">${appsOpts}</select></div>
+        <div class="ic-field"><label>Signed-in username</label><input id="prof-acct" type="text" placeholder="Test account username"></div>
+        <div class="ic-field"><label>Display name</label><input id="prof-disp" type="text" placeholder="Test account display name"></div>
+        <div class="ic-field"><label>Approved test contacts</label><textarea id="prof-contacts" rows="2" placeholder="One contact per line"></textarea></div>
+        <label class="ic-switch"><span>Authorise writes for approved contacts</span><input id="prof-writes" type="checkbox"><span class="ic-switch-ui" aria-hidden="true"></span></label>
+        <div class="ic-dialog-actions"><button type="button" id="save-profile-btn" class="ic-pill">Save profile</button></div>
+      </section>
+    `;
+    $("#aux-dialog").showModal();
+    void loadProfileIntoModal();
+  }
+
+  async function loadProfileIntoModal() {
+    const did = $("#prof-dev")?.value;
+    const aid = $("#prof-app")?.value;
+    const pkg = state.apps[aid]?.package;
+    if (!did || !pkg) return;
+    try {
+      const p = await api(`app-profile/${encodeURIComponent(did)}/${encodeURIComponent(pkg)}`);
+      $("#prof-acct").value = p.account || "";
+      $("#prof-disp").value = p.display || "";
+      $("#prof-contacts").value = p.contacts || "";
+      $("#prof-writes").checked = p.writes_authorized === true || String(p.writes_authorized || "").toLowerCase() === "true";
+    } catch { /* empty profile */ }
+  }
+
+  function pinPhoneLabel(item) {
+    const phone = state.devices.find(candidate => candidate.id === item.device_id);
+    return phone ? runPhoneLabel(phone) : (item.device_id ? "Phone identity not established" : (item.phone || "Phone identity not established"));
+  }
+
+  function runPhoneLabel(phone) {
+    return phoneDisplayName({ ...phone, alias: phone.alias || phone.model || "Test phone" }, state.devices);
+  }
+
+  function showExploratoryExecutionDialog(val, selectedIds = null, planReview = "") {
+    const drift = (val.errors || []).filter((item) =>
+      String(item.message || "").startsWith("Version drift on ") && item.fix?.kind === "repair_commission"
+    );
+    $("#aux-dialog-title").textContent = "Test a different app version";
+    $("#aux-dialog-body").innerHTML = `
+      ${planReview}
+      <p>The saved app version differs from PUMA’s pin. This one-time test still needs Run confirmation and does not qualify the version.</p>
+      <div class="ic-check-meta"><span>${drift.length} version-drift blocker${drift.length === 1 ? "" : "s"}</span><span>Pins and installed versions remain in execution evidence</span></div>
+      <div class="ic-dialog-actions">
+        <button type="button" id="drift-run-anyway-btn" class="ic-pill ic-pill-run">Run anyway (one version test)</button>
+        <button type="button" id="drift-setup-btn" class="ic-pill">Review live setup</button>
+        <button type="button" id="drift-cancel-btn" class="ic-pill">Cancel</button>
+      </div>
+    `;
+    $("#drift-run-anyway-btn").onclick = (event) => {
+      event.stopPropagation();
+      $("#aux-dialog").close();
+      void runScenario(selectedIds, val.fingerprint);
+    };
+    $("#drift-setup-btn").onclick = () => openRunSetup("settings-normal-open");
+    $("#aux-dialog").showModal();
+  }
+
+  function openRunSetup(section) {
+    $("#aux-dialog").close();
+    $("#about-btn").click();
+    const trigger = $(`#${section}`);
+    if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
+    trigger?.focus();
+  }
+
+  // Immutable review context; no cached validation, authority, form answers or
+  // exploratory grant are accepted on return from a repair.
+  function reviewContext() {
+    const draft = state.scenario;
+    const stamp = () => JSON.stringify([
+      state.scenario.id, state.scenario.revision, scenarioDirtyFingerprint(), state.runMode, state.repeatIterations,
+      [...(state.selectedNodes || [])].sort(), state.selectedEdgeId, state.recActiveId, state.config?.preview
+    ]);
+    const original = stamp();
+    return { current: () => state.scenario === draft && stamp() === original };
+  }
+
+  function identityFailure(issue) {
+    return issue.device_id && issue.fix?.kind === "discover_devices" &&
+      ["Reconcile identity", "Verify via discovery"].includes(issue.fix.label);
+  }
+
+  function checkedTargets(val) {
+    return (val.layers?.operational?.devices || []).map(row => {
+      const matches = state.devices.filter(d => d.id === row.device_id);
+      const phone = matches.length === 1 ? matches[0] : null;
+      const roles = new Set();
+      for (const node of state.scenario.nodes) {
+        if (node.kind === "blueprint") {
+          for (const [key, targetId] of Object.entries(node.blueprint?.role_bindings || {})) {
+            if (targetId !== row.device_id) continue;
+            const role = node.blueprint?.pinned_snapshot?.roles?.find(r => r.id === key);
+            if (role) roles.add(role.label || role.id);
+          }
+        } else {
+          if (node.device_id === row.device_id && node.label) roles.add(node.label);
+          if (node.target_device_id === row.device_id && node.label) roles.add(node.label + " (recipient)");
+        }
+      }
+      const role = [...roles].join(" / ") || "Role not established";
+      const unresolved = Boolean((val.errors || []).some(i => i.device_id === row.device_id && identityFailure(i)) ||
+        phone?.pending_reconciliation_count > 0);
+      const exact = Boolean(phone && !unresolved && roles.size && /^[a-f0-9]{64}$/.test(phone.id) &&
+        row.origin === "physical" && row.recorded_device_kind === "physical" &&
+        phone.recorded_device_kind === "physical" && !phone.is_synthetic);
+      const endpoint = exact ? runPhoneLabel(phone) : "Endpoint not established";
+      const safeLabel = exact && !endpoint.includes(" · ID ") ?
+        [endpoint, phone.transport, "ID …" + phone.id.slice(-6)].filter(Boolean).join(" · ") : endpoint;
+      const physicalLabel = [phone?.id, phone?.serial, phone?.active_epoch_id, phone?.recorded_device_kind, phone?.transport];
+      const stillExact = () => {
+        const current = state.devices.filter(d => d.id === row.device_id);
+        if (!exact || current.length !== 1 || current[0].is_synthetic || current[0].pending_reconciliation_count > 0) return false;
+        const [d] = current;
+        return JSON.stringify([d.id, d.serial, d.active_epoch_id, d.recorded_device_kind, d.transport]) === JSON.stringify(physicalLabel);
+      };
+      return {id:row.device_id, role, row, exact, unresolved, stillExact, label:role + " · " + safeLabel};
+    });
+  }
+
+  // Only navigate to a field that actually exists on this exact draft; the
+  // check result cannot choose a phone or silently register/qualify one.
+  function exactDraftRepair(issue) {
+    const fix = issue.fix;
+    if (!fix || fix.node_id !== issue.node_id) return null;
+    const owners = state.scenario.nodes.filter(n => n.id === fix.node_id);
+    if (owners.length !== 1) return null;
+    const [node] = owners;
+    if (fix.kind === "assign_device" && node?.kind === "blueprint") {
+      const role = node.blueprint?.pinned_snapshot?.roles?.find(r => r.id === fix.role_id);
+      if (!role || fix.field !== "bp_role:" + role.id) return null;
+      return {node, field:fix.field, title:"Choose a device for " + (role.label || role.id), mapping:true};
+    }
+    if (fix.kind === "assign_device" && node?.kind === "action" && !fix.role_id) {
+      return {node, field:"device_id", title:"Choose a device for " + (node.label || "this action"), mapping:true};
+    }
+    if (fix.kind === "configure_node" && node?.kind === "blueprint") {
+      const field = node.blueprint?.pinned_snapshot?.exposed_params?.find(p => fix.field === "bp_param:" + p.name);
+      if (field) {
+        const missing = String(fix.label || "").startsWith("Fill ");
+        return {node, field:fix.field, title:(missing ? "Enter " : "Check ") + (field.label || field.name)};
+      }
+    }
+    if (fix.kind === "configure_node" && node?.kind === "action" && fix.field) {
+      const actions = state.apps?.[node.app_id]?.actions?.filter(a => a.id === node.action_id) || [];
+      const fields = actions.length === 1 ? (actions[0].fields || []).filter(f => f.required === true && f.name === fix.field) : [];
+      if (fields.length === 1) {
+        const [field] = fields;
+        const missing = String(fix.label || "").startsWith("Fill ");
+        // Explicit input-control name, not the similarly named session or
+        // unrelated input on another action. Required catalogue fields are
+        // in the normal action editor's primary controls.
+        return {node, field:"in:" + field.name,
+          title:(missing ? "Enter " : "Check ") + (field.presentation?.display_name || field.label || field.name)};
+      }
+    }
+    return null;
+  }
+
+  function distinctReviewErrors(val, readiness, phones) {
+    const codes = new Set(readiness.map(i => i.code));
+    const errors = val.errors || [];
+    const seen = new Set();
+    return [...(val.layers?.configuration?.errors || []), ...errors].filter(item => {
+      const fix = item.fix;
+      const phone = phones.find(p => p.device_id === item.device_id);
+      if (fix?.kind === "recheck_appium" &&
+          (phone?.transport_qualification === "not_qualified" &&
+            ["discovery_only", "unreviewed", "scope_refused"].some(code => codes.has(code)) ||
+           !item.device_id && ["appium_not_ready", "appium_unreachable", "appium_not_found"].some(code => codes.has(code)))) return false;
+      if (codes.has("offline") && phone && !phone.online && fix?.kind === "discover_devices" &&
+          String(item.display_message || "").startsWith("Phone state: ")) return false;
+      if (codes.has("cleanup_required") && phone?.cleanup_review?.quarantine_pending &&
+          item.message === "Previous run needs independent cleanup review before reuse.") return false;
+      const key = JSON.stringify([item.node_id, item.device_id, item.app_id, fix?.field,
+        item.display_message || item.message]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  function showNormalRunBlockers(val, context, preferredId = "", fallback = false) {
+    const readiness = val.normal_run_readiness;
+    if (state.config?.preview || state.runMode === "selected" ||
+        (!readiness?.issues?.length && !(fallback && state.runMode === "complete"))) return false;
+    const dlg = $("#aux-dialog"), body = $("#aux-dialog-body");
+    const targets = checkedTargets(val);
+    const errors = val.errors || [];
+    const list = readiness?.issues || [];
+    const current = context.current;
+    const scopeChanged = () => {
+      if (state.lastValidation === val) {
+        state.lastValidation = null;
+        renderCanvas();
+      }
+      body.innerHTML = '<p>Plan or selection changed. The previous review no longer applies. Return to your current plan and choose Review run.</p>';
+      backToPlan();
+      $("#run-readiness-close").focus();
+    };
+    const backToPlan = () => {
+      const button = document.createElement("button"); button.type = "button"; button.id = "run-readiness-close";
+      button.className = "ic-pill"; button.textContent = "Return to plan";
+      button.onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
+      const actions = body.querySelector(".ic-dialog-actions");
+      if (actions) actions.prepend(button);
+      else body.append(button);
+    };
+    const recheck = async () => {
+      if (!dlg.open) return;
+      if (!current()) { scopeChanged(); return; }
+      $("#aux-dialog-title").textContent = "Checking this plan";
+      body.innerHTML = '<p id="guided-checking" role="status">Checking the same plan and phone assignments…</p>';
+      const token = $("#guided-checking");
+      const visible = () => token.isConnected && dlg.open;
+      try {
+        // Unlike runScenario(), this continuation has no path to save, consent
+        // or dispatch, even if every prerequisite is now clear.
+        const snapshot = structuredClone(state.scenario);
+        const statusScope = captureRunStatusScope(state);
+        const next = await api("scenarios/validate", { ...snapshot, require_live_devices:true });
+        if (!visible()) return;
+        if (!current()) { scopeChanged(); return; }
+        state.lastValidation = next;
+        state.validationUnavailable = false;
+        rememberRunStatusCheck(state, next, () => statusScope() && current(),
+          state.runMode === "complete" && Boolean(state.scenario.id) && !isScenarioDirty());
+        state.nodeIssues = next.node_issues || {}; state.nodeFixes = next.node_fixes || {};
+        renderCanvas();
+        if (showNormalRunBlockers(next, context, preferredId, !next.valid || !next.operational_ready)) return;
+        if (!next.valid || !next.operational_ready) { showValidationDialog(next); return; }
+        $("#aux-dialog-title").textContent = "Run review refreshed";
+        body.innerHTML = '<p>The setup checks no longer report a blocker. Nothing started. Return to the plan and choose Review run to check and approve the exact scope.</p>';
+        backToPlan(); $("#run-readiness-close").focus();
+      } catch (err) {
+        if (visible()) { token.textContent = "Could not refresh this review: " + err.message; backToPlan(); }
+      }
+    };
+    // A current registered identity is required before collecting evidence.
+    // Never substitute the first phone when a requested target cannot be found.
+    const pledges = targets.filter(t => t.exact && t.row.online && t.row.test_device_pledge === "not_current" &&
+      !errors.some(e => e.device_id === t.id && e.fix?.kind === "discover_devices"));
+    const chosen = pledges.find(t => t.id === preferredId) || pledges[0];
+    const pledge = list.find(i => i.code === "pledge_required");
+    const setup = list.find(i => ["discovery_only","unreviewed","scope_refused"].includes(i.code));
+    const scoped = targets.length > 0 && targets.length <= 2 && targets.every(t => t.exact && t.row.online) &&
+      new Set(targets.map(t => t.id)).size === targets.length;
+    const unresolved = targets.filter(t => t.unresolved);
+    const identity = unresolved.length ? {code:"identity_unresolved", title:"Phone identity is not established",
+      detail:"The recorded assignment is not enough to identify the connected endpoint."} : null;
+    const offline = list.find(i => i.code === "offline");
+    const listener = list.find(i => i.code?.startsWith("appium_"));
+    // An aggregate launcher status alone is not attributed to a phone. The
+    // validator reports separate statuses only for an already reviewed scope.
+    const failedListeners = listener && targets.every(t => t.row.transport_qualification === "supervised_bench")
+      ? targets.filter(t => t.exact && ["not_ready", "not_reachable"].includes(t.row.server_status)) : [];
+    const phoneRows = val.layers?.operational?.devices || [];
+    const exactPlanIssues = distinctReviewErrors(val, list, phoneRows).map(item => {
+      const draftRepair = exactDraftRepair(item);
+      const sameLabel = draftRepair && state.scenario.nodes.filter(n => n.label === draftRepair.node.label).length > 1;
+      const block = draftRepair && (draftRepair.node.label || "Action") +
+        (sameLabel ? " · block " + (state.scenario.nodes.indexOf(draftRepair.node) + 1) : "");
+      const issueTitle = (item.device_id ? pinPhoneLabel(item) + " · " : "") +
+        (item.display_message || item.message || "Plan check needs attention");
+      return {draftRepair, identity:identityFailure(item), title:draftRepair?.title || issueTitle, detail:block || ""};
+    });
+    const primary = exactPlanIssues.find(i => i.draftRepair?.mapping) || exactPlanIssues.find(i => i.draftRepair) ||
+      list.find(i => i.code === "cleanup_required") || identity || offline ||
+      (chosen && pledge) || setup || listener || exactPlanIssues[0] || list[0] || {
+        title:"Live readiness not established",
+        detail:"This check did not identify a qualified phone or a specific missing input. Review the details before trying again.",
+      };
+    const targetList = primary === pledge && chosen ? [chosen] :
+      primary.code === "cleanup_required" ? targets.filter(t => t.row.cleanup_review?.quarantine_pending === true) :
+      primary.code === "offline" ? targets.filter(t => !t.row.online) :
+      primary === identity ? unresolved :
+      primary === listener && failedListeners.length === 1 ? failedListeners :
+      primary === setup ? targets : [];
+    const cleanup = primary.code === "cleanup_required" && targetList.length === 1 && targetList[0].exact &&
+      targetList[0].row.cleanup_review.state === "needs_independent_cleanup_review" ? targetList[0] : null;
+    const guidance = !cleanup && primary.code === "cleanup_required" ? "cleanup" :
+      primary === setup && !scoped ? "setup" :
+      primary === offline && offline ? "offline" :
+      primary === identity && identity ? "identity" :
+      primary === listener && listener ? "listener" :
+      primary === pledge && !chosen ? "identity" : "";
+    const guidanceLabel = {cleanup:"Read cleanup guidance", setup:"Read setup guidance",
+      offline:"Review connection guidance", identity:"Review phone identity guidance", listener:"Read listener guidance"};
+    const draftRepair = primary.draftRepair;
+    const needsPhone = draftRepair?.mapping && !state.devices.length;
+    const repair = draftRepair ? (draftRepair.mapping ? (needsPhone ? "Open Phones" : "Open device field") : "Open input") :
+      primary === pledge && chosen ? "Confirm this test phone" :
+      primary === setup && scoped ? "Check setup records" : cleanup ? "Check cleanup records" :
+      guidance ? guidanceLabel[guidance] : "";
+    const remaining = [...exactPlanIssues.filter(i => !identity || !i.identity), ...list, ...(identity ? [identity] : [])].filter(item => item !== primary);
+    const morePledges = primary === pledge ? pledges.filter(t => t !== chosen) : [];
+    $("#aux-dialog-title").textContent = "Not ready to run";
+    body.innerHTML = `
+      <h3 id="run-primary-title">${esc(primary.title)}</h3>
+      ${targetList.map(t => `<p class="ic-muted">${esc(t.label)}</p>`).join("")}
+      ${primary.detail ? `<p>${esc(primary.detail)}</p>` : ""}
+      ${draftRepair ? `<p class="ic-muted">${needsPhone ?
+        "Register a dedicated test phone first, then assign it here and review the plan again." :
+        "Apply the change to your draft, then choose Review run again."}</p>` : ""}
+      ${primary === setup || (primary === listener && targetList.length !== 1) ?
+        '<p class="ic-muted">This finding applies to the launch; it does not identify a handset that failed.</p>' : ""}
+      ${guidance === "offline" ? '<p class="ic-muted">The label describes the saved assignment, not a confirmed connection.</p>' : ""}
+      ${guidance === "cleanup" ? '<p class="ic-muted">No single safe cleanup target is established here. Keep the hold in place.</p>' : ""}
+      ${repair ? `<button type="button" id="run-readiness-repair" class="ic-pill ic-pill-run">${esc(repair)}</button>` : ""}
+      ${remaining.length || morePledges.length ? `<details class="ic-run-check-details" id="run-other-checks"><summary>Other checks (${remaining.length + morePledges.length})</summary>
+        <ul>${remaining.map(i => `<li>${esc(i.title)}${i.detail ? ": " + esc(i.detail) : ""}</li>`).join("")}${morePledges.map(t => `<li>Confirm test phone: ${esc(t.label)}</li>`).join("")}</ul></details>` : ""}
+      ${savedOwnedPlanInfo(val.owned_plan)}
+      ${renderRunPlanReview(state, val, context.planContext)}
+      ${renderBlueprintPlanReview(context.planContext?.plan || state.scenario, val)}
+      ${renderAppVersionSection(val, pinPhoneLabel, {liveCheck:true})}
+      ${renderRunCheckDetails(val, pinPhoneLabel)}
+      <div class="ic-dialog-actions"><button id="run-readiness-recheck" type="button" class="ic-pill">Check again</button></div>`;
+    if (repair) $("#run-readiness-repair").onclick = () => {
+      if (!current()) { scopeChanged(); return; }
+      if (draftRepair) {
+        dlg.close();
+        if (draftRepair.mapping && !state.devices.length) {
+          const phones = $("#device-pill"); phones?.click();
+        } else void openNodeConfig(draftRepair.node.id, {focusField:draftRepair.field});
+      } else if (primary === pledge && chosen) {
+        preferredId = chosen.id;
+        const scopedCurrent = () => current() && chosen.stillExact();
+        if (!scopedCurrent()) { recheck(); return; }
+        openTestDevicePledge(chosen.id, {current:scopedCurrent, recheck, label:chosen.label});
+      } else if (guidance) {
+        openAboutModal({kind:"guide", topic:guidance, targets:targetList, current, recheck});
+      } else {
+        const selected = cleanup ? [cleanup] : targets;
+        const scopedCurrent = () => current() && selected.every(t => t.stillExact());
+        if (!scopedCurrent()) { recheck(); return; }
+        openAboutModal({targets:selected, kind:cleanup ? "cleanup" : "setup", current:scopedCurrent, recheck});
+      }
+    };
+    $("#run-readiness-recheck").onclick = recheck;
+    backToPlan(); dlg.showModal();
+    ($("#run-readiness-repair") || $("#run-readiness-recheck")).focus();
+    return true;
+  }
+  async function registerReviewedBundle(bundle) {
+    const review = await api("integrations/import-preview", bundle);
+    if (!review.review_digest || review.disposition === "blocked") {
+      toast(review.reason, true);
+      return null;
+    }
+    const identity = [review.platform, review.package, review.integration_version].filter(Boolean).join(" · ");
+    const files = (review.files || []).join(", ");
+    if (!window.confirm([review.reason, identity, files,
+      "Custom code runs locally when selected. Register only code you trust."].filter(Boolean).join("\n\n"))) return null;
+    return api("integrations/import", { bundle, review_digest: review.review_digest });
+  }
+
+  async function watchCompatibility(batch, panel) {
+    state.activeCompatibilityId = batch.id;
+    $("#compat-stop-btn").hidden = false;
+    try {
+      while (["running", "cancelling"].includes(batch.state)) {
+        if (panel?.isConnected) {
+          const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(batch.started_at)) / 1000));
+          panel.textContent = [
+            batch.state === "cancelling" ? "Stopping" : batch.current_action || "Preparing compatibility test",
+            Number.isFinite(elapsed) ? elapsed + "s" : "",
+            batch.total ? batch.actions.length + "/" + batch.total + " assessed" : "",
+          ].filter(Boolean).join(" · ");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        batch = await api("compatibility-runs/" + encodeURIComponent(batch.id));
+      }
+      if (!batch.result) {
+        if (panel?.isConnected) panel.textContent = batch.error || "The batch requires review.";
+        playSound("execution", "review");
+        toast(batch.error || "Compatibility batch requires review.", true);
+        return null;
+      }
+      if (!panel?.isConnected) toast("Compatibility batch " + batch.state.replace("_", " ") + ".");
+      return batch.result;
+    } catch (error) {
+      toast("Status unavailable. Stop remains available for this batch.", true);
+      throw error;
+    } finally {
+      if (!["running", "cancelling"].includes(batch.state)) {
+        state.activeCompatibilityId = "";
+        $("#compat-stop-btn").hidden = true;
+      }
+    }
+  }
+
+  function renderPlannedEffects(plan, checked, mode, selectedIds = []) {
+    const expanded = new Map();
+    for (const node of plan.nodes) {
+      if (node.kind === "action") expanded.set(node.id, { ...node, parentId: node.id });
+      if (node.kind !== "blueprint") continue;
+      for (const child of checked.blueprint_step_states?.[node.id] || []) {
+        if (child.expanded_node_id) expanded.set(child.expanded_node_id, { ...child, parentId: node.id });
+      }
+    }
+    const selected = mode === "selected" ? new Set(selectedIds) : null;
+    const ordered = Array.isArray(checked.execution_plan) ? checked.execution_plan.flat() : [];
+    const actions = ordered.flatMap(id => {
+      const row = expanded.get(id);
+      return row && (!selected || selected.has(id) || selected.has(row.parentId)) ? [{ ...row, id }] : [];
+    });
+    // Only interpret the checked scope. Do not substitute the whole board for an unavailable subset.
+    const missing = !actions.length || ordered.some(id => !expanded.has(id)) ||
+      (selected && [...selected].some(id => !actions.some(row => row.id === id || row.parentId === id)));
+    const targets = new Map((checked.layers?.operational?.devices || []).map(row => [row.device_id, row]));
+    const isSupervised = id => targets.get(id)?.transport_qualification === "supervised_bench";
+    const phoneLabel = id => {
+      const phone = state.devices.find(row => row.id === id);
+      return phone ? runPhoneLabel(phone) : "Phone not established";
+    };
+    const rows = actions.slice(0, 24).map(row => {
+      const app = state.apps?.[row.app_id];
+      const action = app?.actions?.find(entry => entry.id === row.action_id);
+      const resolved = checked.resolved_configs?.[row.id];
+      const pinned = isSupervised(row.device_id) && app?.commit && app.commit === state.config?.native_distribution?.revision;
+      let effect = "App effect not established.";
+      if (pinned && row.app_id === "google_chrome" && row.action_id === "visit_url_new_tab" &&
+          resolved?.inputs?.url_string === "about:blank") {
+        effect = "Opens the blank page in a new Chrome tab, changing the tab state.";
+      } else if (pinned && row.app_id === "settings" && row.action_id === "get_brightness") {
+        effect = "Opens the display settings and reads the brightness setting.";
+      } else if (state.stateModels?.[row.app_id]?.actions?.[row.action_id]?.effect === "state_changing") {
+        effect = "The catalogue flags a possible app or device change; the exact effect is not established.";
+      }
+      const screenshot = resolved?.policies?.capture_screenshot;
+      const capture = screenshot === true ? (isSupervised(row.device_id)
+        ? "Step screenshot requested, but reviewed Normal runs require it off." : "Step screenshot requested.")
+        : screenshot === false ? "Step screenshot not requested." : "Step screenshot setting not established.";
+      const peer = row.target_device_id || resolved?.recipient_check?.target_device_id;
+      const target = phoneLabel(row.device_id) + (peer ? " · Other phone: " + phoneLabel(peer) : "");
+      // Deliberately exclude plan-supplied labels, URLs, message bodies and session inputs.
+      return `<li><strong>${esc([app?.name, action?.label || "Action details not established"].filter(Boolean).join(" · "))}</strong>
+        <small>${esc(target)}</small><small>${esc(effect)} ${esc(capture)}</small></li>`;
+    }).join("");
+    return `<section class="ic-check-section" aria-label="Planned effects and capture">
+      <h3>Planned effects and capture</h3>
+      <p>Starting can change the test phones. A driver session may temporarily change helper apps or settings. Canvas can save run and diagnostic logs locally.</p>
+      ${rows ? `<ul class="ic-run-effect-list">${rows}</ul>` : ""}
+      ${missing ? '<p>Some action or phone details are not established by this check.</p>' : ""}
+      ${actions.length > 24 ? '<p>First 24 checked actions shown. Review the remaining steps in the plan.</p>' : ""}
+      ${state.recActiveId && actions.some(row => isSupervised(row.device_id))
+        ? '<p>Stop recording before a reviewed Normal phone run.</p>' : ""}
+    </section>`;
+  }
+
+  function scopedPhoneList(rows) {
+    if (!rows.length) return "<p>No assigned phones in this run.</p>";
+    return "<p>Phones in this run:</p><ul>" + rows.map(row => {
+      const d = state.devices.find(phone => phone.id === row.device_id);
+      const label = d ? runPhoneLabel(d) : "Previously assigned phone (unavailable)";
+      return `<li>${row.roles.length ? "<strong>" + esc(row.roles.join(" / ")) + "</strong>: " : ""}${esc(label)} · ${esc(row.uses.join(" and "))}</li>`;
+    }).join("") + "</ul>";
+  }
+
+  function savedOwnedPlanInfo(info) {
+    if (!info || info.schema !== "canvas.owned-saved-plan/1") return "";
+    const steps = info.steps.length, links = info.dependencies.length;
+    let explanation = "";
+    if (info.blockers.includes("linked_physical_actions_not_qualified"))
+      explanation = "This driver setup cannot run linked steps. Nothing will run, including the first step.";
+    else if (info.blockers.includes("additional_physical_operation_not_qualified"))
+      explanation = "This setup covers one reviewed action per phone, not another action on the same phone.";
+    else if (info.blockers.length)
+      explanation = "The saved plan is outside the actions covered by this driver setup.";
+    else
+      explanation = "The saved actions match the shape this setup can review. A driver response is not an observed phone result.";
+    return `<section id="saved-owned-plan-scope" aria-label="Saved run scope"><strong>Saved run scope</strong>
+      <p>Revision ${Number(info.revision)} · ${steps} ${steps === 1 ? "step" : "steps"} · ${links} ${links === 1 ? "link" : "links"}. ${explanation}</p></section>`;
+  }
+
+  function confirmPhysicalRun(plan, mode, selectedIds, iterations, drift, phones, planReview, checked) {
+    const dlg = $("#aux-dialog");
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    const scope = mode === "selected" ? selectedIds.length + " selected steps"
+      : (mode === "repeat" ? "Full plan × " + iterations : "Full plan");
+    $("#aux-dialog-title").textContent = "Run on real phones?";
+    $("#aux-dialog-body").innerHTML = `
+      <p><strong>${esc(plan.name)}</strong> · revision ${Number(plan.revision)} · ${esc(scope)}</p>
+      ${scopedPhoneList(phones)}
+      ${savedOwnedPlanInfo(checked?.owned_plan)}
+      ${planReview}
+      ${renderPlannedEffects(plan, checked, mode, selectedIds)}
+      <p>Nothing has started. By choosing Run on real phones, confirm that the test phones and accounts are authorised for these actions and the records they may create.</p>
+      ${drift ? "<p>The app version differs from the saved pin. This run is exploratory only.</p>" : ""}
+      <div class="ic-dialog-actions">
+        <button type="button" id="cancel-live-btn" class="ic-pill">Cancel</button>
+        <button type="button" id="confirm-live-btn" class="ic-pill ic-pill-run">Run on real phones</button>
+      </div>`;
+    return new Promise(resolve => {
+      let accepted = false;
+      dlg.addEventListener("close", () => resolve(accepted), { once: true });
+      $("#cancel-live-btn").onclick = () => dlg.close();
+      $("#confirm-live-btn").onclick = () => { accepted = true; dlg.close(); };
+      dlg.showModal();
+      $("#cancel-live-btn").focus();
+    });
+  }
+
+  const dispatchState = { pending: false };
+  async function runScenario(overrideSelectedIds = null, exploratoryFingerprint = "") {
+    if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
+    if (!$("#node-card")?.hidden && isNodeCardDirty()) {
+      toast("Apply or discard the open action first.", true);
+      return;
+    }
+    dispatchState.pending = true;
+    renderRunModeControl();
+    try {
+      await prepareRun(overrideSelectedIds, exploratoryFingerprint);
+    } finally {
+      dispatchState.pending = false;
+      renderRunModeControl();
+    }
+  }
+
+  async function prepareRun(overrideSelectedIds, exploratoryFingerprint) {
+    const manual = state.scenario.nodes.find(manualActivity);
+    if (manual) {
+      const dlg = $("#aux-dialog");
+      $("#aux-dialog-title").textContent = "Manual activity in this plan";
+      $("#aux-dialog-body").innerHTML = `<p>Follow and record <strong>${esc(manual.label)}</strong> yourself.
+        Canvas cannot run this plan or automatically continue after the activity.</p>
+        <div class="ic-dialog-actions"><button type="button" id="run-review-manual" class="ic-pill">Open manual activity</button></div>`;
+      $("#run-review-manual").onclick = () => {
+        dlg.close();
+        void openNodeConfig(manual.id);
+      };
+      dlg.showModal();
+      $("#run-review-manual").focus();
+      return;
+    }
+    if (!state.config?.preview && detectScenarioTargetMix().isMixed) {
+      playSound("alerts", "warning");
+      toast("This workflow mixes Demo fixtures and other device records. Review the assigned phones.", true);
+      return;
+    }
+    if (!state.scenario.nodes.length) {
+      toast("Add an action or open a saved plan first.");
+      return;
+    }
+    const needsSave = !state.scenario.id || isScenarioDirty();
+    // Normal review checks the current draft without writing it. Execution
+    // still requires an explicitly saved, freshly reviewed exact revision.
+    if (state.config.preview && needsSave) {
+      const saved = await saveCurrentScenario();
+      if (!saved || state.scenario !== saved || isScenarioDirty()) {
+        toast("Finish saving your latest changes before starting.", true);
+        return;
+      }
+    }
+    const returnToDraft = (planReview) => {
+      $("#aux-dialog-title").textContent = "Save this plan before running";
+      $("#aux-dialog-body").innerHTML = planReview + '<p>Review did not save your draft or start a run. Return to the plan, give it a name if needed, and save it. Then choose Run again to check the saved revision.</p><div class="ic-dialog-actions"><button type="button" id="return-unsaved-run" class="ic-pill">Return to plan</button></div>';
+      $("#return-unsaved-run").onclick = () => {
+        $("#aux-dialog").close();
+        $("#run-btn")?.focus();
+      };
+      $("#aux-dialog").showModal();
+      $("#return-unsaved-run").focus();
+    };
+    const sourceDraft = state.scenario;
+    const plan = structuredClone(sourceDraft);
+    const statusScope = captureRunStatusScope(state);
+    const snapshot = scenarioDirtyFingerprint(plan);
+    const context = reviewContext();
+    const changed = () => !context.current() || state.scenario.id !== plan.id || state.scenario.revision !== plan.revision ||
+      scenarioDirtyFingerprint() !== snapshot;
+    const mode = state.config.rehearsal_available ? "complete" : (state.runMode || "complete");
+    if (normalModeNeedsComplete(state, mode, plan)) {
+      const dlg = $("#aux-dialog");
+      $("#aux-dialog-title").textContent = "Live runs use Complete";
+      $("#aux-dialog-body").innerHTML = '<p>This Windows build runs complete plans on test phones. In Run options, choose Run complete scenario and review it again. No phone was checked or approved for this mode.</p><div class="ic-dialog-actions"><button id="run-readiness-close" class="ic-pill" type="button">Return to plan</button></div>';
+      $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
+      dlg.showModal(); $("#run-readiness-close").focus();
+      return;
+    }
+    const selectedIds = overrideSelectedIds || (mode === "selected" ? Array.from(state.selectedNodes) : []);
+    const planContext = {plan, mode, selectedIds, iterations: state.repeatIterations, draft: needsSave, liveCheck: !state.config.preview};
+    context.planContext = planContext;
+    const planReview = (check) => renderRunPlanReview(state, check, planContext) + (check ? renderBlueprintPlanReview(plan, check, mode === "selected" ? selectedIds : null) + (mode === "selected" ? "" : renderAppVersionSection(check, pinPhoneLabel, {liveCheck: !state.config.preview})) : "");
+    if (mode === "selected") {
+      if (!selectedIds.length) {
+        toast("Select one or more boxes on the canvas to run.", true);
+        return;
+      }
+      const scope = () => JSON.stringify([
+        state.runMode, state.repeatIterations, [...state.selectedNodes].sort(), state.selectedEdgeId,
+        state.recActiveId, state.config?.preview, state.config?.rehearsal_available,
+      ]);
+      const scopeBefore = scope();
+      const sub = await api("scenarios/validate-subset", { scenario: plan, selected_node_ids: selectedIds });
+      if (changed() || state.scenario !== sourceDraft || scope() !== scopeBefore) {
+        throw new Error("The plan or selection changed during checks. Review it again.");
+      }
+      // A live Normal bench can only admit complete plans. Unknown targets do
+      // not inherit a green whole-plan check; explicit fixtures keep their
+      // existing nonphysical validation/refusal path.
+      const structuralOnly = !state.config.preview && !isExplicitFixtureScope(state, plan, selectedIds);
+      if (!sub.valid) {
+        $("#aux-dialog-title").textContent = "Selected action prerequisites";
+        $("#aux-dialog-body").innerHTML = `
+          ${planReview(null)}
+          <p>${esc(sub.message)}</p>
+          <div class="ic-dialog-actions">
+            <button type="button" id="run-include-prereqs-btn" data-expanded-ids="${esc(JSON.stringify(sub.expanded_node_ids || []))}" class="ic-pill ic-pill-run">Include prerequisites and review</button>
+          </div>
+        `;
+        $("#aux-dialog").showModal();
+        return;
+      }
+      if (structuralOnly) {
+        const dlg = $("#aux-dialog");
+        $("#aux-dialog-title").textContent = "Selected actions checked";
+        $("#aux-dialog-body").innerHTML = planReview(null) +
+          '<p>The selected actions include their prerequisites. This Windows build runs complete plans only. Your draft and selection are unchanged.</p>' +
+          '<div class="ic-dialog-actions"><button id="run-readiness-close" type="button" class="ic-pill">Return to plan</button></div>';
+        $("#run-readiness-close").onclick = () => { dlg.close(); $("#run-btn")?.focus(); };
+        dlg.showModal();
+        $("#run-readiness-close").focus();
+        return;
+      }
+    }
+
+    const val = await api("scenarios/validate", { ...plan, require_live_devices: !state.config.preview });
+    if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
+    planContext.iterations = state.repeatIterations;
+    state.lastValidation = val;
+    state.validationUnavailable = false;
+    rememberRunStatusCheck(state, val, () => statusScope() && context.current(),
+      mode === "complete" && !needsSave && !exploratoryFingerprint);
+    state.nodeIssues = val.node_issues || {};
+    state.nodeFixes = val.node_fixes || {};
+    renderCanvas();
+    if (!val.valid) {
+      const issues = val.errors || [];
+      const drift = issues.filter((item) => String(item.message || "").startsWith("Version drift on ") && item.fix?.kind === "repair_commission");
+      const exactDriftReview = !state.config.preview && val.normal_run_readiness?.can_request_one_drift_run === true
+        && val.logical_valid && drift.length === issues.length && drift.length > 0
+        && mode === "complete" && !state.recActiveId && !selectedIds.length;
+      if (!exactDriftReview || (exploratoryFingerprint && exploratoryFingerprint !== val.fingerprint)) {
+        playSound("alerts", "warning");
+        if (!showNormalRunBlockers(val, context, "", true)) showValidationDialog(val, planContext);
+        return;
+      }
+      if (needsSave) { returnToDraft(planReview(val)); return; }
+      if (!exploratoryFingerprint) {
+        playSound("alerts", "warning");
+        showExploratoryExecutionDialog(val, overrideSelectedIds, planReview(val));
+        return;
+      }
+    }
+    if (!state.config.preview && (val.layers?.operational?.devices || []).some(
+      phone => phone.transport_qualification === "not_qualified"
+    )) {
+      if (!showNormalRunBlockers(val, context, "", true)) showValidationDialog(val, planContext);
+      return;
+    }
+    if (!state.config.preview && showNormalRunBlockers(val, context)) return;
+    if (!state.config.preview && needsSave) { returnToDraft(planReview(val)); return; }
+    const iterations = mode === "repeat" ? state.repeatIterations : 1;
+    let srun;
+    if (state.config.preview) {
+      if (val.rehearsal?.supported === false) {
+        showValidationDialog(val, planContext);
+        return;
+      }
+      if (!state.config.rehearsal_available) {
+        toast("Plan checked. This preview cannot run on a phone.");
+        return;
+      }
+      srun = await api("scenarios/rehearse", {
+        scenario_id: plan.id, revision: plan.revision, fingerprint: val.fingerprint,
+      });
+    } else {
+      const {phones} = await api("scenarios/phone-scope", {scenario:plan, selected_node_ids:mode === "selected" ? selectedIds : []});
+      if (changed()) throw new Error("The plan changed. Check the phone assignments again.");
+      if (mode === "step") {
+        openStepRunConfirmDialog(exploratoryFingerprint, val.fingerprint, phones, planReview(val), renderPlannedEffects(plan, val, mode));
+        return;
+      }
+      if (!await confirmPhysicalRun(plan, mode, selectedIds, iterations, exploratoryFingerprint, phones, planReview(val), val)) return;
+      if (changed()) throw new Error("The plan changed. Check it again.");
+      const reviewedDigest = val.owned_plan?.digest;
+      if (typeof reviewedDigest !== "string" || !/^[0-9a-f]{64}$/.test(reviewedDigest)) {
+        throw new Error("The saved plan was not reviewed for this run. Reopen the saved revision and check its phone assignments.");
+      }
+      const grant = exploratoryFingerprint ? (await api("scenarios/exploratory-authorisation", {
+        scenario: plan, fingerprint: exploratoryFingerprint, mode, iterations,
+        selected_node_ids: selectedIds, confirmed_physical_artifacts: true,
+      })).grant : "";
+      const request = {
+        scenario: plan, checked_fingerprint: val.fingerprint, mode, iterations,
+        selected_node_ids: selectedIds,
+        confirmed_physical_artifacts: true, recording_session_id: state.recActiveId,
+        exploratory_grant: grant,
+        owned_plan_digest: reviewedDigest,
+      };
+      const approval = await api("scenarios/normal-approval", request);
+      if (changed()) throw new Error("The plan changed after approval. Check it again.");
+      srun = await api("scenarios/execute", { ...request, normal_approval: approval.approval });
+    }
+    if (changed() || srun.scenario_id !== plan.id || Number(srun.scenario_revision) !== Number(plan.revision)) {
+      await refreshRunsSummaryBadge();
+      toast("The run belongs to a different revision. Open Runs to inspect it. Your draft is unchanged.", true);
+      return;
+    }
+    state.activeRunId = srun.id;
+    state.lastRunId = srun.id;
+    state.activeRun = srun;
+    state.bpActiveRep = {};
+    closeExecNodePopover();
+    $("#run-btn").hidden = true;
+    $("#run-mode-btn").hidden = true;
+    $("#logs-btn").hidden = false;
+    renderCanvas();
+    playSound("execution", "start");
+    startRunPolling();
+  }
+
+  return { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
+    watchCompatibility, dispatchState, runScenario };
+}

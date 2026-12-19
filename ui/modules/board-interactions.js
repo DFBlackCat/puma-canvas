@@ -1,0 +1,523 @@
+// Board pointer and wheel listeners share one gesture state with inventory.
+export function bindBoardInteractions({
+  $, $$, pointerState, state, api, applyCamera, applyFix, closeNodeCard, closePopovers,
+  guardMatchingRunOverlayEdit, isMatchingRunOverlayActive, isNodeCardDirty, openBlueprintDiffModal,
+  openExecNodePopover, openNodeConfig, openQuickDevicePicker, openQuickSearch, playSound,
+  positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
+  renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
+  screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport, snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
+  toggleBlueprintExpanded, validateCurrentScenario, zoomAround
+}) {
+  const vp = $("#canvas-viewport");
+  vp.addEventListener("click", event => {
+    const button = event.target.closest("[data-assign-blueprint-role]");
+    if (!button || guardMatchingRunOverlayEdit("assign a blueprint role")) return;
+    const nodeId = button.closest("[data-node-id]")?.dataset.nodeId;
+    if (nodeId) void openNodeConfig(nodeId, {focusField:"bp_role:"+button.dataset.assignBlueprintRole});
+  });
+  const dropLane = event => event.target.closest("[data-phone-lane]");
+  const clearLaneHighlights = () => $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
+  vp.addEventListener("dragover", (e) => {
+    const isActionDrag = e.dataTransfer.types.includes("application/x-puma-action");
+    const isBpDrag = e.dataTransfer.types.includes("application/x-puma-blueprint");
+    if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); return; }
+    if (!isActionDrag && !isBpDrag) return;
+    e.preventDefault();
+    const hint = $("#snap-hint");
+    pointerState.snapTarget = null;
+    for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
+    if (lanePlacementView()) {
+      hint.hidden = true;
+      const lane = dropLane(e);
+      clearLaneHighlights();
+      lane?.classList.add("is-drop-target");
+      e.dataTransfer.dropEffect = lane ? "copy" : "none";
+      return;
+    }
+    if (pointerState.draggingInventory && state.selectedNodes.size === 1) {
+      const selId = Array.from(state.selectedNodes)[0];
+      const sel = state.scenario.nodes.find((n) => n.id === selId);
+      if (sel) {
+        const pt = screenToCanvas(e.clientX, e.clientY);
+        const nearSel = pt.x >= sel.x + 50 && pt.x <= sel.x + 440 && Math.abs(pt.y - (sel.y + 24)) <= 115;
+        if (nearSel) {
+          const compat = pointerState.draggingInventory.kind === "blueprint"
+            ? state.bpNextCompat?.blueprints?.[pointerState.draggingInventory.bpId]
+            : state.nextCompat?.apps?.[pointerState.draggingInventory.appId]?.[pointerState.draggingInventory.actionId];
+          const blocked = compat?.status === "incompatible";
+          const xOffset = sel.kind === "blueprint" ? 280 : 240;
+          const yTaken = state.scenario.nodes.some((n) => n.id !== sel.id && Math.abs(n.x - (sel.x + xOffset)) < 120 && Math.abs(n.y - sel.y) < 60);
+          pointerState.snapTarget = {
+            nodeId: sel.id,
+            blocked,
+            x: sel.x + xOffset,
+            y: yTaken ? sel.y + 92 : sel.y,
+            reason: compat?.reason || (blocked ? "Incompatible direct successor." : `Snap & connect after ${sel.label}`),
+          };
+          const selEl = $(`.ic-node[data-node-id="${CSS.escape(sel.id)}"]`);
+          selEl?.classList.add(blocked ? "ic-snap-blocked" : "ic-snap-ready");
+          hint.textContent = blocked ? `Cannot connect: ${compat.reason}` : `Snap & connect after ${sel.label}`;
+          hint.classList.toggle("ic-snap-hint-blocked", blocked);
+          hint.style.left = `${e.clientX + 14}px`;
+          hint.style.top = `${e.clientY + 14}px`;
+          hint.hidden = false;
+          if (blocked) e.dataTransfer.dropEffect = "none";
+          return;
+        }
+      }
+    }
+    hint.hidden = true;
+  });
+  vp.addEventListener("dragleave", (e) => {
+    if (lanePlacementView()) {
+      if (!(e.relatedTarget instanceof Node) || !dropLane(e)?.contains(e.relatedTarget)) clearLaneHighlights();
+      return;
+    }
+    if (e.target === vp) {
+      pointerState.snapTarget = null;
+      $("#snap-hint").hidden = true;
+      for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
+    }
+  });
+  vp.addEventListener("drop", (e) => {
+    if (e.dataTransfer.types.includes("Files")) {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer.files || []);
+      if (files.length === 1 && /\.portable\.json$/i.test(files[0].name)) {
+        if (!guardMatchingRunOverlayEdit("review a portable plan")) showPortableImport(files[0]);
+      } else {
+        toast("No file was opened. Drop one .portable.json plan, use the Blueprints tab, or Load to check a run ZIP.");
+      }
+      return;
+    }
+    const rawAct = e.dataTransfer.getData("application/x-puma-action");
+    const rawBp = e.dataTransfer.getData("application/x-puma-blueprint");
+    $("#snap-hint").hidden = true;
+    clearLaneHighlights();
+    for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
+    if (!rawAct && !rawBp) return;
+    e.preventDefault();
+    if (guardMatchingRunOverlayEdit("drop new items onto the canvas")) {
+      pointerState.snapTarget = null;
+      pointerState.draggingInventory = null;
+      return;
+    }
+    const snap = pointerState.snapTarget;
+    pointerState.snapTarget = null;
+    pointerState.draggingInventory = null;
+    if (lanePlacementView()) {
+      const lane = dropLane(e);
+      if (!lane) {
+        toast("Drop this inside a named phone lane.");
+        return;
+      }
+      let item;
+      try {
+        item = rawBp ? { ...JSON.parse(rawBp), kind: "blueprint" } : { ...JSON.parse(rawAct), kind: "action" };
+      } catch {
+        toast("That item could not be added.");
+        return;
+      }
+      const point = screenToCanvas(e.clientX - 86, e.clientY - 24);
+      placePhoneLaneItem(lane.dataset.phoneLane, item, { point });
+      return;
+    }
+    if (snap?.blocked) {
+      toast(snap.reason || "Cannot connect incompatible direct successor.", true);
+      return;
+    }
+    const pt = screenToCanvas(e.clientX, e.clientY);
+    if (rawBp) {
+      const { bpId } = JSON.parse(rawBp);
+      const bp = (state.blueprints || []).find((b) => b.id === bpId);
+      if (snap && !snap.blocked) settlePointerDrop(spawnBlueprintNode(bp, snap.x, snap.y, snap.nodeId));
+      else settlePointerDrop(spawnBlueprintNode(bp, pt.x - 110, pt.y - 24));
+      return;
+    }
+    const { appId, actionId } = JSON.parse(rawAct);
+    if (snap && !snap.blocked) {
+      settlePointerDrop(spawnActionNode(appId, actionId, snap.x, snap.y, snap.nodeId));
+      return;
+    }
+    settlePointerDrop(spawnActionNode(appId, actionId, pt.x - 75, pt.y - 20));
+  });
+
+  // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("[data-assign-blueprint-role]")) return;
+    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) {
+      return;
+    }
+    closePopovers();
+    if (!$("#node-card")?.hidden && isNodeCardDirty()) {
+      requestCloseNodeCard();
+      return;
+    }
+    closeNodeCard();
+
+    const outPort = e.target.closest(".ic-port-out");
+    if (outPort) {
+      if (guardMatchingRunOverlayEdit("connect nodes")) return;
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      pointerState.dragMode = "wire";
+      pointerState.wireTemp = { fromNode: outPort.dataset.node, toX: pt.x, toY: pt.y };
+      vp.classList.add("ic-wiring");
+      return;
+    }
+
+    const bpToggle = e.target.closest("[data-bp-toggle]");
+    if (bpToggle) {
+      toggleBlueprintExpanded(bpToggle.dataset.bpToggle);
+      return;
+    }
+    const bpRepPick = e.target.closest("[data-bp-rep-pick]");
+    if (bpRepPick) {
+      state.bpActiveRep = {
+        ...(state.bpActiveRep || {}),
+        [bpRepPick.dataset.bpRepPick]: Number(bpRepPick.dataset.bpRep || 1),
+      };
+      renderCanvas();
+      return;
+    }
+    const bpUpgrade = e.target.closest("[data-bp-upgrade]");
+    if (bpUpgrade) {
+      if (guardMatchingRunOverlayEdit("upgrade blueprint")) return;
+      void openBlueprintDiffModal(bpUpgrade.dataset.bpUpgrade);
+      return;
+    }
+    const bpStepFix = e.target.closest("[data-fix-bp-step]");
+    if (bpStepFix) {
+      if (guardMatchingRunOverlayEdit("modify blueprint step")) return;
+      try {
+        const fx = JSON.parse(bpStepFix.dataset.fixBpStep || "{}");
+        if (fx?.kind) void applyFix(fx);
+      } catch { /* ignore */ }
+      return;
+    }
+
+    const nodeEl = e.target.closest(".ic-node");
+    if (nodeEl) {
+      const nid = nodeEl.dataset.nodeId;
+      const quickDev = e.target.closest("[data-quick-device]");
+      const fixBtn = e.target.closest("[data-fix-node]");
+      const execBtn = e.target.closest("[data-inspect-exec-node]");
+      const missingBtn = e.target.closest("[data-missing-node]");
+      if (e.shiftKey) {
+        if (state.selectedNodes.has(nid)) state.selectedNodes.delete(nid);
+        else state.selectedNodes.add(nid);
+      } else if (!state.selectedNodes.has(nid)) {
+        state.selectedNodes = new Set([nid]);
+      }
+      state.selectedEdgeId = "";
+      for (const el of $$(".ic-node")) {
+        el.classList.toggle("ic-selected", state.selectedNodes.has(el.dataset.nodeId));
+      }
+      renderRunModeControl();
+      void refreshNextCompat();
+      const startPt = screenToCanvas(e.clientX, e.clientY);
+      const origins = Object.fromEntries(
+        Array.from(state.selectedNodes).map((id) => {
+          const n = state.scenario.nodes.find((x) => x.id === id);
+          return [id, { x: n.x, y: n.y }];
+        })
+      );
+      pointerState.dragMode = {
+        type: "nodes",
+        startPt,
+        origins,
+        snapshotted: false,
+        quickDeviceId: quickDev?.dataset.quickDevice || "",
+        fixNodeId: fixBtn?.dataset.fixNode || "",
+        execInspectNodeId: execBtn?.dataset.inspectExecNode || "",
+        execAnchorEl: execBtn || null,
+        missingNodeId: missingBtn?.dataset.missingNode || "",
+        missingField: missingBtn?.dataset.missingField || "",
+      };
+      return;
+    }
+
+    const edgeEl = e.target.closest(".ic-edge-path");
+    if (edgeEl) {
+      state.selectedEdgeId = edgeEl.dataset.edgeId;
+      state.selectedNodes.clear();
+      state.nextCompat = null;
+      renderInventory();
+      renderCanvas();
+      return;
+    }
+
+    const badgeBtn = e.target.closest("[data-edge-badge]");
+    if (badgeBtn) {
+      if (guardMatchingRunOverlayEdit("change edge condition")) return;
+      const edge = state.scenario.edges.find((x) => x.id === badgeBtn.dataset.edgeBadge);
+      if (edge) {
+        snapshotHistory();
+        const order = ["always", "on_success", "on_failure"];
+        edge.condition = order[(order.indexOf(edge.condition || "always") + 1) % order.length];
+        state.selectedEdgeId = edge.id;
+        renderCanvas();
+      }
+      return;
+    }
+
+    // Empty canvas: Shift = Marquee select, else Pan
+    state.selectedEdgeId = "";
+    if (!e.shiftKey) state.selectedNodes.clear();
+    if (e.shiftKey) {
+      pointerState.dragMode = { type: "marquee", startX: e.clientX, startY: e.clientY };
+    } else {
+      pointerState.dragMode = { type: "pan", startX: e.clientX, startY: e.clientY, origPanX: state.panX, origPanY: state.panY };
+      vp.classList.add("ic-panning");
+    }
+    state.nextCompat = null;
+    renderInventory();
+    renderCanvas();
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!pointerState.dragMode) return;
+    if (pointerState.dragMode === "wire") {
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      pointerState.wireTemp.toX = pt.x;
+      pointerState.wireTemp.toY = pt.y;
+      renderCanvas();
+    } else if (pointerState.dragMode.type === "pan") {
+      state.panX = pointerState.dragMode.origPanX + (e.clientX - pointerState.dragMode.startX);
+      state.panY = pointerState.dragMode.origPanY + (e.clientY - pointerState.dragMode.startY);
+      applyCamera();
+    } else if (pointerState.dragMode.type === "nodes") {
+      if (isMatchingRunOverlayActive()) return;
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      const dx = pt.x - pointerState.dragMode.startPt.x;
+      const dy = pt.y - pointerState.dragMode.startPt.y;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      if (!pointerState.dragMode.snapshotted) {
+        snapshotHistory();
+        pointerState.dragMode.snapshotted = true;
+      }
+      for (const [id, orig] of Object.entries(pointerState.dragMode.origins)) {
+        const n = state.scenario.nodes.find((x) => x.id === id);
+        if (n) { n.x = Math.round(orig.x + dx); n.y = Math.round(orig.y + dy); }
+      }
+      renderCanvas();
+    } else if (pointerState.dragMode.type === "marquee") {
+      const rect = vp.getBoundingClientRect();
+      const x1 = Math.min(pointerState.dragMode.startX, e.clientX) - rect.left;
+      const y1 = Math.min(pointerState.dragMode.startY, e.clientY) - rect.top;
+      const w = Math.abs(e.clientX - pointerState.dragMode.startX);
+      const h = Math.abs(e.clientY - pointerState.dragMode.startY);
+      const m = $("#marquee");
+      m.hidden = false;
+      m.style.left = `${x1}px`;
+      m.style.top = `${y1}px`;
+      m.style.width = `${w}px`;
+      m.style.height = `${h}px`;
+    }
+  });
+
+  window.addEventListener("pointerup", async (e) => {
+    if (!pointerState.dragMode) return;
+    if (pointerState.dragMode === "wire") {
+      const targetNode = e.target.closest(".ic-node");
+      const inPort = e.target.closest(".ic-port-in");
+      const toId = inPort?.dataset.node || targetNode?.dataset.nodeId;
+      const fromId = pointerState.wireTemp?.fromNode;
+      pointerState.wireTemp = null;
+      pointerState.dragMode = null;
+      vp.classList.remove("ic-wiring");
+      if (fromId && toId && toId !== fromId && !state.scenario.edges.some((x) => x.from === fromId && x.to === toId)) {
+        const toNode = state.scenario.nodes.find((x) => x.id === toId);
+        const wouldCreateCycle = () => {
+          const adj = new Map();
+          for (const edge of state.scenario.edges) {
+            if (!adj.has(edge.from)) adj.set(edge.from, []);
+            adj.get(edge.from).push(edge.to);
+          }
+          const seen = new Set();
+          const stack = [toId];
+          while (stack.length) {
+            const cur = stack.pop();
+            if (cur === fromId) return true;
+            if (seen.has(cur)) continue;
+            seen.add(cur);
+            for (const nxt of (adj.get(cur) || [])) stack.push(nxt);
+          }
+          return false;
+        };
+        const wirePlan = scenarioDirtyFingerprint();
+        let blockedMsg = wouldCreateCycle() ? "Circular dependency: connecting these nodes would create a loop." : "";
+        if (!blockedMsg && toNode && toNode.kind === "action") {
+          try {
+            const cls = (state.nextCompat?.selected_node_id === fromId && state.nextCompat.planKey === wirePlan)
+              ? state.nextCompat
+              : await api("scenarios/classify-next", { scenario: state.scenario, selected_node_id: fromId });
+            const compat = cls?.apps?.[toNode.app_id]?.[toNode.action_id];
+            if (compat?.status === "incompatible") blockedMsg = compat.reason;
+          } catch { /* fallback allow */ }
+        } else if (toNode && toNode.kind === "blueprint") {
+          try {
+            const compat = await api("blueprints/classify", {
+              scenario: state.scenario, selected_node_id: fromId, target_node_id: toId,
+            });
+            if (compat?.status === "incompatible") blockedMsg = compat.reason;
+          } catch {
+            blockedMsg = "The placed blueprint could not be checked. Review its pinned steps and try the link again.";
+          }
+        }
+        if (wirePlan !== scenarioDirtyFingerprint()) {
+          toast("The plan changed while checking this link. Try the connection again.", true);
+        } else if (blockedMsg) {
+          toast(`Blocked direct connection: ${blockedMsg}`, true);
+        } else {
+          snapshotHistory();
+          const fromNode = state.scenario.nodes.find((x) => x.id === fromId);
+          if (toNode && !toNode.device_id && fromNode?.device_id) {
+            toNode.device_id = fromNode.device_id;
+          }
+          state.scenario.edges.push({ id: "e-" + Math.random().toString(36).slice(2, 7), from: fromId, to: toId, condition: "always" });
+          playSound("interface", "connect");
+        }
+      }
+      renderCanvas();
+      void validateCurrentScenario(true);
+      void refreshNextCompat();
+      return;
+    } else if (pointerState.dragMode.type === "marquee") {
+      const m = $("#marquee");
+      const r = m.getBoundingClientRect();
+      m.hidden = true;
+      for (const el of $$(".ic-node")) {
+        const nr = el.getBoundingClientRect();
+        if (nr.right >= r.left && nr.left <= r.right && nr.bottom >= r.top && nr.top <= r.bottom) {
+          state.selectedNodes.add(el.dataset.nodeId);
+        }
+      }
+      renderCanvas();
+    } else if (pointerState.dragMode.type === "nodes" && !pointerState.dragMode.snapshotted && pointerState.dragMode.missingNodeId) {
+      if (guardMatchingRunOverlayEdit("edit node inputs")) { pointerState.dragMode = null; vp.classList.remove("ic-panning"); return; }
+      const mField = pointerState.dragMode.missingField ? `in:${pointerState.dragMode.missingField}` : "";
+      void openNodeConfig(pointerState.dragMode.missingNodeId, { focusField: mField });
+    } else if (pointerState.dragMode.type === "nodes" && !pointerState.dragMode.snapshotted && pointerState.dragMode.execInspectNodeId) {
+      const anchor = $(`[data-inspect-exec-node="${CSS.escape(pointerState.dragMode.execInspectNodeId)}"]`) || pointerState.dragMode.execAnchorEl;
+      openExecNodePopover(pointerState.dragMode.execInspectNodeId, anchor);
+    } else if (pointerState.dragMode.type === "nodes" && !pointerState.dragMode.snapshotted && pointerState.dragMode.fixNodeId) {
+      if (guardMatchingRunOverlayEdit("modify node configuration")) { pointerState.dragMode = null; vp.classList.remove("ic-panning"); return; }
+      const fix = state.nodeFixes?.[pointerState.dragMode.fixNodeId] || { kind: "configure_node", node_id: pointerState.dragMode.fixNodeId };
+      void applyFix(fix);
+    } else if (pointerState.dragMode.type === "nodes" && !pointerState.dragMode.snapshotted && pointerState.dragMode.quickDeviceId) {
+      if (guardMatchingRunOverlayEdit("change device assignment")) { pointerState.dragMode = null; vp.classList.remove("ic-panning"); return; }
+      const el = $(`[data-quick-device="${CSS.escape(pointerState.dragMode.quickDeviceId)}"]`);
+      if (el) openQuickDevicePicker(pointerState.dragMode.quickDeviceId, el);
+    }
+    vp.classList.remove("ic-panning");
+    pointerState.dragMode = null;
+  });
+
+  // Double-click box -> contextual configuration card; double-click empty canvas -> quick action search
+  vp.addEventListener("dblclick", (e) => {
+    if (e.target.closest("[data-assign-blueprint-role]")) return;
+    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, [data-inspect-exec-node], .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) return;
+    const bpToggle = e.target.closest("[data-bp-toggle]");
+    if (bpToggle) {
+      toggleBlueprintExpanded(bpToggle.dataset.bpToggle);
+      return;
+    }
+    const bpRepPick = e.target.closest("[data-bp-rep-pick]");
+    if (bpRepPick) {
+      state.bpActiveRep = {
+        ...(state.bpActiveRep || {}),
+        [bpRepPick.dataset.bpRepPick]: Number(bpRepPick.dataset.bpRep || 1),
+      };
+      renderCanvas();
+      return;
+    }
+    const bpUpgrade = e.target.closest("[data-bp-upgrade]");
+    if (bpUpgrade) {
+      if (guardMatchingRunOverlayEdit("upgrade blueprint")) return;
+      void openBlueprintDiffModal(bpUpgrade.dataset.bpUpgrade);
+      return;
+    }
+    const bpStepFix = e.target.closest("[data-fix-bp-step]");
+    if (bpStepFix) {
+      if (guardMatchingRunOverlayEdit("modify blueprint step")) return;
+      try {
+        const fx = JSON.parse(bpStepFix.dataset.fixBpStep || "{}");
+        if (fx?.kind) void applyFix(fx);
+      } catch { /* ignore */ }
+      return;
+    }
+
+    const nodeEl = e.target.closest(".ic-node");
+    if (nodeEl) {
+      if (isMatchingRunOverlayActive()) {
+        if (state.activeRun?.nodes?.[nodeEl.dataset.nodeId]) {
+          openExecNodePopover(nodeEl.dataset.nodeId, nodeEl);
+        } else {
+          void guardMatchingRunOverlayEdit("edit node configuration");
+        }
+      } else {
+        void openNodeConfig(nodeEl.dataset.nodeId);
+      }
+    } else {
+      if (guardMatchingRunOverlayEdit("add action")) return;
+      openQuickSearch(e.clientX, e.clientY);
+    }
+  });
+
+  // Quick-add search & quick device picker handlers
+  $("#quick-search-input")?.addEventListener("input", renderQuickSearchList);
+  $("#quick-search-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      $("#quick-search-pop").hidden = true;
+    } else if (e.key === "Enter") {
+      const first = $("#quick-search-list [data-qs-action]");
+      if (first) first.click();
+    }
+  });
+  $("#quick-search-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-qs-action]");
+    if (!btn) return;
+    if (guardMatchingRunOverlayEdit("add action")) return;
+    const pt = pointerState.quickSearchAnchor || { x: 200, y: 200 };
+    $("#quick-search-pop").hidden = true;
+    spawnActionNode(btn.dataset.qsApp, btn.dataset.qsAction, pt.x - 75, pt.y - 20);
+  });
+  $("#quick-device-pop")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-qd-pick]");
+    if (!btn || !pointerState.quickDeviceNodeId) return;
+    if (guardMatchingRunOverlayEdit("change device assignment")) return;
+    const node = state.scenario.nodes.find((n) => n.id === pointerState.quickDeviceNodeId);
+    if (node) {
+      snapshotHistory();
+      const roleId = btn.dataset.qdRole;
+      if (roleId) node.device_role_id = roleId; else delete node.device_role_id;
+      node.device_id = roleId ? (state.scenario.phone_roles || []).find(r => r.role_id===roleId)?.device_id || "" : btn.dataset.qdPick;
+    }
+    $("#quick-device-pop").hidden = true;
+    pointerState.quickDeviceNodeId = "";
+    renderCanvas();
+    void validateCurrentScenario(true);
+    void refreshNextCompat();
+  });
+
+  // Wheel Zoom
+  vp.addEventListener("wheel", (e) => {
+    if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover")) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    const nextZoom = Math.min(2.0, Math.max(0.1, state.zoom * factor));
+    const rect = vp.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    zoomAround(nextZoom, cx, cy);
+  }, { passive: false });
+
+  window.addEventListener("resize", () => {
+    positionRunOverlayPill();
+    if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
+      positionExecNodePopover(null, state.execPopoverNodeId);
+    }
+  });
+
+}

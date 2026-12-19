@@ -1,0 +1,1100 @@
+import { appVersionFindingHtml, esc, phoneDisplayName } from "/modules/text.js";
+import { appLogo, loadAppIconRegistry } from "/icons.js";
+import { mountSettingsDock } from "/modules/settings-dock.js";
+import { createReadinessPanel } from "/modules/readiness-panel.js";
+
+const SETUP_PROCEDURE = "docs/WINDOWS-NORMAL-ELIGIBILITY.md";
+const SHA256 = /^[a-f0-9]{64}$/;
+
+function evidenceField(id, name, control, hint = "") {
+  const docs = id + "-help " + id + "-error";
+  return '<label class="ic-evidence-field"><span id="' + id + '-label">' + esc(name) + '</span>' +
+    control.replace("ATTRS", 'id="' + id + '" aria-labelledby="' + id + '-label" aria-describedby="' + docs + '"') +
+    '<small id="' + id + '-help" class="ic-muted">' + esc(hint) + '</small>' +
+    '<span id="' + id + '-error" class="ic-evidence-error" hidden></span></label>';
+}
+
+function clearEvidenceField(root, field) {
+  if (!field?.id) return;
+  const error = root.querySelector("#" + field.id + "-error");
+  if (!error) return;
+  field.removeAttribute("aria-invalid");
+  error.textContent = "";
+  error.hidden = true;
+  error.parentElement.classList.remove("ic-field-error");
+}
+
+function clearEvidenceErrors(root) {
+  for (const field of root.querySelectorAll('[aria-invalid="true"]')) clearEvidenceField(root, field);
+}
+
+function showEvidenceErrors(root, errors) {
+  let first;
+  for (const field of root.querySelectorAll("input,select")) {
+    const message = errors.get(field.id);
+    if (!message) continue;
+    const error = root.querySelector("#" + field.id + "-error");
+    field.setAttribute("aria-invalid", "true");
+    error.textContent = message;
+    error.hidden = false;
+    error.parentElement.classList.add("ic-field-error");
+    first ||= field;
+  }
+  first?.focus();
+}
+
+function fileIssue(file, description, max) {
+  if (!file) return "Choose " + description + ".";
+  return !file.size || file.size > max * 1024 ? "Choose a non-empty JSON file no larger than " + max + " KiB." : "";
+}
+
+const JSON_FILE = '<input type="file" accept=".json,application/json" ATTRS>';
+const HASH_INPUT = '<input type="text" maxlength="64" autocomplete="off" spellcheck="false" ATTRS>';
+const RETAINED_DIGEST = "Paste the 64-character SHA-256 saved separately when this file was collected.";
+
+async function encodeEvidence(file) {
+  let binary = "";
+  for (const byte of new Uint8Array(await file.arrayBuffer())) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function cleanupEvidenceFields(choices, scoped) {
+  return (scoped ? "" : evidenceField("settings-cleanup-device", "Registered test phone",
+    '<select ATTRS><option value="">Choose a phone</option>' + choices + '</select>',
+    "Open the affected run instead when you know which saved attempt you need.")) +
+    evidenceField("settings-cleanup-before", "Original before-state JSON", JSON_FILE,
+      "Use the original from before the run, not a new capture.") +
+    evidenceField("settings-cleanup-before-hash", "Retained before-state SHA-256", HASH_INPUT, RETAINED_DIGEST) +
+    evidenceField("settings-cleanup-after", "Independent after-state JSON", JSON_FILE,
+      "Use the separate record for the same attempt: exact session closed, policy and helpers checked, app outcome observed.") +
+    evidenceField("settings-cleanup-after-hash", "Retained after-state SHA-256", HASH_INPUT, RETAINED_DIGEST) +
+    '<button type="button" class="ic-btn-xs" id="settings-cleanup-check">Check files only</button>' +
+    '<div role="status" id="settings-cleanup-result"></div>';
+}
+
+const OPERATOR_PROCEDURE = "docs/WINDOWS-NORMAL-ELIGIBILITY.md";
+const EVIDENCE_DIGEST = /^[a-f0-9]{64}$/;
+const EVIDENCE_MAX = 64 * 1024;
+const CLEANUP_INCONCLUSIVE = "The cleanup check is inconclusive. Keep the hold in place; this check does not authorise reuse.";
+
+function describeCleanupFileCheck(report) {
+  // Presentation only. Never show authority or marker changes from a file check.
+  // Ignore the response prose, including when its status itself is recognized.
+  if (report?.marker_changed !== false || report?.reuse_authorized !== false) return CLEANUP_INCONCLUSIVE;
+  if (report.status === "not_matched") {
+    return "The submitted files did not establish a match for the current hold. Keep the hold in place.";
+  }
+  if (report.status === "matching_records_need_independent_confirmation") {
+    return "The files match this check. Independent confirmation is still required. Keep the hold in place.";
+  }
+  return CLEANUP_INCONCLUSIVE;
+}
+
+function guidedEvidenceField(id, label, help, isFile = false) {
+  return `<div class="ic-field"><label for="${id}">${esc(label)}</label>
+    <input id="${id}" ${isFile ? 'type="file" accept=".json,application/json"' :
+      'type="text" maxlength="64" autocomplete="off" spellcheck="false"'}
+      aria-describedby="${id}-hint ${id}-error">
+    <small class="ic-muted" id="${id}-hint">${esc(help)}</small>
+    <small class="ic-evidence-error" id="${id}-error" hidden></small></div>`;
+}
+
+async function readEvidenceFile(file, digest, fileId, digestId, errors, target = null) {
+  if (!file || !file.size || file.size > EVIDENCE_MAX) errors.set(fileId, "Choose the original non-empty JSON file (up to 64 KiB).");
+  if (!EVIDENCE_DIGEST.test(digest)) errors.set(digestId, "Enter the 64 hexadecimal characters retained separately when this file was collected.");
+  if (errors.has(fileId) || errors.has(digestId)) return null;
+  let bytes, record;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+    record = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error();
+  } catch {
+    errors.set(fileId, "This file could not be read as a JSON record. Choose the original again.");
+    return null;
+  }
+  if (target && (record.schema !== "canvas.normal-setup-observation/1" || record.device_id !== target.id)) {
+    errors.set(fileId, "Choose the original Canvas setup observation for this exact phone, not another role’s file.");
+    return null;
+  }
+  // File equality only. The original server check still owns the meaning and
+  // attribution of the retained records; matching the bytes cannot approve a run.
+  const actual = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  if (actual !== digest) {
+    errors.set(digestId, "This digest does not match the selected file. Use the separately retained digest or the original file.");
+    return null;
+  }
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+const optionalToolUse = {
+  tesseract: "PUMA actions that read text from screenshots (OCR).",
+  ffmpeg: "PUMA video tools and iOS screen recording on the Mac running Appium.",
+  xcodebuild: "Appium’s iOS driver on macOS.",
+  xcrun: "PUMA’s iOS simulator commands on macOS.",
+};
+
+function workstationReport(report) {
+  const line = (label, value) => "<dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd>";
+  const listener = {
+    ready: "Listener reachable",
+    not_ready: "Listener reachable; readiness not confirmed",
+    not_reachable: "No usable listener response",
+  }[report.appium.status] || "Listener status not established";
+  const toolStatus = { present: "Found", missing: "Not found" };
+  const optionalRows = Object.entries(report.optional_tools).map(([name, status]) =>
+    line(name, (toolStatus[status] || "Not reported") + " · Optional for Canvas. Needed for " +
+      (Object.hasOwn(optionalToolUse, name) ? optionalToolUse[name] : "features that use this utility."))).join("");
+  return `<dl class="ic-settings-facts">
+    ${line("Python", report.python.version + " · " + report.python.status)}
+    ${line("PUMA", (report.pumapy.version || "Not installed") + " · " + report.pumapy.status)}
+    ${line("PUMA action catalogue", report.puma_catalogue.status.replaceAll("_", " "))}
+    ${line("ADB", report.adb.status === "missing" ? "Not found · needed for Android device checks" : toolStatus[report.adb.status] || "Not reported")}
+    ${line("Android SDK", report.android_sdk.status === "missing" ? "No SDK path found · ADB can be installed separately" : toolStatus[report.android_sdk.status] || "Not reported")}
+    ${line("Appium", listener)}
+    ${line("Handset readiness", "Untested · no driver session was opened")}
+    ${line("Phone language", "Untested")}
+    ${line("Scope", "No device was contacted")}
+    ${optionalRows}
+    </dl>${report.puma_catalogue.next_step ? "<p>" + esc(report.puma_catalogue.next_step) + "</p>" : ""}`;
+}
+
+function plannedPhoneApps(plan, deviceId) {
+  const assigned = new Set();
+  const used = new Set();
+  const add = (appId, executingPhone) => {
+    if (!appId) return;
+    used.add(appId);
+    if (deviceId && executingPhone === deviceId) assigned.add(appId);
+  };
+  for (const node of plan?.nodes || []) {
+    if (node.kind === "action") add(node.app_id, node.device_id);
+    if (node.kind === "blueprint") {
+      const blueprint = node.blueprint;
+      // A blueprint can use several phones. Its parent card is not the role binding.
+      for (const step of blueprint?.pinned_snapshot?.steps || []) {
+        add(step.app_id, blueprint.role_bindings?.[step.role_id]);
+      }
+    }
+  }
+  return { assigned, used };
+}
+
+function versionOnFile(value) {
+  const raw = String(value ?? "").trim();
+  return /^(?:unknown|not recorded|n\/a|—|\*)$/i.test(raw) ? "" : raw;
+}
+
+export function createWorkbenchSettings({
+  $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
+  openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
+  renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
+  toast, validateCurrentScenario
+}) {
+  function quickGuideHtml() {
+    return `<ol class="ic-quick-guide">
+      <li><strong>Build a plan:</strong> Find an action in <strong>Actions</strong>. Click it to add it or drag it onto the board. Open the block to fill its inputs. <strong>Apply</strong> edits the plan; it does not run it.</li>
+      <li><strong>Reuse a group:</strong> Open the <strong>Blueprints</strong> tab in the left panel, choose a book and preview a blueprint before dragging it in. Use <strong>Save as blueprint</strong> to keep your own reusable group.</li>
+      <li><strong>Choose test phones when needed:</strong> Open <strong>Phones</strong> and check the intended device and test account. In Demo, <strong>Rehearse</strong> uses local fixtures only.</li>
+      <li><strong>Inspect and export:</strong> <strong>Run records</strong> shows what was attempted and returned, not necessarily observed on a phone. Use <strong>Export plan</strong> for the draft or Python. Export evidence from the individual <strong>Run record</strong>.</li>
+    </ol>`;
+  }
+
+  function openQuickGuide() {
+    $("#aux-dialog-title").textContent = "Quick guide";
+    $("#aux-dialog-body").innerHTML = quickGuideHtml();
+    $("#aux-dialog").showModal();
+  }
+
+  function showStartupRuntimeReview(pre) {
+    const settings = $("#about-btn");
+    const review = Boolean(pre && (["missing", "differs"].includes(pre.puma_comparison) ||
+      pre.python_matches_windows_requirement === false || ["differs", "unavailable"].includes(pre.windows_lock?.status)));
+    settings.dataset.runtimeReview = String(review);
+    settings.title = review ? "Settings · Review dependency differences" : "Settings and local help";
+    if (review) settings.setAttribute("aria-description", "Review this installation’s dependency differences.");
+    else settings.removeAttribute("aria-description");
+  }
+
+  function showVersionComparison(pre) {
+    const result = $("#settings-runtime-result");
+    const detail = $("#settings-runtime-deltas");
+    const stateLabel = { matches: "matches the pin", differs: "differs from the pin",
+      missing: "not installed", not_configured: "no pin configured" }[pre.puma_comparison] || "unknown";
+    result.textContent = "Python " + pre.python + " (Windows requirement: 3.12); installed PUMA " +
+      (pre.puma_installed_distribution || "not found") + " · " + stateLabel +
+      (pre.puma_expected ? " (" + pre.puma_expected + "). " : ". ") +
+      "No changes made. This is a local version check, not qualification.";
+    const lock = pre.windows_lock;
+    if (!lock || lock.status === "not_configured") { detail.replaceChildren(); return; }
+    if (lock.status === "unavailable") {
+      detail.textContent = "The Windows lock could not be read. Do not treat this as a match.";
+      return;
+    }
+    const rows = (lock.deltas || []).map(row => `<tr><th scope="row">${esc(row.package)}</th><td>${esc(row.installed || "Not installed")}</td><td>${esc(row.expected)}</td></tr>`).join("");
+    detail.innerHTML = `<p><strong>Windows dependency lock:</strong> ${Number(lock.matched)} of ${Number(lock.total)} version labels match.</p>
+      ${rows ? `<table class="ic-runtime-table"><caption>Differences a fresh pinned installation would address</caption>
+        <thead><tr><th scope="col">Dependency</th><th scope="col">Here now</th><th scope="col">Required version</th></tr></thead><tbody>${rows}</tbody></table>`
+        : "<p>No package version differences found.</p>"}
+      <p>Keep your approved profile while testing any separate installation. Version labels do not verify installed files, Windows compatibility or the upstream source.</p>
+      ${pre.puma_required_revision ? `<details class="ic-rec-disclosure"><summary>Required upstream source</summary>
+        <p>Revision <code>${esc(pre.puma_required_revision)}</code>; tree <code>${esc(pre.puma_required_tree || "not supplied")}</code>. These are required, not verified local values.</p></details>` : ""}`;
+  }
+
+  const BOARD_SKIN_KEY = "canvas-clear-board-skin";
+  function applyBoardSkin(value, save = false) {
+    const skin = value === "blueprint" ? value : "standard";
+    $("#app").dataset.boardSkin = skin;
+    if (save) try { localStorage.setItem(BOARD_SKIN_KEY, skin); } catch {}
+  }
+  function restoreBoardSkin() {
+    try { applyBoardSkin(localStorage.getItem(BOARD_SKIN_KEY)); }
+    catch { applyBoardSkin("standard"); }
+  }
+
+  let settingsDock = null;
+  function bindCleanupEvidence(scope = null) {
+    const fields = $("#settings-cleanup-fields");
+    const result = $("#settings-cleanup-result");
+    const scopeLine = $("#cleanup-recorded-hold");
+    const get = name => $("#settings-cleanup-" + name);
+    let generation = 0;
+    fields.addEventListener("input", event => {
+      ++generation;
+      clearEvidenceField(fields, event.target);
+      result.textContent = "";
+      if (scopeLine) scopeLine.textContent = "Current cleanup status: Unknown until the files are checked.";
+    });
+    get("check").onclick = async () => {
+      const request = ++generation;
+      const id = scope?.device_id || get("device")?.value || "";
+      const before = get("before").files[0], after = get("after").files[0];
+      const baseline_sha256 = get("before-hash").value.trim().toLowerCase();
+      const observation_sha256 = get("after-hash").value.trim().toLowerCase();
+      const errors = new Map();
+      const issue = (name, text) => { if (text) errors.set("settings-cleanup-" + name, text); };
+      clearEvidenceErrors(fields);
+      if (!id) issue("device", "Choose the registered test phone for these records.");
+      issue("before", fileIssue(before, "the original before-state JSON", 64));
+      if (!SHA256.test(baseline_sha256)) issue("before-hash", RETAINED_DIGEST);
+      issue("after", fileIssue(after, "the independent after-state JSON", 64));
+      if (!SHA256.test(observation_sha256)) issue("after-hash", RETAINED_DIGEST);
+      if (errors.size) {
+        result.textContent = "Complete the marked fields to check the files.";
+        showEvidenceErrors(fields, errors);
+        return;
+      }
+      const current = () => request === generation && result.isConnected && $("#aux-dialog").open;
+      if (scopeLine) scopeLine.textContent = "Current cleanup status: Unknown until the files are checked.";
+      try {
+        const [baseline, observation] = await Promise.all([encodeEvidence(before), encodeEvidence(after)]);
+        if (!current()) return;
+        result.textContent = "Checking the supplied files…";
+        const reply = await api("scenarios/review-cleanup", {device_id:id, baseline, baseline_sha256,
+          observation, observation_sha256,
+          ...(scope ? {scenario_run_id:scope.scenario_run_id, receipt_id:scope.receipt_id} : {})});
+        if (!current()) return;
+        if (reply?.marker_changed !== false || reply?.reuse_authorized !== false)
+          throw new Error("This response does not establish cleanup. Keep any hold in place.");
+        if (scopeLine) {
+          const binding = reply.historical_scope;
+          const same = binding && ["scenario_run_id", "receipt_id", "device_id", "attempt"].every(key => binding[key] === scope[key]);
+          if (!same) {
+            scopeLine.textContent = "Current cleanup status for this attempt: Unknown.";
+            result.textContent = "Keep any hold in place. Use the approved local cleanup procedure with the exact original records.";
+            return;
+          }
+          scopeLine.textContent = "At this check: a hold was recorded for this attempt.";
+        }
+        result.textContent = describeCleanupFileCheck(reply);
+      } catch (err) {
+        if (current()) {
+          if (scopeLine) scopeLine.textContent = "Current cleanup status for this attempt: Unknown.";
+          result.textContent = CLEANUP_INCONCLUSIVE;
+        }
+      }
+    };
+  }
+
+  function openHistoricalCleanup(scope, returnToRun) {
+    if (state.config?.preview) return;
+    const dlg = $("#aux-dialog");
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-runs", "ic-dialog-wide-exec");
+    $("#aux-dialog-title").textContent = "Check cleanup files for this attempt";
+    $("#aux-dialog-body").innerHTML = `
+      <dl class="ic-settings-facts">
+        <dt>Saved run</dt><dd>${esc(scope.run_label)} · ${esc(scope.scenario_run_id)}</dd>
+        <dt>Recorded test phone</dt><dd>${esc(scope.device_label)}</dd>
+        <dt>Host attempt</dt><dd><code>${esc(scope.attempt)}</code></dd>
+        <dt>Original before-state digest</dt><dd>Not retained with this run. Use the separately retained original digest.</dd>
+      </dl>
+      <p id="cleanup-recorded-hold">Current cleanup status: Unknown until the files are checked.</p>
+      <p>File checking does not verify the observer or clear a hold. For an independent review, use
+        <code>${SETUP_PROCEDURE}</code>, “Cleanup review is separate from a returned action”.</p>
+      <div id="settings-cleanup-fields">${cleanupEvidenceFields("", true)}</div>
+      <button type="button" id="back-to-cleanup-run" class="ic-btn-xs">Back to this run</button>
+    `;
+    bindCleanupEvidence(scope);
+    $("#back-to-cleanup-run").onclick = returnToRun;
+    if (!dlg.open) dlg.showModal();
+    $("#settings-cleanup-before").focus();
+  }
+
+  function openGuidedRunReview(guided) {
+    const dlg = $("#aux-dialog"), body = $("#aux-dialog-body"), title = $("#aux-dialog-title");
+    const back = '<button type="button" class="ic-pill" id="guided-run-return">Return to run review</button>';
+    const procedure = (section) => `<p>Use your approved local procedure: <code>${OPERATOR_PROCEDURE}</code>, “${esc(section)}”.</p>`;
+    const details = '<details class="ic-run-check-details"><summary>Where to get the records</summary>';
+    const digestHint = "Paste the SHA-256 retained separately when this file was collected.";
+    const targets = guided.targets;
+    const cleanup = guided.kind === "cleanup";
+    const guide = guided.kind === "guide";
+    if (guide) {
+      const topic = guided.topic;
+      const topics = {
+        setup: ["Read setup guidance", "The exact scope is not established. Do not submit another phone’s files or treat this as qualification."],
+        cleanup: ["Read cleanup guidance", "Keep the hold in place. Match the recorded attempt using independent records under the approved local procedure."],
+        offline: ["Review saved connection", "Reconnect only the assigned test phone. A saved label is not proof that the phone is connected."],
+        identity: ["Review phone identity", "The endpoint identity is unresolved. Do not choose a similar model or reuse an older registration as proof."],
+        listener: ["Read listener requirements", "Use the existing approved listener requirements. Canvas cannot start or repair a listener from this review."],
+      };
+      const [heading, instruction] = topics[topic];
+      title.textContent = heading;
+      const phonesRoute = ["offline", "identity"].includes(topic);
+      body.innerHTML = `${targets.length === 1 ? `<p><strong>${esc(targets[0].label)}</strong></p>` : ""}
+        <p>${esc(instruction)}</p>
+        ${procedure(topic === "cleanup" ? "Cleanup review is separate from a returned action" : "Operator-only preflight evidence tools")}
+        <div class="ic-dialog-actions">${back}${phonesRoute ? '<button type="button" class="ic-pill" id="guided-open-phones">Open saved Phones list</button>' : ""}</div>
+        ${phonesRoute ? '<p class="ic-muted">Phones is a manual handoff. If you use it, return to the plan and choose Review run again.</p>' : ""}`;
+      $("#guided-run-return").onclick = guided.recheck;
+      if (phonesRoute) $("#guided-open-phones").onclick = () => {
+        if (!guided.current()) { guided.recheck(); return; }
+        dlg.close();
+        $("#device-pill").click();
+        if (targets.length === 1 && targets[0].exact && targets[0].stillExact()) {
+          $(`#device-list [data-pick-device="${CSS.escape(targets[0].id)}"]`)?.focus();
+        }
+      };
+      dlg.showModal();
+      $("#guided-run-return").focus();
+      return;
+    }
+
+    const paired = targets.length === 2;
+    const roles = targets.map(t => {
+      // Unique short response labels; no endpoint address or serial is printed here.
+      const role = t.role.trim().slice(0, 74);
+      const duplicate = targets.some(other => other.id !== t.id && other.role.trim().slice(0, 74).toLowerCase() === role.toLowerCase());
+      return {device_id:t.id, label:duplicate ? (targets.indexOf(t) + 1) + ". " + role : role};
+    });
+    const heading = cleanup ? "Check cleanup records" : "Check setup records";
+    title.textContent = targets.length === 1 ? heading + ": " + targets[0].label : heading + " for this plan";
+    const primary = cleanup ? "settings-cleanup-check" : "settings-normal-check";
+    const resultId = cleanup ? "settings-cleanup-result" : "settings-normal-result";
+    const instructions = cleanup ?
+      `<p>Compare the retained records for the current phone hold. A file match does not clear the hold or prove cleanup.</p>
+       ${details}<p>Use the original before-state and the independent after-state for the same phone and attempt, with each separately retained digest. A fresh capture cannot replace the original.</p>
+       ${procedure("Cleanup review is separate from a returned action")}</details>` :
+      `<p>${paired ? "This is a paired check. Keep each phone’s records with its own role." : "Check files for the named role only."} Matching files do not qualify this launch.</p>
+       ${details}<ol><li>In the approved operator procedure, keep the phone observation produced after matching the exact registration and observing the app’s required starting state.</li>
+       <li>Use the setup observation from <strong>ComposeObservation</strong> and the printed digest kept separately at collection. Do not edit the JSON or replace a missing digest by recomputing it from an unverified copy.</li>
+       <li>Keep the original paired before-state and separate lifecycle approval for the operator’s launch setup. This file check does not collect those items or generate launch inputs.</li></ol>
+       ${procedure("Operator-only preflight evidence tools")}</details>`;
+    body.innerHTML = `${instructions}
+      ${cleanup ? `<p id="guided-fixed-phone"><strong>${esc(targets[0].label)}</strong></p>
+        ${guidedEvidenceField("settings-cleanup-before", "Original before-state JSON", "Keep the original from before this attempt.", true)}
+        ${guidedEvidenceField("settings-cleanup-before-hash", "Retained before-state SHA-256", digestHint)}
+        ${guidedEvidenceField("settings-cleanup-after", "Independent after-state JSON", "Use the separate observation for the same phone and attempt.", true)}
+        ${guidedEvidenceField("settings-cleanup-after-hash", "Retained after-state SHA-256", digestHint)}` :
+        targets.map((t, n) => `<fieldset class="ic-guided-role" data-guided-role="${n}">
+          <legend>${esc(t.label)}</legend>
+          ${guidedEvidenceField("normal-proof-" + (n+1), "Retained setup observation JSON", "Use the exact role’s observation made at setup, not a newly edited copy.", true)}
+          ${guidedEvidenceField("normal-sha-" + (n+1), "Retained observation SHA-256", digestHint)}
+        </fieldset>`).join("")}
+      ${paired ? '<button type="button" class="ic-btn-xs" id="guided-show-all-roles" hidden>Show both roles</button>' : ""}
+      <div id="${resultId}" role="status" tabindex="-1"></div>
+      <div class="ic-dialog-actions">${back}<button id="${primary}" type="button" class="ic-pill ic-pill-run">Check files only</button></div>`;
+    const result = $("#" + resultId), check = $("#" + primary);
+    const first = cleanup ? "#settings-cleanup-before" : "#normal-proof-1";
+    const allFields = [...body.querySelectorAll("input")];
+    const roleRows = [...body.querySelectorAll("[data-guided-role]")];
+    const showAll = $("#guided-show-all-roles");
+    let generation = 0;
+    const current = (request) => dlg.open && result.isConnected && request === generation;
+    const field = id => $("#" + id);
+    const displayErrors = (errors) => {
+      for (const input of allFields) {
+        const message = errors.get(input.id);
+        const error = field(input.id + "-error");
+        input.toggleAttribute("aria-invalid", Boolean(message));
+        if (message) input.setAttribute("aria-invalid", "true");
+        error.textContent = message || "";
+        error.hidden = !message;
+      }
+    };
+    const showRoles = indexes => {
+      const narrowed = indexes.length === 1 && paired;
+      roleRows.forEach((row, i) => { row.hidden = narrowed && i !== indexes[0]; });
+      if (showAll) showAll.hidden = !narrowed;
+    };
+    if (showAll) showAll.onclick = () => {
+      showRoles([]);
+      (allFields.find(input => input.getAttribute("aria-invalid") === "true") || allFields[0])?.focus();
+    };
+    for (const input of allFields) input.addEventListener("input", () => {
+      ++generation;
+      check.disabled = false;
+      input.removeAttribute("aria-invalid");
+      const error = field(input.id + "-error");
+      error.textContent = ""; error.hidden = true;
+      result.textContent = "";
+    });
+    $("#guided-run-return").onclick = guided.recheck;
+    check.onclick = async () => {
+      if (!guided.current()) { guided.recheck(); return; }
+      const request = ++generation;
+      const errors = new Map();
+      const read = (fileId, hashId, target) => {
+        const digest = field(hashId).value.trim().toLowerCase();
+        return readEvidenceFile(field(fileId).files[0], digest, fileId, hashId, errors, target)
+          .then(record => ({record, digest}));
+      };
+      check.disabled = true;
+      result.textContent = "";
+      displayErrors(errors);
+      try {
+        const inputs = cleanup ? await Promise.all([
+          read("settings-cleanup-before", "settings-cleanup-before-hash"),
+          read("settings-cleanup-after", "settings-cleanup-after-hash"),
+        ]) : await Promise.all(targets.map((t, i) => read("normal-proof-" + (i+1), "normal-sha-" + (i+1), t)));
+        if (!current(request)) return;
+        if (!guided.current()) { guided.recheck(); return; }
+        if (errors.size) {
+          const affected = targets.flatMap((_, i) => errors.has("normal-proof-" + (i+1)) || errors.has("normal-sha-" + (i+1)) ? [i] : []);
+          showRoles(affected); displayErrors(errors);
+          result.textContent = affected.length ? "Check the highlighted inputs for " + affected.map(i => targets[i].role).join(", ") + "." :
+            "Check the highlighted inputs. The hold has not changed.";
+          allFields.find(input => errors.has(input.id))?.focus();
+          return;
+        }
+        result.textContent = "Checking the selected records only…";
+        const report = cleanup ? await api("scenarios/review-cleanup", {
+          device_id:targets[0].id, baseline:inputs[0].record, baseline_sha256:inputs[0].digest,
+          observation:inputs[1].record, observation_sha256:inputs[1].digest,
+        }) : await api("scenarios/review-normal-setup", {roles,
+          evidence:Object.fromEntries(targets.map((t, i) => [t.id, {record:inputs[i].record, retained_sha256:inputs[i].digest}])),
+        });
+        if (!current(request)) return;
+        if (!guided.current()) { guided.recheck(); return; }
+        if (cleanup) {
+          result.textContent = describeCleanupFileCheck(report);
+          return;
+        }
+        const exactReport = Array.isArray(report.roles) && report.roles.length === roles.length &&
+          roles.every(r => report.roles.filter(row => row.role === r.label && Array.isArray(row.requirements)).length === 1);
+        if (report.run_authorized !== false || report.requires_independent_verification !== true || !exactReport) {
+          result.textContent = "No usable result matched these roles. No launch clearance has been established.";
+          return;
+        }
+        const issues = roles.map(r => report.roles.find(row => row.role === r.label).requirements);
+        const affected = issues.flatMap((reasons, n) => reasons.length ? [n] : []);
+        showRoles(affected);
+        for (const n of affected) errors.set("normal-proof-" + (n+1), issues[n].join(" "));
+        displayErrors(errors);
+        const launchIssues = (report.requirements || []).map(message => "For this launch: " + message);
+        result.textContent = [report.state === "submitted_records_match" && !affected.length && !launchIssues.length
+          ? "The supplied records match this check. This is not launch approval or independent verification."
+          : "The setup remains open. No launch was qualified.", ...launchIssues].join(" ");
+        if (affected.length) field("normal-proof-" + (affected[0]+1)).focus();
+      } catch (err) {
+        if (current(request)) {
+          if (!guided.current()) { guided.recheck(); return; }
+          result.textContent = cleanup ? CLEANUP_INCONCLUSIVE : "Could not check these records: " + err.message;
+        }
+      } finally {
+        if (current(request)) check.disabled = false;
+      }
+    };
+    dlg.showModal();
+    (paired ? $("#guided-run-return") : $(first)).focus();
+  }
+
+  function openAboutModal(guided = null) {
+    const dlg = $("#aux-dialog");
+    settingsDock?.unmount();
+    dlg?.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    if (guided) return openGuidedRunReview(guided);
+    const cfg = state.config || {};
+    const native = cfg.native_distribution || {};
+    const modeLabel = cfg.preview
+      ? "Demonstration mode (isolated synthetic profile; physical dispatch disabled)"
+      : native.revision
+        ? "Normal mode · plan and review test phone roles; live transport requires separate qualification"
+        : "Workspace mode";
+    const pumaPin = native.version
+      ? `${native.version} (${String(native.revision || "").slice(0, 8)})`
+      : (cfg.pin || "Unknown");
+    const platforms = Array.isArray(cfg.supported_platforms) && cfg.supported_platforms.length
+      ? cfg.supported_platforms.join("; ")
+      : "Windows x64 (Python 3.12)";
+    const registeredChoices = state.devices.filter(d => d.recorded_device_kind === "physical" && !d.is_synthetic)
+      .map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
+    const identityNote = "If your test phone is missing, use approved targeted discovery and resolve any pending identity review. An emulator or an unconfirmed ADB entry is not a reviewed physical phone.";
+    $("#aux-dialog-title").textContent = "Settings & compatibility";
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-settings-intro">Check this installation and set up test phones.</p>
+      <nav class="ic-settings-jump" aria-label="Settings sections">
+        <button type="button" data-settings-section="canvas">Appearance</button>
+        <button type="button" data-settings-section="runtime">Versions</button>
+        ${cfg.preview ? "" : '<button type="button" data-settings-section="setup">Test setup</button>'}
+        <button type="button" data-settings-section="compatibility">Compatibility</button>
+      </nav>
+      <div class="ic-settings-section-grid">
+      <section class="ic-layer-card" data-settings-card="canvas" aria-labelledby="settings-section-canvas">
+        <h3 id="settings-section-canvas" tabindex="-1">Clear Canvas appearance</h3>
+        <label for="settings-board-skin">Board colours</label>
+        <select id="settings-board-skin"><option value="standard">Standard</option><option value="blueprint">Blueprint blue</option></select>
+        <p class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</p>
+      </section>
+      <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
+        <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
+        <dl class="ic-settings-facts">
+          <dt>Active mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
+          <dt>Canvas version</dt><dd><code>${esc(cfg.app_version || "Build not reported")}</code>${cfg.release_stage === "preliminary_v1_candidate" ? " · Preliminary" : cfg.release_stage === "offline_v1" ? " · Offline" : ""}</dd>
+          <dt>Canvas source</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
+          <dt>Required PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
+          <dt>Installation</dt><dd>${esc(platforms)}</dd>
+        </dl>
+        <p class="ic-muted">You can edit plans without a phone. Demo does not contact one.</p>
+        <button type="button" id="settings-runtime-check" class="ic-btn-xs">Check installed versions</button>
+        <p id="settings-runtime-result" role="status"></p>
+        <div id="settings-runtime-deltas"></div>
+        <button type="button" id="settings-doctor" class="ic-btn-xs">Check workstation setup</button>
+        <button type="button" id="settings-phones" class="ic-btn-xs">Open test phones and accounts</button>
+        <div id="settings-doctor-results" role="status"></div>
+        <button type="button" class="ic-btn-xs" id="settings-stage-review" aria-expanded="false" aria-controls="settings-stage-guide">Review a separate installation</button>
+        <div id="settings-stage-guide" hidden>
+          <ol>
+            <li>Keep this installation and its records where they are. Get the approved Canvas archive and its SHA-256 from a separate trusted source.</li>
+            <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Choose a new folder and run the installer first with <code>-ReviewOnly</code>. This checks the inputs without installing or changing the current profile.</li>
+            <li>If you choose to install in the new folder, start its Demo, test the required workflows and retain its installation record. Continue using the original until the staged copy is approved.</li>
+            <li>To go back, close the staged copy and use your original launcher. Do not copy the staged database over your original records.</li>
+          </ol>
+          <p>Canvas does not download or apply updates from this screen.</p>
+        </div>
+      </section>
+      ${cfg.preview ? "" : `<section class="ic-layer-card" data-settings-card="setup" aria-labelledby="settings-section-setup">
+        <h3 id="settings-section-setup" tabindex="-1">Normal setup review</h3>
+        <p>Compare the selected test phones with their independently retained setup records.</p>
+        <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review Normal setup</button>
+        <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
+          <p>For each role, use the setup observation from <code>ComposeObservation</code> after reviewing its exact test phone. See <code>${SETUP_PROCEDURE}</code>, “Operator-only preflight evidence tools”. You can check setup requirements before you have the files.</p>
+          ${[1,2].map(i => `<fieldset><legend>Phone ${i}${i === 2 ? " (optional)" : ""}</legend>
+            <label>Role name <input id="normal-role-${i}" value="Phone ${i}" maxlength="80"></label>
+            ${evidenceField("normal-phone-" + i, "Registered test phone", '<select ATTRS><option value="">Choose a phone</option>' + registeredChoices + '</select>',
+              "Choose the exact phone that this role’s observation covers.")}
+            ${evidenceField("normal-proof-" + i, "Retained setup observation JSON", JSON_FILE,
+              "Use the observation made after independently checking the app’s starting state.")}
+            ${evidenceField("normal-sha-" + i, "Retained observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
+            ${evidenceField("normal-before-" + i, "Original matching before-state JSON", JSON_FILE,
+              "Keep the original paired file from ComposeObservation. Required only to download launch inputs.")}
+          </fieldset>`).join("")}
+          <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup requirements</button>
+          <label class="ic-evidence-field"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"> I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.
+            <span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></label>
+          <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download reviewed launch profile</button>
+          <p>Use this profile from the intended dedicated Windows Canvas installation without editing its files. Starting a run still requires separate approval.</p>
+          <div role="status" id="settings-normal-result"></div>
+        </div>
+      </section>
+      <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
+        <h3 id="settings-section-cleanup" tabindex="-1">Test phone cleanup</h3>
+        <p>After an interrupted or completed physical run, the phone stays blocked until cleanup is reviewed independently. A runner return does not prove cleanup.</p>
+        <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Review cleanup records</button>
+        <div id="settings-cleanup-fields" hidden>
+          <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
+          ${cleanupEvidenceFields(registeredChoices, false)}
+          <p>Checking files does not clear a hold. Keep the originals for the independent review in <code>${SETUP_PROCEDURE}</code>, “Cleanup review is separate from a returned action”.</p>
+        </div>
+      </section>`}
+      <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
+        <h3 id="settings-section-compatibility" tabindex="-1">Known compatibility limitations</h3>
+        <ul class="ic-settings-limitations">
+          <li><strong>Android:</strong> The application catalogue is included. Physical-device acceptance of this build is still outstanding.</li>
+          <li><strong>iOS:</strong> The action catalogue is included. This build has not been tested on an iPhone.</li>
+          <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> pins <code>26.47.00</code>; Google Maps <code>26.49.00</code> fails <code>home_state</code> detection.</li>
+          <li><strong>Motorola Android 13 Settings &amp; messaging:</strong> Verify app version pins and test accounts locally before relying on automation.</li>
+          <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. Recorded runner return is not independent verification, and this build has not qualified simultaneous handset use.</li>
+        </ul>
+      </section>
+      <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
+        <h3 id="settings-section-help" tabindex="-1">About Canvas and local help</h3>
+        <p class="ic-muted">Canvas is an independent tool for making test plans and recording their runs. It uses the Netherlands Forensic Institute’s PUMA runtime.</p>
+        <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
+        <p class="ic-muted" style="margin:4px 0 0;">See <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
+        <p class="ic-muted" style="margin:4px 0 0;">Before reporting a bug, attach Canvas version, active mode (Normal/Demo), sanitised logs, and synthetic reproduction steps — never include live case evidence, serials, or credentials.</p>
+      </section>
+      </div>
+    `;
+    for (const button of dlg.querySelectorAll("[data-settings-section]")) {
+      button.onclick = () => {
+        const heading = document.getElementById("settings-section-" + button.dataset.settingsSection);
+        heading?.scrollIntoView({block: "start"});
+        heading?.focus({preventScroll: true});
+      };
+    }
+    const skin = $("#settings-board-skin");
+    skin.value = $("#app").dataset.boardSkin || "standard";
+    skin.onchange = () => applyBoardSkin(skin.value, true);
+    $("#settings-stage-review").onclick = (event) => {
+      const guide = $("#settings-stage-guide");
+      guide.hidden = !guide.hidden;
+      event.currentTarget.setAttribute("aria-expanded", String(!guide.hidden));
+    };
+    $("#settings-runtime-check").onclick = async () => {
+      const result = $("#settings-runtime-result");
+      result.textContent = "Checking this Canvas process…";
+      try {
+        const pre = await api("runtime-preflight");
+        if (!result.isConnected) return;
+        cfg.runtime_preflight = pre;
+        showStartupRuntimeReview(pre);
+        showVersionComparison(pre);
+      } catch (err) { if (result.isConnected) result.textContent = err.message; }
+    };
+    $("#settings-phones").onclick = () => {
+      dlg.close();
+      $("#device-pill").click();
+    };
+    $("#settings-doctor").onclick = async () => {
+      const dst = $("#settings-doctor-results");
+      dst.textContent = "Checking local tools…";
+      try {
+        const report = await api("doctor");
+        if (!dst.isConnected) return;
+        dst.innerHTML = workstationReport(report);
+      } catch (error) { if (dst.isConnected) dst.textContent = error.message; }
+    };
+    if ($("#settings-normal-open")) {
+      const fields = $("#settings-normal-fields");
+      const dst = $("#settings-normal-result");
+      let generation = 0;
+      fields.addEventListener("input", event => {
+        ++generation;
+        clearEvidenceField(fields, event.target);
+        dst.textContent = "";
+      });
+      $("#settings-normal-open").onclick = event => {
+        fields.hidden = !fields.hidden;
+        event.currentTarget.setAttribute("aria-expanded", String(!fields.hidden));
+      };
+      const reviewSetup = async generate => {
+        const request = ++generation;
+        const errors = new Map();
+        clearEvidenceErrors(fields);
+        try {
+          const roles = [], supplied = [];
+          const evidence = {}, baselines = {};
+          const approve_lifecycle = $("#settings-normal-approve").checked;
+          if (generate && !approve_lifecycle) errors.set("settings-normal-approve",
+            "Confirm the standard lifecycle for these roles before downloading launch inputs.");
+          for (const i of [1,2]) {
+            const device_id = $("#normal-phone-" + i).value;
+            const file = $("#normal-proof-" + i).files[0];
+            const retained_sha256 = $("#normal-sha-" + i).value.trim().toLowerCase();
+            const before = $("#normal-before-" + i).files[0];
+            if (!device_id && !file && !retained_sha256 && !(generate && before)) continue;
+            if (!device_id || roles.some(r => r.device_id === device_id))
+              errors.set("normal-phone-" + i, "Choose a different registered test phone for this role.");
+            roles.push({device_id, label:$("#normal-role-" + i).value});
+            supplied.push({device_id, file, retained_sha256, before});
+            if (generate || file || retained_sha256) {
+              const missing = fileIssue(file, "the retained setup observation JSON", 64);
+              if (missing) errors.set("normal-proof-" + i, missing);
+              if (!SHA256.test(retained_sha256)) errors.set("normal-sha-" + i, RETAINED_DIGEST);
+            }
+            if (generate) {
+              const missing = fileIssue(before, "the original matching before-state JSON", 16);
+              if (missing) errors.set("normal-before-" + i, missing);
+            }
+          }
+          if (!roles.length) errors.set("normal-phone-1", "Choose a registered test phone.");
+          if (errors.size) {
+            dst.textContent = roles.length ? "Complete the marked fields." : "Choose at least one registered test phone first.";
+            showEvidenceErrors(fields, errors);
+            return;
+          }
+          for (const {device_id, file, retained_sha256, before} of supplied) {
+            if (file) evidence[device_id] = {record:await encodeEvidence(file), retained_sha256};
+            if (generate) baselines[device_id] = await encodeEvidence(before);
+          }
+          if (request !== generation || !dst.isConnected) return;
+          dst.textContent = "Checking the selected roles…";
+          const report = await api(generate ? "scenarios/generate-normal-profile" : "scenarios/review-normal-setup",
+            generate ? {roles,evidence,baselines,approve_lifecycle} : {roles,evidence});
+          if (request !== generation || !dst.isConnected) return;
+          if (generate) {
+            if (report?.run_authorized !== false || typeof report.launch_zip !== "string")
+              throw new Error("No reviewed launch profile was produced.");
+            const bytes = Uint8Array.from(atob(report.launch_zip), ch => ch.charCodeAt(0));
+            const url = URL.createObjectURL(new Blob([bytes], {type:"application/zip"}));
+            const link = document.createElement("a");
+            link.href = url; link.download = "Canvas-reviewed-Normal-launch-inputs.zip";
+            document.body.append(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 30_000);
+            dst.textContent = `Launch inputs downloaded. Retain this ZIP SHA-256 for staging: ${report.archive_sha256}. No run was approved.`;
+            return;
+          }
+          const stateLine = report.state === "submitted_records_match"
+            ? "Supplied records match. Independent review is still required."
+            : "Setup is not ready.";
+          dst.textContent = [stateLine, ...(report.requirements || []),
+            ...report.roles.flatMap(r => r.requirements.length ? [r.role + ": " + r.requirements.join(" ")] : [])].join(" ");
+        } catch (err) { if (request === generation && dst.isConnected) dst.textContent = err.message; }
+      };
+      $("#settings-normal-check").onclick = () => reviewSetup(false);
+      $("#settings-normal-generate").onclick = () => reviewSetup(true);
+    }
+    if ($("#settings-cleanup-open")) {
+      $("#settings-cleanup-open").onclick = (event) => {
+        const fields = $("#settings-cleanup-fields");
+        fields.hidden = !fields.hidden;
+        event.currentTarget.setAttribute("aria-expanded", String(!fields.hidden));
+      };
+      bindCleanupEvidence();
+    }
+    if (cfg.runtime_preflight) showVersionComparison(cfg.runtime_preflight);
+    settingsDock = mountSettingsDock(dlg);
+    if (!dlg.open) dlg.showModal();
+    settingsDock.focus();
+  }
+
+  async function reviewPlannedBindings(back) {
+    closePopovers();
+    const snapshot = scenarioDirtyFingerprint();
+    const dlg = $("#aux-dialog");
+    $("#aux-dialog-title").textContent = "Planned phone bindings";
+    $("#aux-dialog-body").innerHTML = '<p id="binding-review-result" role="status">Reading this plan…</p>' +
+      '<div class="ic-dialog-actions"><button type="button" id="binding-review-back" class="ic-pill">Back to Run review</button></div>';
+    const result = $("#binding-review-result");
+    $("#binding-review-back").onclick = () => {
+      if (snapshot === scenarioDirtyFingerprint()) back();
+      else { dlg.close(); toast("The plan changed. Check the current draft again."); }
+    };
+    if (!dlg.open) dlg.showModal();
+    $("#binding-review-back").focus();
+    try {
+      const report = await api("scenarios/preview-bindings", state.scenario);
+      if (!result.isConnected || !dlg.open) return;
+      if (snapshot !== scenarioDirtyFingerprint()) { result.textContent = "The plan changed. Open the review again."; return; }
+      const kind = {synthetic:"Demo fixture",physical:"Physical handset",emulator:"Emulator",unknown:"Device type not established"};
+      const kinds = report.recorded_device_kinds || [];
+      const channel = kinds.length > 1 ? "Mixed recorded device types" : kinds.length ? (kind[kinds[0]] || kind.unknown) : "No phone assigned";
+      const phone = entry => {
+        if (!entry) return "Unassigned";
+        const known = state.devices.find(item => item.id === entry.id);
+        const record = known || {id:entry.id, alias:entry.label || "Test phone", transport:entry.transport};
+        return `${phoneDisplayName(record, state.devices)} (${kind[entry.origin] || kind.unknown})`;
+      };
+      const version = row => {
+        const status = row.compatibility?.status;
+        const limits = status === "platform_mismatch" ? "App and phone platforms differ." :
+          status === "action_not_declared" ? "Action not listed in the catalogue." : "";
+        const finding = row.app_version;
+        const scope = finding?.provider_scope
+          ? (finding.outside_provider_scope ? "Provider scope differs. " : "") + finding.provider_scope : "";
+        return appVersionFindingHtml(finding) + [limits, scope].filter(Boolean).map(text => `<small>${esc(text)}</small>`).join("<br>");
+      };
+      const rows = (report.steps || []).map(row => `<tr><th scope="row">${esc(row.label)}</th><td>${esc(row.app)}</td>
+        <td>${version(row)}</td><td>${esc(phone(row.phone))}</td><td>${row.peer ? esc(phone(row.peer)) : "—"}${row.recipient === "saved_contact_match" ? " · saved contact matches" : ""}</td></tr>`).join("");
+      result.textContent = channel + ". " + report.scope;
+      result.insertAdjacentHTML("afterend", `<p>${esc(report.channel_issue || "")}</p><p>Canvas did not recheck app versions on the phone. Live readiness and permission to run were not checked here.</p>
+        ${rows ? `<table class="ic-runtime-table"><caption>Planned actions and assigned phones</caption><thead><tr><th scope="col">Action</th><th scope="col">App</th><th scope="col">App version on file</th><th scope="col">On this phone</th><th scope="col">Other phone</th></tr></thead><tbody>${rows}</tbody></table>` : "<p>Add an action to review its assignments.</p>"}
+        ${report.total_steps > 32 ? "<p>Only the first 32 planned actions are shown.</p>" : ""}`);
+    } catch (err) { if (result.isConnected) result.textContent = err.message; }
+  }
+
+  const { showValidationDialog, openTestDevicePledge } = createReadinessPanel({ $, esc, state, api, validateCurrentScenario, reviewPlannedBindings });
+
+  function openRegisterDeviceModal(assignNodeId = "") {
+    $("#aux-dialog-title").textContent = "Register offline or bench handset";
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-muted">Add a target phone record so multi-device scenarios can be authored offline before ADB connection.</p>
+      <div class="ic-field"><label>Phone label / alias *</label><input id="reg-dev-alias" type="text" placeholder="e.g. Moto G32 (Bench A)"></div>
+      <div class="ic-field"><label>ADB serial / identifier *</label><input id="reg-dev-serial" type="text" placeholder="e.g. ZY22G00001"></div>
+      <div class="ic-field"><label>Model</label><input id="reg-dev-model" type="text" placeholder="e.g. Moto G32"></div>
+      <div class="ic-dialog-actions">
+        <button type="button" id="reg-dev-save-btn" data-assign-node="${esc(assignNodeId)}" class="ic-pill ic-pill-run">Register phone</button>
+      </div>
+    `;
+    $("#aux-dialog").showModal();
+  }
+
+  async function applyFix(fix) {
+    if (!fix) return;
+    if ($("#aux-dialog").open && !["register_device", "manage_apps", "repair_commission"].includes(fix.kind)) {
+      $("#aux-dialog").close();
+    }
+    if (fix.kind === "insert_suggestion" && fix.suggestion) {
+      insertSuggestedIntermediate(fix.suggestion);
+    } else if (fix.kind === "configure_node" && fix.node_id) {
+      await openNodeConfig(fix.node_id, { focusField: fix.field || "" });
+    } else if (fix.kind === "assign_device" && fix.node_id) {
+      const targetNode = state.scenario.nodes.find((n) => n.id === fix.node_id);
+      if (targetNode?.kind === "blueprint") {
+        await openNodeConfig(fix.node_id, { focusField: fix.field || "" });
+        return;
+      }
+      const el = $(`[data-quick-device="${CSS.escape(fix.node_id)}"]`);
+      if (state.devices.length && el) {
+        openQuickDevicePicker(fix.node_id, el);
+      } else {
+        openRegisterDeviceModal(fix.node_id);
+      }
+    } else if (fix.kind === "register_device") {
+      openRegisterDeviceModal(fix.node_id || "");
+    } else if (fix.kind === "authorize_writes") {
+      snapshotHistory();
+      state.scenario.defaults = { ...(state.scenario.defaults || {}), writes_authorized: true };
+      renderCanvas();
+      await validateCurrentScenario(true);
+      toast("Authorised synthetic writes for this scenario.");
+    } else if (fix.kind === "edit_profile") {
+      await openDefaultsModal(fix.device_id, fix.app_id);
+    } else if (fix.kind === "discover_devices") {
+      $("#discover-btn")?.click();
+    } else if (fix.kind === "manage_apps") {
+      await openIntegrationsModal(fix.device_id || state.defaultDeviceId, fix.app_id || "", "discover");
+    } else if (fix.kind === "repair_commission") {
+      await openIntegrationsModal(fix.device_id || state.defaultDeviceId, fix.app_id || "", "regression");
+    } else if (fix.kind === "recheck_appium") {
+      try {
+        const st = await api("appium");
+        toast(st.ready ? "Appium UiAutomator2 server is ready." : "Appium server is not reachable yet.", !st.ready);
+        await validateCurrentScenario(true);
+      } catch (err) { toast(err.message, true); }
+    } else if (fix.kind === "arrange_canvas") {
+      autoArrange();
+    } else if (fix.kind === "select_node" && fix.node_id) {
+      state.selectedNodes = new Set([fix.node_id]);
+      renderCanvas();
+      await refreshNextCompat();
+    } else if (fix.kind === "focus_inventory") {
+      $("#inv-search")?.focus();
+    }
+  }
+
+  async function refreshBootstrapCatalog() {
+    const config = await api("bootstrap");
+    await loadAppIconRegistry();
+    installCatalog(config);
+    renderDeviceControl();
+    renderInventory();
+    renderCanvas();
+    scheduleValidation(20);
+  }
+
+  async function openIntegrationsModal(deviceId = "", appId = "", tab = "discover") {
+    const did = deviceId || state.defaultDeviceId || state.devices[0]?.id || "";
+    const dialog = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    $("#aux-dialog-title").textContent = "Applications & Integrations";
+    body.innerHTML = '<p class="ic-muted" id="int-loading" role="status">Loading saved application records…</p>';
+    const pending = $("#int-loading");
+    if (!dialog.open) dialog.showModal();
+
+    let disc;
+    let loadError = "";
+    try {
+      disc = await api(`integrations${did ? `?device_id=${encodeURIComponent(did)}` : ""}`);
+    } catch {
+      loadError = "Could not load saved app records. Close and reopen Phone apps to try again.";
+    }
+    if (!pending.isConnected || !dialog.open) return;
+
+    // The service can fall back to the first phone when a requested ID is no longer present.
+    // Never show those packages as the requested phone's inventory.
+    const exactInventory = Boolean(did && disc?.device?.id === did &&
+      Array.isArray(disc.supported) && Array.isArray(disc.unsupported));
+    if (did && !exactInventory && !loadError) loadError = "No saved inventory could be confirmed for the selected phone.";
+    const devOpts = state.devices.length
+      ? state.devices.map((d) => `<option value="${esc(d.id)}"${d.id === did ? " selected" : ""}>${esc(phoneDisplayName(d, state.devices))} (${esc(d.state)})</option>`).join("")
+      : `<option value="">No registered devices</option>`;
+    const targetApp = appId && state.apps[appId] ? appId : (state.selectedAppId || state.appIds[0] || "");
+    const appOpts = state.appIds.map((aid) => {
+      const app = state.apps[aid];
+      const origin = ["Native", "Custom"].includes(app.integration_class) ? ` · ${app.integration_class}` : "";
+      return `<option value="${esc(aid)}"${aid === targetApp ? " selected" : ""}>${esc(app.name)} (${esc(app.version)})${origin}</option>`;
+    }).join("");
+
+    const nativeOnly = Boolean(state.config.native_distribution?.revision);
+    const scopeNote = nativeOnly
+      ? '<p class="ic-capability-note"><strong>Native-only profile.</strong> Contains pinned official NFI PUMA integrations. Custom imports require a separate research workspace. Native integrations are protected from removal.</p>'
+      : '<p class="ic-capability-note"><strong>Research profile.</strong> Custom integrations are attributed separately. Native integrations are protected from removal.</p>';
+
+    const otherPackages = exactInventory ? disc.unsupported : [];
+    const renderDiscover = () => {
+      const { assigned, used } = plannedPhoneApps(state.scenario, did);
+      const focused = appId || state.selectedAppId;
+      const rank = id => assigned.has(id) ? 0 : used.has(id) ? 1 : id === focused ? 2 : 3;
+      const installed = exactInventory ? [...disc.supported].sort((a, b) =>
+        rank(a.app_id) - rank(b.app_id) || String(a.name || a.package).localeCompare(String(b.name || b.package))) : [];
+      const rows = installed.map(s => {
+        const name = s.name || s.package;
+        const observed = versionOnFile(s.installed_version);
+        const pin = versionOnFile(s.pinned_version);
+        const comparison = !observed || !pin ? "App version not established" :
+          observed === pin ? "App version matches pin" : "App version differs from pin";
+        const context = assigned.has(s.app_id) ? "Assigned to this phone in the plan" :
+          used.has(s.app_id) ? "In the plan, not assigned to this phone" : "";
+        return `<div class="ic-issue-row ic-phone-app-row" data-installed-app="${esc(s.app_id)}">
+          <div class="ic-with-logo">${appLogo(s.app_id, 16)}
+            <span><strong>${esc(name)}</strong>${context ? `<small>${esc(context)}</small>` : ""}
+            <small>Recorded version: ${esc(observed || "Not recorded")} · PUMA pin: ${esc(pin || "Not recorded")}</small></span>
+          </div><span class="ic-badge-pill">${esc(comparison)}</span>
+        </div>`;
+      }).join("");
+      const empty = loadError || (!did ? "Choose a registered phone to inspect its saved apps." :
+        otherPackages.length ? "None of the saved apps has a listed PUMA integration." : "No package entries are on file for this phone.");
+      return `
+        <div class="ic-field"><label for="int-dev-select">Inspect phone packages</label><select id="int-dev-select">${devOpts}</select></div>
+        <section class="ic-layer-card" aria-labelledby="int-installed-head">
+          <h3 class="ic-layer-head" id="int-installed-head">Installed apps with a PUMA integration (${installed.length})</h3>
+          <p class="ic-muted">From the saved package list. Listing an app or matching its pin does not qualify it to run on this phone.</p>
+          ${rows || `<p class="ic-muted" role="status">${esc(empty)}</p>`}
+        </section>
+        ${scopeNote}
+        ${otherPackages.length ? `<section class="ic-layer-card" aria-label="Other installed packages">
+          <button type="button" id="int-other-toggle" class="ic-btn-xs" aria-expanded="false" aria-controls="int-other-packages">Show other packages (${otherPackages.length})</button>
+          <div id="int-other-packages" class="ic-phone-app-disclosure" hidden>
+            <p class="ic-muted">These saved packages have no listed integration in this catalogue.</p>
+            <div class="ic-field"><label for="int-other-search">Search other packages</label>
+              <input id="int-other-search" type="search" placeholder="App name or package ID"></div>
+            <p id="int-other-count" class="ic-muted" role="status"></p>
+            <div id="int-other-results"></div>
+            <button type="button" id="int-other-more" class="ic-btn-xs" hidden>Show more packages</button>
+          </div></section>` : ""}
+        <div id="int-scaffold-out"></div>
+      `;
+    };
+
+    function bindOtherPackages() {
+      const panel = $("#int-other-packages");
+      if (!panel) return;
+      const toggle = $("#int-other-toggle");
+      const search = $("#int-other-search");
+      const more = $("#int-other-more");
+      const count = $("#int-other-count");
+      const results = $("#int-other-results");
+      const pageSize = 40;
+      let limit = pageSize;
+      const render = () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        const matching = otherPackages.filter(row =>
+          `${row.name || ""} ${row.package || ""}`.toLocaleLowerCase().includes(query));
+        const visible = matching.slice(0, limit);
+        count.textContent = matching.length ? `Showing ${visible.length} of ${matching.length} packages.` : "No packages match that search.";
+        results.innerHTML = visible.map(u => {
+          const ver = versionOnFile(u.installed_version);
+          const name = u.name || u.package;
+          return `<div class="ic-issue-row ic-phone-app-row" data-other-package="${esc(u.package)}">
+            <div class="ic-with-logo">${appLogo(u.package, 16)}<span><strong>${esc(name)}</strong>
+              <small><code>${esc(u.package)}</code> · Recorded version: ${esc(ver || "Not recorded")}</small></span></div>
+            ${nativeOnly ? "" : `<button type="button" class="ic-btn-xs" data-int-scaffold="${esc(u.package)}" data-int-name="${esc(name)}" data-int-ver="${esc(u.installed_version || "")}">Scaffold</button>`}
+          </div>`;
+        }).join("");
+        more.hidden = visible.length >= matching.length;
+      };
+      toggle.onclick = () => {
+        panel.hidden = !panel.hidden;
+        toggle.setAttribute("aria-expanded", String(!panel.hidden));
+        toggle.textContent = `${panel.hidden ? "Show" : "Hide"} other packages (${otherPackages.length})`;
+        if (!panel.hidden) render();
+      };
+      search.oninput = () => { limit = pageSize; render(); };
+      more.onclick = () => {
+        limit += pageSize;
+        render();
+        if (more.hidden) search.focus();
+      };
+    }
+
+    const renderBundles = () => `
+      <div class="ic-layer-card">
+        <div class="ic-layer-head"><span>${nativeOnly ? "Export Native integration" : "Export or remove integration"}</span></div>
+        ${scopeNote}
+        <div class="ic-field"><label class="ic-with-logo"><span data-app-icon-for="int-bundle-app">${appLogo(targetApp, 16)}</span><span>Registered application</span></label><select id="int-bundle-app">${appOpts}</select></div>
+        <div class="ic-dialog-actions">
+          <button type="button" id="int-export-btn" class="ic-btn-xs">Export JSON bundle</button>
+          <button type="button" ${nativeOnly ? "hidden" : ""} id="int-remove-btn" class="ic-btn-xs">Remove</button>
+        </div>
+      </div>
+      <div class="ic-layer-card" ${nativeOnly ? "hidden" : ""}>
+        <div class="ic-layer-head"><span>Import approved bundle (.json)</span></div>
+        <textarea id="int-import-json" rows="5" placeholder='Paste exported bundle or integration manifest JSON...'></textarea>
+        <div class="ic-dialog-actions">
+          <button type="button" id="int-import-btn" class="ic-pill ic-pill-run">Import &amp; register</button>
+        </div>
+      </div>
+      ${nativeOnly ? `<div class="ic-layer-card"><div class="ic-layer-head"><span>Custom integration import &amp; removal restricted</span></div><p class="ic-muted" style="margin:6px 0 0;">This Native-only profile runs pinned NFI PUMA integrations exclusively. Importing third-party bundles or removing Native integrations is disabled here.</p></div>` : ""}
+    `;
+
+    const renderRegression = () => {
+      const selApp = state.apps[targetApp] || state.apps[state.appIds[0]];
+      const actOpts = (selApp?.actions || []).map((a) => `<option value="${esc(a.id)}">${esc(a.label)}</option>`).join("");
+      return `
+        <div class="ic-layer-card">
+          <div class="ic-layer-head"><span>Version alignment &amp; physical compatibility tests</span></div>
+          <div class="ic-field"><label class="ic-with-logo"><span data-app-icon-for="int-reg-app">${appLogo(targetApp, 16)}</span><span>Application</span></label><select id="int-reg-app">${appOpts}</select></div>
+          <div class="ic-field"><label>Device</label><select id="int-reg-dev">${devOpts}</select></div>
+          <div class="ic-field"><label>Physical test scope</label>
+            <select id="int-test-scope">
+              <option value="scenario">Actions used in current scenario</option>
+              <option value="single">Single action</option>
+              <option value="all_eligible">All eligible actions (safe read-only unless authorised)</option>
+            </select>
+          </div>
+          <div class="ic-field" id="int-test-action-wrap" hidden><label>Target action</label><select id="int-test-action">${actOpts}</select></div>
+          <label class="ic-field-inline"><input id="int-allow-drift" type="checkbox"> Allow exploratory testing on drifted build (retains pin)</label>
+          <label class="ic-field-inline"><input id="int-confirm-artefacts" type="checkbox"> Authorise device state changes, synthetic artefacts &amp; writes</label>
+          <div class="ic-dialog-actions">
+            <button type="button" id="int-run-reg-btn" class="ic-btn-xs">Check contract &amp; drift</button>
+            <button type="button" id="int-run-compat-btn" class="ic-pill ic-pill-run">Run compatibility test</button>
+            <button type="button" id="int-commission-btn" class="ic-btn-xs">Generate repair commission</button>
+          </div>
+        </div>
+        <div id="int-reg-out"></div>
+      `;
+    };
+
+    $("#aux-dialog-body").innerHTML = `
+      <div class="ic-tab-row">
+        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="discover" aria-pressed="${tab === "discover"}">Phone apps</button>
+        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="import" aria-pressed="${tab === "import"}">Import / Export</button>
+        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="upstream" aria-pressed="false">Upstream updates</button>
+        <button type="button" class="ic-btn-xs ic-tab-btn" data-int-tab="regression" aria-pressed="${tab === "regression"}">Version &amp; Regression</button>
+      </div>
+      <div data-int-panel="discover"${tab === "discover" ? "" : " hidden"}>${renderDiscover()}</div>
+      <div data-int-panel="import"${tab === "import" ? "" : " hidden"}>${renderBundles()}</div>
+      <section data-int-panel="upstream" hidden><p class="ic-muted">Loading update status…</p></section>
+      <div data-int-panel="regression"${tab === "regression" ? "" : " hidden"}>${renderRegression()}</div>
+    `;
+    bindOtherPackages();
+  }
+
+  return { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, openAboutModal, openHistoricalCleanup,
+    showValidationDialog, openTestDevicePledge, openRegisterDeviceModal, applyFix, refreshBootstrapCatalog, openIntegrationsModal };
+}
+
+export function setWorkbenchReady(ready, failure = "") {
+  const app = document.getElementById("app"), notice = document.getElementById("startup-status");
+  app.inert = !ready;
+  app.setAttribute("aria-busy", ready || failure ? "false" : "true");
+  notice.hidden = ready;
+  if (failure) {
+    document.getElementById("startup-message").textContent = "Canvas could not open the workspace. " + failure;
+    notice.querySelector("a").hidden = false;
+  }
+}

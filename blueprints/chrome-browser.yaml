@@ -1,0 +1,102 @@
+{
+  "id": "bp-builtin-browser-activity",
+  "book_id": "book-browser",
+  "category": "Browser activity",
+  "name": "Browser activity (Chrome)",
+  "description": "Open an initial URL in a new Google Chrome tab and navigate to a follow-up URL.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "browser",
+      "label": "Browser phone",
+      "capabilities": [
+        "android",
+        "network"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "visit_1",
+      "kind": "action",
+      "role_id": "browser",
+      "app_id": "google_chrome",
+      "action_id": "visit_url_new_tab",
+      "label": "Open initial URL",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "url_string": "{{bp_in.url}}"
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Google Chrome opens the initial URL in a new tab."
+      }
+    },
+    {
+      "id": "visit_2",
+      "kind": "action",
+      "role_id": "browser",
+      "app_id": "google_chrome",
+      "action_id": "visit_url",
+      "label": "Visit follow-up URL",
+      "x": 240,
+      "y": 0,
+      "inputs": {
+        "url_string": "{{bp_in.second_url}}",
+        "tab_index": "1"
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Google Chrome navigates tab 1 to the follow-up URL."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "visit_1",
+      "to": "visit_2",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "url",
+      "label": "URL",
+      "kind": "url",
+      "required": true,
+      "default": "https://example.org",
+      "placeholder": "https://example.org",
+      "description": "Initial destination opened in a new Chrome tab.",
+      "bindings": [
+        {
+          "step_id": "visit_1",
+          "target": "inputs",
+          "field": "url_string"
+        }
+      ]
+    },
+    {
+      "name": "second_url",
+      "label": "Follow-up URL",
+      "kind": "url",
+      "required": true,
+      "default": "https://example.com",
+      "placeholder": "https://example.com",
+      "description": "Follow-up destination loaded into tab 1.",
+      "bindings": [
+        {
+          "step_id": "visit_2",
+          "target": "inputs",
+          "field": "url_string"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": []
+}

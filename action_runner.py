@@ -1,0 +1,1440 @@
+"""Shared source for generated PUMA action scripts."""
+
+import argparse
+import enum
+import hashlib
+import importlib
+import inspect
+import json
+import logging
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import typing
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+from xml.etree import ElementTree
+
+
+class InterruptionError(RuntimeError):
+    """Raised when an operator interruption policy, missing authorisation, or repeat-prompt guard halts execution."""
+
+    def __init__(self, message: str, *, category: str = "unknown", title: str = "",
+                 rule_id: str = "", rule_version: int = 1, matched_signals: list | None = None,
+                 authorisation_required: bool = False):
+        super().__init__(message)
+        self.category = category
+        self.title = title
+        self.rule_id = rule_id
+        self.rule_version = rule_version
+        self.matched_signals = matched_signals or []
+        self.authorisation_required = authorisation_required
+
+
+class RunnerCancelledError(RuntimeError):
+    """Raised cleanly when execution is cancelled before or during interruption handling."""
+
+
+class RunnerUncertainOutcomeError(RuntimeError):
+    """Raised when an attempted action encounters an error/interruption with uncertain side effects."""
+
+    def __init__(self, message: str, *, execution_stage: str = "activity_attempted",
+                 outcome_status: str = "uncertain_outcome"):
+        super().__init__(message)
+        self.execution_stage = execution_stage
+        self.outcome_status = outcome_status
+
+
+_SECRET_KEY_RE = re.compile(r"(?i)(password|passcode|cookie|secret|token|(^|_)pin($|_)|credential|api_key|private_key|auth)")
+_SECRET_VALUE_RE = re.compile(r"(?i)(bearer\s+[A-Za-z0-9._\-]{8,}|token=[A-Za-z0-9._\-]{6,}|password=\S+)")
+
+_DEFAULT_INTERRUPTION_POLICY = {
+    "default_app": "dismiss",
+    "notifications": "dismiss",
+    "permissions": "stop",
+    "whats_new": "dismiss",
+    "onboarding": "dismiss",
+    "updates": "dismiss",
+    "consent": "stop",
+    "payments": "stop",
+    "account": "stop",
+    "security": "stop",
+    "session": "stop",
+}
+
+_SAFE_DISMISS_LABELS = ("Not now", "Don't allow", "Deny", "Cancel", "No thanks", "Skip", "Close", "Later", "Use without an account", "Got it")
+_FORBIDDEN_GRANT_LABELS = {"allow", "grant", "turn on", "turn on notifications", "set as default", "yes", "ok", "accept", "continue", "agree", "allow all"}
+_SENSITIVE_CATEGORIES = {"permissions", "consent", "payments", "session", "account", "security"}
+
+_INTERRUPTION_RULES = [
+    ("session", re.compile(r"(?i)(session expired|sign in required|verify it'?s you|log in again|two-factor|2fa)"), [], False),
+    ("consent", re.compile(r"(?i)(choose your ad experience|pick your plan|personalised ads|privacy choices)"), [], False),
+    ("permissions", re.compile(r"(?i)(allow .+ to access|while using the app|only this time)"), ["Don't allow", "Deny"], False),
+    ("notifications", re.compile(r"(?i)(notifications help you stay safer|allow .+ to send you notifications|turn on notifications)"), ["Not now", "Don't allow", "Deny", "No thanks"], True),
+    ("default_app", re.compile(r"(?i)(set .+ as your default|open all your links with built-in privacy|make .+ your default)"), ["Not now", "Cancel", "No thanks", "Skip"], True),
+    ("whats_new", re.compile(r"(?i)(what'?s new|release notes)"), ["Close", "Not now", "Got it", "Skip"], True),
+    ("updates", re.compile(r"(?i)(update available|new version available|app update)"), ["Not now", "Later", "Skip", "No thanks"], True),
+]
+
+
+def _redact_text(text: str) -> str:
+    return _SECRET_VALUE_RE.sub("[REDACTED]", str(text or ""))
+
+
+def _redact_secrets(value):
+    if isinstance(value, enum.Enum):
+        return value.name
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if _SECRET_KEY_RE.search(str(k)) else _redact_secrets(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(v) for v in value]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
+
+
+def _extract_appium_error(err: Exception) -> str:
+    parts = [getattr(err, "msg", "") or ""]
+    text = str(err or "")
+    for line in text.splitlines():
+        low = line.lower()
+        if any(tok in low for tok in ("webdriverexception", "original error", "socket hang up", "uiautomator2", "session not created", "stale element", "no such element", "timeout")):
+            parts.append(line.strip())
+    joined = " | ".join(p.strip() for p in parts if p and p.strip())
+    return _redact_text(joined)[:800]
+
+
+def _check_cancelled(output_dir: Path | None) -> None:
+    if not output_dir:
+        return
+    for sentinel in (output_dir / ".cancel", output_dir.parent / ".cancel"):
+        if sentinel.is_file():
+            raise RunnerCancelledError("Execution cancelled by operator (sentinel detected).")
+
+
+def _admit_activity(output, on_admitted=None):
+    # The listener publishes the stop request under this same cross-process gate.
+    # After admission, the activity is already in flight for reconciliation purposes.
+    from device_ownership import runner_activity_gate
+    with runner_activity_gate(output.parent):
+        _check_cancelled(output)
+        if on_admitted is not None:
+            on_admitted()
+
+
+def _matches_exploratory_installation(package, approved):
+    version = re.search(r"(?m)^\s*versionName=(.+)$", package)
+    build = re.search(r"(?m)^\s*versionCode=(\d+)", package)
+    return bool(version and version.group(1).strip() == approved["version"] and (
+        not approved["build"] or (build and build.group(1) == str(approved["build"]))
+    ))
+
+
+def _write_preflight_rejection(config, output_root, message, version=""):
+    run_id = "WB-" + uuid4().hex[:12]
+    output = output_root / run_id
+    output.mkdir(parents=True)
+    metadata = {
+        "run_id": run_id, "app_package": config["package"], "app_id": config["id"],
+        "started_utc": _now(), "observed_app_version": version, "supported_version": config["version"],
+        "commit": config["commit"], "version_mode": "preflight_blocked",
+    }
+    report = {"preflight": {
+        "action": "Installation check", "status": "FAIL", "observation_code": message,
+        "execution_stage": "pre_activity_not_started", "outcome_status": "pre_activity_not_started",
+        "exception_message": message, "retry_eligible": False, "app_version": version,
+    }}
+    _write_report(output, metadata, report)
+    logging.warning("%s", message)
+    return 2
+
+
+def _get_action_end_state(method):
+    """Extract optional ``end_state`` captured in PUMA's @action decorator closure."""
+    end_st = getattr(method, "end_state", None)
+    if end_st is not None:
+        return end_st
+    try:
+        return inspect.getclosurevars(method).nonlocals.get("end_state")
+    except Exception:
+        return None
+
+
+def _run_verify_with(app, action_name: str, verify_with, arguments: dict) -> bool:
+    """Execute PUMA verify_with contract safely without permitting duplicate action retry."""
+    if not callable(verify_with):
+        raise TypeError(f"'verify_with' must be a callable, instead is: {type(verify_with)}")
+    sig = inspect.signature(verify_with)
+    if "verify_with" in inspect.signature(getattr(app, action_name, lambda: None)).parameters:
+        raise ValueError(f"Action '{action_name}' cannot declare a parameter named 'verify_with'.")
+    before_state = getattr(app, "current_state", None)
+    try:
+        from puma.state_graph.utils import filter_arguments
+        bound = filter_arguments(verify_with, app=app, **arguments)
+        kw = bound.arguments
+    except Exception:
+        kw = {k: v for k, v in ({"app": app} | arguments).items() if k in sig.parameters}
+    try:
+        ok = verify_with(**kw)
+    except Exception as exc:
+        logging.warning("Verification '%s' failed with exception (no retry authorised): %s", getattr(verify_with, "__name__", verify_with), exc)
+        return False
+    if not isinstance(ok, bool):
+        raise ValueError(f"result of 'verify_with' should be a bool, instead is: {type(ok)}, with value: {ok}")
+    logging.info("Action '%s' verify_with returned %s", action_name, ok)
+    if before_state is not None and hasattr(app, "go_to_state"):
+        app.go_to_state(before_state, **arguments)
+    return ok
+
+
+def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=None) -> list[str]:
+    """Wrap all @action-decorated methods on app so nested calls never trigger upstream bare except: retries."""
+    hardened: list[str] = []
+    cls = type(app)
+    for attr in dir(cls):
+        if attr.startswith("_"):
+            continue
+        cls_attr = getattr(cls, attr, None)
+        raw_fn = getattr(cls_attr, "action_function", None)
+        state_req = getattr(cls_attr, "action_state", None)
+        if not callable(raw_fn) or state_req is None:
+            continue
+        end_st = _get_action_end_state(cls_attr)
+
+        def _make_safe_bound(act_name=attr, fn=raw_fn, req=state_req, end_s=end_st):
+            sig = inspect.signature(fn)
+
+            def _safe_bound(*args, **kwargs):
+                verify_with = kwargs.pop("verify_with", None)
+                if verify_with is not None and not callable(verify_with):
+                    raise TypeError(f"'verify_with' must be a callable, instead is: {type(verify_with)}")
+                if "verify_with" in sig.parameters:
+                    raise ValueError(f"the action '{act_name}' can't contain a parameter named 'verify_with'")
+                bound = sig.bind(app, *args, **kwargs)
+                bound.apply_defaults()
+                bound_args = dict(bound.arguments)
+                bound_args.pop("self", None)
+                prev_stage = getattr(app, "_current_exec_stage", "activity_attempted")
+                _check_cancelled(output)
+                if controller is not None:
+                    controller.inspect_and_handle(app, stage="pre_activity_navigation")
+                if hasattr(app, "go_to_state"):
+                    if check_owner is not None: check_owner()
+                    app.go_to_state(req, **bound_args)
+                _admit_activity(output, check_owner)
+                app._current_exec_stage = "activity_attempted"
+                try:
+                    res = fn(app, *args, **kwargs)
+                except (InterruptionError, RunnerCancelledError, RunnerUncertainOutcomeError):
+                    raise
+                except Exception as exc:
+                    if type(exc).__name__ == "UncertainActionOutcomeError":
+                        raise
+                    if ledger is not None:
+                        ledger.append("nested_action_retry_blocked", {
+                            "action": act_name,
+                            "error": f"{type(exc).__name__}: {_redact_text(str(exc))}",
+                        })
+                    raise RunnerUncertainOutcomeError(
+                        f"Nested action '{act_name}' raised {type(exc).__name__}: {_redact_text(str(exc))} [blind retry blocked]",
+                        execution_stage="activity_attempted",
+                        outcome_status="uncertain_outcome",
+                    ) from exc
+                finally:
+                    app._current_exec_stage = prev_stage
+                if verify_with is not None:
+                    _run_verify_with(app, act_name, verify_with, bound_args)
+                if end_s is not None:
+                    app.current_state = end_s
+                return res
+
+            _safe_bound.action_state = req
+            _safe_bound.action_function = fn
+            _safe_bound.end_state = end_s
+            return _safe_bound
+
+        setattr(app, attr, _make_safe_bound())
+        hardened.append(attr)
+    return hardened
+
+
+def _harden_puma_popups(app) -> list[str]:
+    """Quarantine unconditional permission-granting handlers in both platform globals and app instances."""
+    quarantined = []
+    grant_re = re.compile(r"(?i)(permission_allow|permissioncontroller|@text=['\"]allow|@text=['\"]grant)")
+    try:
+        import puma.state_graph.popup_handler as ph
+        for list_name in ("known_android_popups", "known_ios_popups"):
+            lst = getattr(ph, list_name, None)
+            if isinstance(lst, list):
+                kept = []
+                for h in lst:
+                    xps = " ".join((getattr(h, "recognize_xpaths", None) or []) + (getattr(h, "dismiss_xpaths", None) or []) + (getattr(h, "click_buttons", None) or []))
+                    if grant_re.search(xps):
+                        quarantined.append(f"{list_name}:{xps[:80]}")
+                    else:
+                        kept.append(h)
+                lst[:] = kept
+    except Exception as exc:
+        logging.debug("Quarantine popup scan skipped for app handlers: %s", exc)
+    app_popups = getattr(app, "app_popups", None)
+    if isinstance(app_popups, list):
+        kept_app = []
+        for h in app_popups:
+            xps = " ".join((getattr(h, "recognize_xpaths", None) or []) + (getattr(h, "dismiss_xpaths", None) or []))
+            if grant_re.search(xps):
+                quarantined.append(f"app_popup:{xps[:80]}")
+            else:
+                kept_app.append(h)
+        app_popups[:] = kept_app
+    return quarantined
+
+
+class _InterruptionController:
+    """Reusable policy-controlled interruption handler backed by the versioned interruption registry."""
+
+    def __init__(self, policy: dict | None, output_dir: Path | None = None, *, context: dict | None = None,
+                 ledger=None, registry_rules: list | None = None, cancel_check=None):
+        raw = policy if isinstance(policy, dict) else {}
+        self.policy = dict(_DEFAULT_INTERRUPTION_POLICY)
+        for cat, default_act in _DEFAULT_INTERRUPTION_POLICY.items():
+            req = str(raw.get(cat) or default_act).strip().lower()
+            if cat == "permissions" and req not in {"stop", "deny", "manual"}:
+                req = "stop"
+            elif cat in {"session", "consent", "payments", "account", "security"} and req not in {"stop", "manual"}:
+                req = "stop"
+            elif req not in {"dismiss", "deny", "stop", "manual"}:
+                req = default_act
+            self.policy[cat] = req
+        self.seen_counts: dict[tuple[str, str], int] = {}
+        self.step_events: list[dict] = []
+        self.last_pending_interruption: dict | None = None
+        self.output_dir = output_dir
+        self.context = dict(context or {})
+        self.ledger = ledger
+        self.registry_rules = registry_rules
+        self.cancel_check = cancel_check
+        self._reg_mod = None
+        try:
+            import interruption_registry as _ir
+            self._reg_mod = _ir
+        except Exception:
+            self._reg_mod = None
+
+    def reset_step_events(self) -> list[dict]:
+        self.step_events = []
+        self.last_pending_interruption = None
+        return self.step_events
+
+    def _screen_texts(self, remote) -> tuple[str, dict]:
+        xml = remote.page_source or ""
+        nodes = []
+        root = ElementTree.fromstring(xml)
+        for el in root.iter():
+            t = (el.get("text") or "").strip()
+            d = (el.get("content-desc") or "").strip()
+            rid = (el.get("resource-id") or "").strip()
+            cls_name = (el.get("class") or "").strip()
+            clickable = el.get("clickable") == "true"
+            focused = el.get("focused") == "true"
+            if t or d or rid or focused:
+                nodes.append({"text": t, "desc": d, "rid": rid, "cls": cls_name, "clickable": clickable, "focused": focused})
+        pkg = nodes[0]["rid"].split(":", 1)[0] if nodes and ":" in nodes[0].get("rid", "") else ""
+        try:
+            cur_pkg = str(getattr(remote, "current_package", "") or pkg)
+            cur_act = str(getattr(remote, "current_activity", "") or "")
+        except Exception:
+            cur_pkg, cur_act = pkg, ""
+        combined = "\n".join(filter(None, [n["text"] or n["desc"] for n in nodes]))
+        return xml, {"package": cur_pkg or pkg, "activity": cur_act, "nodes": nodes, "combined_text": combined}
+
+    def _find_safe_button(self, remote, candidates: list[str]) -> tuple[str, str]:
+        for label in candidates:
+            if label.lower() in _FORBIDDEN_GRANT_LABELS:
+                continue
+            if label.startswith("//"):
+                els = remote.find_elements("xpath", label)
+                if els:
+                    return label, label
+                continue
+            if label not in _SAFE_DISMISS_LABELS:
+                continue
+            xp = f"//*[@text={json.dumps(label)} or @content-desc={json.dumps(label)}]"
+            els = remote.find_elements("xpath", xp)
+            if els:
+                return label, xp
+        return "", ""
+
+    def check_unexpected_keyboard(self, app, *, editor_open: bool = False) -> dict | None:
+        """Close soft keyboard only if it cannot accidentally submit or interrupt an active input."""
+        drv = getattr(app, "driver", None)
+        if drv is None or not hasattr(drv, "is_keyboard_shown"):
+            return None
+        try:
+            if not drv.is_keyboard_shown():
+                return None
+        except Exception:
+            return None
+        if hasattr(drv, "safe_dismiss_unexpected_keyboard"):
+            res = drv.safe_dismiss_unexpected_keyboard(editor_open=editor_open)
+        else:
+            # Compatibility fallback for archived commits lacking safe_dismiss_unexpected_keyboard
+            remote = _remote(app)
+            active_input = editor_open
+            try:
+                _, snap = self._screen_texts(remote)
+                for n in snap["nodes"]:
+                    if n.get("focused") and ("edittext" in n.get("cls", "").lower() or "search" in n.get("rid", "").lower() or "address" in n.get("rid", "").lower()):
+                        active_input = True
+                        break
+            except Exception as exc:
+                logging.debug("Active-input XML check skipped during keyboard guard: %s", exc)
+            if active_input:
+                res = {"keyboard_was_shown": True, "action": "skipped_active_input", "reason": "Focused input detected; keyboard kept."}
+            else:
+                closed = bool(drv.close_keyboard(timeout=3))
+                res = {"keyboard_was_shown": True, "action": "hidden" if closed else "failed", "reason": "Dismissed unexpected keyboard safely."}
+        ev = {
+            "category": "keyboard", "title": "Soft keyboard shown", "policy": "safe_keyboard_check",
+            "action_taken": res["action"], "reason": res["reason"], "repeat_count": 1,
+            "state_changed": res["action"] == "hidden", "utc": _now(),
+        }
+        self.step_events.append(ev)
+        if self.ledger:
+            self.ledger.append("keyboard_check", ev)
+        return ev
+
+    def inspect_and_handle(self, app, *, stage: str = "unknown") -> bool:
+        """Inspect live screen against registry & policy; return True on safe dismissal, raise InterruptionError if blocked."""
+        _check_cancelled(self.output_dir)
+        if callable(self.cancel_check):
+            self.cancel_check()
+        try:
+            remote = _remote(app)
+            before_xml, snap = self._screen_texts(remote)
+        except Exception:
+            return False
+
+        before_hash = hashlib.sha256(before_xml.encode("utf-8", errors="replace")).hexdigest()
+        matched_info = None
+        if self._reg_mod is not None:
+            reg_res = self._reg_mod.evaluate_screen_rules(
+                snap, self.context, self.policy, extra_rules=self.registry_rules,
+            )
+            if reg_res.get("matched") and reg_res.get("winner"):
+                w = reg_res["winner"]
+                rule = w["rule"]
+                matched_info = {
+                    "category": w["category"],
+                    "title": w["matched_title"],
+                    "rule_id": w["rule_id"],
+                    "rule_version": w["rule_version"],
+                    "registry_version": w["registry_version"],
+                    "trust_level": w["trust_level"],
+                    "matched_signals": w["matched_signals"],
+                    "effective_action": w["effective_action"],
+                    "blocked_reason": w["blocked_reason"],
+                    "authorisation_ref": w.get("authorisation_ref", ""),
+                    "selectors": list((rule.get("resolution") or {}).get("selectors") or []),
+                    "allow_back": bool((rule.get("resolution") or {}).get("allow_back", False)),
+                    "conflict_candidates": reg_res.get("candidates", []),
+                }
+
+        if matched_info is None and snap["package"] == self.context.get("package"):
+            logged_out = {
+                "com.whatsapp": "Agree and continue",
+                "com.whatsapp.w4b": "Agree and continue",
+                "org.telegram.messenger": "Start Messaging",
+            }.get(snap["package"])
+            if logged_out and any(
+                n.get("text", "").casefold() == logged_out.casefold() for n in snap["nodes"]
+            ):
+                matched_info = {
+                    "category": "session", "title": logged_out,
+                    "rule_id": "builtin-signed-out", "rule_version": 1,
+                    "registry_version": 0, "trust_level": "builtin",
+                    "matched_signals": [f"package:{snap['package']}", f"text:{logged_out}"],
+                    "effective_action": "stop", "blocked_reason": "Sign in to the configured test account.",
+                    "selectors": [], "allow_back": False,
+                }
+
+        if matched_info is None:
+            combined = snap["combined_text"]
+            pkg = snap["package"]
+            for cat, pattern, buttons, allow_back in _INTERRUPTION_RULES:
+                m = pattern.search(combined)
+                if not m and cat == "permissions" and "permissioncontroller" in pkg:
+                    m = re.search(r"(?i)(allow|access)", combined)
+                if m:
+                    matched_info = {
+                        "category": cat, "title": m.group(0)[:120],
+                        "rule_id": f"fallback-{cat}", "rule_version": 1, "registry_version": 0,
+                        "trust_level": "builtin",
+                        "matched_signals": [f"package:{pkg}"] if pkg else [] + [f"text:{m.group(0)[:60]}"],
+                        "effective_action": self.policy.get(cat, "stop"),
+                        "blocked_reason": "", "authorisation_ref": "",
+                        "selectors": buttons, "allow_back": allow_back, "conflict_candidates": [],
+                    }
+                    break
+
+        if not matched_info:
+            return False
+
+        cat = matched_info["category"]
+        title = matched_info["title"]
+        act = matched_info["effective_action"]
+        key = (cat, title.casefold())
+        self.seen_counts[key] = self.seen_counts.get(key, 0) + 1
+        repeat_count = self.seen_counts[key]
+
+        base_ev = {
+            "stage": stage, "category": cat, "title": title,
+            "rule_id": matched_info["rule_id"], "rule_version": matched_info["rule_version"],
+            "registry_version": matched_info["registry_version"], "trust_level": matched_info["trust_level"],
+            "matched_signals": matched_info["matched_signals"], "policy": act,
+            "authorisation_ref": matched_info["authorisation_ref"],
+            "package": snap["package"], "before_xml_sha256": before_hash,
+            "conflict_candidates": matched_info["conflict_candidates"], "repeat_count": repeat_count, "utc": _now(),
+        }
+
+        if self.ledger:
+            self.ledger.append("interruption_detected", base_ev)
+
+        if repeat_count > 2:
+            ev = {**base_ev, "action_taken": "abort_repeat_loop", "state_changed": False}
+            self.step_events.append(ev)
+            self.last_pending_interruption = {**ev, "ui_hierarchy_xml": before_xml[:12000], "reason": f"Repeat loop ({repeat_count} hits)"}
+            if self.ledger:
+                self.ledger.append("intervention_aborted", ev)
+            logging.error("Interruption loop detected: %s", json.dumps(ev))
+            raise InterruptionError(
+                f"Interruption loop aborted after {repeat_count} occurrences of {cat} prompt: '{title}'.",
+                category=cat, title=title, rule_id=matched_info["rule_id"],
+                rule_version=matched_info["rule_version"], matched_signals=matched_info["matched_signals"],
+            )
+
+        if matched_info["blocked_reason"] or act in {"stop", "manual"}:
+            reason_msg = matched_info["blocked_reason"] or f"Interruption '{title}' ({cat}) halted under policy '{act}'."
+            ev = {**base_ev, "action_taken": f"abort_{act}", "state_changed": False, "reason": reason_msg}
+            self.step_events.append(ev)
+            self.last_pending_interruption = {**ev, "ui_hierarchy_xml": before_xml[:12000], "reason": reason_msg}
+            if self.ledger:
+                self.ledger.append("authorisation_or_policy_stop", ev)
+            logging.warning("Interruption stopped by policy/gate: %s", json.dumps(ev))
+            raise InterruptionError(
+                reason_msg,
+                category=cat, title=title, rule_id=matched_info["rule_id"],
+                rule_version=matched_info["rule_version"], matched_signals=matched_info["matched_signals"],
+                authorisation_required=(cat in _SENSITIVE_CATEGORIES or "untrusted" in reason_msg.lower()),
+            )
+
+        _check_cancelled(self.output_dir)
+        btn_label, btn_xp = self._find_safe_button(remote, matched_info["selectors"])
+        action_taken = "none"
+        if btn_xp:
+            remote.find_element("xpath", btn_xp).click()
+            action_taken = f"clicked:{btn_label}"
+        elif matched_info["allow_back"] and cat not in _SENSITIVE_CATEGORIES:
+            app.driver.back()
+            action_taken = "pressed_back"
+        else:
+            reason_msg = f"Interruption '{title}' ({cat}) could not be safely dismissed without granting permissions/consent."
+            ev = {**base_ev, "action_taken": "abort_no_safe_dismiss", "state_changed": False, "reason": reason_msg}
+            self.step_events.append(ev)
+            self.last_pending_interruption = {**ev, "ui_hierarchy_xml": before_xml[:12000], "reason": reason_msg}
+            if self.ledger:
+                self.ledger.append("intervention_aborted", ev)
+            raise InterruptionError(
+                reason_msg, category=cat, title=title, rule_id=matched_info["rule_id"],
+                rule_version=matched_info["rule_version"], matched_signals=matched_info["matched_signals"],
+                authorisation_required=True,
+            )
+
+        time.sleep(0.35)
+        _check_cancelled(self.output_dir)
+        try:
+            after_xml = remote.page_source or ""
+        except Exception:
+            after_xml = ""
+        after_hash = hashlib.sha256(after_xml.encode("utf-8", errors="replace")).hexdigest() if after_xml else ""
+        state_changed = bool(after_hash and after_hash != before_hash)
+        ev = {**base_ev, "action_taken": action_taken, "after_xml_sha256": after_hash, "state_changed": state_changed}
+        self.step_events.append(ev)
+        if self.ledger:
+            self.ledger.append("intervention_applied", ev)
+        logging.info("Interruption handled: %s", json.dumps(ev))
+        return True
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _remote(app):
+    driver = app.driver
+    return getattr(driver, "driver", driver)
+
+
+def _outcome(step, result):
+    check = step["check"]
+    if check == "manual":
+        if result is False:
+            return "FAIL", "The action returned false."
+        return "INCONCLUSIVE", "The action returned. The expected result needs operator review."
+    if check in {"true", "false"}:
+        verified = result is (check == "true")
+    else:
+        observed = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+        verified = step["target"] in observed if check == "contains" else step["target"] == observed
+    return (
+        ("PASS", "The selected return-value check matched.")
+        if verified else ("FAIL", "The selected return-value check did not match.")
+    )
+
+
+def _write_json(path, payload):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
+    pending.replace(path)
+
+
+def _json_default(value):
+    if isinstance(value, enum.Enum):
+        return value.name
+    return str(value)
+
+
+def _write_report(output, metadata, scenarios):
+    _write_json(output / "results.json", {"metadata": metadata, "scenarios": scenarios})
+
+
+def _write_heartbeat(output, index, total, label):
+    _write_json(output / "heartbeat.json", {
+        "step_index": index, "step_count": total, "current_action": label, "heartbeat_utc": _now(),
+    })
+
+
+def _enum_class_from_annotation(annotation, target_fn):
+    """Resolve an Enum subclass from a type hint, handling Optional/Union and forward references."""
+    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        return annotation
+    for arg in getattr(annotation, "__args__", ()):
+        if isinstance(arg, type) and issubclass(arg, enum.Enum):
+            return arg
+    if isinstance(annotation, str):
+        token = annotation.strip()
+        for wrapper in ("typing.Optional[", "Optional[", "typing.Union[", "Union["):
+            if token.startswith(wrapper) and token.endswith("]"):
+                token = token[len(wrapper):-1]
+        token = token.replace("None | ", "").replace(" | None", "")
+        token = token.split(",")[0].strip().split(".")[-1]
+        candidate = (getattr(target_fn, "__globals__", {}) or {}).get(token)
+        if isinstance(candidate, type) and issubclass(candidate, enum.Enum):
+            return candidate
+    return None
+
+
+def _coerce_enum_value(enum_cls, value):
+    text = str(value).strip()
+    name = text.split(".")[-1]
+    if name in enum_cls.__members__:
+        return enum_cls[name]
+    try:
+        return enum_cls(text)
+    except ValueError:
+        allowed = ", ".join(enum_cls.__members__)
+        raise ValueError(f"Invalid value '{value}' for {enum_cls.__name__}. Choose one of: {allowed}.") from None
+
+
+def _coerce_enum_arguments(cls, step):
+    """Coerce string arguments into the Enum members declared by the target action signature."""
+    if step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
+        return step
+    try:
+        method = getattr(cls, step["action"])
+    except (AttributeError, KeyError, TypeError):
+        return step
+    target_fn = getattr(method, "action_function", method)
+    try:
+        sig = inspect.signature(target_fn)
+    except (TypeError, ValueError):
+        return step
+    try:
+        hints = typing.get_type_hints(target_fn)
+    except Exception:
+        hints = {}
+    arguments = dict(step.get("arguments") or {})
+    changed = False
+    for name, value in list(arguments.items()):
+        if not isinstance(value, str):
+            continue
+        param = sig.parameters.get(name)
+        if param is None:
+            continue
+        enum_cls = _enum_class_from_annotation(hints.get(name, param.annotation), target_fn)
+        if enum_cls is None:
+            continue
+        arguments[name] = _coerce_enum_value(enum_cls, value)
+        changed = True
+    if changed:
+        step["arguments"] = arguments
+    return step
+
+
+def _bind_action_signature(cls, step):
+    if step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
+        return
+    method = getattr(cls, step["action"])
+    # Unwrap @action decorator if present because PUMA's wrapper does not preserve __wrapped__.
+    target_fn = getattr(method, "action_function", method)
+    step = _coerce_enum_arguments(cls, step)
+    inspect.signature(target_fn).bind(None, **step["arguments"])
+
+
+def _observe_app_states(app) -> tuple[list[str], str]:
+    """Observe active PUMA StateGraph states and foreground package safely."""
+    states_matched: list[str] = []
+    fg_pkg = ""
+    try:
+        fg_pkg = str(getattr(_remote(app), "current_package", "") or "")
+    except Exception as exc:
+        logging.debug("Foreground package read skipped during failure snapshot: %s", exc)
+    try:
+        for st in (getattr(app, "states", None) or []):
+            if st.validate(app.driver):
+                states_matched.append(str(getattr(st, "id", st)))
+    except Exception as exc:
+        logging.debug("State validation snapshot aborted during failure inspection: %s", exc)
+    return states_matched, fg_pkg
+
+
+def _read_only_discord_session(config: dict, session: dict) -> dict:
+    if config["id"] != "discord":
+        return session
+    from action_catalog import DISCORD_PEER_FREE
+    if not config["steps"] or any(step["action"] not in DISCORD_PEER_FREE for step in config["steps"]):
+        return session
+    # The pinned constructor requires a distinct pair even for reads.
+    # These unused values cannot authorize a peer operation.
+    adapted = {
+        "own_display": "Canvas read-only", "own_username": "canvas_read_only",
+        **session, "peer_display": "Canvas unused peer", "peer_username": "canvas_unused_peer",
+        "writes_authorized": False,
+    }
+    if adapted["own_username"] == adapted["peer_username"]:
+        adapted["peer_username"] += "_unused"
+    return adapted
+
+
+def _execute(config, cls, session, device, output, version, android):
+    run_id = "WB-" + uuid4().hex[:12]
+    output = output / run_id
+    output.mkdir(parents=True)
+    req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
+    ver_drifted = bool(version and config.get("version") and version != config["version"])
+    reg_snap = config.get("interruption_registry_snapshot") if isinstance(config.get("interruption_registry_snapshot"), dict) else {}
+    metadata = {
+        "run_id": run_id, "app_package": config["package"], "app_id": config["id"], "started_utc": _now(),
+        "observed_app_version": version, "supported_version": config["version"], "android_release": android,
+        "template_revision": config["revision"], "commit": config["commit"],
+        "registry_version": int(reg_snap.get("registry_version") or 1),
+        "version_mode": ("exploratory_drifted" if (ver_drifted and not req_ver) else "pinned_match"),
+        "interruption_policy": (config.get("policies") or {}).get("interruption_policy") or _DEFAULT_INTERRUPTION_POLICY,
+        "predicted_entry_state": config.get("predicted_entry_state", ""),
+        "predicted_end_state": config.get("predicted_end_state", ""),
+        "attempt_id": str(config.get("attempt_id") or "att-1"),
+        "evidence_scope": "PUMA action returns, append-only hash-chained ledger, UI trees and screenshots. Host filesystem integrity is local tamper-detection only.",
+    }
+    bp_prov = config.get("blueprint_provenance") or (config.get("provenance") or {}).get("blueprint")
+    if isinstance(bp_prov, dict) and bp_prov:
+        metadata["blueprint_provenance"] = bp_prov
+    scenarios, app = {}, None
+    preparation = False
+    supervised = bool(config.get("normal_bench_sha256"))
+    owned_session = None
+    reviewed_remote = None
+    reviewed_sid = ""
+    owned_claim = ""
+    def require_owned_transport():
+        # Never inspect a replacement object, even when it repeats the original device and session strings.
+        if reviewed_remote is None or owned_session is None or _remote(app) is not reviewed_remote:
+            raise PermissionError("The driver is not the original reviewed session. No further device access is admitted.")
+        caps = getattr(reviewed_remote, "capabilities", {}) or {}
+        if ((caps.get("udid") or caps.get("appium:udid")) != device
+                or getattr(reviewed_remote, "session_id", "") != reviewed_sid
+                or not owned_session.owns_handle(reviewed_sid)):
+            raise PermissionError("The original driver, listener or phone no longer matches. No further device access is admitted.")
+    def recheck_opened(phase, *, step=None):
+        require_owned_transport()
+        return check_owned_dispatch(config, device, phase, step=step, claim=owned_claim, session_id=reviewed_sid)
+    action_returned_normally = False
+    scoped_bench = config.pop("_private_normal_bench_context", None)
+
+    teardown = "not_required_no_preparation"
+    _write_report(output, metadata, scenarios)
+    root_logger = logging.getLogger()
+    if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+        root_logger.setLevel(logging.INFO)
+    gtl_handler = logging.FileHandler(output / "puma_gtl.log", encoding="utf-8")
+    gtl_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    root_logger.addHandler(gtl_handler)
+    res_root = Path(config.get("research") or ".")
+    for wb_candidate in (Path(config.get("workbench_dir") or Path.cwd()), res_root / "puma-workbench", res_root.parent / "puma-workbench"):
+        if wb_candidate.is_dir():
+            if str(wb_candidate) not in sys.path:
+                sys.path.insert(0, str(wb_candidate))
+            break
+    ledger = None
+    try:
+        import execution_ledger
+        ledger = execution_ledger.AppendOnlyLedger(output, metadata)
+        ledger.append("run_started", {"run_id": run_id, "app_id": config["id"], "app_version": version, "commit": config["commit"]})
+    except Exception as err:
+        logging.warning("AppendOnlyLedger unavailable: %s", err)
+        ledger = None
+
+    ctx = {
+        "platform": "android",
+        "app_id": config["id"],
+        "app_package": config["package"],
+        "package": config["package"],
+        "app_version": version,
+        "device_id": str(config.get("device_id") or ""),
+        "account_id": str(config.get("account_id") or ""),
+        "authorisation_ref": str(config.get("authorisation_ref") or ""),
+    }
+    controller = _InterruptionController(
+        ({key: "stop" for key in _DEFAULT_INTERRUPTION_POLICY} if supervised else
+          (config.get("policies") or {}).get("interruption_policy")),
+        output,
+        context=ctx,
+        ledger=ledger,
+        registry_rules=reg_snap.get("rules"),
+        cancel_check=require_owned_transport if supervised else None,
+    )
+    total = len(config["steps"])
+    try:
+        if supervised and ledger is None:
+            raise PermissionError("An append-only ledger is required before supervised device activity.")
+        try:
+            _check_cancelled(output)
+            session = _read_only_discord_session(config, session)
+            if supervised:
+                from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
+                owned_claim = check_owned_dispatch(config, device, 'before_session')
+            preparation = True
+            if ledger:
+                ledger.append("driver_preparation_started", {"intended_action_attempted": False})
+                ledger.write_manifest()
+            app = cls(device, appium_server=config["appium"], **session)
+            if supervised:
+                driver = _remote(app)
+                caps = getattr(driver, "capabilities", {}) or {}
+                actual_endpoint = caps.get("udid") or caps.get("appium:udid")
+                sid = getattr(driver, "session_id", "")
+                if actual_endpoint != device or not isinstance(sid, str) or not sid:
+                    raise PermissionError("Appium did not independently return the exact reviewed endpoint and a session identifier.")
+                reviewed_remote, reviewed_sid = driver, sid
+                session_binding = {"session_sha256": hashlib.sha256(sid.encode("utf-8")).hexdigest(),
+                    "endpoint_sha256": hashlib.sha256(actual_endpoint.encode("utf-8")).hexdigest(),
+                    "clock_scope": str(config.get("supervised_clock_scope") or "")}
+                if not isinstance(scoped_bench, dict):
+                    raise PermissionError("No reviewed session owner is available. No intended action was attempted.")
+                from puma_canvas.normal_bench import _single_process
+                from puma_canvas.normal_session_cleanup import OwnedSession
+                owned_session = OwnedSession(sid, scoped_bench, locator=_single_process)
+                metadata["reviewed_driver_session"] = session_binding
+                if ledger:
+                    ledger.append("driver_session_opened", {
+                        **session_binding,
+                        "host_monotonic_ns": time.monotonic_ns(), "opened_utc": _now(),
+                        "source": "Appium returned capabilities", "intended_action_attempted": False,
+                    })
+                    ledger.write_manifest()
+                recheck_opened('session_opened')
+
+        except Exception as err:
+            stopped = isinstance(err, RunnerCancelledError)
+            reason = ("Stopped before opening a driver session. No intended action was attempted."
+                      if stopped else
+                      "The driver returned a session but Canvas could not admit it. No intended action was attempted; cleanup requires review."
+                      if app is not None else
+                      "Review stopped before driver preparation. No session or intended action was started."
+                      if not preparation else
+                      "Driver session did not start. No intended action was attempted; preparation may have occurred.")
+            detail = _redact_text(str(err))[:500]
+            status = "INCONCLUSIVE" if stopped else "FAIL"
+            disposition = "cancelled" if stopped else "driver_start_failed"
+            row = {
+                "action": config["steps"][0]["label"] if config["steps"] else "Start driver",
+                "expected": "An admitted driver session before the intended action.",
+                "status": status, "utc": _now(), "observed": {},
+                "attempt_id": metadata["attempt_id"], "app_version": version,
+                "supported_version": config["version"],
+                "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
+                "observation_code": reason, "retry_eligible": False,
+                "reconciliation_reason": reason,
+                "diagnostics": {"exception_type": type(err).__name__, "exception_message": detail,
+                                "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
+                                "reconciliation_reason": reason, "retry_eligible": False},
+            }
+            scenarios["driver-start"] = row
+            _write_report(output, metadata, scenarios)
+            if ledger:
+                ledger.append("driver_not_admitted", {"attempt_id":metadata["attempt_id"],"disposition":disposition,
+                                                      "stage":"pre_activity_not_started","retry_eligible":False})
+                ledger.write_manifest()
+            print(reason, flush=True)
+            return 2
+        quarantined = _harden_puma_popups(app)
+        hardened_actions = _harden_nested_actions(app, controller, output, ledger=ledger,
+                                               check_owner=require_owned_transport if supervised else None)
+        if ledger and quarantined:
+            ledger.append("permission_handlers_quarantined", {"quarantined": quarantined})
+        if ledger and hardened_actions:
+            ledger.append("nested_actions_hardened", {"actions": hardened_actions})
+
+        orig_handle_popups = getattr(app, "_handle_popups", None)
+        if callable(orig_handle_popups):
+            def _guarded_popups():
+                _check_cancelled(output)
+                if supervised:
+                    from puma.state_graph.state_graph import known_popups_for
+                    require_owned_transport()
+                    def owned_popup(handler):
+                        require_owned_transport()
+                        return handler.is_popup_window(app.driver)
+                    if any(owned_popup(handler) for handler in known_popups_for(app.driver.platform) + app.app_popups):
+                        raise InterruptionError("An unexpected browser or device prompt stopped the supervised test.")
+                    controller.inspect_and_handle(app, stage="supervised_navigation")
+                    return
+                if controller.inspect_and_handle(app, stage=getattr(app, "_current_exec_stage", "navigation")):
+                    return
+                kbd_ev = controller.check_unexpected_keyboard(app)
+                if kbd_ev and kbd_ev.get("action") == "hidden":
+                    return
+                try:
+                    before_src = _remote(app).page_source or ""
+                except Exception:
+                    before_src = ""
+                orig_handle_popups()
+                try:
+                    after_src = _remote(app).page_source or ""
+                except Exception:
+                    after_src = ""
+                if before_src and after_src and before_src != after_src:
+                    ev = {
+                        "category": "app_popup_handler", "title": "Native PUMA popup handler",
+                        "policy": "app_handler", "action_taken": "state_graph_popup_handler",
+                        "repeat_count": 1, "state_changed": True, "utc": _now(),
+                    }
+                    controller.step_events.append(ev)
+                    if ledger:
+                        ledger.append("native_popup_handled", ev)
+                    logging.info("Interruption handled: %s", json.dumps(ev))
+            app._handle_popups = _guarded_popups
+
+        for index, step in enumerate(config["steps"], 1):
+            name = f"step-{index:02d}-{step['action']}"
+            _write_heartbeat(output, index, total, step["label"])
+            step_t0 = time.monotonic()
+            nav_ms = None
+            act_ms = None
+            evd_ms = None
+            ui_xml_elapsed = 0.0
+            step_interruptions = controller.reset_step_events()
+            redacted_args = _redact_secrets(step.get("arguments") or {})
+            row = {
+                "action": step["label"], "expected": step["expected"], "utc": _now(),
+                "observed": {}, "status": "INCONCLUSIVE",
+                "attempt_id": metadata["attempt_id"],
+                "parameters": redacted_args,
+                "app_version": version, "supported_version": config["version"], "commit": config["commit"],
+                "registry_version": metadata["registry_version"],
+                "predicted_entry_state": config.get("predicted_entry_state", ""),
+                "predicted_end_state": config.get("predicted_end_state", ""),
+                "observed_states": [],
+                "execution_stage": "pre_activity_navigation",
+                "outcome_status": "pending",
+                "retry_eligible": False,
+                "reconciliation_reason": "",
+                "interruptions": step_interruptions,
+            }
+            scenarios[name] = row
+            if ledger:
+                start_ev = {
+                    "step": name, "attempt_id": metadata["attempt_id"], "action": step["action"],
+                    "redacted_parameters": redacted_args, "predicted_entry_state": row["predicted_entry_state"],
+                    "predicted_end_state": row["predicted_end_state"],
+                }
+                if isinstance(bp_prov, dict) and bp_prov:
+                    start_ev["blueprint_provenance"] = bp_prov
+                ledger.append("attempt_started", start_ev)
+            try:
+                print(f"{index}. {step['label']}", flush=True)
+                _check_cancelled(output)
+                step = _coerce_enum_arguments(cls, step)
+                if step.get("kind") == "manual_checkpoint" or step["action"] == "manual_checkpoint":
+                    row["observed"] = {"instruction": step.get("arguments", {}).get("instruction", step["expected"])}
+                    row["status"] = "INCONCLUSIVE"
+                    row["execution_stage"] = "activity_attempted"
+                    row["outcome_status"] = "manual_checkpoint"
+                    row["observation_code"] = "Manual checkpoint requires operator verification."
+                else:
+                    method = getattr(app, step["action"])
+                    state_req = getattr(method, "action_state", None)
+                    raw_fn = getattr(method, "action_function", None)
+                    outer_end_state = _get_action_end_state(method)
+                    app._current_exec_stage = "pre_activity_navigation"
+                    controller.inspect_and_handle(app, stage="pre_activity_navigation")
+
+                    def note_activity_admitted():
+                        if supervised:
+                            recheck_opened("admit_action", step=step)
+                        app._current_exec_stage = "activity_attempted"
+                        row["execution_stage"] = "activity_attempted"
+                        ev = {"step": name, "action": step["action"]}
+                        if supervised:
+                            row["host_activity_started_ns"] = time.monotonic_ns()
+                            ev.update(metadata["reviewed_driver_session"], host_monotonic_ns=row["host_activity_started_ns"])
+                        if ledger:
+                            ledger.append("activity_attempted", ev)
+                            if supervised:
+                                ledger.write_manifest()
+
+                    # Phase 1: Navigation before intended activity begins
+                    if state_req is not None and callable(raw_fn) and hasattr(app, "go_to_state"):
+                        app.try_restart = not supervised
+                        if ledger:
+                            ledger.append("navigation_started", {"step": name, "target_state": str(getattr(state_req, "id", state_req))})
+                        navigation_arguments = step["arguments"]
+                        if config["id"] == "google_chrome" and step["action"] == "visit_url":
+                            navigation_arguments = {"tab_index": None, **navigation_arguments}
+                        nav_t0 = time.monotonic()
+                        try:
+                            if supervised:
+                                recheck_opened('before_navigation')
+                            app.go_to_state(state_req, **navigation_arguments)
+                            _check_cancelled(output)
+                            controller.inspect_and_handle(app, stage="pre_activity_navigation")
+                        finally:
+                            nav_ms = int((time.monotonic() - nav_t0) * 1000)
+
+                        # Phase 2: Intended activity execution WITHOUT blind @action re-invocation
+                        _admit_activity(output, note_activity_admitted)
+                        act_t0 = time.monotonic()
+                        try:
+                            result = raw_fn(app, **step["arguments"])
+                        finally:
+                            act_ms = int((time.monotonic() - act_t0) * 1000)
+                        if outer_end_state is not None:
+                            app.current_state = outer_end_state
+                        app.try_restart = not supervised
+                    else:
+                        _admit_activity(output, note_activity_admitted)
+                        act_t0 = time.monotonic()
+                        try:
+                            result = method(**step["arguments"])
+                        finally:
+                            act_ms = int((time.monotonic() - act_t0) * 1000)
+
+                    if supervised:
+                        row["host_activity_returned_ns"] = time.monotonic_ns()
+                        if ledger:
+                            ledger.append("supervised_activity_returned", {
+                                **metadata["reviewed_driver_session"], "step": name, "action": step["action"],
+                                "host_monotonic_ns": row["host_activity_returned_ns"],
+                                "independently_observed": False,
+                            })
+                            ledger.write_manifest()
+                    row["execution_stage"] = "activity_returned"
+                    row["outcome_status"] = "activity_returned"
+                    if supervised:
+                        require_owned_transport()
+                    row["observed"]["returned"] = result
+                    row["observed_states"], row["foreground_package"] = _observe_app_states(app)
+                    if step_interruptions:
+                        row["observed"]["interruptions"] = list(step_interruptions)
+                    row["status"], row["observation_code"] = _outcome(step, result)
+                    row["reconciliation_reason"] = "Activity returned cleanly and observed screen state recorded."
+            except Exception as err:
+                # A scoped child never probes a failed or unowned session for extra diagnostics.
+                if not supervised and not isinstance(err, (InterruptionError, RunnerCancelledError, RunnerUncertainOutcomeError)):
+                    try:
+                        controller.inspect_and_handle(app, stage=row["execution_stage"])
+                    except (InterruptionError, RunnerCancelledError) as int_err:
+                        err = int_err
+                exc_type = type(err).__name__
+                exc_msg = _redact_text(str(err))
+                appium_err = _extract_appium_error(err)
+                obs_states, fg_pkg = _observe_app_states(app) if app is not None and not supervised else ([], "")
+                row["observed_states"] = obs_states
+                row["foreground_package"] = fg_pkg
+
+                # Reconcile execution stage & outcome contract strictly (NEVER blindly retry attempted activity)
+                if isinstance(err, RunnerCancelledError) or "cancelled" in exc_type.lower():
+                    outcome_st = "cancelled"
+                    status_val = "FAIL"
+                    retry_elig = False
+                    reconcile_msg = ("Stop arrived after activity admission. Reconcile any effects before repeating."
+                                     if row["execution_stage"] != "pre_activity_navigation"
+                                     else "Stopped before the intended activity. Review navigation effects if relevant.")
+                elif row["execution_stage"] == "pre_activity_navigation":
+                    outcome_st = "interruption_blocked" if isinstance(err, InterruptionError) else "pre_activity_not_started"
+                    status_val = "FAIL"
+                    retry_elig = not supervised and not isinstance(err, InterruptionError)
+                    reconcile_msg = "Stopped during pre-activity navigation before intended activity started."
+                else:
+                    outcome_st = "uncertain_outcome"
+                    status_val = "INCONCLUSIVE" if outcome_st == "uncertain_outcome" else "FAIL"
+                    retry_elig = False
+                    reconcile_msg = (
+                        "Activity was attempted before interruption/error; outcome uncertain so blind retry is prohibited to protect ground-truth integrity."
+                    )
+
+                ui_xml = ""
+                if app is not None and not supervised:
+                    ui_t0 = time.monotonic()
+                    try:
+                        raw_xml = _remote(app).page_source or ""
+                        ui_xml = raw_xml[:12000]
+                        (output / f"{name}.xml").write_text(raw_xml, encoding="utf-8")
+                    except Exception as exc:
+                        logging.debug("UI XML snapshot capture skipped for %s: %s", name, exc)
+                    ui_xml_elapsed += time.monotonic() - ui_t0
+                tb_excerpt = _redact_text(traceback.format_exc()[-2500:])
+                row.update(
+                    status=status_val,
+                    outcome_status=outcome_st,
+                    retry_eligible=retry_elig,
+                    reconciliation_reason=reconcile_msg,
+                    observation_code=(f"{exc_type}: {exc_msg}" if exc_msg else exc_type)[:180],
+                    error=f"{exc_type}: {exc_msg}",
+                    pending_interruption=controller.last_pending_interruption,
+                    diagnostics={
+                        "exception_type": exc_type,
+                        "exception_message": exc_msg,
+                        "appium_error": appium_err,
+                        "traceback": tb_excerpt,
+                        "parameters": redacted_args,
+                        "app_version": version,
+                        "supported_version": config["version"],
+                        "commit": config["commit"],
+                        "registry_version": metadata["registry_version"],
+                        "execution_stage": row["execution_stage"],
+                        "outcome_status": outcome_st,
+                        "retry_eligible": retry_elig,
+                        "reconciliation_reason": reconcile_msg,
+                        "predicted_entry_state": row["predicted_entry_state"],
+                        "predicted_end_state": row["predicted_end_state"],
+                        "observed_states": obs_states,
+                        "foreground_package": fg_pkg,
+                        "interruptions": list(step_interruptions),
+                        "pending_interruption": controller.last_pending_interruption,
+                        "ui_hierarchy_xml": ui_xml,
+                    },
+                )
+            finally:
+                evd_t0 = time.monotonic()
+                row["interruptions"] = list(step_interruptions)
+                if step.get("screenshot") and app is not None and not supervised:
+                    try:
+                        if _remote(app).save_screenshot(str(output / f"{name}.png")):
+                            row["capture"] = "Screenshot taken"
+                        else:
+                            row["capture"] = "Screenshot failed"
+                    except Exception as err:
+                        row.update(capture="Screenshot failed", capture_error=f"{type(err).__name__}: {err}")
+                row["utc"] = _now()
+                evd_ms = int((ui_xml_elapsed + (time.monotonic() - evd_t0)) * 1000)
+                row["duration_ms"] = int((time.monotonic() - step_t0) * 1000)
+                row["timing"] = {
+                    "runner_duration_ms": row["duration_ms"],
+                    "navigation_ms": nav_ms,
+                    "activity_ms": act_ms,
+                    "evidence_ms": evd_ms,
+                    "timing_source": "monotonic_runner",
+                    "timestamp_source": "host_utc",
+                }
+                if isinstance(row.get("diagnostics"), dict):
+                    row["diagnostics"]["timing"] = dict(row["timing"])
+                _write_report(output, metadata, scenarios)
+                if ledger:
+                    ledger.append("outcome_reconciled", {
+                        "step": name, "status": row["status"], "execution_stage": row["execution_stage"],
+                        "outcome_status": row["outcome_status"], "retry_eligible": row["retry_eligible"],
+                        "reconciliation_reason": row["reconciliation_reason"],
+                        "observed_states": row["observed_states"], "duration_ms": row["duration_ms"],
+                        "timing": row["timing"],
+                    })
+                    ledger.write_manifest()
+            if row["status"] in {"FAIL", "INCONCLUSIVE"} and row.get("outcome_status") in {"uncertain_outcome", "interruption_blocked", "cancelled", "pre_activity_not_started"}:
+                print(f"Stopped after {row['outcome_status']}.", flush=True)
+                return 1
+            if row["status"] == "FAIL":
+                print("Stopped after a failed action.", flush=True)
+                return 1
+        action_returned_normally = (len(scenarios) == 1 and all(
+            row.get("status") == "PASS" and row.get("outcome_status") in {"activity_returned","activity_observed_completed"}
+            for row in scenarios.values()
+        ))
+        return 0
+    finally:
+        root_logger.removeHandler(gtl_handler)
+        try:
+            gtl_handler.close()
+        except Exception as exc:
+            logging.debug("GTL log handler close ignored exception: %s", exc)
+        if preparation:
+            teardown = "unknown_driver_preparation_incomplete"
+        if app is not None:
+            teardown_allowed = True
+            if supervised:
+                try:
+                    require_owned_transport()
+                except Exception:
+                    # No command, including quit, is safe on an unverified or changed handle.
+                    teardown_allowed = False
+                    teardown = ("unverified_returned_session_no_cleanup_attempted" if owned_session is None else
+                                "owned_session_identity_changed_cleanup_not_verified")
+            if teardown_allowed:
+                try:
+                    (reviewed_remote if supervised else _remote(app)).quit()
+                    teardown = "driver_quit_returned_cleanup_not_verified"
+                except Exception as exc:
+                    teardown = "driver_quit_failed_cleanup_not_verified"
+                    logging.warning("Driver teardown did not establish cleanup: %s", type(exc).__name__)
+        if owned_session is not None:
+            quit_returned_utc = _now()
+            cleanup = owned_session.stop(action_returned_normally=action_returned_normally,
+                         driver_quit_returned=teardown=="driver_quit_returned_cleanup_not_verified")
+            if cleanup.get("status") == "invalid_session_id" and scoped_bench:
+                from puma_canvas.normal_lifecycle import record_session_absence
+                try:
+                    record_session_absence(
+                        Path(scoped_bench["data_dir"]), serial=device,
+                        hardware_sha256=scoped_bench["hardware_serial_sha256"],
+                        attempt=str(config.get("attempt_id") or output.parent.name), cleanup=cleanup,
+                        quit_returned_utc=quit_returned_utc,machine_before=scoped_bench.get("reviewed_machine_before"),
+                    )
+                except (OSError,ValueError,KeyError,TypeError):
+                    # Failure to persist cannot promote cleanup or permit reuse.
+                    pass
+        metadata["driver_lifecycle"] = {"preparation_started": preparation,
+            "teardown": teardown, "independent_cleanup_verified": False,
+            "host_monotonic_ns": time.monotonic_ns(), "closed_utc": _now()}
+        _write_report(output, metadata, scenarios)
+        if ledger:
+            ledger.append("driver_lifecycle_closed", metadata["driver_lifecycle"])
+            ledger.write_manifest()
+
+
+def _copy_native_gtl(isolation: Path, output_root: Path) -> None:
+    """Preserve PUMA's native GTL file before the temporary git archive directory is removed."""
+    for log_file in sorted(isolation.rglob("*_gtl.log")):
+        for run_dir in sorted(output_root.glob("WB-*")):
+            if run_dir.is_dir():
+                shutil.copy2(log_file, run_dir / "puma_native_gtl.log")
+                return
+
+
+def _native_chrome_tab_error(config):
+    """Validate generated PUMA 7.1.0 Chrome templates before opening a device."""
+    if (config.get("integration_class") != "Native" or config.get("id") != "google_chrome"
+            or config.get("package") != "com.android.chrome"
+            or config.get("commit") != "2692ddc896c624d12ea8f8c877948992375cb877"):
+        return ""
+    existing_tab_actions = {"visit_url", "bookmark_page", "load_first_bookmark", "delete_bookmark"}
+    for step in config["steps"]:
+        if step["action"] in existing_tab_actions:
+            index = step["arguments"].get("tab_index")
+            if type(index) is not int or index < 1:
+                return "Use a positive index for the existing Chrome tab. Use Visit URL new tab to open a new tab."
+    return ""
+
+
+def _native_parameter_bounds_error(config):
+    """Validate bounded native action parameters before any device is opened."""
+    app_id = str(config.get("id") or "")
+    for step in config.get("steps") or []:
+        action = step.get("action")
+        arguments = step.get("arguments") or {}
+        if app_id == "open_camera" and action in {"take_picture", "take_video"}:
+            if "zoom_amount" in arguments:
+                zoom = arguments.get("zoom_amount")
+                if isinstance(zoom, bool) or not isinstance(zoom, (int, float)) or not math.isfinite(zoom) or not 0.0 <= zoom <= 1.0:
+                    return "Enter a zoom fraction between 0.0 and 1.0 for Open Camera."
+            if action == "take_video" and "duration" in arguments:
+                duration = arguments.get("duration")
+                if isinstance(duration, bool) or not isinstance(duration, int) or duration < 1:
+                    return "Enter a whole number of at least 1 for the Open Camera recording duration."
+        if app_id == "settings" and action == "set_screen_timeout" and "seconds" in arguments:
+            seconds = arguments["seconds"]
+            if type(seconds) is not int or seconds not in {15,30,60,120,300,600,1800}:
+                return "Choose a supported Android screen timeout: 15, 30, 60, 120, 300, 600 or 1800 seconds."
+        if app_id == "ios_settings" and action == "set_auto_lock" and "seconds" in arguments:
+            seconds = arguments["seconds"]
+            if seconds is not None and (type(seconds) is not int or seconds not in {30,60,120,180,240,300}):
+                return "Choose a supported iOS Auto-Lock interval or Never."
+        if app_id == "slack":
+            key = "picture_id" if action == "send_picture" else "message_count" if action in {"get_messages","export_messages"} else ""
+            if key and key in arguments and (key == "picture_id" or arguments[key] is not None):
+                if type(arguments[key]) is not int or arguments[key] < 1:
+                    return f"Enter a whole number of at least 1 for Slack {key.replace('_',' ')}."
+        if app_id == "google_maps":
+            if action == "start_route" and "speed" in arguments:
+                speed = arguments.get("speed")
+                if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed < 0:
+                    return "Enter a number of at least 0 for the Google Maps speed."
+            if action == "start_navigation" and "time_to_wait" in arguments:
+                wait = arguments.get("time_to_wait")
+                if isinstance(wait, bool) or not isinstance(wait, int) or wait < 1:
+                    return "Enter a whole number of at least 1 for the Google Maps wait time."
+            if action in {"get_directions", "start_navigation", "start_route"} and "transport_type" in arguments:
+                tval = arguments.get("transport_type")
+                tname = tval.name if isinstance(tval, enum.Enum) else tval
+                if tname not in {"CAR", "BIKE"}:
+                    return "Choose a Google Maps transport mode: CAR or BIKE."
+    return ""
+
+
+def main(config):
+    parser = argparse.ArgumentParser(description="Run the generated PUMA template.")
+    parser.add_argument("--device", help="ADB serial of the authorized test device")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--research-root", type=Path, default=Path(config["research"]))
+    parser.add_argument("--validate", action="store_true", help="Resolve the pinned code and validate the action signatures offline")
+    parser.add_argument("--confirm-synthetic", action="store_true",
+                        help="Confirm the device, accounts, targets and data are reserved for this test")
+    args = parser.parse_args()
+    if str(config.get("platform") or "") == "ios" and not args.validate:
+        parser.error(
+            "iOS execution needs macOS, Xcode and WebDriverAgent. "
+            "This workspace has no iOS execution environment."
+        )
+    if not args.validate and (not args.device or not args.output or not args.confirm_synthetic):
+        parser.error("Use --device, --output and --confirm-synthetic to run actions.")
+    reviewed_bench = None
+    if not args.validate:
+        launch_source = Path(config.get("workbench_dir") or Path.cwd())
+        if (launch_source / "device_ownership.py").is_file():
+            sys.path.insert(0, str(launch_source))
+        try:
+            from device_ownership import require_qualified_physical_transport
+            import workbench
+            if config.get("normal_bench_sha256"):
+                from puma_canvas.normal_bench import check_compiled, load_profile, target_profile
+                reviewed_bench = load_profile(workbench.DATA, project=workbench.PROJECT)
+                reviewed_bench = target_profile(reviewed_bench, config.get("device_id"))
+                check_compiled(config, args.device, reviewed_bench)
+                from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
+                check_owned_dispatch(config, args.device, 'child_start')
+            else:
+                require_qualified_physical_transport()
+            from puma_canvas.test_device_registry import require_current_pledge
+            with workbench.transaction() as db:
+                require_current_pledge(db, config.get("device_id") or "", serial=args.device)
+        except (PermissionError, LookupError) as err:
+            parser.error(str(err))
+        except ImportError:
+            parser.error("Use the reviewed Canvas installation; the local safety gates are unavailable.")
+    preflight_error = _native_chrome_tab_error(config) or _native_parameter_bounds_error(config)
+    if preflight_error:
+        if args.validate:
+            parser.error(preflight_error)
+        return _write_preflight_rejection(config, args.output.resolve(), preflight_error)
+    bundle_dir = Path(config["bundle_path"]).resolve() if config.get("bundle_path") else None
+    repo = args.research_root / "puma"
+    for wb_dir in (Path(config.get("workbench_dir") or Path.cwd()), args.research_root / "puma-workbench", args.research_root.parent / "puma-workbench"):
+        if wb_dir.is_dir():
+            if str(wb_dir) not in sys.path:
+                sys.path.insert(0, str(wb_dir))
+            break
+    with tempfile.TemporaryDirectory(prefix="puma-template-", ignore_cleanup_errors=True) as temp:
+        isolation = Path(temp)
+        if bundle_dir and bundle_dir.is_dir():
+            sys.path.insert(0, str(repo))
+            sys.path.insert(0, str(bundle_dir))
+        else:
+            if not re.fullmatch("[a-f0-9]{40}", config["commit"]):
+                parser.error("The template does not specify a valid PUMA commit.")
+            archive = isolation / "puma.zip"
+            subprocess.run(["git", "-C", str(repo), "archive", "--format=zip", "--output", str(archive),
+                            config["commit"], "puma"], check=True, timeout=30)
+            with zipfile.ZipFile(archive) as sources:
+                sources.extractall(isolation)
+            sys.path.insert(0, str(isolation))
+        cls = getattr(importlib.import_module(config["module"]), config["class_name"])
+        session = _read_only_discord_session(config, dict(config.get("session", {})))
+        session.update(config.get("native_session_defaults") or {})
+        if reviewed_bench:
+            session["desired_capabilities"] = {"appium:systemPort": reviewed_bench["system_port"]}
+        if config.get("needs_journal"):
+            participants = {key: str(value).casefold() for key, value in session.items() if "username" in key}
+            fingerprint = hashlib.sha256(json.dumps(participants, sort_keys=True).encode()).hexdigest()[:20]
+            session["journal_dir"] = Path(config["journal_root"]) / config["id"] / fingerprint
+        inspect.signature(cls).bind(args.device or "validation", appium_server=config["appium"], **session)
+        for step in config["steps"]:
+            _bind_action_signature(cls, step)
+        if args.validate:
+            print(f"Validated {len(config['steps'])} actions on {config['name']} {config['version']} without a device.")
+            return 0
+        prefix = ["adb", "-s", args.device, "shell"]
+        if reviewed_bench:
+            try:
+                hardware = subprocess.check_output(
+                    [*prefix, "getprop", "ro.serialno"], text=True, encoding="utf-8", timeout=8,
+                ).strip()
+            except (OSError, UnicodeError, subprocess.SubprocessError):
+                hardware = ""
+            if not hardware or hashlib.sha256(hardware.encode("utf-8")).hexdigest() != reviewed_bench["hardware_serial_sha256"]:
+                return _write_preflight_rejection(
+                    config, args.output.resolve(), "The selected phone no longer matches its independently reviewed hardware identity.",
+                )
+        package = subprocess.check_output([*prefix, "dumpsys", "package", config["package"]],
+                                          text=True, encoding="utf-8", errors="replace", timeout=15)
+        version = re.search(r"(?m)^\s*versionName=(.+)$", package)
+        req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
+        out_root = args.output.resolve()
+        observed = version.group(1).strip() if version else ""
+        if not observed or (req_ver and observed != config["version"]):
+            return _write_preflight_rejection(
+                config, out_root, f"Install {config['name']} {config['version']} on the selected device.", observed,
+            )
+        target = config.get("exploratory_target_installation")
+        if target:
+            target_package = subprocess.check_output(
+                ["adb", "-s", target["serial"], "shell", "dumpsys", "package", config["package"]],
+                text=True, encoding="utf-8", errors="replace", timeout=15,
+            )
+            if not _matches_exploratory_installation(target_package, target):
+                return _write_preflight_rejection(
+                    config, out_root, "Target installation changed after exploratory authorisation.", observed,
+                )
+        approved = config.get("exploratory_installation")
+        if approved and not _matches_exploratory_installation(package, approved):
+            return _write_preflight_rejection(
+                config, out_root, "Installed application changed after exploratory authorisation.", observed,
+            )
+        android = subprocess.check_output([*prefix, "getprop", "ro.build.version.release"], text=True, timeout=10).strip()
+        try:
+            _check_cancelled(out_root)
+        except RunnerCancelledError:
+            return _write_preflight_rejection(config, out_root, "Stopped before application startup.", observed)
+        if reviewed_bench:
+            config["_private_normal_bench_context"] = reviewed_bench
+        try:
+            return _execute(config, cls, session, args.device, out_root, observed, android)
+        finally:
+            _copy_native_gtl(isolation, out_root)
+            logging.shutdown()

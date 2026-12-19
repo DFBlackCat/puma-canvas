@@ -1,0 +1,757 @@
+import { esc, phoneDisplayName } from "/modules/text.js";
+
+function describeDiscoveryResult(records) {
+  // The existing discovery route returns device records, not raw ADB output.
+  // Never equate these entries with a count of distinct physical handsets.
+  const transports = new Set(["USB ADB", "Wireless ADB", "adb"]);
+  const seen = new Set();
+  const counts = { adb: 0, emulator: 0, other: 0 };
+  for (const device of records) {
+    if (device.state !== "device" || device.is_synthetic || device.recorded_device_kind === "synthetic") continue;
+    const type = device.recorded_device_kind === "emulator" ? "emulator"
+      : device.origin_provenance === "adb_discovery" && transports.has(device.transport) ? "adb" : "other";
+    // Count a repeated endpoint once, but don't associate different transports or use model names as identity.
+    const identifier = (type !== "other" && device.serial) || device.id;
+    if (identifier) {
+      const key = JSON.stringify([type, identifier]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    ++counts[type];
+  }
+  const part = (count, name) => count ? count + " " + name + (count === 1 ? "" : "s") : "";
+  const parts = [part(counts.adb, "ADB endpoint"), part(counts.emulator, "emulator"),
+    counts.other ? counts.other + (counts.other === 1 ? " other online entry" : " other online entries") : ""].filter(Boolean);
+  if (!parts.length) return "Scan complete. No online endpoints are listed.";
+  return "Scan complete: " + new Intl.ListFormat("en", {type: "conjunction"}).format(parts) +
+    ". These are online entries, not a physical handset count.";
+}
+
+export const toolbarPopupSelector = ".ic-workbench-header .ic-popover, .ic-board-tools .ic-popover";
+
+export function bindToolbarPopup({ trigger, panel, closePopovers, focusTarget, beforeOpen, afterOpen, bindClick = true }) {
+  function dismiss(restoreFocus = false) {
+    panel.hidden = true;
+    if (trigger.getAttribute("aria-controls") === panel.id) trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+  function open(last = false) {
+    closePopovers(panel.id);
+    beforeOpen?.();
+    panel.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    focusTarget(last)?.focus();
+    afterOpen?.();
+  }
+  function toggle() {
+    if (panel.hidden) open();
+    else dismiss(true);
+  }
+  // A pointer toggle must not blur/dismiss the popup before its click runs.
+  trigger.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && e.button === 0) e.preventDefault();
+  });
+  if (bindClick) trigger.addEventListener("click", toggle);
+  panel.addEventListener("focusout", (e) => {
+    // Labels can briefly move focus to no element before the native activation.
+    if (!panel.hidden && e.relatedTarget && !panel.contains(e.relatedTarget)) dismiss();
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && !trigger.contains(e.target) && !panel.contains(e.target)) dismiss();
+  });
+  panel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      dismiss(true);
+    } else if (e.key === "Tab") {
+      // A footer popup can tab straight out of the page with no related target.
+      setTimeout(() => {
+        if (!panel.hidden && (!document.hasFocus() || !panel.contains(document.activeElement))) dismiss();
+      }, 0);
+    } else if (e.key === "Enter" && e.repeat && e.target.closest("button")) {
+      // Holding Enter on an opener must not also activate the first command.
+      e.preventDefault();
+    }
+  });
+  return { dismiss, open, toggle };
+}
+
+const PORTABLE_CHANGE_LABELS = {
+  phone: ["Assigned phone IDs", "Replaced with roles"],
+  target: ["Target phone IDs", "Replaced with roles"],
+  blueprint: ["Blueprint phone bindings", "Replaced with roles"],
+  approvals: ["Write approvals", "Not carried over"],
+  action: ["Local accounts, recipients or sensitive action inputs", "Left out"],
+  session: ["Local account or sensitive session settings", "Left out"],
+  parameters: ["Local accounts, recipients or sensitive blueprint inputs", "Left out"],
+  serials: ["Device serials in plan metadata", "Left out"],
+  paths: ["Local file paths in plan metadata", "Left out"],
+  notes: ["Operator notes in plan metadata", "Left out"],
+  unknown: ["Other listed changes", "Details not shown"],
+};
+
+const PORTABLE_METADATA_CHANGES = new Map([
+  ["defaults.writes_authorized", "approvals"], ["metadata.device_serials", "serials"],
+  ["metadata.local_paths", "paths"], ["metadata.operator_notes", "notes"],
+]);
+
+function portableNodeChange(path) {
+  if (path === "device_id") return "phone";
+  if (path === "target_device_id") return "target";
+  if (/^blueprint\.role_bindings\.[\s\S]+$/.test(path)) return "blueprint";
+  const input = /^(inputs|session_inputs|blueprint\.param_values)\.([\s\S]+)$/.exec(path);
+  if (!input) return null;
+  if (input[2] === "writes_authorized") return "approvals";
+  return { inputs: "action", session_inputs: "session", "blueprint.param_values": "parameters" }[input[1]];
+}
+
+function portablePrivacySummary(payload) {
+  const roleNames = new Map();
+  const roles = Array.isArray(payload.roles) ? payload.roles : [];
+  for (const role of roles) {
+    const match = typeof role?.role_id === "string" && /^role_([1-9][0-9]{0,6})$/.exec(role.role_id);
+    if (!match) continue;
+    const platform = role.platform === "android" ? " · Android" : role.platform === "ios" ? " · iOS" : "";
+    roleNames.set(match[1], "Role " + match[1] + platform);
+  }
+  // These are reported paths, not safe display text. Author-supplied node IDs
+  // and field keys can contain dots, private identifiers or secrets themselves.
+  const nodes = Array.isArray(payload.scenario?.nodes) ? payload.scenario.nodes : [];
+  const ids = new Set(nodes.map(node => node?.id).filter(id => typeof id === "string" && id));
+  const paths = Array.isArray(payload.redacted_fields) ? new Set(payload.redacted_fields) : new Set();
+  const counts = new Map();
+  for (const path of paths) {
+    if (typeof path !== "string" || !path) continue;
+    const possible = [];
+    if (PORTABLE_METADATA_CHANGES.has(path)) possible.push(PORTABLE_METADATA_CHANGES.get(path));
+    for (let i = path.indexOf("."); i >= 0; i = path.indexOf(".", i + 1)) {
+      if (!ids.has(path.slice(0, i))) continue;
+      const kind = portableNodeChange(path.slice(i + 1));
+      if (kind) possible.push(kind);
+    }
+    const kind = possible.length === 1 ? possible[0] : "unknown";
+    counts.set(kind, (counts.get(kind) || 0) + 1);
+  }
+  return {
+    roles: [...roleNames.values()],
+    roleListUnverified: !Array.isArray(payload.roles) || roleNames.size !== roles.length,
+    changes: Object.entries(PORTABLE_CHANGE_LABELS).filter(([kind]) => counts.has(kind))
+      .map(([kind, [label, how]]) => ({ label, how, count: counts.get(kind) })),
+    changedPhoneFields: (counts.get("phone") || 0) + (counts.get("target") || 0) + (counts.get("blueprint") || 0),
+    fieldListAvailable: Array.isArray(payload.redacted_fields),
+  };
+}
+
+function portablePreviewError(error) {
+  const msg = typeof error?.message === "string" ? error.message : "";
+  if (msg.endsWith("remove write permission from the original blueprint before export."))
+    return "Remove write permission from the original blueprint before exporting.";
+  if (msg.endsWith("a blueprint parameter cannot supply write permission."))
+    return "Remove the blueprint input for write permission before exporting.";
+  if (msg.endsWith("malformed blueprint snapshot."))
+    return "A saved blueprint could not be read. Check the blueprint before exporting.";
+  return "Canvas couldn’t preview this portable plan. Check the plan and try Export again.";
+}
+
+export function bindToolbarInteractions({
+  $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
+  confirmUnsavedScenarioChanges, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
+  guardMatchingRunOverlayEdit, insertSuggestedIntermediate, inventoryAppName, openAboutModal, openDefaultsModal,
+  openDeviceConfigModal, openEvolutionModal, openNodeConfig, openPackageCheck, openPersonasManagerModal,
+  openCurrentPlanCheck, openQuickGuide, openRegisterDeviceModal, openRunHistory, openRunsHistoryModal, openStepInspectDialog, planProjectionActive,
+  playSound, redo, refreshDevicesAndReconciliations, refreshRunsSummaryBadge, rememberView, renderCanvas, renderDeviceControl,
+  renderInventory, renderLoadChoices, renderPlanProjection, renderRunModeControl, resetToBlankScenario, resolveReconciliationFromUi,
+  runScenario, saveCurrentScenario, scheduleValidation, setInventoryOpen, setPlanProjection,
+  snapshotHistory, syncDirtyIndicator, toast, undo, zoomAtCentre
+}) {
+  function bindCommandMenu(trigger, menu, beforeOpen) {
+    // Browsers can add a tab stop to a scrollable menu when all its commands
+    // are programmatically focused. Tab must move past the popup, not into it.
+    menu.tabIndex = -1;
+    const choices = () => $$('[role="menuitem"]', menu).filter((item) =>
+      !item.disabled && item.getAttribute("aria-disabled") !== "true" && !item.closest("[hidden]"));
+    const popup = bindToolbarPopup({ trigger, panel: menu, closePopovers, beforeOpen,
+      focusTarget: (last) => choices().at(last ? -1 : 0) });
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      popup.open(e.key === "ArrowUp");
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = choices();
+      if (!items.length) return;
+      const index = items.indexOf(document.activeElement);
+      let next;
+      if (e.key === "ArrowDown") next = (index + 1) % items.length;
+      else if (e.key === "ArrowUp") next = (index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length);
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = items.length - 1;
+      else return;
+      e.preventDefault();
+      items[next]?.focus();
+    });
+    return popup.dismiss;
+  }
+
+  const closeLoad = bindCommandMenu($("#load-btn"), $("#load-popover"), renderLoadChoices);
+  const closeExport = bindCommandMenu($("#plan-export-btn"), $("#plan-export-popover"));
+
+  const toolsMenu = $("#more-popover");
+  const closeTools = bindCommandMenu($("#more-btn"), toolsMenu);
+  // Close before any existing command runs so a native modal can return to the opener.
+  toolsMenu.addEventListener("click", (e) => {
+    if (!toolsMenu.hidden && e.target.closest('[role="menuitem"]')) closeTools(true);
+  }, { capture: true });
+
+  // Topbar & Bottom Controls
+  const closePhones = bindToolbarPopup({ trigger: $("#device-pill"), panel: $("#device-popover"), closePopovers,
+    focusTarget: () => $("#device-list [aria-pressed=true]") || $("#discover-btn"),
+    afterOpen: () => void refreshDevicesAndReconciliations() }).dismiss;
+  $("#device-popover-close")?.addEventListener("click", () => closePhones(true));
+  $("#manage-personas-btn")?.addEventListener("click", () => {
+    closePhones(true);
+    void openPersonasManagerModal("");
+  });
+  $("#popover-register-device-btn")?.addEventListener("click", () => {
+    closePhones(true);
+    openRegisterDeviceModal("");
+  });
+  $("#device-popover")?.addEventListener("click", async (e) => {
+    const cfgBtn = e.target.closest("[data-configure-device]");
+    if (cfgBtn) {
+      e.stopPropagation();
+      closePhones(true);
+      await openDeviceConfigModal(cfgBtn.dataset.configureDevice, "overview");
+      return;
+    }
+    const recAssoc = e.target.closest("[data-rec-associate]");
+    if (recAssoc) {
+      e.stopPropagation();
+      await resolveReconciliationFromUi(recAssoc.dataset.recAssociate, "associate", recAssoc.dataset.recScope || "pop");
+      return;
+    }
+    const recNew = e.target.closest("[data-rec-new]");
+    if (recNew) {
+      e.stopPropagation();
+      await resolveReconciliationFromUi(recNew.dataset.recNew, "new_device", recNew.dataset.recScope || "pop");
+      return;
+    }
+    const pickBtn = e.target.closest("[data-pick-device]");
+    if (pickBtn) {
+      state.defaultDeviceId = pickBtn.dataset.pickDevice;
+      closePhones(true);
+      renderDeviceControl();
+    }
+  });
+  const discover = $("#discover-btn");
+  const scanStatus = $("#device-scan-status");
+  const deviceList = $("#device-list");
+  function showScanResult(message, failed = false) {
+    scanStatus.textContent = message;
+    // The existing repair shortcut can trigger this while Phones is closed.
+    // Use only one announcement surface at a time.
+    if ($("#device-popover").hidden) toast(message, failed);
+  }
+  discover.addEventListener("click", async () => {
+    if (discover.getAttribute("aria-disabled") === "true") return;
+    if (state.config?.preview) {
+      toast("Preview mode uses synthetic phones; live ADB discovery is disabled.", true);
+      return;
+    }
+    // Keep the focused button in the popup's tab order while guarding duplicate clicks.
+    discover.setAttribute("aria-disabled", "true");
+    deviceList.setAttribute("aria-busy", "true");
+    deviceList.hidden = !state.devices.length;
+    scanStatus.textContent = "Scanning connected devices…";
+    try {
+      const records = await api("discover", {});
+      if (!Array.isArray(records)) throw new Error("The workstation did not return a device list.");
+      state.devices = records;
+      await refreshDevicesAndReconciliations();
+      showScanResult(describeDiscoveryResult(records));
+    } catch (err) {
+      const reason = err?.message?.trim() || "Check the workstation’s ADB setup.";
+      const stop = /[.!?]$/.test(reason) ? "" : ".";
+      showScanResult("Scan failed. " + reason + stop + " Choose Find connected phones to retry.", true);
+    } finally {
+      discover.removeAttribute("aria-disabled");
+      deviceList.setAttribute("aria-busy", "false");
+      deviceList.hidden = false;
+    }
+  });
+
+  $("#scenario-name").addEventListener("input", (e) => {
+    state.scenario.name = e.target.value;
+    syncDirtyIndicator();
+    scheduleValidation(250);
+    if (state.activeRun) renderCanvas();
+    else renderRunModeControl();
+  });
+  $("#new-scenario-btn")?.addEventListener("click", () => {
+    confirmUnsavedScenarioChanges(resetToBlankScenario);
+  });
+  $("#save-btn").addEventListener("click", () => void saveCurrentScenario().catch((err) => toast(err.message, true)));
+  $("#check-package-btn").onclick = () => {
+    closeLoad(true);
+    openPackageCheck();
+  };
+  $("#new-canvas-btn").addEventListener("click", () => {
+    closeLoad(true);
+    confirmUnsavedScenarioChanges(resetToBlankScenario, () => $("#load-btn").focus());
+  });
+  $("#load-list").addEventListener("click", (e) => {
+    const scnBtn = e.target.closest("[data-load-scenario]");
+    const tplBtn = e.target.closest("[data-load-template]");
+    if (!scnBtn && !tplBtn) return;
+    const route = scnBtn
+      ? `scenarios/${encodeURIComponent(scnBtn.dataset.loadScenario)}`
+      : `scenarios/from-template/${encodeURIComponent(tplBtn.dataset.loadTemplate)}`;
+    closeLoad(true);
+    confirmUnsavedScenarioChanges(async () => {
+      try {
+        applyLoadedScenario(await api(route), {draft: Boolean(tplBtn)});
+      } catch (err) { toast(err.message, true); }
+    }, () => $("#load-btn").focus());
+  });
+
+  $("#run-overlay-pill")?.addEventListener("click", (e) => {
+    if (e.target.closest("#run-overlay-inspect-btn")) {
+      void openRunHistory();
+    } else if (e.target.closest("#run-overlay-stop-btn")) {
+      $("#cancel-btn")?.click();
+    } else if (e.target.closest("#run-overlay-edit-btn") || e.target.closest("#run-overlay-close-btn")) {
+      dismissExecutionOverlay();
+    }
+  });
+
+  $("#status-pill").addEventListener("click", () => {
+    if (state.activeRun && ["running", "cancelling"].includes(state.activeRun.state)) {
+      void openRunHistory();
+      return;
+    }
+    void openCurrentPlanCheck().catch((err) => toast(err.message, true));
+  });
+  $("#run-btn").addEventListener("click", () => void runScenario().catch((err) => toast(err.message, true)));
+  const runOptions = $("#run-mode-popover");
+  const closeRunOptions = bindToolbarPopup({ trigger: $("#run-mode-btn"), panel: runOptions, closePopovers,
+    focusTarget: () => $("[data-run-mode]:checked:enabled", runOptions) || $("#run-mode-close") }).dismiss;
+  $("#run-mode-close").addEventListener("click", () => closeRunOptions(true));
+  for (const button of $$(".ic-view-switch [data-plan-view]")) button.addEventListener("click", () => {
+    if (button.getAttribute("aria-disabled") === "true") return;
+    closePopovers();
+    setPlanProjection(button.dataset.planView);
+    renderPlanProjection();
+    if (planProjectionActive()) $("#plan-projection-title").focus();
+  });
+  $("#plan-projection-close")?.addEventListener("click", () => {
+    setPlanProjection("");
+    renderPlanProjection();
+    $('[data-plan-view=""]').focus();
+  });
+  $("#phone-lane-placement-cancel")?.addEventListener("click", () => {
+    const lane = state.phoneLanePlacement;
+    state.phoneLanePlacement = "";
+    renderPlanProjection();
+    $(`[data-add-lane-step="${CSS.escape(lane)}"]`)?.focus();
+  });
+  $("#plan-projection-content")?.addEventListener("click", e => {
+    const laneButton = e.target.closest("[data-add-lane-step]");
+    if (laneButton) {
+      state.phoneLanePlacement = laneButton.dataset.addLaneStep;
+      renderPlanProjection();
+      setInventoryOpen(true);
+      $("#inv-search").focus();
+      return;
+    }
+    const target = e.target.closest("[data-projection-node]");
+    if (!target) return;
+    void openNodeConfig(target.dataset.projectionNode, { projectionLane: target.dataset.projectionLane });
+  });
+  $("#run-repeat-count")?.addEventListener("input", (e) => {
+    state.repeatIterations = Math.max(2, Math.min(50, Number(e.target.value || 3)));
+    renderRunModeControl();
+  });
+  runOptions.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-run-mode]:checked:enabled")) return;
+    state.runMode = e.target.dataset.runMode;
+    renderRunModeControl();
+  });
+  runOptions.addEventListener("click", (e) => {
+    const radio = e.target.closest(".ic-run-mode-choice")?.querySelector("[data-run-mode]");
+    if (!e.detail || !radio || radio.disabled) return;
+    // Keep mouse/touch selection a single click. Let the native radio's change
+    // finish first; arrow/Space selection stays in the radio group.
+    requestAnimationFrame(() => {
+      if (!runOptions.hidden && radio.checked && document.activeElement === radio) closeRunOptions(true);
+    });
+  });
+  $("#suggestion-bar").addEventListener("click", (e) => {
+    if (e.target.id === "apply-suggestion-btn") {
+      const sug = JSON.parse($("#suggestion-bar").dataset.suggestion || "{}");
+      if (sug.insert_action_id) insertSuggestedIntermediate(sug);
+    }
+  });
+  $("#test-stepper").addEventListener("click", async (e) => {
+    const t = state.activeTest;
+    if (!t) return;
+    try {
+      if (e.target.id === "test-step-btn") {
+        state.activeTest = { ...t, status: "in_progress" };
+        renderCanvas();
+        state.activeTest = await api(`scenario-tests/${encodeURIComponent(t.id)}/step`, {});
+        renderCanvas();
+        const st = state.activeTest?.status;
+        const stepResults = state.activeTest?.step_results || [];
+        const lastStep = stepResults[stepResults.length - 1];
+        const anyInconc = stepResults.some((r) => r?.status === "inconclusive");
+        const anyFailed = stepResults.some((r) => r?.status === "failed");
+        if (st === "aborted") playSound("execution", "stop");
+        else if (st === "failed" || lastStep?.status === "failed" || anyFailed) playSound("alerts", "error");
+        else if (st === "needs_review" || lastStep?.status === "inconclusive" || (st === "passed" && anyInconc)) playSound("execution", "review");
+        else if (st === "passed") playSound("execution", "complete");
+        else playSound("execution", "step");
+        if (st && st !== "paused" && st !== "in_progress") void refreshRunsSummaryBadge();
+      } else if (e.target.id === "test-abort-btn") {
+        state.activeTest = await api(`scenario-tests/${encodeURIComponent(t.id)}/abort`, {});
+        playSound("execution", "stop");
+        renderCanvas();
+        void refreshRunsSummaryBadge();
+      } else if (e.target.id === "test-inspect-btn") {
+        openStepInspectDialog();
+      } else if (e.target.id === "test-close-btn") {
+        state.activeTest = null;
+        renderCanvas();
+      }
+    } catch (err) {
+      state.activeTest = await api(`scenario-tests/${encodeURIComponent(t.id)}`).catch(() => t);
+      renderCanvas();
+      toast(err.message, true);
+    }
+  });
+  $("#compat-stop-btn").addEventListener("click", async () => {
+    if (!state.activeCompatibilityId) return;
+    try {
+      const batch = await api("compatibility-runs/" + encodeURIComponent(state.activeCompatibilityId) + "/cancel", {});
+      playSound("execution", "stop");
+      toast("Compatibility stop acknowledged. In-flight activity may require review.");
+      if (!["running", "cancelling"].includes(batch.state)) {
+        state.activeCompatibilityId = "";
+        $("#compat-stop-btn").hidden = true;
+      }
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#cancel-btn").addEventListener("click", async () => {
+    if (!state.activeRunId) return;
+    try {
+      state.activeRun = await api(`scenario-runs/${encodeURIComponent(state.activeRunId)}/cancel`, {});
+      playSound("execution", "stop");
+      toast("Stop acknowledged. In-flight activity may require review.");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  $("#logs-btn").addEventListener("click", () => void openRunHistory());
+  $("#runs-btn")?.addEventListener("click", () => void openRunsHistoryModal());
+
+  $("#zoom-in-btn").addEventListener("click", () => zoomAtCentre(1.15));
+  $("#zoom-out-btn").addEventListener("click", () => zoomAtCentre(1 / 1.15));
+  $("#fit-btn").addEventListener("click", (e) => fitPlan(e.shiftKey && !!state.selectedNodes.size));
+  window.addEventListener("pagehide", rememberView);
+  $(".ic-skip-board")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    $("#canvas-viewport").focus({ preventScroll: true });
+  });
+  $("#canvas-quick-guide").addEventListener("click", openQuickGuide);
+  $("#demo-open").addEventListener("click", () => {
+    closeLoad(true);
+    confirmUnsavedScenarioChanges(async () => {
+      try {
+        applyLoadedScenario(await api("scenarios/scn-demo-native"));
+        $(".ic-node", $("#node-layer"))?.focus({preventScroll:true});
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+  $("#zoom-reset-btn").addEventListener("click", () => { state.zoom = 1; state.panX = 0; state.panY = 0; renderCanvas(); });
+  $("#density-control")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-density]");
+    if (!btn) return;
+    state.nodeDensity = btn.dataset.density || "detailed";
+    renderCanvas();
+  });
+  $("#arrange-btn").addEventListener("click", autoArrange);
+  $("#undo-btn").addEventListener("click", undo);
+  $("#redo-btn").addEventListener("click", redo);
+  $("#clear-btn").addEventListener("click", () => {
+    if (!state.scenario.nodes.length) return;
+    if (guardMatchingRunOverlayEdit("clear the plan")) return;
+    const dlg = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    if (!dlg || !body) return;
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    body.dataset.runInspector = "";
+    const count = state.scenario.nodes.length;
+    $("#aux-dialog-title").textContent = "Clear this draft?";
+    body.innerHTML = `
+      <p>Remove <strong>${count}</strong> block${count === 1 ? "" : "s"}, plus any connections and groups, from this draft?</p>
+      <p class="ic-muted">Saved plans, run records and evidence stay as they are. You can restore the draft with Undo (Ctrl+Z).</p>
+      <div class="ic-dialog-actions">
+        <button type="button" id="clear-cancel-btn" class="ic-pill">Cancel</button>
+        <button type="button" id="clear-confirm-btn" class="ic-pill ic-pill-danger">Clear plan</button>
+      </div>
+    `;
+    dlg._onCancelCallback = null;
+    if (!dlg.open) dlg.showModal();
+    $("#clear-cancel-btn").onclick = () => dlg.close();
+    $("#clear-confirm-btn").onclick = () => {
+      dlg.close();
+      snapshotHistory();
+      state.scenario.nodes = [];
+      state.scenario.edges = [];
+      state.scenario.groups = [];
+      state.selectedNodes.clear();
+      closeNodeCard();
+      closeExecNodePopover();
+      state.lastValidation = null;
+      state.nextCompat = null;
+      state.nodeIssues = {};
+      state.nodeFixes = {};
+      renderInventory();
+      renderCanvas();
+      toast("Draft cleared. Undo (Ctrl+Z) restores it.");
+    };
+    $("#clear-cancel-btn")?.focus();
+  });
+  $("#defaults-btn").addEventListener("click", () => void openDefaultsModal());
+  $("#dup-btn").addEventListener("click", duplicateSelected);
+  $("#group-btn").addEventListener("click", groupSelected);
+  $("#ext-btn").addEventListener("click", openEvolutionModal);
+  $("#about-btn")?.addEventListener("click", () => { closeTools(); openAboutModal(); });
+  $("#export-py-btn").addEventListener("click", async () => {
+    closeExport(true);
+    try {
+      const saved = await saveCurrentScenario();
+      window.location.href = `/api/scenarios/${encodeURIComponent(saved.id)}/script.py`;
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#export-json-btn").addEventListener("click", () => {
+    closeExport(true);
+    const blob = new Blob([JSON.stringify(state.scenario, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${state.scenario.name.replace(/[^a-z0-9_-]/gi, "_")}.json`;
+    a.click();
+  });
+  let portablePreviewRequest = 0;
+  $("#export-portable-btn")?.addEventListener("click", async () => {
+    const request = ++portablePreviewRequest;
+    const trigger = $("#plan-export-btn");
+    const draft = state.scenario;
+    const submitted = JSON.stringify(draft);
+    const sameDraft = () => state.scenario === draft && JSON.stringify(draft) === submitted;
+    const filename = `${(draft.name || "scenario").replace(/[^a-z0-9_-]/gi, "_")}.portable.json`;
+    const changedMessage = "The plan changed. Open Export again to preview the current plan.";
+    closeExport(true);
+    try {
+      const res = await api("scenarios/export-portable", { scenario: draft });
+      const dlg = $("#aux-dialog");
+      if (request !== portablePreviewRequest || dlg.open) return;
+      if (!sameDraft()) { toast(changedMessage); return; }
+      if (res?.portable !== true || res.schema_version !== "1.0") throw new Error();
+      const jsonTxt = JSON.stringify(res, null, 2);
+      const { roles, roleListUnverified, changes, changedPhoneFields, fieldListAvailable } = portablePrivacySummary(res);
+      const rolesHtml = roles.length
+        ? '<ul class="ic-port-exp-roles" aria-labelledby="port-exp-roles-title">' +
+          roles.map(label => `<li class="ic-dev-badge">${esc(label)}</li>`).join("") + "</ul>"
+        : "";
+      const phoneChange = changedPhoneFields === 1
+        ? "1 local phone assignment replaced with a role."
+        : changedPhoneFields > 1 ? `${changedPhoneFields} local phone assignments replaced with roles.` : "";
+      const fieldsHtml = changes.map(({ label, how, count }) => `
+        <li><strong>${esc(label)}</strong> <span class="ic-muted">${esc(how)} · ${count} ${count === 1 ? "field" : "fields"}</span></li>`).join("");
+      dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+      dlg._onCancelCallback = null;
+      const body = $("#aux-dialog-body");
+      delete body.dataset.runInspector;
+      $("#aux-dialog-title").textContent = "Portable plan preview";
+      body.innerHTML = `
+        <div class="ic-port-exp-preview" id="port-exp-overview" tabindex="-1" role="group" aria-labelledby="port-exp-roles-title">
+          <h3 id="port-exp-roles-title">Device roles</h3>
+          ${rolesHtml}
+          <p class="ic-muted">${roleListUnverified ? "The full role list could not be confirmed." :
+            roles.length ? "Assign these roles to local phones after importing." : "No device roles listed."}</p>
+          ${phoneChange ? `<p>${phoneChange}</p>` : ""}
+          ${fieldsHtml ? `
+            <button type="button" class="ic-btn-xs" id="port-exp-changes-toggle" aria-expanded="false"
+              aria-controls="port-exp-changes">Show field changes</button>
+            <ul id="port-exp-changes" class="ic-port-exp-changes" hidden>${fieldsHtml}</ul>`
+            : `<p class="ic-muted">${fieldListAvailable ? "No field changes were listed." : "Field changes were not listed for this preview."}</p>`}
+          <p id="port-exp-sharing-note"><strong>Review the JSON before sharing.</strong> It may still contain source references, field names and identifying free text.</p>
+        </div>
+        <div class="ic-dialog-actions" aria-describedby="port-exp-sharing-note">
+          <button type="button" id="port-exp-copy-btn" class="ic-pill">Copy JSON</button>
+          <button type="button" id="port-exp-dl-btn" class="ic-pill ic-pill-run">Download .portable.json</button>
+        </div>
+      `;
+      const toggle = $("#port-exp-changes-toggle");
+      if (toggle) toggle.onclick = () => {
+        const list = $("#port-exp-changes");
+        list.hidden = !list.hidden;
+        toggle.setAttribute("aria-expanded", String(!list.hidden));
+        toggle.textContent = list.hidden ? "Show field changes" : "Hide field changes";
+      };
+      const overview = $("#port-exp-overview");
+      dlg.addEventListener("close", () => {
+        // Native close usually restores the trigger before this queued event. A
+        // fast user may have reopened Export or selected another control since.
+        // Restore only stranded focus, never dismiss their new popup.
+        const focused = document.activeElement;
+        if (!dlg.open && overview.isConnected &&
+            (!focused || focused === document.body || dlg.contains(focused))) {
+          trigger?.focus({ preventScroll: true });
+        }
+      }, { once: true });
+      dlg.showModal();
+      overview.focus({ preventScroll: true });
+      const currentPreview = () => {
+        if (!dlg.open || !overview.isConnected || request !== portablePreviewRequest) return false;
+        if (sameDraft()) return true;
+        dlg.close();
+        toast(changedMessage);
+        return false;
+      };
+      $("#port-exp-copy-btn").onclick = async () => {
+        if (!currentPreview()) return;
+        try { await navigator.clipboard.writeText(jsonTxt); toast("Portable plan copied."); }
+        catch {
+          if (dlg.open && overview.isConnected) $("#port-exp-dl-btn").focus();
+          toast("Clipboard unavailable. Download the JSON to review it.", true);
+        }
+      };
+      // Keep the exact serializer response for these explicit export actions.
+      // The preview never puts raw JSON, path names or identifying values in the DOM.
+      $("#port-exp-dl-btn").onclick = () => {
+        if (!currentPreview()) return;
+        const blob = new Blob([jsonTxt], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+      };
+    } catch (err) {
+      if (request === portablePreviewRequest && sameDraft()) toast(portablePreviewError(err), true);
+    }
+  });
+  function showPortableImport(dropped = null) {
+    closeTools();
+    closeLoad(!$("#load-popover").hidden);
+    $("#aux-dialog-title").textContent = "Import portable scenario";
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-muted">Bring in a plan without copying its history or approvals. Choose your own phone for each role.</p>
+      <p class="ic-muted"><strong>Looking at a run record?</strong> Open its report separately. ZIP, CSV and run records cannot be imported as editable steps.</p>
+      <div class="ic-field"><label for="port-imp-file">Choose a .portable.json file</label><input id="port-imp-file" type="file" accept=".json,application/json"></div>
+      <details id="port-paste"><summary>Paste or inspect the JSON instead</summary>
+      <div class="ic-field"><label for="port-imp-json">Portable JSON</label><textarea id="port-imp-json" class="ic-bp-string-box" rows="6" placeholder='{ "portable": true, "roles": [...], "scenario": {...} }'></textarea></div>
+      </details>
+      <p id="port-file-state" role="status"></p>
+      <div id="port-imp-preview" aria-live="polite"></div>
+      <div class="ic-dialog-actions">
+        <button type="button" id="port-imp-check-btn" class="ic-pill ic-pill-run">Inspect &amp; map roles</button>
+      </div>
+    `;
+    $("#aux-dialog").showModal();
+    const input = $("#port-imp-json");
+    const preview = $("#port-imp-preview");
+    const reset = () => { preview.replaceChildren(); $("#port-imp-check-btn").hidden = false; };
+    const fileState = $("#port-file-state");
+    let revision = 0;
+    input.oninput = () => { revision++; fileState.textContent = ""; reset(); };
+    const loadFile = async (file, inspectImmediately) => {
+      const reading = ++revision;
+      fileState.textContent = "";
+      input.value = "";
+      reset();
+      if (!file) return;
+      const current = () => input.isConnected && $("#aux-dialog").open && reading === revision;
+      try {
+        if (file.size > 24 * 1024 * 1024) throw new Error("Choose a file up to 24 MiB.");
+        const text = await file.text();
+        if (!current()) return;
+        input.value = text;
+        if (inspectImmediately) await runPortableImportCheck();
+        else fileState.textContent = file.name + " is ready to inspect. Nothing has been added to the canvas.";
+      } catch (err) { if (current()) fileState.textContent = err.message; }
+    };
+    $("#port-imp-file").onchange = (event) => void loadFile(event.target.files?.[0], true);
+    const runPortableImportCheck = async (roleBindings = null, commitToCanvas = false) => {
+      const reviewRevision = revision;
+      const raw = String($("#port-imp-json")?.value || "").trim();
+      if (!raw) { toast("Paste or load portable scenario JSON first.", true); return; }
+      let payload;
+      try { payload = JSON.parse(raw); } catch (err) { preview.textContent = "This is not valid JSON. Choose a portable scenario file."; return; }
+      try {
+        const res = await api("scenarios/import-portable", { payload, role_bindings: roleBindings, save: false });
+        if (!input.isConnected || reviewRevision !== revision || raw !== input.value.trim() || !$("#aux-dialog").open) return;
+        $("#port-imp-check-btn").hidden = !commitToCanvas;
+        if (commitToCanvas) {
+          confirmUnsavedScenarioChanges(() => {
+            $("#aux-dialog").close();
+            applyLoadedScenario(res.scenario, {draft: true});
+            toast(res.configuration_ready ? "Imported as a new draft. Check the plan before running." : "Imported as a draft. Check the highlighted steps before running.");
+          });
+          return;
+        }
+        const devOpts = `<option value="">Select local device…</option>` +
+          state.devices.map((d) => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))} (${esc(state.config?.rehearsal_available ? "offline example" : d.state === "device" ? "online" : "offline")})</option>`).join("");
+        const rolesArr = res.unresolved_roles || [];
+        const acctsArr = res.unresolved_accounts || [];
+        const paramsArr = res.unresolved_parameters || [];
+        const allRoles = (payload.roles || []).length ? payload.roles : rolesArr;
+        const roleHtml = allRoles.length
+          ? `<div class="ic-dev-section-card"><div class="ic-dev-section-head"><h3>Assign phones</h3><span class="ic-dev-badge ${rolesArr.length ? "ic-dev-badge-warn" : "ic-dev-badge-online"}">${rolesArr.length ? `${rolesArr.length} unresolved` : "All mapped"}</span></div>` +
+              allRoles.map((r) => {
+                const rid = r.role_id || r;
+                const curVal = roleBindings?.[rid] || "";
+                return `<div class="ic-field"><label>${esc(r.label || rid)} · ${esc(r.platform || "phone")}</label>` +
+                  `<select aria-label="Choose a device for ${esc(r.label || rid)}" data-port-role-bind="${esc(rid)}">${devOpts.replace(`value="${esc(curVal)}"`, `value="${esc(curVal)}" selected`)}</select></div>`;
+              }).join("") +
+            `</div>`
+          : "";
+        const warnHtml = (acctsArr.length || paramsArr.length)
+          ? `<div class="ic-reconcile-banner">` +
+              (acctsArr.length ? `<div><strong>Unresolved accounts (${acctsArr.length}):</strong> ${acctsArr.map((a) => `${esc(a.label)} (${esc(a.app_id)})`).join(", ")}</div>` : "") +
+              (paramsArr.length ? `<div><strong>Unresolved parameters (${paramsArr.length}):</strong> ${paramsArr.map((p) => `${esc(p.label)}.${esc(p.field)}`).join(", ")}</div>` : "") +
+            `</div>`
+          : "";
+        const detail = res.configuration_ready
+          ? "Mappings checked. Review this draft before you run it."
+          : "Some settings still need attention. You can import an unfinished draft.";
+        const listedSteps = res.scenario.nodes.slice(0, 30).map(n => {
+          const app = state.apps[n.app_id];
+          const action = app?.actions?.find(def => def.id === n.action_id);
+          return `<li>${esc(n.label || action?.label || n.action_id || n.kind)}${app ? ` · ${esc(inventoryAppName(app))}` : ""}</li>`;
+        }).join("");
+        const steps = `<details><summary>Review planned steps</summary><ol>${listedSteps}</ol>${res.scenario.nodes.length > 30 ? "<p>Only the first 30 steps are shown here. Review the full draft after import.</p>" : ""}</details>`;
+        preview.innerHTML = `<h3>${esc(res.scenario.name)}</h3><p class="ic-muted">${res.scenario.nodes.length} steps · ${esc([...new Set(res.scenario.nodes.map(n => state.apps[n.app_id]?.name || n.label))].join(", "))}</p>` + steps + roleHtml + warnHtml +
+          '<p class="ic-muted">' + detail + ' Permissions to write to a phone do not transfer.</p>' +
+          `<div class="ic-dialog-actions" style="margin-top:8px;">` +
+            `<button type="button" id="port-imp-recheck-btn" class="ic-pill">Re-check mappings</button>` +
+            `<button type="button" id="port-imp-apply-btn" class="ic-pill ic-pill-run">Import to canvas</button>` +
+          `</div>`;
+        const collectBindings = () => {
+          const out = {};
+          for (const sel of $$("[data-port-role-bind]", $("#port-imp-preview"))) {
+            if (sel.value) out[sel.dataset.portRoleBind] = sel.value;
+          }
+          return out;
+        };
+        $("#port-imp-recheck-btn").onclick = () => void runPortableImportCheck(collectBindings(), false);
+        $("#port-imp-apply-btn").onclick = () => void runPortableImportCheck(collectBindings(), true);
+      } catch (err) { if (preview.isConnected && reviewRevision === revision && raw === input.value.trim()) { reset(); preview.textContent = err.message; } }
+    };
+    $("#port-imp-check-btn").onclick = () => void runPortableImportCheck(null, false);
+    if (dropped) void loadFile(dropped, false);
+  }
+  $("#load-portable-btn")?.addEventListener("click", () => showPortableImport());
+  return { showPortableImport };
+}

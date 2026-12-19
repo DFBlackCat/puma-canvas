@@ -1,0 +1,122 @@
+{
+  "id": "bp-builtin-gmail-compose-and-send",
+  "book_id": "book-mail",
+  "category": "Mail",
+  "name": "Compose and send Gmail draft",
+  "description": "Compose a new Gmail draft, then send that existing draft. The body must begin with the subject and a space. Send addresses the draft to the signed-in account and does not take a recipient.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "mailbox",
+      "label": "Mailbox phone",
+      "capabilities": [
+        "android",
+        "network"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "compose",
+      "kind": "action",
+      "role_id": "mailbox",
+      "app_id": "gmail",
+      "action_id": "compose_draft",
+      "label": "Compose new draft",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "subject": "{{bp_in.subject}}",
+        "body": "{{bp_in.body}}"
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Gmail composer shows the new subject and body."
+      }
+    },
+    {
+      "id": "send",
+      "kind": "action",
+      "role_id": "mailbox",
+      "app_id": "gmail",
+      "action_id": "send_email",
+      "label": "Send existing draft",
+      "x": 240,
+      "y": 0,
+      "inputs": {
+        "subject": "{{bp_in.subject}}"
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Gmail submits the existing draft to the signed-in account."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-gmail-1",
+      "from": "compose",
+      "to": "send",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "subject",
+      "label": "Draft subject",
+      "kind": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "PUMA-GTD-GMAIL-EXAMPLE-001",
+      "description": "Experiment subject. It identifies the draft. It is not a recipient.",
+      "bindings": [
+        {
+          "step_id": "compose",
+          "target": "inputs",
+          "field": "subject"
+        },
+        {
+          "step_id": "send",
+          "target": "inputs",
+          "field": "subject"
+        }
+      ]
+    },
+    {
+      "name": "body",
+      "label": "Email body",
+      "kind": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "Subject, then a space, then the synthetic text",
+      "description": "Synthetic body. Gmail requires this text to begin with the subject and a space.",
+      "bindings": [
+        {
+          "step_id": "compose",
+          "target": "inputs",
+          "field": "body"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "draft",
+      "label": "Draft metadata",
+      "step_id": "compose",
+      "type": "json",
+      "return_type": "dict"
+    },
+    {
+      "name": "submission",
+      "label": "Submission record",
+      "step_id": "send",
+      "type": "json",
+      "return_type": "dict"
+    }
+  ]
+}

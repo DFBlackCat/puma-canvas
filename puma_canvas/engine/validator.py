@@ -1,0 +1,892 @@
+"""Graph validation with a narrow compatibility bridge to remaining engine services."""
+
+import os
+
+import random
+from typing import Any
+
+import action_catalog
+import farm_domain
+import workbench as wb
+from .blueprint_compiler import expand_scenario_blueprints
+from .models import normalize_scenario
+from .manual_checkpoint import RUN_BLOCKED as MANUAL_RUN_BLOCKED, is_manual
+from .variable_resolver import _resolve_seeded_value
+
+
+def _topological_waves(nodes: list[dict], edges: list[dict]) -> tuple[list[list[str]], list[str]]:
+    """Compute topological execution waves and detect cycles."""
+    node_ids = [n["id"] for n in nodes]
+    indeg = {nid: 0 for nid in node_ids}
+    adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    for e in edges:
+        src = e.get("from")
+        dst = e.get("to")
+        if src not in adj or dst not in indeg:
+            continue
+        adj[src].append(dst)
+        indeg[dst] += 1
+
+    waves: list[list[str]] = []
+    ready = [nid for nid in node_ids if indeg[nid] == 0]
+    visited = set()
+    while ready:
+        waves.append(list(ready))
+        visited.update(ready)
+        next_ready = []
+        for nid in ready:
+            for nxt in adj[nid]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    next_ready.append(nxt)
+        ready = next_ready
+
+    cycle_nodes = [nid for nid in node_ids if nid not in visited]
+    return waves, cycle_nodes
+
+
+def _project_run_review(graph, *, complete):
+    """Presentation from the same expanded graph as execution_plan; no dispatch or checks here."""
+    rows = []
+    for node in graph["nodes"]:
+        provenance = node.get("blueprint_provenance") or {}
+        rows.append({
+            "id": node["id"], "source_node_id": provenance.get("source_blueprint_node_id") or node["id"],
+            "kind": node["kind"], "label": node["label"], "app_id": node["app_id"],
+            "device_id": node["device_id"], "target_device_id": node.get("target_device_id", ""),
+            "role_id": provenance.get("role_id", ""), "internal_step_id": provenance.get("internal_step_id", ""),
+            "blueprint_pass": provenance.get("repetition"),
+            "repeat": max(1, min(50, int((node.get("repeat") or {}).get("count") or 1))),
+        })
+    links = []
+    for edge in graph["edges"]:
+        condition = edge["condition"]
+        rule = condition if condition in {"always", "on_success", "on_failure"} else (
+            "if_contains" if condition.startswith("if_contains:") else "unknown")
+        # The configured comparison text and action inputs are not review metadata.
+        links.append({"from": edge["from"], "to": edge["to"], "rule": rule})
+    return {"complete": complete, "nodes": rows, "links": links}
+
+
+def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_version_drift: bool = False, local_binding_review: bool = False) -> dict:
+    """Perform 3-layer static validation: semantic compatibility, configuration completeness, and operational readiness."""
+    # Bootstrapping bridge: these services stay in the legacy engine until
+    # their state/repository boundaries are migrated. Resolve only per call.
+    from scenario_engine import (
+        _derive_device_origin, _describe_planned_bindings,
+        _pending_reconciliations_for_devices, _precheck_blueprint_nodes, _saved_app_version_finding,
+        _simulate_scenario_states, _single_recipient_field, _validate_node_variables,
+        get_simulation_executor, latest_execution_for_scenario, latest_test_for_scenario,
+        scenario_fingerprint,
+    )
+    scn = normalize_scenario(raw)
+    defs = action_catalog.definitions(wb.RESEARCH)
+    state_models = action_catalog.app_state_models(wb.RESEARCH)
+    devs = {d["id"]: d for d in wb.devices()}
+
+    sem_errors: list[dict[str, Any]] = []
+    draft_thread_nodes = [n for n in scn["nodes"] if (n.get("advanced") or {}).get("thread_review_only")]
+    if draft_thread_nodes:
+        sem_errors.append({"node_id":draft_thread_nodes[0]["id"],
+                           "message":"This thread is a draft. Its receiving-phone checks need manual observation before execution can be planned."})
+    sem_warnings: list[dict[str, Any]] = []
+    cfg_errors: list[dict[str, Any]] = []
+    cfg_warnings: list[dict[str, Any]] = []
+    op_errors: list[dict[str, Any]] = []
+    op_warnings: list[dict[str, Any]] = []
+
+    node_issues: dict[str, list[str]] = {n["id"]: [] for n in scn["nodes"]}
+    node_fixes: dict[str, dict[str, Any]] = {}
+
+    from .phone_roles import unresolved
+    for node_id, message in unresolved(scn, devs):
+        issue = {"node_id": node_id, "message": message, "fix": {"kind": "configure_node", "node_id": node_id, "label": "Assign a phone role"}}
+        cfg_errors.append(issue)
+        node_issues[node_id].append(message)
+        node_fixes.setdefault(node_id, issue["fix"])
+
+    if not scn["nodes"]:
+        sem_errors.append({
+            "node_id": "",
+            "message": "Add at least one action box to the canvas.",
+            "fix": {"kind": "focus_inventory", "label": "Pick an action"},
+        })
+        return {
+            "valid": False,
+            "logical_valid": False,
+            "operational_ready": True,
+            "validation_summary_status": "empty",
+            "errors": sem_errors,
+            "warnings": [],
+            "layers": {
+                "semantic": {"valid": False, "status": "blocked", "errors": sem_errors, "warnings": []},
+                "configuration": {"valid": True, "status": "valid", "errors": [], "warnings": []},
+                "operational": {"valid": True, "ready": False, "appium_ready": None, "status": "not_checked", "errors": [], "warnings": [], "devices": []},
+            },
+            "execution_plan": [],
+            "node_issues": node_issues,
+            "node_fixes": node_fixes,
+            "node_states": {},
+            "suggestions": [],
+            "resolved_configs": {},
+            "blueprint_updates": {},
+            "blueprint_step_states": {},
+            "fingerprint": "",
+            "test_status": "untested",
+            "execution_status": "not_run",
+            "verification_status": "untested",
+            "latest_test": None,
+            "latest_execution": None,
+        }
+
+    raw_waves, raw_cycles = _topological_waves(scn["nodes"], scn["edges"])
+    if raw_cycles:
+        for nid in raw_cycles:
+            msg = "Cyclic dependency detected in connection graph."
+            node_issues[nid].append(msg)
+            fix = {"kind": "select_node", "node_id": nid, "label": "Break cycle"}
+            node_fixes.setdefault(nid, fix)
+            sem_errors.append({"node_id": nid, "message": f"{nid}: {msg}", "fix": fix})
+
+    profile_cache: dict = {}
+    bp_updates, bp_resolved, bp_node_map, bp_meta = _precheck_blueprint_nodes(
+        scn, devs, sem_errors, cfg_errors, cfg_warnings, node_issues, node_fixes,
+        defs=defs, profile_cache=profile_cache,
+    )
+    eval_scn = scn
+    bp_expand_failed = False
+    if bp_node_map:
+        try:
+            eval_scn = expand_scenario_blueprints(scn)
+        except (ValueError, LookupError) as err:
+            bp_expand_failed = True
+            sem_errors.append({"node_id": "", "message": str(err), "fix": {"kind": "arrange_canvas", "label": "Inspect blueprint"}})
+            for nid in bp_node_map:
+                node_issues[nid].append(str(err))
+                node_fixes.setdefault(nid, {"kind": "configure_node", "node_id": nid, "label": "Inspect blueprint"})
+            kept_nodes = [n for n in scn["nodes"] if n.get("kind") != "blueprint"]
+            kept_ids = {n["id"] for n in kept_nodes}
+            kept_edges = [e for e in scn["edges"] if e.get("from") in kept_ids and e.get("to") in kept_ids]
+            eval_scn = {**scn, "nodes": kept_nodes, "edges": kept_edges}
+
+    waves, cycle_nodes = _topological_waves(eval_scn["nodes"], eval_scn["edges"])
+    if cycle_nodes and not raw_cycles:
+        for nid in cycle_nodes:
+            src_bp = ((next((n for n in eval_scn["nodes"] if n["id"] == nid), {})).get("blueprint_provenance") or {}).get("source_blueprint_node_id") or nid
+            msg = "Cyclic dependency detected in expanded graph."
+            node_issues.setdefault(src_bp, []).append(msg)
+            fix = {"kind": "select_node", "node_id": src_bp, "label": "Break cycle"}
+            node_fixes.setdefault(src_bp, fix)
+            sem_errors.append({"node_id": src_bp, "message": f"{src_bp}: {msg}", "fix": fix})
+
+    edge_targets = {e["to"] for e in scn["edges"]}
+    roots = [n["id"] for n in scn["nodes"] if n["id"] not in edge_targets]
+    if len(roots) > 1 and len(scn["nodes"]) > 1:
+        sem_warnings.append({
+            "node_id": "",
+            "message": f"Scenario has {len(roots)} independent sequences (run in parallel on distinct phones).",
+            "fix": {"kind": "arrange_canvas", "label": "Auto-arrange"},
+        })
+
+    sim = _simulate_scenario_states(eval_scn, devs, defs, state_models, profile_cache=profile_cache)
+    exp_node_states = sim["node_states"]
+    suggestions = sim["suggestions"]
+    exp_resolved = sim["resolved_configs"]
+    raw_node_map = {n["id"]: n for n in scn["nodes"]}
+    for e in eval_scn["edges"]:
+        if e.get("condition") == "on_failure":
+            src_rconf = exp_resolved.get(e["from"]) or {}
+            src_on_fail = ((src_rconf.get("policies") or {}).get("on_failure")) or (raw_node_map.get(e["from"]) or {}).get("on_failure") or scn["defaults"].get("on_failure", "stop")
+            if src_on_fail == "stop":
+                src_lbl = (next((n for n in eval_scn["nodes"] if n["id"] == e["from"]), {})).get("label") or e["from"]
+                sem_warnings.append({
+                    "node_id": e["from"],
+                    "message": f"'{src_lbl}': Branch 'on_failure' is unreachable while failure policy is set to 'stop' (run halts upstream).",
+                    "fix": {"kind": "configure_node", "node_id": e["from"], "label": "Set on_failure=continue"},
+                })
+
+    def _surface_nid(exp_node: dict) -> str:
+        return str((exp_node.get("blueprint_provenance") or {}).get("source_blueprint_node_id") or exp_node["id"])
+
+    exp_issues: dict[str, list[str]] = {n["id"]: [] for n in eval_scn["nodes"]}
+    exp_fixes: dict[str, dict[str, Any]] = {}
+    exp_badges: dict[str, str] = {}
+    device_usage: dict[str, list[dict]] = {}
+    linked_recipient_usage: dict[str, list[dict]] = {}
+    device_app_usage: dict[tuple[str, str], dict] = {}
+
+    rng = random.Random(eval_scn["seed"])
+    for seq, node in enumerate(eval_scn["nodes"], 1):
+        nid = node["id"]
+        vis_nid = _surface_nid(node)
+        node_issues.setdefault(vis_nid, [])
+        if node["kind"] == "group":
+            continue
+        if node["kind"] in {"loop", "condition", "parallel"}:
+            msg = (
+                f"Control-flow block '{node.get('label') or node['kind']}' ({node['kind']}) "
+                "is a deferred concept and cannot be executed yet; remove it or wire action cards directly."
+            )
+            exp_issues[nid].append(msg)
+            node_issues[vis_nid].append(msg)
+            fix = {"kind": "select_node", "node_id": vis_nid, "label": "Inspect deferred block"}
+            node_fixes.setdefault(vis_nid, fix)
+            sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {msg}", "fix": fix})
+            continue
+
+        nst = exp_node_states.get(nid, {})
+        sug_for_node = next((s for s in suggestions if s.get("target_node_id") == nid or s.get("before_node_id") == nid), None)
+        for sm_err in nst.get("errors", []):
+            exp_issues[nid].append(sm_err)
+            if sm_err not in node_issues[vis_nid]:
+                node_issues[vis_nid].append(sm_err)
+            fix = (
+                {"kind": "insert_suggestion", "node_id": vis_nid, "suggestion": sug_for_node, "label": f"Insert {sug_for_node['insert_label']}"}
+                if (sug_for_node and vis_nid == nid) else {"kind": "configure_node", "node_id": vis_nid, "label": "Fix box"}
+            )
+            node_fixes.setdefault(vis_nid, fix)
+            sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {sm_err}", "fix": fix})
+        for sm_warn in nst.get("warnings", []):
+            fix = (
+                {"kind": "insert_suggestion", "node_id": vis_nid, "suggestion": sug_for_node, "label": f"Insert {sug_for_node['insert_label']}"}
+                if (sug_for_node and vis_nid == nid) else {"kind": "configure_node", "node_id": vis_nid, "label": "Review box"}
+            )
+            sem_warnings.append({"node_id": vis_nid, "message": f"{node['label']}: {sm_warn}", "fix": fix})
+
+        if is_manual(node):
+            # The manual card does not qualify an app, start a handset session or get
+            # passed by recording a practitioner note. The whole automated plan is held.
+            fix = {"kind": "configure_node", "node_id": vis_nid, "label": "Open manual activity"}
+            exp_issues[nid].append(MANUAL_RUN_BLOCKED)
+            node_fixes.setdefault(vis_nid, fix)
+            sem_errors.append({"node_id": vis_nid, "message": MANUAL_RUN_BLOCKED, "fix": fix})
+            continue
+
+        app_def = defs.get(node["app_id"])
+        if not app_def:
+            msg = f"Application '{node['app_id']}' is not in the local PUMA integration registry."
+            exp_issues[nid].append(msg)
+            node_issues[vis_nid].append(msg)
+            fix = {"kind": "manage_apps", "label": "Open Integrations"}
+            node_fixes.setdefault(vis_nid, fix)
+            sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {msg}", "fix": fix})
+            continue
+        act_def = next((a for a in app_def["actions"] if a["id"] == node["action_id"]), None)
+        if not act_def:
+            msg = f"Action '{node['action_id']}' is not supported by {app_def['name']}."
+            exp_issues[nid].append(msg)
+            node_issues[vis_nid].append(msg)
+            fix = {"kind": "select_node", "node_id": vis_nid, "label": "Inspect box"}
+            node_fixes.setdefault(vis_nid, fix)
+            sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {msg}", "fix": fix})
+            continue
+
+        # Layer 2 Configuration: device assignment & required parameters/safety
+        did = node["device_id"]
+        dev = devs.get(did)
+        rconf = exp_resolved[nid]
+        eff_policies = rconf["policies"]
+        if not did or not dev:
+            if vis_nid == nid:
+                msg = "No phone assigned to this action."
+                exp_issues[nid].append(msg)
+                node_issues[vis_nid].append(msg)
+                fix = (
+                    {"kind": "assign_device", "node_id": nid, "label": "Assign phone"}
+                    if devs else {"kind": "register_device", "node_id": nid, "label": "Register phone"}
+                )
+                node_fixes.setdefault(nid, fix)
+                cfg_errors.append({"node_id": nid, "message": f"{node['label']}: {msg}", "fix": fix})
+            else:
+                exp_issues[nid].append("Unmapped role device")
+        elif app_def.get("platform") != "ios":
+            device_usage.setdefault(did, []).append(node)
+            bucket = device_app_usage.setdefault((did, app_def["id"]), {
+                "device": dev,
+                "app_def": app_def,
+                "require_app_version": eff_policies["require_app_version"],
+                "node_ids": [],
+            })
+            bucket["node_ids"].append(nid)
+            bucket["require_app_version"] |= eff_policies["require_app_version"]
+
+        linked_target = node.get("target_device_id")
+        if linked_target in devs and _single_recipient_field(act_def) and linked_target != did:
+            linked_recipient_usage.setdefault(linked_target, []).append(node)
+
+        bindings = dict(rconf["bindings"])
+        bindings.setdefault("run.id", "preview")
+        resolved_inputs = {
+            k: str(_resolve_seeded_value(v, rng, bindings, seq))
+            for k, v in rconf["inputs"].items()
+        }
+        for ctx_k, ctx_v in (nst.get("inherited_context") or {}).items():
+            if not str(resolved_inputs.get(ctx_k) or "").strip():
+                resolved_inputs[ctx_k] = str(_resolve_seeded_value(ctx_v, rng, bindings, seq))
+        resolved_session = {
+            k: str(_resolve_seeded_value(v, rng, bindings, seq))
+            for k, v in rconf["session_inputs"].items()
+        }
+        try:
+            step_sem_err: list[dict[str, Any]] = []
+            step_cfg_err: list[dict[str, Any]] = []
+            child_fixes: dict[str, dict[str, Any]] = {}
+            _validate_node_variables(
+                node, eval_scn, devs, defs, rconf, act_def,
+                step_sem_err, sem_warnings, step_cfg_err, exp_issues, child_fixes,
+            )
+            st_id = str((node.get("blueprint_provenance") or {}).get("internal_step_id") or "")
+            fmap_bp = (bp_meta.get(vis_nid) or {}).get("field_to_param") or {}
+
+            def _map_step_fix(raw_fix: dict | None, *, default_label: str = "") -> dict:
+                fx = dict(raw_fix or {})
+                raw_fld = str(fx.get("field") or "")
+                if vis_nid != nid:
+                    mapped = fmap_bp.get((st_id, "inputs", raw_fld)) or fmap_bp.get((st_id, "session_inputs", raw_fld))
+                    fx["node_id"] = vis_nid
+                    if mapped:
+                        pname, plabel, _pk = mapped
+                        fx["field"] = f"bp_param:{pname}"
+                        fx["label"] = f"Fill {plabel}" if "Fill" in fx.get("label", "") else f"Fix {plabel}"
+                    else:
+                        fx.pop("field", None)
+                        if default_label:
+                            fx["label"] = default_label
+                return fx
+
+            for item in step_sem_err:
+                m_fix = _map_step_fix(item.get("fix"))
+                sem_errors.append({**item, "node_id": vis_nid, "fix": m_fix})
+                node_fixes.setdefault(vis_nid, m_fix)
+                exp_fixes.setdefault(nid, m_fix)
+                exp_badges.setdefault(nid, m_fix.get("label") or "Fix variable")
+                if vis_nid != nid and item["message"] not in node_issues[vis_nid]:
+                    node_issues[vis_nid].append(item["message"])
+            for item in step_cfg_err:
+                m_fix = _map_step_fix(item.get("fix"))
+                cfg_errors.append({**item, "node_id": vis_nid, "fix": m_fix})
+                node_fixes.setdefault(vis_nid, m_fix)
+                exp_fixes.setdefault(nid, m_fix)
+                exp_badges.setdefault(nid, m_fix.get("label") or "Fix variable")
+                if vis_nid != nid and item["message"] not in node_issues[vis_nid]:
+                    node_issues[vis_nid].append(item["message"])
+            farm_domain.reject_secrets(resolved_inputs)
+            farm_domain.reject_secrets(resolved_session)
+            action_catalog.validate_steps(app_def, [{
+                "action": node["action_id"],
+                "inputs": resolved_inputs,
+                "expected": node["assertions"]["expected"],
+                "check": node["assertions"]["check"],
+                "target": node["assertions"]["target"],
+                "screenshot": eff_policies["capture_screenshot"],
+            }], allow_vars=True)
+            session_fields = action_catalog.session_fields_for_action(app_def, node["action_id"])
+            if any(f["name"] == "writes_authorized" for f in session_fields):
+                if resolved_session.get("writes_authorized", "").lower() != "true":
+                    auth_fix = {"kind": "authorize_writes", "node_id": vis_nid, "device_id": did, "app_id": app_def["id"], "label": "Authorize writes"}
+                    node_fixes.setdefault(vis_nid, auth_fix)
+                    exp_fixes.setdefault(nid, auth_fix)
+                    exp_badges.setdefault(nid, "Auth writes")
+                    raise ValueError(f"{app_def['name']} requires 'writes_authorized = true' in account profile or scenario defaults.")
+            if session_fields or resolved_session:
+                action_catalog.validate_session({**app_def, "session_fields": session_fields}, resolved_session, allow_vars=True)
+            if reason := (rconf.get("recipient_check") or {}).get("error"):
+                raise ValueError(reason)
+            if act_def.get("requires_recipient") and rconf["profile"].get("approved_contacts"):
+                recip_val = next((resolved_inputs.get(k, "") for k in action_catalog.TARGETS if resolved_inputs.get(k)), "")
+                if recip_val and not action_catalog.contains_template_var(recip_val):
+                    approved = {c.casefold() for c in rconf["profile"]["approved_contacts"]}
+                    if recip_val.casefold() not in approved:
+                        cfg_warnings.append({
+                            "node_id": vis_nid,
+                            "message": f"{node['label']}: Recipient '{recip_val}' is not in {app_def['name']} approved contacts.",
+                            "fix": {"kind": "edit_profile", "node_id": vis_nid, "device_id": did, "app_id": app_def["id"], "label": "Approve contact"},
+                        })
+        except ValueError as err:
+            exp_issues[nid].append(str(err))
+            missing_field = next(
+                (f["name"] for f in act_def.get("fields", []) if f["required"] and not str(resolved_inputs.get(f["name"]) or "").strip()),
+                "",
+            )
+            st_id = str((node.get("blueprint_provenance") or {}).get("internal_step_id") or "")
+            fmap_bp = (bp_meta.get(vis_nid) or {}).get("field_to_param") or {}
+            mapped = fmap_bp.get((st_id, "inputs", missing_field)) if vis_nid != nid and missing_field else None
+            if vis_nid != nid and mapped:
+                pname, plabel, _pk = mapped
+                step_fix = {"kind": "configure_node", "node_id": vis_nid, "field": f"bp_param:{pname}", "label": f"Fill {plabel}"}
+                exp_badges.setdefault(nid, f"Fill {plabel}")
+            else:
+                step_lbl = (f"Fill {missing_field.replace('_', ' ')}" if missing_field else "Configure box")
+                step_fix = {
+                    "kind": "configure_node",
+                    "node_id": vis_nid,
+                    "field": "" if vis_nid != nid else missing_field,
+                    "label": f"Step: {step_lbl}" if (vis_nid != nid and missing_field) else step_lbl,
+                }
+                exp_badges.setdefault(nid, exp_badges.get(nid) or step_lbl)
+            exp_fixes.setdefault(nid, step_fix)
+            node_fixes.setdefault(vis_nid, step_fix)
+            # Avoid pushing redundant message into top-level node_issues/cfg_errors when precheck already registered exact exposed param fix
+            precheck_already = bool(vis_nid != nid and mapped and any(f"'{mapped[1]}'" in m for m in node_issues[vis_nid]))
+            if not precheck_already:
+                if str(err) not in node_issues[vis_nid]:
+                    node_issues[vis_nid].append(str(err))
+                cfg_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {err}", "fix": step_fix})
+
+    # Layer 3 Operational Readiness: emit strictly ONCE per device and ONCE per (device, app) pair,
+    # while tracking per-node operational status cleanly for ordinary actions & expanded blueprint steps.
+    op_device_summaries: list[dict[str, Any]] = []
+    node_op_status: dict[str, str] = {}
+    node_op_issues: dict[str, list[str]] = {}
+    node_op_fixes: dict[str, dict[str, Any]] = {}
+    _op_rank = {"ios_host": 6, "offline": 5, "missing_app": 4, "version_drift": 3, "appium_down": 2, "unscanned": 1, "ready": 0}
+
+    def _mark_node_op(target_nid: str, status: str, msg: str, fix_obj: dict | None = None) -> None:
+        cur = node_op_status.get(target_nid, "ready")
+        if _op_rank.get(status, 0) > _op_rank.get(cur, 0):
+            node_op_status[target_nid] = status
+        if msg and msg not in node_op_issues.setdefault(target_nid, []):
+            node_op_issues[target_nid].append(msg)
+        if fix_obj:
+            node_op_fixes.setdefault(target_nid, fix_obj)
+
+    participants = dict(device_usage)
+    for did, uses in linked_recipient_usage.items():
+        participants[did] = [*participants.get(did, []), *uses]
+
+    for did, used_nodes in participants.items():
+        dev = devs[did]
+        online = dev.get("state") == "device"
+        op_device_summaries.append({
+            "device_id": did,
+            "alias": dev["alias"],
+            "online": online,
+            "state": dev.get("state", "offline"),
+            "node_count": len(used_nodes),
+            "receiving_only": did not in device_usage,
+        })
+        if not online:
+            msg = f"Phone '{dev['alias']}' is {dev.get('state', 'offline')} (used by {len(used_nodes)} action{'s' if len(used_nodes) != 1 else ''})."
+            detail = f"Phone state: {dev.get('state', 'offline')} (used by {len(used_nodes)} actions)."
+            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Discover ADB"}
+            item = {"node_id": "", "device_id": did, "message": msg, "display_message": detail, "fix": fix_obj}
+            (op_errors if require_live_devices else op_warnings).append(item)
+            for u in used_nodes:
+                _mark_node_op(u["id"], "offline", msg, fix_obj)
+
+    if require_live_devices and participants:
+        target_devs = {did: devs[did] for did in participants if did in devs}
+        pending_ids = _pending_reconciliations_for_devices(target_devs)
+        for did in sorted(pending_ids):
+            dev = target_devs[did]
+            msg = f"Phone '{dev['alias']}' has unresolved identity ambiguity. Reconcile before execution."
+            detail = "Device identity is ambiguous. Reconcile it before execution."
+            fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Reconcile identity"}
+            op_errors.append({"node_id": "", "device_id": did, "message": msg, "display_message": detail, "fix": fix_obj})
+        origins = {did: _derive_device_origin(dev) for did, dev in target_devs.items()}
+        for did, orig in origins.items():
+            if orig == "unknown":
+                dev = target_devs[did]
+                msg = (
+                    f"Phone '{dev['alias']}' has unknown origin provenance. "
+                    "Physical execution requires live hardware discovery or explicit synthetic registration."
+                )
+                detail = "Device origin is not verified. Check the saved device identity before execution."
+                fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Verify via discovery"}
+                op_errors.append({"node_id": "", "device_id": did, "message": msg, "display_message": detail, "fix": fix_obj})
+        if "synthetic" in origins.values() and any(o != "synthetic" for o in origins.values()):
+            op_errors.append({
+                "node_id": "",
+                "message": "Mixed synthetic and physical execution is not permitted within one workflow.",
+                "display_message": "This workflow mixes Demo fixtures and other device records.",
+                "fix": {"kind": "discover_devices", "label": "Align device origins"},
+            })
+        elif origins and set(origins.values()) == {"synthetic"} and get_simulation_executor() is None:
+            op_errors.append({
+                "node_id": "",
+                "message": "Synthetic fixture execution requires an explicitly configured deterministic simulation executor; physical runner dispatch is blocked.",
+                "fix": {"kind": "discover_devices", "label": "Connect physical phone"},
+            })
+
+    recorded_app_pins = []
+    # Separate presentation facts from the exact existing admission inputs.
+    version_findings = {}
+    for (did, aid), info in device_app_usage.items():
+        dev = info["device"]
+        app_def = info["app_def"]
+        pkgs = dev.get("packages") or []
+        inst = next((p for p in pkgs if p.get("package") == app_def["package"]), None)
+        finding = version_findings[(did, aid)] = {
+            "device_id": did, "app_id": aid, "app": app_def["name"], "package": app_def["package"],
+            **_saved_app_version_finding(app_def, dev),
+        }
+        if _derive_device_origin(dev) == "physical":
+            installed_version = str((inst or {}).get("app_version") or "")
+            required_version = str(app_def.get("version") or "")
+            own_provider = aid == "settings" and app_def.get("commit") == "2692ddc896c624d12ea8f8c877948992375cb877"
+            manufacturer = str(dev.get("manufacturer") or "").casefold()
+            model = str(dev.get("model") or "").casefold()
+            outside_layout = own_provider and bool(manufacturer) and (manufacturer != "google" or (bool(model) and not model.startswith("pixel")))
+            status = ("outside_provider_scope" if outside_layout else "not_recorded"
+                      if not installed_version or not required_version else
+                      "matches_pin_only" if installed_version == required_version else "version_mismatch")
+            recorded_app_pins.append({
+                "device_id": did, "phone": dev["alias"], "app": app_def["name"], "package": app_def["package"],
+                "installed": installed_version, "required": required_version,
+                "provider_commit": str(app_def.get("commit") or ""), "status": status,
+                "provider_scope": "Provider documents Google Pixel Settings layout." if own_provider else "",
+                "observed_at": str(dev.get("package_scan") or ""),
+            })
+            finding["provider_scope"] = recorded_app_pins[-1]["provider_scope"]
+            finding["outside_provider_scope"] = outside_layout
+        if not pkgs:
+            msg = f"No package scan on '{dev['alias']}' to verify {app_def['name']}."
+            detail = f"No saved app scan for {app_def['name']}."
+            fix_obj = {"kind": "manage_apps", "device_id": did, "app_id": aid, "label": "Inspect phone apps"}
+            op_warnings.append({"node_id": "", "device_id": did, "app_id": aid, "message": msg, "display_message": detail, "fix": fix_obj})
+            for u_nid in info["node_ids"]:
+                _mark_node_op(u_nid, "unscanned", msg, fix_obj)
+            continue
+        if not inst:
+            msg = f"{app_def['name']} ({app_def['package']}) not observed on '{dev['alias']}' ({len(info['node_ids'])} action{'s' if len(info['node_ids']) != 1 else ''})."
+            detail = f"{app_def['name']} was not observed in the saved inventory."
+            fix_obj = {"kind": "manage_apps", "device_id": did, "app_id": aid, "label": "Check apps / switch phone"}
+            (op_errors if require_live_devices else op_warnings).append({
+                "node_id": "", "device_id": did, "app_id": aid, "message": msg, "display_message": detail, "fix": fix_obj,
+            })
+            for u_nid in info["node_ids"]:
+                _mark_node_op(u_nid, "missing_app", msg, fix_obj)
+        elif inst.get("app_version") and inst["app_version"] != app_def["version"] and (require_live_devices or allow_version_drift or info["require_app_version"]):
+            msg = f"Version drift on '{dev['alias']}' for {app_def['name']}: installed {inst['app_version']}, PUMA pins {app_def['version']}."
+            detail = f"{app_def['name']}: installed {inst['app_version']}, PUMA pins {app_def['version']}."
+            fix_obj = {"kind": "repair_commission", "device_id": did, "app_id": aid, "label": "Check version drift"}
+            target = op_warnings if allow_version_drift else (op_errors if require_live_devices else op_warnings)
+            target.append({
+                "node_id": "", "device_id": did, "app_id": aid, "message": msg, "display_message": detail, "fix": fix_obj, "code": "version_drift",
+            })
+            for u_nid in info["node_ids"]:
+                _mark_node_op(u_nid, "version_drift", msg, fix_obj)
+
+    ios_nodes = [
+        n for n in eval_scn["nodes"]
+        if n.get("kind") == "action" and (defs.get(n.get("app_id") or "") or {}).get("platform") == "ios"
+    ]
+    if ios_nodes:
+        msg_ios = action_catalog.IOS_HOST_MESSAGE
+        fix_ios = {"kind": "focus_inventory", "label": "iOS environment unavailable"}
+        (op_errors if require_live_devices else op_warnings).append({"node_id": "", "message": msg_ios, "fix": fix_ios})
+        for n in ios_nodes:
+            note = (defs.get(n.get("app_id") or "") or {}).get("device_note") or ""
+            detail = f"{msg_ios} {note}".strip()
+            _mark_node_op(n["id"], "ios_host", detail, fix_ios)
+
+    physical_targets = [did for did in participants if _derive_device_origin(devs[did]) == "physical"]
+    supervised_bench = False
+    supervised_refusal = ""
+    paired_targets = {}
+    if physical_targets and not wb.PREVIEW_ONLY and not local_binding_review:
+        from puma_canvas.normal_bench import check_plan, load_profile
+        try:
+            bench = load_profile(wb.DATA, project=wb.PROJECT)
+            check_plan(eval_scn, devs, bench)
+            supervised_bench = True
+            paired_targets = bench.get("targets", {})
+        except PermissionError as error:
+            if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+                supervised_refusal = str(error)
+    for did in physical_targets:
+        entry = {"node_id":"", "device_id":did, "message":supervised_refusal or "Driver session is not qualified on this build.",
+                 "fix":{"kind":"recheck_appium","label":"Review transport readiness"}}
+        if not supervised_bench:
+            (op_errors if require_live_devices else op_warnings).append(entry)
+    cleanup_by_device = {}
+    if supervised_bench:
+        from puma_canvas.normal_bench import target_profile
+        from puma_canvas.normal_lifecycle import review_status
+        for did in physical_targets:
+            target = target_profile(bench, did)
+            try:
+                result = review_status(wb.DATA, serial=target["target_serial"],
+                                       hardware_sha256=target["hardware_serial_sha256"])
+            except (ValueError, OSError, PermissionError):
+                result = {"state":"conflicting_or_unreadable", "quarantine_pending":True, "reuse_authorized":False}
+            cleanup_by_device[did] = {"state":result["state"], "quarantine_pending":result["quarantine_pending"]}
+            if result["quarantine_pending"]:
+                entry = {"node_id":"", "device_id":did,
+                         "message":"Previous run needs independent cleanup review before reuse.",
+                         "fix":{"kind":"focus_inventory","label":"Review test phone"}}
+                (op_errors if require_live_devices else op_warnings).append(entry)
+    pledge_status = {}
+    saved_pledges = set()
+    if physical_targets:
+        from puma_canvas.test_device_registry import (
+            has_saved_pledge, require_current_pledge, UnregisteredTestDeviceError,
+        )
+        with wb.transaction() as db:
+            for did in physical_targets:
+                if has_saved_pledge(db, did):
+                    saved_pledges.add(did)
+                try:
+                    require_current_pledge(db, did, serial=devs[did].get("serial") or "")
+                    pledge_status[did] = "recorded"
+                except (LookupError, UnregisteredTestDeviceError):
+                    pledge_status[did] = "not_current"
+    appium_status = None
+    paired_health = {}
+    if not local_binding_review and not wb.PREVIEW_ONLY and physical_targets:
+        if supervised_bench:
+            from puma_canvas.normal_bench import EXPECTED_VERSIONS, appium_url
+            checked_targets = paired_targets or {bench["target_id"]: bench}
+            for did, target in checked_targets.items():
+                status = wb.appium_health(appium_url(target))
+                paired_health[did] = {**status, "ready": status["ready"] and status["version"] == EXPECTED_VERSIONS["appium"]}
+            appium_status = {
+                "ready": all(item["ready"] for item in paired_health.values()),
+                "reachable": all(item["reachable"] for item in paired_health.values()),
+            }
+        else:
+            appium_status = wb.appium_health()
+    appium_ok = appium_status["ready"] if appium_status is not None else None
+    for phone in op_device_summaries:
+        dev = devs[phone["device_id"]]
+        origin = _derive_device_origin(dev)
+        phone["origin"] = origin
+        phone["driver_session"] = "not_opened"
+        if phone["device_id"] in cleanup_by_device:
+            phone["cleanup_review"] = cleanup_by_device[phone["device_id"]]
+        phone["test_device_pledge"] = pledge_status.get(phone["device_id"], "not_applicable")
+        phone["has_saved_test_device_pledge"] = phone["device_id"] in saved_pledges
+        recorded = devs.get(phone["device_id"], {})
+        phone["recorded_device_kind"] = recorded.get("recorded_device_kind", wb.recorded_device_kind(recorded))
+        phone["transport_qualification"] = ("not_applicable" if origin == "synthetic" else "supervised_bench" if supervised_bench else "not_qualified")
+        host_status = paired_health.get(phone["device_id"]) if paired_health else appium_status
+        phone["server_status"] = (
+            "demo_no_driver" if origin == "synthetic" else
+            "not_checked" if origin != "physical" or host_status is None else
+            "not_reachable" if not host_status["reachable"] else
+            "ready" if host_status["ready"] else "not_ready")
+        phone["server_version"] = host_status["version"] if origin == "physical" and host_status else ""
+        phone["server_checked_utc"] = host_status["checked"] if origin == "physical" and host_status else None
+    if appium_ok is False:
+        msg_ap = ("Appium status endpoint is unavailable." if not appium_status["reachable"]
+                  else "Appium responded but is not ready for a session.")
+        fix_ap = {"kind": "recheck_appium", "label": "Retry Appium check"}
+        (op_errors if require_live_devices else op_warnings).append({"node_id": "", "message": msg_ap, "fix": fix_ap})
+        for n in eval_scn["nodes"]:
+            if (n.get("kind") == "action"
+                    and _derive_device_origin(devs.get(n.get("device_id")) or {}) == "physical"
+                    and (defs.get(n.get("app_id") or "") or {}).get("platform") != "ios"):
+                _mark_node_op(n["id"], "appium_down", msg_ap, fix_ap)
+
+    # Re-project expanded node state, step-level issues, and per-node operational readiness onto canvas nodes & blueprints
+    node_states: dict[str, Any] = {}
+    for k, v in exp_node_states.items():
+        node_states[k] = {
+            **v,
+            "operational_status": node_op_status.get(k, "ready"),
+            "operational_issues": list(node_op_issues.get(k, [])),
+            "operational_fix": node_op_fixes.get(k),
+        }
+    resolved_configs: dict[str, Any] = {k: v for k, v in exp_resolved.items()} | bp_resolved
+    blueprint_step_states: dict[str, list[dict[str, Any]]] = {}
+    _sem_rank = {"incompatible": 3, "prerequisite": 2, "unknown": 1, "valid": 0}
+    _op_badges = {
+        "ios_host": "iOS environment unavailable",
+        "offline": "Device offline",
+        "missing_app": "Missing app",
+        "version_drift": "Version drift",
+        "appium_down": "Appium down",
+        "unscanned": "Apps unscanned",
+    }
+    for bp_nid, bp_node in bp_node_map.items():
+        child_nodes = [n for n in eval_scn["nodes"] if (n.get("blueprint_provenance") or {}).get("source_blueprint_node_id") == bp_nid]
+        meta_bp = bp_meta.get(bp_nid) or {}
+        step_summaries = []
+        agg_op = "ready"
+        agg_op_issues: list[str] = []
+        agg_op_fix = None
+        agg_sem = "valid"
+        for ch in child_nodes:
+            cst = exp_node_states.get(ch["id"], {})
+            sid = (ch.get("blueprint_provenance") or {}).get("internal_step_id", "")
+            ch_issues = list(dict.fromkeys(list(exp_issues.get(ch["id"], [])) + list((meta_bp.get("step_issues") or {}).get(sid, []))))
+            ch_op = node_op_status.get(ch["id"], "ready")
+            ch_op_issues = list(node_op_issues.get(ch["id"], []))
+            ch_op_fix = node_op_fixes.get(ch["id"])
+            ch_fix = exp_fixes.get(ch["id"]) or (meta_bp.get("step_fixes") or {}).get(sid) or ch_op_fix
+            ch_badge = exp_badges.get(ch["id"]) or (meta_bp.get("step_badges") or {}).get(sid) or _op_badges.get(ch_op, "")
+            if not ch_badge and cst.get("state_status") in {"incompatible", "prerequisite"}:
+                ch_badge = "Incompatible" if cst["state_status"] == "incompatible" else "Prerequisite"
+            if _op_rank.get(ch_op, 0) > _op_rank.get(agg_op, 0):
+                agg_op = ch_op
+            if ch_op_fix and not agg_op_fix:
+                agg_op_fix = ch_op_fix
+            for oim in ch_op_issues:
+                if oim not in agg_op_issues:
+                    agg_op_issues.append(oim)
+            if _sem_rank.get(cst.get("state_status", "valid"), 0) > _sem_rank.get(agg_sem, 0):
+                agg_sem = cst.get("state_status", "valid")
+            step_summaries.append({
+                "expanded_node_id": ch["id"],
+                "internal_step_id": sid,
+                "repetition": (ch.get("blueprint_provenance") or {}).get("repetition", 1),
+                "label": ch["label"],
+                "app_id": ch["app_id"],
+                "action_id": ch["action_id"],
+                "role_id": (ch.get("blueprint_provenance") or {}).get("role_id", ""),
+                "device_id": ch["device_id"],
+                "state_status": cst.get("state_status", "valid"),
+                "entry_state": cst.get("entry_state", ""),
+                "end_state": cst.get("end_state", ""),
+                "issues": ch_issues,
+                "fix": ch_fix,
+                "short_badge": ch_badge,
+                "operational_status": ch_op,
+                "operational_issues": ch_op_issues,
+            })
+        blueprint_step_states[bp_nid] = step_summaries
+        node_states[bp_nid] = {
+            "state_status": agg_sem,
+            "entry_state": step_summaries[0]["entry_state"] if step_summaries else "",
+            "end_state": step_summaries[-1]["end_state"] if step_summaries else "",
+            "steps": step_summaries,
+            "errors": list(node_issues.get(bp_nid, [])),
+            "warnings": [],
+            "operational_status": agg_op,
+            "operational_issues": agg_op_issues,
+            "operational_fix": agg_op_fix,
+        }
+
+    if not bp_expand_failed:
+        fp = scenario_fingerprint(eval_scn, devs=devs, defs=defs, resolved=exp_resolved, already_expanded=True)
+    else:
+        fp = scenario_fingerprint(scn, devs=devs, defs=defs, profile_cache=profile_cache)
+    latest_exec = latest_execution_for_scenario(scn["id"], current_fingerprint=fp)
+    latest_test = latest_test_for_scenario(scn["id"], current_fingerprint=fp)
+    effective_latest = latest_exec or latest_test
+    if not latest_test and latest_exec:
+        latest_test = latest_exec
+
+    if not latest_exec:
+        exec_status = "not_run"
+        verif_status = "untested"
+    elif latest_exec.get("stale"):
+        exec_status = "stale"
+        verif_status = "stale_test"
+    else:
+        exec_status = latest_exec.get("state", "completed")
+        verif_status = latest_exec.get("verification_status", "needs_review")
+
+    test_status = (
+        "untested" if not effective_latest else
+        "stale_test" if effective_latest.get("stale") else
+        "rejected" if effective_latest.get("verification_status") in {"rejected", "contradicted"} else
+        "tested" if effective_latest.get("status") == "passed" or effective_latest.get("state") == "completed" else
+        "failed" if effective_latest.get("status") == "failed" or effective_latest.get("state") == "failed" else
+        effective_latest.get("status", "untested")
+    )
+
+    sem_valid = len(sem_errors) == 0
+    cfg_valid = len(cfg_errors) == 0
+    op_ready = bool(
+        len(op_errors) == 0
+        and (not physical_targets or (supervised_bench and all(pledge_status.get(did) == "recorded" for did in physical_targets)))
+        and appium_ok
+        and all(d["online"] for d in op_device_summaries)
+        and not any("not observed" in w["message"] or "Version drift" in w["message"] for w in op_warnings)
+    )
+    logical_valid = sem_valid and cfg_valid
+    overall_valid = logical_valid and (len(op_errors) == 0)
+
+    if not logical_valid:
+        summary_status = "blocked"
+    elif sem_warnings or cfg_warnings or not op_ready:
+        summary_status = "needs_review"
+    else:
+        summary_status = "ready"
+
+    all_errors = sem_errors + cfg_errors + op_errors
+    all_warnings = sem_warnings + cfg_warnings + op_warnings
+    rehearsal_check = None
+    if wb.PREVIEW_ONLY and action_catalog.native_distribution(wb.RESEARCH) and logical_valid:
+        import rehearsal
+        import session_recorder
+        try:
+            if session_recorder.active_session_id():
+                raise ValueError("Stop the notes session before rehearsing this plan.")
+            rehearsal.check_plan(eval_scn["nodes"], devs)
+            rehearsal_check = {"supported": True, "reason": "Supported offline. No phone or website is used."}
+        except (ValueError, PermissionError) as err:
+            rehearsal_check = {"supported": False, "reason": str(err)}
+
+    binding_review = (_describe_planned_bindings(eval_scn, devs, defs, exp_resolved, waves, logical_valid, version_findings)
+                      if local_binding_review else None)
+    normal_run = None
+    if not local_binding_review and not wb.PREVIEW_ONLY:
+        import shutil
+        from puma_canvas.normal_readiness import describe
+        normal_run = describe(
+            logical_valid=logical_valid, errors=all_errors, physical_targets=physical_targets,
+            reviewed=supervised_bench, rejected=supervised_refusal,
+            discovery_scope=bool(os.environ.get("PUMA_NORMAL_PROBE_USB") or os.environ.get("PUMA_NORMAL_PROBE_WIFI")),
+            profile_configured=bool(os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")), health=appium_status,
+            appium_command=bool(appium_status and not appium_status["reachable"] and (shutil.which("appium.cmd") or shutil.which("appium"))),
+            pledges=pledge_status, pins=recorded_app_pins, cleanup=cleanup_by_device,
+            online=all(d["online"] for d in op_device_summaries),
+            exploratory_chrome=bool(supervised_bench and bench.get("exploratory_chrome") is True),
+        )
+    return {
+        **({"binding_review": binding_review} if local_binding_review else {}),
+        "rehearsal": rehearsal_check,
+        "normal_run_readiness": normal_run,
+        "valid": overall_valid,
+        "logical_valid": logical_valid,
+        "operational_ready": op_ready,
+        "validation_summary_status": summary_status,
+        "errors": all_errors,
+        "warnings": all_warnings,
+        "layers": {
+            "semantic": {
+                "valid": sem_valid,
+                "status": "blocked" if not sem_valid else ("unverified" if sem_warnings else "valid"),
+                "errors": sem_errors,
+                "warnings": sem_warnings,
+            },
+            "configuration": {
+                "valid": cfg_valid,
+                "status": "blocked" if not cfg_valid else ("warnings" if cfg_warnings else "valid"),
+                "errors": cfg_errors,
+                "warnings": cfg_warnings,
+            },
+            "operational": {
+                "valid": op_ready if require_live_devices else len(op_errors) == 0,
+                "ready": op_ready,
+                "appium_ready": appium_ok,
+                "status": "ready" if op_ready else ("blocked" if op_errors else "offline_or_unverified"),
+                "errors": op_errors,
+                "warnings": op_warnings,
+                "devices": op_device_summaries,
+                "recorded_app_pins": recorded_app_pins,
+                "saved_app_versions": list(version_findings.values()),
+            },
+        },
+        "execution_plan": waves,
+        "run_review": _project_run_review(eval_scn, complete=not bp_expand_failed and not cycle_nodes),
+        "node_issues": node_issues,
+        "node_fixes": node_fixes,
+        "node_states": node_states,
+        "suggestions": suggestions,
+        "resolved_configs": resolved_configs,
+        "confirmed_recipient_scopes": ({
+            nid: config["recipient_check"] for nid, config in exp_resolved.items()
+            if (config.get("recipient_check") or {}).get("binding", {}).get("selection") == "configured_contact"
+        } if not bp_expand_failed else {}),
+        "blueprint_updates": bp_updates,
+        "blueprint_step_states": blueprint_step_states,
+        "fingerprint": fp,
+        "test_status": test_status,
+        "execution_status": exec_status,
+        "verification_status": verif_status,
+        "latest_test": latest_test,
+        "latest_execution": latest_exec,
+    }

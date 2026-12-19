@@ -1,0 +1,306 @@
+"""Build the existing pinned scenario and offline Python validation contracts."""
+
+import copy
+import json
+import random
+from typing import Any
+
+import action_catalog
+import workbench as wb
+from .blueprint_compiler import expand_scenario_blueprints
+from .provenance import _redact_provenance
+from . import test_markers
+from .manual_checkpoint import refuse_automatic
+from .validator import _topological_waves
+from .variable_resolver import _resolve_seeded_value
+
+
+def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict], seq: int, *,
+                        runtime_outputs: dict[str, Any] | None = None,
+                        runtime_states: dict[str, str] | None = None,
+                        strict_runtime: bool = False, planned_markers=None,
+                        marker_iteration: int = 1, marker_repetition: int = 1) -> dict:
+    """Compile a single scenario node (applying 5-layer configuration inheritance & Magic Variables) into action_runner config."""
+    from scenario_engine import (
+        _build_intended_activity, _derive_device_origin, _peer_device_bindings,
+        _recipient_check, _simulate_scenario_states, resolve_node_configuration,
+    )
+    refuse_automatic([node])
+    if (node.get("advanced") or {}).get("thread_review_only"):
+        raise ValueError("Review-only message thread actions cannot execute.")
+    defs = action_catalog.definitions(wb.RESEARCH)
+    app_def = defs.get(node["app_id"])
+    if not app_def:
+        raise ValueError(f"Unsupported application '{node['app_id']}'.")
+    rng = random.Random(int(scenario.get("seed") or 1) + seq)
+    profile_cache: dict = {}
+    rconf = resolve_node_configuration(node, scenario, device_map, defs=defs, profile_cache=profile_cache)
+    bindings = dict(rconf["bindings"])
+    bindings["run.id"] = f"SC-{scenario['id'][:8]}-{seq}"
+
+    sim_states = _simulate_scenario_states(
+        scenario, device_map, defs, action_catalog.app_state_models(wb.RESEARCH), profile_cache=profile_cache,
+    )["node_states"]
+    raw_inputs = dict(rconf["inputs"])
+    for ctx_k, ctx_v in ((sim_states.get(node["id"]) or {}).get("inherited_context") or {}).items():
+        if not str(raw_inputs.get(ctx_k) or "").strip():
+            raw_inputs[ctx_k] = str(ctx_v)
+
+    # Retain only an explicitly chosen, allowlisted marker in an action input.
+    # Compile without a reservation (e.g. standalone Python export) must fail closed.
+    authored_inputs = dict(raw_inputs)
+    raw_inputs = test_markers.bind_inputs(node, raw_inputs, planned_markers, marker_iteration, marker_repetition)
+    if any("{{marker." in str(v) for v in [*rconf["session_inputs"].values(), *(node.get("assertions") or {}).values()]):
+        raise ValueError("Test markers are not session settings or assertions. Choose a supported activity input.")
+
+    # Resolve strictly validated upstream node output variables when executing
+    node_map = {n["id"]: n for n in scenario.get("nodes", [])}
+    act_def = next((a for a in app_def["actions"] if a["id"] == node["action_id"]), None)
+    uses_node_var = False
+    asr_cfg = node.get("assertions") or {}
+    peer_cache: dict[str, dict[str, Any]] | None = None
+    for fname, raw_v in [*raw_inputs.items(), *rconf["session_inputs"].items(), ("assertion.target", asr_cfg.get("target", ""))]:
+        if not isinstance(raw_v, str):
+            continue
+        for tok in action_catalog.extract_template_vars(raw_v):
+            parsed_peer = action_catalog.parse_peer_device_var(tok)
+            if parsed_peer:
+                peer_did = parsed_peer["device_id"]
+                peer_fld = parsed_peer["field"]
+                peer_dev = device_map.get(peer_did)
+                if not peer_dev:
+                    raise ValueError(f"Unknown peer device '{peer_did}' referenced in '{{{{{tok}}}}}'.")
+                if peer_cache is None or peer_did not in peer_cache:
+                    with wb.transaction() as tmp_db:
+                        peer_cache = (peer_cache or {}) | _peer_device_bindings(tmp_db, {peer_did: peer_dev}, app_def, profile_cache=profile_cache)
+                pval = str((peer_cache.get(peer_did) or {}).get("fields", {}).get(peer_fld) or "").strip()
+                if not pval and strict_runtime:
+                    raise ValueError(f"Peer variable '{{{{{tok}}}}}' is empty for device '{peer_dev.get('alias', peer_did)}'.")
+                if pval:
+                    bindings[tok] = pval
+                continue
+            parsed = action_catalog.parse_node_output_var(tok)
+            if not parsed:
+                continue
+            uses_node_var = True
+            src_id = parsed["source_node_id"]
+            subfield = parsed["field"]
+            src_node = node_map.get(src_id)
+            if not src_node:
+                raise ValueError(f"Missing or deleted source node '{src_id}' referenced by '{{{{{tok}}}}}'.")
+            src_app = defs.get(src_node["app_id"], {})
+            src_act = next((a for a in src_app.get("actions", []) if a["id"] == src_node["action_id"]), None)
+            src_out = (src_act or {}).get("output") or action_catalog.action_output_spec(src_act or {})
+            if src_out.get("device_local_file") and fname in raw_inputs:
+                from .file_input_contract import gallery_input_notes
+                if fname in gallery_input_notes(node, app_def):
+                    raise ValueError(f"This gallery input accepts a position, not an exact file from '{src_node['label']}'.")
+            if fname != "assertion.target" and action_catalog.is_file_like_field(fname) and src_out.get("device_local_file"):
+                if node.get("device_id") and src_node.get("device_id") and node["device_id"] != src_node["device_id"]:
+                    raise ValueError(f"Cross-device file reference blocked for '{{{{{tok}}}}}'.")
+            if strict_runtime:
+                if runtime_states is not None and runtime_states.get(src_id) != "passed":
+                    raise ValueError(f"Upstream action '{src_node['label']}' ended with status '{runtime_states.get(src_id)}'; output for '{{{{{tok}}}}}' is unavailable.")
+                if runtime_outputs is None or src_id not in runtime_outputs or runtime_outputs[src_id] is None:
+                    raise ValueError(f"Upstream action '{src_node['label']}' produced no return value for '{{{{{tok}}}}}' (execution will not substitute a fallback).")
+                val = runtime_outputs[src_id]
+                if subfield:
+                    cur = val
+                    for part in subfield.split("."):
+                        if not isinstance(cur, dict) or part not in cur or cur[part] is None:
+                            cur = None
+                            break
+                        cur = cur[part]
+                    if cur is None:
+                        raise ValueError(f"Field '.{subfield}' missing in runtime output of '{src_node['label']}' for '{{{{{tok}}}}}'.")
+                    val = cur
+                bindings[tok] = action_catalog.serialize_runtime_output(val)
+
+    trace_bindings: dict[str, dict] = {}
+    resolved_inputs = {
+        k: str(_resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings))
+        for k, v in raw_inputs.items()
+    }
+    resolved_session = {
+        k: str(_resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings))
+        for k, v in rconf["session_inputs"].items()
+    }
+    recip_scope = _recipient_check(node, app_def, act_def, resolved_inputs)
+    if recip_scope.get("error"):
+        raise ValueError(recip_scope["error"])
+    dev_obj = device_map.get(node.get("device_id", "")) or {}
+    dev_origin = _derive_device_origin(dev_obj)
+    exec_channel = "synthetic" if dev_origin == "synthetic" else "physical"
+    installed_pkg = next(
+        (p for p in (dev_obj.get("packages") or []) if p.get("package") == app_def.get("package")),
+        {},
+    )
+    prof = rconf.get("profile") or {}
+    acct_ctx = rconf.get("account_context") or {}
+    config_snapshot = {
+        "device_id": node.get("device_id", ""),
+        "device_alias": str(dev_obj.get("alias") or ""),
+        "device_origin": dev_origin,
+        "is_synthetic": dev_origin == "synthetic",
+        "execution_channel": exec_channel,
+        "device_profile_revision": int(prof.get("device_profile_revision") or acct_ctx.get("device_profile_revision") or 1),
+        "assigned_persona": (
+            {"id": str(acct_ctx.get("persona_id") or ""), "name": str(acct_ctx.get("persona_name") or "")}
+            if acct_ctx.get("persona_name")
+            else None
+        ),
+        "configured_account": {
+            "account_id": str(acct_ctx.get("account_id") or ""),
+            "display": str(acct_ctx.get("account_display") or ""),
+            "identifier": str(acct_ctx.get("account_identifier") or ""),
+            "status": str(acct_ctx.get("account_status") or "not_configured"),
+            "is_login_confirmed": bool(acct_ctx.get("is_login_confirmed")),
+            "non_auth_notice": str(acct_ctx.get("non_auth_notice") or ""),
+        },
+        "effective_inputs": dict(resolved_inputs),
+        "parameter_sources": copy.deepcopy(rconf.get("sources") or {}),
+        **({"recipient_binding": recip_scope["binding"]} if recip_scope else {}),
+        "app_id": node.get("app_id", ""),
+        "app_package": str(app_def.get("package") or ""),
+        "app_version_installed": str(installed_pkg.get("app_version") or "") if dev_origin != "synthetic" else "",
+        "fixture_version": str(installed_pkg.get("app_version") or "") if dev_origin == "synthetic" else "",
+        "supported_version": str(app_def.get("version") or ""),
+        "platform": str(dev_obj.get("platform") or ""),
+        "android": str(dev_obj.get("android") or ""),
+        "epoch_id": str(dev_obj.get("active_epoch_id") or ""),
+        "integration_revision": str(app_def.get("commit") or ""),
+        "captured_at": wb.now(),
+    }
+    provenance_payload = {
+        "node_id": node["id"],
+        "scenario_seed": int(scenario.get("seed") or 1),
+        "seq": seq,
+        "device_origin": dev_origin,
+        "is_synthetic": dev_origin == "synthetic",
+        "execution_channel": exec_channel,
+        "raw_inputs": authored_inputs,
+        "resolved_inputs": resolved_inputs,
+        "bindings_used": trace_bindings,
+        "configuration_snapshot": config_snapshot,
+    }
+    if node.get("blueprint_provenance"):
+        provenance_payload["blueprint"] = node["blueprint_provenance"]
+    provenance = _redact_provenance(provenance_payload)
+    provenance["intended_activity"] = _build_intended_activity(
+        app_def,
+        act_def,
+        provenance,
+        session_inputs=resolved_session,
+        scenario_revision=scenario.get("revision", 1),
+        blueprint_provenance=node.get("blueprint_provenance"),
+    )
+    assert_bindings = dict(bindings) | {
+        k: str(v["value"]) for k, v in trace_bindings.items() if isinstance(v, dict) and "value" in v
+    }
+    resolved_assert_target = str(_resolve_seeded_value(
+        node["assertions"]["target"], rng, assert_bindings, seq, strict=strict_runtime
+    ))
+    resolved_assert_expected = str(_resolve_seeded_value(
+        node["assertions"]["expected"], rng, assert_bindings, seq, strict=False
+    ))
+    policies = rconf["policies"]
+    allow_static_node_vars = uses_node_var and not strict_runtime
+    steps = action_catalog.validate_steps(app_def, [{
+        "action": node["action_id"],
+        "inputs": resolved_inputs,
+        "expected": resolved_assert_expected,
+        "check": node["assertions"]["check"],
+        "target": resolved_assert_target,
+        "screenshot": policies["capture_screenshot"],
+    }], allow_vars=allow_static_node_vars)
+    session_fields = action_catalog.session_fields_for_action(app_def, node["action_id"])
+    sess = action_catalog.validate_session({**app_def, "session_fields": session_fields}, resolved_session,
+                                           allow_vars=allow_static_node_vars)
+    runner_meta = {k: v for k, v in app_def.items() if k not in {"actions", "session_fields"}}
+    sim_entry = sim_states.get(node["id"]) or {}
+    prof = rconf.get("profile") or {}
+    auth_ref = str((prof.get("session_defaults") or {}).get("authorisation_ref") or prof.get("authorisation_ref") or "")
+    import interruption_registry
+    reg = interruption_registry.load_registry()
+    return runner_meta | {
+        "steps": steps,
+        "revision": scenario.get("revision", 1),
+        "session": sess["session"],
+        "research": str(wb.RESEARCH),
+        "workbench_dir": str(wb.PROJECT),
+        "journal_root": str(wb.DATA / "runner-journals"),
+        "appium": wb.APPIUM,
+        "policies": policies,
+        "repeat": dict(node.get("repeat") or {"count": 1, "delay_ms": 0}),
+        "provenance": provenance,
+        **({"recipient_scope": recip_scope} if recip_scope else {}),
+        "blueprint_provenance": node.get("blueprint_provenance"),
+        "device_id": node.get("device_id", ""),
+        "device_origin": dev_origin,
+        "is_synthetic": dev_origin == "synthetic",
+        "execution_channel": exec_channel,
+        "account_id": prof.get("account_login", ""),
+        "authorisation_ref": auth_ref,
+        "predicted_entry_state": sim_entry.get("entry_state", ""),
+        "predicted_end_state": sim_entry.get("end_state", ""),
+        "interruption_registry_snapshot": {
+            "registry_version": reg.get("registry_version", 1),
+            "rules": reg.get("rules", []),
+        },
+    }
+
+
+def compile_scenario_to_python(scenario_id: str) -> str:
+    """Compile a scenario into a standalone reproducible multi-device Python runner script."""
+    from scenario_engine import get_scenario
+    scn = expand_scenario_blueprints(get_scenario(scenario_id))
+    refuse_automatic(scn["nodes"])
+    if any((n.get("advanced") or {}).get("thread_review_only") for n in scn["nodes"]):
+        raise ValueError("Review-only message threads cannot export executable Python.")
+    devs = {d["id"]: d for d in wb.devices()}
+    waves, cycle_nodes = _topological_waves(scn["nodes"], scn["edges"])
+    if cycle_nodes:
+        raise ValueError("Cannot export cyclic scenario without resolving cycle.")
+    node_map = {n["id"]: n for n in scn["nodes"]}
+    compiled_nodes = {}
+    for seq, node in enumerate(scn["nodes"], 1):
+        if node["kind"] == "action":
+            compiled_nodes[node["id"]] = {
+                "device_id": node["device_id"],
+                "serial_hint": devs.get(node["device_id"], {}).get("serial", ""),
+                "repeat": dict(node.get("repeat") or {"count": 1, "delay_ms": 0}),
+                "config": compile_node_config(node, scn, devs, seq),
+            }
+    runner_src = (wb.PROJECT / "action_runner.py").read_text(encoding="utf-8")
+    bundle = {
+        "scenario_id": scn["id"],
+        "name": scn["name"],
+        "seed": scn["seed"],
+        "waves": waves,
+        "edges": scn["edges"],
+        "nodes": compiled_nodes,
+    }
+    return "\n".join([
+        '"""Compiled reproducible PUMA Infinite Canvas scenario script."""',
+        "import json",
+        "import sys",
+        "",
+        runner_src,
+        "",
+        "SCENARIO_BUNDLE = json.loads(" + repr(json.dumps(bundle, ensure_ascii=False)) + ")",
+        "",
+        "if __name__ == '__main__':",
+        "    if '--validate' in sys.argv:",
+        "        base_path = list(sys.path)",
+        "        for nid, entry in SCENARIO_BUNDLE['nodes'].items():",
+        "            for mod in [m for m in list(sys.modules) if m == 'puma' or m.startswith('puma.')]:",
+        "                sys.modules.pop(mod, None)",
+        "            sys.path[:] = list(base_path)",
+        "            print(f'Validating node {nid}...')",
+        "            rc = main(entry['config'])",
+        "            if rc != 0:",
+        "                raise SystemExit(rc)",
+        "        raise SystemExit(0)",
+        "    print('Run via PUMA Canvas scenario engine or pass --validate for offline signature check.')",
+        "",
+    ])

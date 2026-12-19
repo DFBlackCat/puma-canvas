@@ -1,0 +1,100 @@
+{
+  "id": "bp-builtin-maps-route",
+  "book_id": "book-location",
+  "category": "Location and navigation",
+  "name": "Google Maps search and route",
+  "description": "Search a destination and start a simulated route in Google Maps.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "prerequisites": [
+    "Requires Google Maps integration version matching installed APK (or explicit exploratory override)."
+  ],
+  "roles": [
+    {
+      "id": "navigator",
+      "label": "Navigation phone",
+      "capabilities": [
+        "android",
+        "location"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "search_dest",
+      "kind": "action",
+      "role_id": "navigator",
+      "app_id": "google_maps",
+      "action_id": "search_place",
+      "label": "Search place",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "search_string": "{{bp_in.destination}}"
+      }
+    },
+    {
+      "id": "start_rte",
+      "kind": "action",
+      "role_id": "navigator",
+      "app_id": "google_maps",
+      "action_id": "start_route",
+      "label": "Start route",
+      "x": 240,
+      "y": 0,
+      "inputs": {
+        "from_query": "{{bp_in.origin}}",
+        "to_query": "{{bp_in.destination}}",
+        "transport_type": "CAR",
+        "speed": "1"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "search_dest",
+      "to": "start_rte",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "origin",
+      "label": "Origin",
+      "kind": "text",
+      "required": true,
+      "default": "Amsterdam Centraal",
+      "placeholder": "Start address or place",
+      "bindings": [
+        {
+          "step_id": "start_rte",
+          "target": "inputs",
+          "field": "from_query"
+        }
+      ]
+    },
+    {
+      "name": "destination",
+      "label": "Destination",
+      "kind": "text",
+      "required": true,
+      "default": "Enderby",
+      "placeholder": "Destination address or place",
+      "bindings": [
+        {
+          "step_id": "search_dest",
+          "target": "inputs",
+          "field": "search_string"
+        },
+        {
+          "step_id": "start_rte",
+          "target": "inputs",
+          "field": "to_query"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": []
+}

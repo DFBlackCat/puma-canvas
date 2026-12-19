@@ -1,0 +1,138 @@
+{
+  "id": "bp-builtin-browser-activity",
+  "book_id": "book-browser",
+  "category": "Browser activity",
+  "name": "Browser activity",
+  "description": "Visit an initial URL, inspect its live site-info panel, then visit a follow-up URL in Firefox 160.0.1.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "browser",
+      "label": "Browser phone",
+      "capabilities": [
+        "android",
+        "network"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "visit_1",
+      "kind": "action",
+      "role_id": "browser",
+      "app_id": "firefox",
+      "action_id": "visit_url",
+      "label": "Visit URL",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "url": "{{bp_in.url}}"
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "example",
+        "expected": "Firefox address bar displays initial URL."
+      }
+    },
+    {
+      "id": "site_info",
+      "kind": "action",
+      "role_id": "browser",
+      "app_id": "firefox",
+      "action_id": "inspect_site_info",
+      "label": "Inspect site info",
+      "x": 220,
+      "y": 0,
+      "inputs": {},
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Site info panel records loaded URL and tracking status."
+      }
+    },
+    {
+      "id": "visit_2",
+      "kind": "action",
+      "role_id": "browser",
+      "app_id": "firefox",
+      "action_id": "visit_url",
+      "label": "Visit follow-up URL",
+      "x": 440,
+      "y": 0,
+      "inputs": {
+        "url": "{{bp_in.second_url}}"
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Firefox navigates to the second URL."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "visit_1",
+      "to": "site_info",
+      "condition": "always"
+    },
+    {
+      "id": "be-2",
+      "from": "site_info",
+      "to": "visit_2",
+      "condition": "always"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "url",
+      "label": "URL",
+      "kind": "url",
+      "required": true,
+      "default": "https://example.org",
+      "placeholder": "https://example.org",
+      "description": "Initial destination visited by Firefox.",
+      "bindings": [
+        {
+          "step_id": "visit_1",
+          "target": "inputs",
+          "field": "url"
+        }
+      ]
+    },
+    {
+      "name": "second_url",
+      "label": "Second URL",
+      "kind": "url",
+      "required": true,
+      "default": "https://example.com",
+      "placeholder": "https://example.com",
+      "description": "Follow-up URL or Magic Variable output.",
+      "bindings": [
+        {
+          "step_id": "visit_2",
+          "target": "inputs",
+          "field": "url"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "displayed_url",
+      "label": "Displayed URL",
+      "step_id": "visit_2",
+      "type": "url",
+      "return_type": "str"
+    },
+    {
+      "name": "initial_url",
+      "label": "Initial displayed URL",
+      "step_id": "visit_1",
+      "type": "url",
+      "return_type": "str"
+    }
+  ]
+}

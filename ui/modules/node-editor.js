@@ -1,0 +1,1364 @@
+import {phoneChoices,readChoice,setNodeChoice} from "/modules/phone-roles.js";
+import { blueprintActionCount, esc, phoneDisplayName } from "/modules/text.js";
+import { appLogo } from "/icons.js";
+
+export function createNodeEditor({
+  $, $$, state, api, IDENTITY_SESSION_FIELDS, RECIPIENT_FIELDS, actionOrigin, autosizeTokenInput,
+  captureNodeCardCleanSnapshot, closeNodeCard, closePopovers, deleteSelected, describeFieldSource,
+  deviceById, formatMagicVarInfo, openManualActivity, inventoryAppName, isNodeCardDirty, openDefaultsModal,
+  openExportBlueprintModal, originBadge, positionInspectorPopover, requestCloseNodeCard,
+  revealEditedNode, syncMagicVarDisplay, syncNodeCardDirtyIndicator
+}) {
+  function getBlueprintParamMeta(p, snap) {
+    const pm = p?.presentation || {};
+    let choices = (Array.isArray(p?.choices) && p.choices.length ? p.choices : (Array.isArray(pm.choices) ? pm.choices : [])) || [];
+    let minimum = p?.minimum;
+    let maximum = p?.maximum;
+    const steps = snap?.steps || [];
+    if ((!choices.length || minimum === undefined || maximum === undefined) && Array.isArray(p?.bindings)) {
+      for (const b of p.bindings) {
+        const st = steps.find((s) => s.id === b.step_id);
+        if (!st) continue;
+        const act = state.apps[st.app_id]?.actions?.find((a) => a.id === st.action_id);
+        const fld = act?.fields?.find((f) => f.name === b.field);
+        if (!fld) continue;
+        if (!choices.length) {
+          choices = (Array.isArray(fld.choices) && fld.choices.length ? fld.choices : fld.presentation?.choices) || [];
+        }
+        if (minimum === undefined && fld.minimum !== undefined) minimum = fld.minimum;
+        if (maximum === undefined && fld.maximum !== undefined) maximum = fld.maximum;
+      }
+    }
+    return { choices, minimum, maximum };
+  }
+
+  const SENSITIVE_PARAM_RE = /(password|passcode|cookie|secret|token|credential|auth|(^|_)pin($|_)|(^|_)key($|_))/i;
+
+  function _clonePreservedValue(val) {
+    if (val === null || typeof val !== "object") return val;
+    try {
+      return JSON.parse(JSON.stringify(val));
+    } catch {
+      return val;
+    }
+  }
+
+  function _formatPreservedParamValue(name, val) {
+    if (SENSITIVE_PARAM_RE.test(String(name || ""))) return "[REDACTED]";
+    if (typeof val === "string") return val;
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+
+  function renderUnavailableParamsHtml(entries) {
+    if (!Array.isArray(entries) || !entries.length) return "";
+    const rows = entries.map((item) => {
+      const token = `${item.bucket}:${item.key}`;
+      const shownVal = _formatPreservedParamValue(item.key, item.value);
+      const scopeTag = item.bucket === "sess"
+        ? `<span class="ic-unavail-scope">Session</span>`
+        : (item.bucket === "bp_param" ? `<span class="ic-unavail-scope">Blueprint</span>` : "");
+      return `<div class="ic-unavail-row" data-unavail-row="${esc(token)}">` +
+        `<div class="ic-unavail-main">` +
+          `<div class="ic-unavail-key"><code>${esc(item.key)}</code>${scopeTag}</div>` +
+          `<div class="ic-unavail-val" title="${esc(shownVal)}">${esc(shownVal)}</div>` +
+        `</div>` +
+        `<button type="button" class="ic-btn-xs ic-unavail-rm" data-remove-unavail="${esc(token)}" aria-label="Remove unavailable parameter ${esc(item.key)}">Remove</button>` +
+      `</div>`;
+    }).join("");
+    return `<div class="ic-unavail-params" role="region" aria-label="Unavailable parameters">` +
+      `<div class="ic-unavail-head">Unavailable parameters</div>` +
+      `<div class="ic-unavail-note">This parameter is not supported by the current action catalogue. Its saved value has been preserved.</div>` +
+      `<div class="ic-unavail-list">${rows}</div>` +
+    `</div>`;
+  }
+
+  function bindUnavailableParamRemoval(form) {
+    form._removedUnavailable = new Set();
+    for (const btn of $$("[data-remove-unavail]", form)) {
+      btn.addEventListener("click", () => {
+        const token = btn.dataset.removeUnavail || "";
+        if (!token) return;
+        const keyName = token.replace(/^(in|sess|bp_param):/, "");
+        const ok = window.confirm(
+          `Remove unavailable parameter "${keyName}"? Its preserved value will be permanently deleted when you click Apply.`
+        );
+        if (!ok) return;
+        form._removedUnavailable.add(token);
+        btn.closest("[data-unavail-row]")?.remove();
+        const box = $(".ic-unavail-params", form);
+        if (box && !$$("[data-unavail-row]", box).length) {
+          box.remove();
+        }
+        syncNodeCardDirtyIndicator();
+      });
+    }
+  }
+
+  function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
+    const bp = node.blueprint || {};
+    const snap = bp.pinned_snapshot || {};
+    const steps = snap.steps || [];
+    const roles = snap.roles || [];
+    const exposedParams = snap.exposed_params || [];
+    const roleBindings = bp.role_bindings || {};
+    const pvals = bp.param_values || {};
+    const scnDef = state.scenario.defaults || {};
+    const pol = resolved?.policies || {};
+    const ver = bp.version || snap.version || "1.0";
+    const rev = Number(bp.revision || snap.revision || 1);
+    const reps = Math.max(1, Number(bp.repetitions || 1));
+    const updateInfo = state.lastValidation?.blueprint_updates?.[node.id];
+
+    const formatBpActionCount = (rCount) => {
+      const { actions, repetitions } = blueprintActionCount(bp, rCount);
+      return `${actions} action${actions === 1 ? "" : "s"}${repetitions > 1 ? ` · ${repetitions} repetitions` : ""}`;
+    };
+
+    $("#node-card-badge").innerHTML = `<span class="ic-with-logo">${appLogo("blueprint", 20)}<span>Blueprint v${esc(ver)} · r${rev}</span></span>`;
+    $("#node-card-title").textContent = node.label;
+    const outPill = $("#node-card-out-pill");
+    if (outPill) {
+      outPill.textContent = formatBpActionCount(reps);
+      outPill.className = "ic-sc-out-pill ic-sc-out-none";
+      outPill.hidden = false;
+    }
+
+    const rolesHtml = roles.map((r) => {
+      const curDid = roleBindings[r.id] || "";
+      const curDev = deviceById(curDid);
+      const devOpts = phoneChoices(state.scenario.phone_roles, state.devices, bp.scenario_role_ids?.[r.id], curDid, "Map role or phone…");
+      const dotCls = curDev?.state === "device" ? "ic-dot-ok" : "ic-dot-off";
+      return `<div class="ic-sc-token-row">` +
+        `<span class="ic-sc-token-lbl" title="${esc((r.required_apps || []).join(", "))}">${esc(r.label || r.id)}</span>` +
+        `<span class="ic-sc-phone-pill"><span class="ic-node-dot ${dotCls}"></span><select name="bp_role:${esc(r.id)}" aria-label="Role ${esc(r.label || r.id)}">${devOpts}</select></span>` +
+        `</div>`;
+    }).join("");
+
+    const deriveParamScopeLabel = (p) => {
+      if (p.scope_label) return String(p.scope_label);
+      const bindings = Array.isArray(p.bindings) ? p.bindings : [];
+      const seen = new Set();
+      const labels = [];
+      for (const b of bindings) {
+        const idx = steps.findIndex((s) => s.id === b.step_id);
+        if (idx < 0) continue;
+        const st = steps[idx];
+        const app = state.apps[st.app_id];
+        const appName = app ? inventoryAppName(app) : (st.app_id || "");
+        const actObj = app?.actions?.find((a) => a.id === st.action_id);
+        const stepLbl = st.label || actObj?.label || st.action_id || "";
+        const txt = [`Step ${idx + 1}`, appName, stepLbl].filter(Boolean).join(" · ");
+        if (txt && !seen.has(txt)) {
+          seen.add(txt);
+          labels.push(txt);
+        }
+      }
+      if (!labels.length) return { short: "", full: "" };
+      if (labels.length === 1) return { short: labels[0], full: labels[0] };
+      return {
+        short: `${labels[0]} (+${labels.length - 1})`,
+        full: labels.join(" · "),
+      };
+    };
+
+    const bpSuggestions = resolved?.recipient_suggestions || [];
+    const paramsHtml = exposedParams.map((p, index) => {
+      const curVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? String(pvals[p.name] ?? "") : String(p.default ?? "");
+      const fkind = p.kind || "text";
+      const { choices } = getBlueprintParamMeta(p, snap);
+      const scopeInfo = deriveParamScopeLabel(p);
+      const scopeHtml = scopeInfo.short ? `<span class="ic-bp-param-scope" title="${esc(scopeInfo.full)}">${esc(scopeInfo.short)}</span>` : "";
+      if (fkind === "choice" || choices.length > 0) {
+        const cleanDef = String(p.default ?? "").replace(/^['"]|['"]$/g, "");
+        const defChoice = choices.find((c) => String(c.value) === cleanDef || String(c.label) === cleanDef);
+        const unsetLabel = defChoice ? `${defChoice.label} (default)` : (cleanDef || "Select…");
+        const hasCustomCur = curVal !== "" && !choices.some((c) => String(c.value) === String(curVal));
+        const optsHtml = `<option value="">${esc(unsetLabel)}</option>` +
+          choices.map((c) => `<option value="${esc(c.value)}"${String(curVal) === String(c.value) ? " selected" : ""}>${esc(c.label)}</option>`).join("") +
+          (hasCustomCur ? `<option value="${esc(curVal)}" selected>${esc(curVal)}</option>` : "");
+        return `<div class="ic-sc-token-row">` +
+          `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
+          `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
+          `<select class="ic-sc-token-select" name="bp_param:${esc(p.name)}" aria-label="${esc(p.label || p.name)}">${optsHtml}</select>` +
+          `</span></div>`;
+      }
+      const mode = fkind === "url" ? "url" : fkind === "integer" ? "numeric" : fkind === "number" ? "decimal" : "text";
+      const requiredUrl = fkind === "url" && p.required;
+      const missingUrl = requiredUrl && !curVal.trim();
+      const urlErrorId = `bp-required-url-${index}`;
+      const urlAttrs = requiredUrl ? ` data-bp-url-error="${urlErrorId}" aria-required="true" aria-invalid="${missingUrl}"${missingUrl ? ' aria-describedby="' + urlErrorId + '"' : ""}` : "";
+      const ph = requiredUrl ? "Enter a URL" : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
+      const listAttr = bpSuggestions.length && RECIPIENT_FIELDS.has(p.name) ? ` list="ic-recipient-suggestions"` : "";
+      return `<div class="ic-sc-token-row">` +
+        `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
+        `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
+        `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
+        `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="bp_param:${esc(p.name)}" title="Remove variable">×</button></span>` +
+        `<button type="button" class="ic-sc-var-btn" data-open-var="bp_param:${esc(p.name)}" data-var-kind="${esc(fkind)}" title="Insert Magic Variable">{x}</button>` +
+        `</span>${requiredUrl ? `<span id="${urlErrorId}" class="ic-bp-param-error"${missingUrl ? "" : " hidden"}>Enter a URL before running.</span>` : ""}</div>`;
+    }).join("");
+
+    const needsWriteAuth = (snap.steps || []).some((st) => {
+      const appDef = state.apps[st.app_id];
+      return (appDef?.session_fields || []).some((f) => f.name === "writes_authorized");
+    }) && !scnDef.writes_authorized;
+
+    const activeOverrides = new Set(node.overrides || []);
+    const ovrCount = activeOverrides.size;
+    const delayMs = Math.max(0, Number(bp.delay_between_ms || 0));
+
+    // Missing saved role bindings are visible from the placed snapshot immediately.
+    // Do not wait on a background check or mistake its unavailability for readiness.
+    const missingRoles = roles.filter(r => r.required !== false && !deviceById(roleBindings[r.id]))
+      .map(r => `Assign a physical device to role '${r.label || r.id}'.`);
+    const bpIssues = [...new Set([...missingRoles, ...(state.nodeIssues?.[node.id] || [])])];
+    const bpStepStates = state.lastValidation?.blueprint_step_states?.[node.id] || [];
+    const affectedStepNotes = bpStepStates
+      .filter((s) => (s.issues || []).length || (s.operational_status && s.operational_status !== "ready"))
+      .map((s, idx) => `• ${s.label}: ${s.short_badge || (s.issues || [])[0] || (s.operational_issues || [])[0] || "needs attention"}`);
+    const forBlueprintMode = message => state.config?.rehearsal_available
+      ? String(message).replace(/^Assign a physical device to role /, "Choose a demo fixture for ")
+      : message;
+    const bpIssueBanner = bpIssues.length
+      ? `<div class="ic-bp-card-issues"><strong>${bpIssues.length} validation issue${bpIssues.length === 1 ? "" : "s"}:</strong>${bpIssues.map((m) => `<div>• ${esc(forBlueprintMode(m))}</div>`).join("")}${affectedStepNotes.length ? `<div class="ic-muted" style="margin-top:2px;">Affected steps: ${esc(affectedStepNotes.join(" · "))}</div>` : ""}</div>`
+      : "";
+
+    const bpSuggestionList = bpSuggestions.length
+      ? `<datalist id="ic-recipient-suggestions">${bpSuggestions.map((s) => `<option value="${esc(s.value)}"></option>`).join("")}</datalist>`
+      : "";
+    const exposedNameSet = new Set(exposedParams.map((p) => p.name));
+    const bpUnavailableEntries = Object.entries(pvals)
+      .filter(([k, v]) => !exposedNameSet.has(k) && v !== undefined)
+      .map(([k, v]) => ({ bucket: "bp_param", key: k, value: v }));
+    const bpUnavailableHtml = renderUnavailableParamsHtml(bpUnavailableEntries);
+    $("#node-config-form").innerHTML = `
+      <div class="ic-sc-body">
+        <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
+        <p class="ic-inspector-help">Choose the test phone and edit the inputs for this copy. The library blueprint stays unchanged.</p>
+        ${bpSuggestionList}
+        ${bpIssueBanner}
+        ${needsWriteAuth ? `<div class="ic-sc-safety-bar"><span>Internal write actions require authorisation.</span><button type="button" id="bp-card-auth-writes-btn" class="ic-btn-xs">Authorise writes</button></div>` : ""}
+        <div class="ic-bp-card-section">
+          <div class="ic-bp-card-section-title">Phones for this group</div>
+          <div class="ic-sc-token-rows">${rolesHtml || `<div class="ic-muted">No external roles declared.</div>`}</div>
+        </div>
+        ${exposedParams.length ? `<div class="ic-bp-card-section"><div class="ic-bp-card-section-title">Inputs for this copy</div><div class="ic-sc-token-rows">${paramsHtml}</div></div>` : ""}
+        ${bpUnavailableHtml}
+        <div class="ic-sc-sentence"><div class="ic-sc-row">
+          <span class="ic-sc-word">Repeat</span>
+          <span class="ic-sc-token-wrap"><input type="number" class="ic-sc-token-input" min="1" max="50" name="bp_reps" value="${reps}" aria-label="Repetitions"></span>
+          <span class="ic-sc-word">time(s), wait</span>
+          <span class="ic-sc-token-wrap"><input type="number" class="ic-sc-token-input" min="0" step="250" name="bp_delay_ms" value="${delayMs}" aria-label="Delay ms"></span>
+          <span class="ic-sc-word">ms between.</span>
+        </div></div>
+        <div class="ic-bp-actions-row">
+          <button type="button" id="bp-card-inspect-btn" class="ic-btn-xs">${bp.expanded ? "Collapse actions" : "Inspect actions"} (${(snap.steps || []).length})</button>
+          <button type="button" id="bp-card-unlink-btn" class="ic-btn-xs" title="Convert this block into independent editable actions in this scenario">Unlink copy</button>
+          ${updateInfo?.has_update ? `<button type="button" id="bp-card-diff-btn" class="ic-btn-xs">Update v${esc(updateInfo.latest_version)}</button>` : ""}
+        </div>
+        <details class="ic-sc-details"${opts.expandAdvanced ? " open" : ""}>
+          <summary class="ic-sc-details-sum">
+            <span class="ic-sc-sum-left">Run settings &amp; overrides</span>
+            <span class="ic-sc-sum-right" id="sc-ovr-summary-badge">${ovrCount ? `${ovrCount} override(s)` : "Using defaults"}</span>
+          </summary>
+          <div class="ic-sc-ovr-list">
+            <label class="ic-field-inline"><input type="checkbox" name="bp_require_ver"${(activeOverrides.has("require_app_version") ? node.preconditions?.require_app_version !== false : Boolean(scnDef.require_app_version ?? true)) ? " checked" : ""}> Enforce pinned app version</label>
+            <div class="ic-sc-token-row"><span class="ic-sc-token-lbl">On failure</span>
+              <select name="on_failure" class="ic-sc-token-select">
+                <option value="stop"${(pol.on_failure || "stop") === "stop" ? " selected" : ""}>Stop scenario</option>
+                <option value="continue"${pol.on_failure === "continue" ? " selected" : ""}>Continue branches</option>
+                <option value="skip_dependents"${pol.on_failure === "skip_dependents" ? " selected" : ""}>Skip dependents</option>
+              </select>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="ic-sc-actions">
+        <span id="sc-foot-status" class="ic-sc-foot-note">${bp.instance_mode === "independent" ? "Unlinked snapshot" : `Pinned v${esc(ver)} · r${rev} · ${(bp.content_hash || "").slice(0, 8)}`}</span>
+        <div class="ic-sc-actions-right">
+          <button type="button" id="node-cancel-btn" class="ic-btn-xs">Cancel</button>
+          <button type="submit" class="ic-pill ic-pill-run">Apply</button>
+        </div>
+      </div>
+    `;
+
+    const form = $("#node-config-form");
+    $(`[name="bp_reps"]`, form)?.addEventListener("input", (ev) => {
+      if (outPill) outPill.textContent = formatBpActionCount(ev.target.value);
+    });
+    form.dataset.nodeId = node.id;
+    form._resolvedContext = resolved;
+    form._activeOverrides = activeOverrides;
+    form._bindTokenWrap = (wrap) => {
+      syncMagicVarDisplay(wrap, resolved?.variables);
+      const inp = $(".ic-sc-token-input", wrap);
+      if (inp) {
+        const updateUrlError = () => {
+          const errorId = inp.dataset.bpUrlError;
+          if (!errorId) return;
+          const missing = !inp.value.trim();
+          inp.setAttribute("aria-invalid", String(missing));
+          if (missing) inp.setAttribute("aria-describedby", errorId);
+          else inp.removeAttribute("aria-describedby");
+          const error = document.getElementById(errorId);
+          if (error) error.hidden = !missing;
+        };
+        inp.addEventListener("input", () => {
+          autosizeTokenInput(inp);
+          syncMagicVarDisplay(wrap, resolved?.variables);
+          updateUrlError();
+        });
+        inp.addEventListener("blur", () => {
+          syncMagicVarDisplay(wrap, resolved?.variables);
+          updateUrlError();
+        });
+      }
+      const badge = $(".ic-sc-var-badge", wrap);
+      if (badge && inp) {
+        badge.addEventListener("click", (ev) => {
+          if (ev.target.closest("[data-clear-var]")) return;
+          badge.hidden = true;
+          inp.hidden = false;
+          inp.focus();
+        });
+      }
+    };
+    for (const w of $$(".ic-sc-token-wrap", form)) form._bindTokenWrap(w);
+    bindUnavailableParamRemoval(form);
+    for (const sel of $$(".ic-sc-token-select", form)) {
+      sel.addEventListener("change", () => {
+        sel.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", sel.value === "");
+      });
+    }
+    const card = $("#node-card");
+    if (card) card.hidden = false;
+    state.activeConfigNodeId = node.id;
+    captureNodeCardCleanSnapshot();
+    if (opts.focusField && !opts.preserveNewerFocus) {
+      const f = String(opts.focusField);
+      const bare = f.replace(/^(bp_param:|param:|bp_role:|role:)/, "");
+      const targetInput =
+        $(`[name="${CSS.escape(f)}"]`, form) ||
+        $(`[name="bp_param:${CSS.escape(bare)}"]`, form) ||
+        $(`[name="bp_role:${CSS.escape(bare)}"]`, form);
+      if (targetInput) {
+        const wrap = targetInput.closest(".ic-sc-token-wrap");
+        if (wrap) {
+          const b = $(".ic-sc-var-badge", wrap);
+          if (b) b.hidden = true;
+          targetInput.hidden = false;
+        }
+        targetInput.focus();
+        targetInput.select?.();
+      }
+    }
+  }
+
+  async function openNodeConfig(nodeId, opts = {}) {
+    const node = state.scenario.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    if (!opts._forceSwitch && !$("#node-card")?.hidden && state.activeConfigNodeId && isNodeCardDirty()) {
+      if (state.activeConfigNodeId === nodeId) {
+        requestCloseNodeCard(null, { restoreFocus: opts.projectionLane !== undefined });
+        return;
+      }
+      requestCloseNodeCard(() => void openNodeConfig(nodeId, { ...opts, _forceSwitch: true }));
+      return;
+    }
+    if (node.action_id === "manual_checkpoint") {
+      openManualActivity(node, opts);
+      return;
+    }
+    closePopovers();
+    const request = ++state.nodeConfigRequest;
+    const card = $("#node-card");
+    const hostNote = $("#node-card-host");
+    const pendingForm = $("#node-config-form");
+    state.activeConfigNodeId = nodeId;
+    $("#node-card-title").textContent = node.label;
+    $("#node-card-badge").textContent = "";
+    hostNote.hidden = true;
+    pendingForm.replaceChildren();
+    pendingForm.dataset.nodeId = "";
+    const loading = document.createElement("div");
+    loading.className = "ic-muted";
+    loading.setAttribute("role", "status");
+    loading.textContent = "Resolving action settings…";
+    pendingForm.append(loading);
+    card.hidden = false;
+    if (opts.projectionLane !== undefined) {
+      card.dataset.projectionLane = opts.projectionLane;
+      $("#node-card-title").focus();
+    } else {
+      delete card.dataset.projectionLane;
+      revealEditedNode(nodeId);
+    }
+    captureNodeCardCleanSnapshot();
+    const focusWhenRequested = document.activeElement;
+    let resolved = null;
+    try {
+      resolved = await api("scenarios/resolve-node", { scenario: state.scenario, node_id: nodeId });
+    } catch { /* the existing local editor remains available */ }
+    if (request !== state.nodeConfigRequest || card.hidden) return;
+    // Keep the resolved form available, but do not steal focus back from a
+    // newer toolbar, popup, or dialog command while its lookup was pending.
+    const focusedNow = document.activeElement;
+    if (opts.focusField && focusedNow !== focusWhenRequested && focusedNow?.closest(
+        "dialog[open], .ic-popover:not([hidden]), .ic-workbench-header, .ic-board-tools")) {
+      opts = { ...opts, preserveNewerFocus: true };
+    }
+    if (node.kind === "blueprint") {
+      if (hostNote) hostNote.hidden = true;
+      renderBlueprintNodeConfigCard(node, resolved, opts);
+      return;
+    }
+    const app = state.apps[node.app_id];
+    const act = app?.actions.find((a) => a.id === node.action_id);
+    const stSpec = state.stateModels?.[node.app_id]?.actions?.[node.action_id];
+    $("#node-card-badge").innerHTML = app
+      ? `<span class="ic-with-logo">${appLogo(node.app_id, 16)}<span>${esc(inventoryAppName(app))}</span>${act ? originBadge(actionOrigin(app, act)) : ""}</span>`
+      : esc(node.kind);
+    $("#node-card-title").textContent = node.label;
+    if (hostNote) {
+      if (app?.platform === "ios") {
+        hostNote.hidden = false;
+        hostNote.textContent = [app.execution_note, app.device_note].filter(Boolean).join(" ");
+      } else {
+        hostNote.hidden = true;
+        hostNote.textContent = "";
+      }
+    }
+    // Technical return-type badges omitted on normal editing; outputs are exposed cleanly in Variable Picker & Details.
+    const outPill = $("#node-card-out-pill");
+    if (outPill) outPill.hidden = true;
+
+    const devOpts = phoneChoices(state.scenario.phone_roles, state.devices, node.device_role_id, node.device_id, "Pick role or phone…");
+    const tgtOpts = phoneChoices(state.scenario.phone_roles, state.devices, node.target_device_role_id, node.target_device_id, "None / Explicit recipient");
+
+    const suggestions = resolved?.recipient_suggestions || [];
+    const contactsDatalist = suggestions.length
+      ? `<datalist id="ic-recipient-suggestions">${suggestions.map((s) => `<option value="${esc(s.value)}"></option>`).join("")}</datalist>`
+      : "";
+
+    const selDev = state.devices.find((d) => d.id === node.device_id);
+    const devTitle = selDev ? `${phoneDisplayName(selDev, state.devices)} · ${selDev.state === "device" ? "online" : "offline"} · Serial: ${selDev.serial || "—"}` : "Select executing phone";
+    const phoneDot = `<span class="ic-node-dot ${selDev?.state === "device" ? "ic-dot-ok" : "ic-dot-off"}" title="${esc(devTitle)}"></span>`;
+    const phoneTokenHtml = `<span class="ic-sc-phone-pill" data-field-wrap="device_id" title="${esc(devTitle)}">${phoneDot}<select name="device_id" aria-label="Executing phone">${devOpts}</select></span>`;
+
+    const fields = act?.fields || [];
+    const fieldMap = Object.fromEntries(fields.map((f) => [f.name, f]));
+    const inputMode = (kind) => ({ url: "url", integer: "numeric", number: "decimal" }[kind] || "text");
+    const fieldAttributes = (field, name, label) =>
+      `name="${esc(name)}" data-value-kind="${esc(field.kind)}" aria-label="${esc(label)}"${field.required ? ' aria-required="true"' : ""}`;
+
+    const renderInlineField = (f) => {
+      const pm = f.presentation || {};
+      const rawVal = node.inputs[f.name] ?? "";
+      const effVal = resolved?.inputs?.[f.name] ?? rawVal;
+      const defDisp = pm.default_display ?? "";
+      const src = resolved?.sources?.[`in:${f.name}`];
+      const isInherited = !rawVal && src && ["app_profile", "device_profile", "persona", "device_default", "scenario_default", "schema_default"].includes(src.source);
+      const displayedVal = rawVal !== "" ? rawVal : (isInherited ? effVal : defDisp);
+      const listAttr = suggestions.length && RECIPIENT_FIELDS.has(f.name) ? ` list="ic-recipient-suggestions"` : "";
+      const ph = pm.placeholder || `Enter ${(pm.display_name || f.label).toLowerCase()}`;
+      const provHint = rawVal && defDisp !== "" && rawVal !== defDisp
+        ? `Custom value (default: ${defDisp})`
+        : (isInherited ? `${src.label}: ${effVal}. Edit to override.` : (defDisp !== "" ? `Default: ${defDisp}` : ""));
+      const fullTip = [pm.help, provHint].filter(Boolean).join(" · ");
+      const attrs = fieldAttributes(f, `in:${f.name}`, pm.display_name || f.label);
+
+      if (f.kind === "boolean") {
+        return `<span class="ic-sc-token-wrap" data-field-wrap="in:${esc(f.name)}" data-default-val="${esc(defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>` +
+          `<option value="">${defDisp !== "" ? esc(defDisp) : (isInherited ? esc(effVal) : "Select…")}</option>` +
+          `<option value="true"${rawVal === "true" ? " selected" : ""}>true</option>` +
+          `<option value="false"${rawVal === "false" ? " selected" : ""}>false</option></select></span>`;
+      }
+      const choices = (Array.isArray(f.choices) && f.choices.length ? f.choices : (Array.isArray(pm.choices) ? pm.choices : []));
+      if (f.kind === "choice" || choices.length > 0) {
+        const cleanDef = String(f.default ?? "").replace(/^['"]|['"]$/g, "");
+        const defChoice = choices.find((c) => String(c.value) === cleanDef || String(c.value) === String(effVal) || String(c.label) === defDisp);
+        const unsetLabel = defChoice
+          ? `${defChoice.label} (default)`
+          : (defDisp !== "" ? defDisp : (isInherited ? effVal : "Select…"));
+        const hasCustomRaw = rawVal !== "" && !choices.some((c) => String(c.value) === String(rawVal));
+        const optsHtml = `<option value="">${esc(unsetLabel)}</option>` +
+          choices.map((c) => `<option value="${esc(c.value)}"${String(rawVal) === String(c.value) ? " selected" : ""}>${esc(c.label)}</option>`).join("") +
+          (hasCustomRaw ? `<option value="${esc(rawVal)}" selected>${esc(rawVal)}</option>` : "");
+        return `<span class="ic-sc-token-wrap${rawVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-default-val="${esc(defChoice?.value ?? defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>${optsHtml}</select></span>`;
+      }
+      const pickerSpec = pm.picker;
+      const hasPicker = Boolean(pickerSpec && window.PumaPickers?.has(pickerSpec.type));
+      const pickerSvg = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 14.5s4.5-4.3 4.5-8A4.5 4.5 0 1 0 3.5 6.5c0 3.7 4.5 8 4.5 8Z"/><circle cx="8" cy="6.5" r="1.5"/></svg>`;
+      const pickerBtnHtml = hasPicker
+        ? `<button type="button" class="ic-sc-picker-btn" data-open-picker="in:${esc(f.name)}" data-picker-type="${esc(pickerSpec.type)}" title="${esc(pickerSpec.label || "Open picker")}" aria-label="${esc(pickerSpec.label || "Open picker")}">${pickerSvg}</button>`
+        : "";
+      const srcOrigin = describeFieldSource(f.name, displayedVal, resolved, Boolean(f.required));
+      const srcChipHtml = `<button type="button" class="ic-src-chip ${srcOrigin.cls}" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="${esc(srcOrigin.title)} — click to choose value source">` +
+        `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span></button>`;
+      const isSecretInp = /(password|passcode|secret|token|pin|cookie)/i.test(f.name) && !/^\{\{[^}]+\}\}$/.test(String(displayedVal || ""));
+      const inp = f.kind === "multiline" || f.kind === "json"
+        ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} rows="1" placeholder="${esc(ph)}">${esc(displayedVal)}</textarea>`
+        : `<input type="${isSecretInp ? "password" : "text"}" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs} value="${esc(displayedVal)}" placeholder="${esc(ph)}"${listAttr}>`;
+      return `<span class="ic-sc-token-wrap${displayedVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(defDisp)}" data-inherited-val="${isInherited ? esc(String(effVal)) : ""}" title="${esc(fullTip)}">` +
+        `${inp}` +
+        `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="in:${esc(f.name)}" title="Remove variable" aria-label="Remove variable">×</button></span>` +
+        `${pickerBtnHtml}` +
+        `${srcChipHtml}` +
+        `<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button>` +
+        `</span>`;
+    };
+
+    const sentSpec = act?.presentation?.sentence || act?.sentence;
+    let primaryHtml = "";
+    const shownFieldNames = new Set();
+    const renderRowHtml = (row, rowIdx = 0) => {
+      const chunks = [];
+      for (let i = 0; i < row.length; i++) {
+        const seg = row[i];
+        const next = row[i + 1];
+        const nextText = next && next.kind === "text" ? String(next.text || "") : "";
+        const nextLeadMatch = nextText.match(/^\s*([.,?!:;])(?:\s+(.*))?$/);
+        const isNextPunct = Boolean(nextLeadMatch);
+        let segHtml = "";
+        if (seg.kind === "text") {
+          let txt = String(seg.text || "");
+          if (rowIdx > 0 && chunks.length === 0) txt = txt.replace(/^[.,;:]\s*/, "");
+          if (txt.trim()) segHtml = `<span class="ic-sc-word">${esc(txt)}</span>`;
+        } else if (seg.kind === "phone") {
+          segHtml = phoneTokenHtml;
+        } else if (seg.kind === "field" && fieldMap[seg.name] && !shownFieldNames.has(seg.name)) {
+          shownFieldNames.add(seg.name);
+          segHtml = renderInlineField(fieldMap[seg.name]) + (seg.unit ? `<span class="ic-sc-word">${esc(seg.unit)}</span>` : "");
+        }
+        if (!segHtml) continue;
+        if (isNextPunct && nextLeadMatch) {
+          chunks.push(`<span class="ic-sc-tail">${segHtml}<span class="ic-sc-punct">${esc(nextLeadMatch[1])}</span></span>`);
+          const rem = String(nextLeadMatch[2] || "").trim();
+          if (rem) chunks.push(`<span class="ic-sc-word">${esc(rem)}</span>`);
+          i++;
+        } else {
+          chunks.push(segHtml);
+        }
+      }
+      return `<div class="ic-sc-row">${chunks.join("")}</div>`;
+    };
+
+    if (node.kind === "loop") {
+      primaryHtml = `<div class="ic-sc-sentence"><div class="ic-sc-row"><span class="ic-sc-word">Repeat</span>` +
+        `<span class="ic-sc-token-wrap" data-field-wrap="ctrl:count"><input type="number" class="ic-sc-token-input" min="1" max="50" name="ctrl:count" value="${Number(node.control?.count || 2)}"></span>` +
+        `<span class="ic-sc-word">times.</span></div></div>`;
+    } else if (node.kind === "condition") {
+      primaryHtml = `<div class="ic-sc-sentence"><div class="ic-sc-row"><span class="ic-sc-word">Continue when</span>` +
+        `<span class="ic-sc-token-wrap" data-field-wrap="ctrl:expression"><input type="text" class="ic-sc-token-input" name="ctrl:expression" value="${esc(node.control?.expression || "on_success")}"></span>.</div></div>`;
+    } else {
+      const rows = sentSpec?.rows?.length ? sentSpec.rows : sentSpec?.segments?.length ? [sentSpec.segments]
+        : [[{ kind: "text", text: `${node.label} on` }, { kind: "phone" }, { kind: "text", text: "." }]];
+      primaryHtml = `<div class="ic-sc-sentence">` + rows.map(renderRowHtml).join("") + `</div>`;
+      const extraPrimaryNames = [...new Set([
+        ...(sentSpec?.extra_primary || []),
+        ...fields.filter((f) => f.required || (f.presentation?.placement || "primary") === "primary").map((f) => f.name),
+      ])].filter((fn) => fieldMap[fn] && !shownFieldNames.has(fn));
+      const ungroupedNames = extraPrimaryNames.filter((fn) => fieldMap[fn].presentation?.group !== "route_matching");
+      const routeMatchNames = extraPrimaryNames.filter((fn) => fieldMap[fn]?.presentation?.group === "route_matching");
+      const renderExtraRow = (fn) => {
+        const f = fieldMap[fn];
+        if (!f) return "";
+        shownFieldNames.add(fn);
+        const pm = f.presentation || {};
+        return `<div class="ic-sc-token-row" data-primary-row="in:${esc(fn)}">` +
+          `<span class="ic-sc-token-lbl" title="${esc(pm.help || "")}">${esc(pm.display_name || f.label)}</span>` +
+          `${renderInlineField(f)}` +
+          (pm.unit ? `<span class="ic-sc-word">${esc(pm.unit)}</span>` : "") +
+          `</div>`;
+      };
+      if (ungroupedNames.length) {
+        primaryHtml += `<div class="ic-sc-token-rows">` + ungroupedNames.map(renderExtraRow).join("") + `</div>`;
+      }
+      if (routeMatchNames.length) {
+        const missingMatchCount = routeMatchNames.filter((fn) => !String(node.inputs?.[fn] ?? "").trim()).length;
+        primaryHtml += `<details class="ic-sc-subgrp" data-field-group="route_matching" open>` +
+          `<summary class="ic-sc-subgrp-sum">` +
+          `<span>Android UI matching (required)</span>` +
+          `<span id="sc-subgrp-badge" class="ic-subgrp-badge ${missingMatchCount ? "ic-subgrp-warn" : "ic-subgrp-ok"}">${missingMatchCount ? `${missingMatchCount} missing` : "Matched"}</span>` +
+          `</summary>` +
+          `<div class="ic-sc-subgrp-hint">` +
+          `<span>Use the exact labels shown in Google Maps. Matching a label does not confirm the route was taken.</span>` +
+          `<button type="button" id="sc-match-endpoints-btn" class="ic-btn-xs">Match endpoints</button>` +
+          `</div>` +
+          `<div class="ic-sc-token-rows">` + routeMatchNames.map(renderExtraRow).join("") + `</div>` +
+          `</details>`;
+      }
+    }
+
+    const remainingFields = fields.filter((f) => !shownFieldNames.has(f.name));
+    const allSessFields = (app?.session_fields || []).filter(
+      (field) => !resolved?.session_inputs || Object.hasOwn(resolved.session_inputs, field.name)
+    );
+    const missingReqSessFields = allSessFields.filter((f) =>
+      f.required && f.name !== "writes_authorized" &&
+      !String(resolved?.session_inputs?.[f.name] ?? node.session_inputs?.[f.name] ?? "").trim()
+    );
+    const missingReqSessNames = new Set(missingReqSessFields.map((f) => f.name));
+    const renderSessCtrl = (f) => {
+      const rawVal = node.session_inputs?.[f.name] ?? "";
+      const effVal = resolved?.session_inputs?.[f.name] ?? rawVal;
+      const src = resolved?.sources?.[`session:${f.name}`];
+      const isInherited = !rawVal && effVal !== "";
+      const shown = rawVal !== "" ? rawVal : (isInherited ? effVal : "");
+      const badge = isInherited
+        ? `<span class="ic-inherit-badge">${esc(src?.label || "Inherited")}</span>`
+        : "";
+      const listAttr = suggestions.length && RECIPIENT_FIELDS.has(f.name) ? ` list="ic-recipient-suggestions"` : "";
+      const attrs = fieldAttributes(f, `sess:${f.name}`, f.label);
+      const inheritedAttr = `data-inherited-val="${isInherited ? esc(String(effVal)) : ""}"`;
+      const placeholder = esc(isInherited ? "Edit to override" : `Enter ${f.label.toLowerCase()}`);
+      const ctrl = f.kind === "boolean"
+        ? `<select class="ic-sc-token-select" ${attrs}><option value="">${isInherited ? `Inherited (${esc(effVal)})` : "Select…"}</option>` +
+          `<option value="false"${rawVal === "false" ? " selected" : ""}>false</option><option value="true"${rawVal === "true" ? " selected" : ""}>true</option></select>`
+        : f.kind === "json" || f.kind === "multiline"
+          ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} ${inheritedAttr} rows="1" placeholder="${placeholder}">${esc(shown)}</textarea>`
+          : `<input type="text" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs} ${inheritedAttr} value="${esc(shown)}"${listAttr} placeholder="${placeholder}">`;
+      return { badge, ctrl, isInherited };
+    };
+    const requiredSessHtml = missingReqSessFields.map((f) => {
+      const { badge, ctrl } = renderSessCtrl(f);
+      return `<div class="ic-field" data-field-wrap="sess:${esc(f.name)}"><label>${esc(f.label)} * ${badge}</label>${ctrl}</div>`;
+    }).join("");
+    const configuredSessFields = allSessFields
+      .filter((f) =>
+        !missingReqSessNames.has(f.name) &&
+        ((f.required && f.name !== "writes_authorized") || (IDENTITY_SESSION_FIELDS.includes(f.name) && !fieldMap[f.name]))
+      )
+      .filter((f) => String(resolved?.session_inputs?.[f.name] || node.session_inputs?.[f.name] || "").trim());
+    const identitySessHtml = configuredSessFields
+      .map((f) => {
+        const { badge, ctrl } = renderSessCtrl(f);
+        return `<div class="ic-sc-token-row" data-field-wrap="sess:${esc(f.name)}"><span class="ic-sc-token-lbl">${esc(f.label)}</span><span class="ic-sc-token-wrap">${ctrl}</span>${badge}</div>`;
+      }).join("");
+
+    const needsWriteAuth = allSessFields.some((f) => f.name === "writes_authorized") &&
+      String(resolved?.session_inputs?.writes_authorized || "").toLowerCase() !== "true";
+
+    const scnDef = state.scenario.defaults || {};
+    const pol = resolved?.policies || {};
+    const checks = [["manual", "Operator review"], ["true", "Returns true"], ["false", "Returns false"], ["contains", "Contains text"], ["equals", "Equals text"]];
+
+    // Determine exception-based active overrides cleanly (preserves backwards compatibility with existing saved scenarios)
+    const activeOverrides = new Set(node.overrides || []);
+    if ((Number(node.repeat?.count || 1) > 1) || (Number(node.repeat?.delay_ms || 0) > 0)) {
+      activeOverrides.add("repeat");
+    }
+    if (node.assertions && (node.assertions.check !== "manual" || node.assertions.target || node.assertions.expected)) {
+      activeOverrides.add("assertions");
+    }
+    if (node.ground_truth?.tag) activeOverrides.add("gt_tag");
+    if (node.target_device_id || node.target_device_role_id) activeOverrides.add("target_device_id");
+    if (node.advanced?.notes) activeOverrides.add("notes");
+    const identityShown = new Set(configuredSessFields.map((f) => f.name));
+    const shownSessNames = new Set([...missingReqSessNames, ...identityShown]);
+    for (const k of Object.keys(node.session_inputs || {})) {
+      if (!shownSessNames.has(k) && String(node.session_inputs[k] ?? "") !== "") {
+        activeOverrides.add(`sess:${k}`);
+      }
+    }
+    for (const f of remainingFields) {
+      if (String(node.inputs?.[f.name] ?? "") !== "") {
+        activeOverrides.add(`in:${f.name}`);
+      }
+    }
+
+    const buildOverrideCatalog = () => {
+      const defMs = Number(scnDef.delay_before_ms ?? 0);
+      const defTo = Number(scnDef.timeout_s ?? 120);
+      const defAtt = Number(scnDef.max_attempts ?? 1);
+      const defBack = Number(scnDef.backoff_ms ?? 500);
+      const defFail = String(scnDef.on_failure || "stop");
+      const defShot = Boolean(scnDef.capture_screenshot ?? true);
+      const defGtl = Boolean(scnDef.record_gtl ?? true);
+      const defVer = Boolean(scnDef.require_app_version ?? true);
+      const failLabels = { stop: "Stop scenario", continue: "Continue other branches", skip_dependents: "Skip dependents" };
+      const items = [
+        { key: "delay_before_ms", group: "Timing & execution", label: "Wait before starting", inherited: `${(defMs / 1000)}s` },
+        { key: "timeout_s", group: "Timing & execution", label: "Timeout", inherited: `${defTo}s` },
+        { key: "max_attempts", group: "Timing & execution", label: "Retry count", inherited: `${defAtt} attempt${defAtt === 1 ? "" : "s"}` },
+        { key: "backoff_ms", group: "Timing & execution", label: "Retry delay", inherited: `${defBack}ms` },
+        { key: "repeat", group: "Timing & execution", label: "Repeat action", inherited: "1 time" },
+        { key: "on_failure", group: "Timing & execution", label: "Failure behaviour", inherited: failLabels[defFail] || defFail },
+        { key: "assertions", group: "Evidence & verification", label: "Outcome check", inherited: "Operator review" },
+        { key: "capture_screenshot", group: "Evidence & verification", label: "Capture screenshot", inherited: defShot ? "Yes" : "No" },
+        { key: "record_gtl", group: "Evidence & verification", label: "Record GTL log", inherited: defGtl ? "Yes" : "No" },
+        { key: "gt_tag", group: "Evidence & verification", label: "Evidence tag", inherited: "None" },
+        { key: "require_app_version", group: "Safety & version", label: "Enforce pinned app version", inherited: defVer ? "Yes" : "No" },
+        ...(act?.requires_recipient || node.target_device_id || node.target_device_role_id ? [{ key: "target_device_id", group: "Context & profile", label: "Target phone profile", inherited: "Explicit / profile" }] : []),
+        ...remainingFields.map((f) => ({
+          key: `in:${f.name}`,
+          group: "Action parameters",
+          label: f.presentation?.display_name || f.label,
+          inherited: f.presentation?.default_display || "Unset",
+        })),
+        ...allSessFields.filter((f) => !missingReqSessNames.has(f.name)).map((f) => ({
+          key: `sess:${f.name}`,
+          group: "Account & session",
+          label: f.label,
+          inherited: resolved?.session_inputs?.[f.name] || "Unset",
+        })),
+        { key: "notes", group: "Execution notes", label: "Selector override / notes", inherited: "None" },
+      ];
+      return items;
+    };
+    const overrideCatalog = buildOverrideCatalog();
+
+    const renderOverrideRow = (key) => {
+      const removeBtn = `<button type="button" class="ic-sc-ovr-remove" data-remove-override="${esc(key)}" title="Remove override and restore inherited default" aria-label="Remove override">×</button>`;
+      if (key === "delay_before_ms") {
+        const curMs = activeOverrides.has("delay_before_ms") ? (node.timing?.delay_before_ms ?? pol.delay_before_ms ?? 0) : (scnDef.delay_before_ms ?? 0);
+        const curSec = Math.round((Number(curMs) / 1000) * 100) / 100;
+        return `<div class="ic-sc-ovr-row" data-ovr-row="delay_before_ms"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Wait</span><span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" inputmode="decimal" name="ovr:delay_before_s" value="${esc(String(curSec))}" aria-label="Wait seconds before starting"></span><span>seconds before starting.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "timeout_s") {
+        const curTo = activeOverrides.has("timeout_s") ? (node.timing?.timeout_s ?? pol.timeout_s ?? 120) : (scnDef.timeout_s ?? 120);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="timeout_s"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Allow up to</span><span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" inputmode="numeric" name="timeout_s" value="${esc(String(curTo))}" aria-label="Timeout seconds"></span><span>seconds.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "max_attempts") {
+        const curAtt = activeOverrides.has("max_attempts") ? (node.retry?.max_attempts ?? pol.max_attempts ?? 1) : (scnDef.max_attempts ?? 1);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="max_attempts"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Retry</span><span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" inputmode="numeric" name="max_attempts" value="${esc(String(curAtt))}" aria-label="Max retries"></span><span>time${Number(curAtt) === 1 ? "" : "s"} if unsuccessful.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "backoff_ms") {
+        const curBack = activeOverrides.has("backoff_ms") ? (node.retry?.backoff_ms ?? pol.backoff_ms ?? 500) : (scnDef.backoff_ms ?? 500);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="backoff_ms"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Wait</span><span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" inputmode="numeric" name="backoff_ms" value="${esc(String(curBack))}" aria-label="Retry backoff ms"></span><span>ms between retries.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "repeat") {
+        const curCount = activeOverrides.has("repeat") ? Math.max(1, Math.min(50, Number(node.repeat?.count ?? 1))) : 1;
+        const curDelay = activeOverrides.has("repeat") ? Math.max(0, Number(node.repeat?.delay_ms ?? 0)) : 0;
+        return `<div class="ic-sc-ovr-row" data-ovr-row="repeat"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Repeat</span>` +
+          `<span class="ic-sc-token-wrap" data-field-wrap="repeat_count"><input type="number" class="ic-sc-token-input" min="1" max="50" inputmode="numeric" name="repeat_count" value="${esc(String(curCount))}" aria-label="Repetition count"></span>` +
+          `<span>time(s), wait</span>` +
+          `<span class="ic-sc-token-wrap" data-field-wrap="repeat_delay_ms"><input type="number" class="ic-sc-token-input" min="0" step="250" inputmode="numeric" name="repeat_delay_ms" value="${esc(String(curDelay))}" aria-label="Delay between repetitions (ms)"></span>` +
+          `<span>ms between repetitions.</span>` +
+          `</div><div class="ic-muted">Intentional repetitions (1–50). Distinct from failure retries (<code>max_attempts</code>), which only re-run pre-activity errors.</div>` +
+          `</div>${removeBtn}</div>`;
+      }
+      if (key === "on_failure") {
+        const curFail = activeOverrides.has("on_failure") ? (node.on_failure || pol.on_failure || "stop") : (scnDef.on_failure || "stop");
+        return `<div class="ic-sc-ovr-row" data-ovr-row="on_failure"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>On failure,</span><span class="ic-sc-phone-pill"><select name="on_failure" aria-label="On failure">` +
+          `<option value="stop"${curFail === "stop" ? " selected" : ""}>Stop scenario</option>` +
+          `<option value="continue"${curFail === "continue" ? " selected" : ""}>Continue other branches</option>` +
+          `<option value="skip_dependents"${curFail === "skip_dependents" ? " selected" : ""}>Skip dependents</option>` +
+          `</select></span><span>.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "assertions") {
+        const curChk = node.assertions?.check || "manual";
+        const curTgt = node.assertions?.target || "";
+        const curExp = node.assertions?.expected || "";
+        return `<div class="ic-sc-ovr-row" data-ovr-row="assertions"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>Verify using</span><span class="ic-sc-phone-pill"><select name="check" aria-label="Outcome check">${checks.map(([k, l]) => `<option value="${k}"${curChk === k ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></span><span>.</span>` +
+          `</div>` +
+          `<div class="ic-sc-ovr-subrow" id="sc-assert-target-wrap" data-field-wrap="target"${["contains", "equals"].includes(curChk) ? "" : " hidden"}><span id="sc-assert-target-lbl">${curChk === "equals" ? "Require equals" : "Require contains"}</span>` +
+          `<span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" name="target" value="${esc(curTgt)}" placeholder="Enter expected text"></span></div>` +
+          `<div class="ic-sc-ovr-subrow" id="sc-assert-expected-wrap"><span>Note:</span>` +
+          `<span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" name="expected" value="${esc(curExp)}" placeholder="Describe expected evidence (optional)"></span></div>` +
+          `<div id="sc-check-note" class="ic-muted"></div>` +
+          `</div>${removeBtn}</div>`;
+      }
+      if (key === "capture_screenshot") {
+        const curShot = activeOverrides.has("capture_screenshot") ? Boolean(node.ground_truth?.capture_screenshot) : Boolean(scnDef.capture_screenshot ?? true);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="capture_screenshot"><div class="ic-sc-ovr-content"><label class="ic-field-inline"><input type="checkbox" name="capture_screenshot"${curShot ? " checked" : ""}> Capture screenshot after action</label></div>${removeBtn}</div>`;
+      }
+      if (key === "record_gtl") {
+        const curGtl = activeOverrides.has("record_gtl") ? Boolean(node.ground_truth?.record_gtl) : Boolean(scnDef.record_gtl ?? true);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="record_gtl"><div class="ic-sc-ovr-content"><label class="ic-field-inline"><input type="checkbox" name="record_gtl"${curGtl ? " checked" : ""}> Record ground-truth log (GTL)</label></div>${removeBtn}</div>`;
+      }
+      if (key === "gt_tag") {
+        return `<div class="ic-sc-ovr-row" data-ovr-row="gt_tag"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent"><span>Tag evidence as</span>` +
+          `<span class="ic-sc-token-wrap"><input type="text" class="ic-sc-token-input" name="gt_tag" value="${esc(node.ground_truth?.tag || "")}" placeholder="Enter evidence tag"></span><span>.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "require_app_version") {
+        const curVer = activeOverrides.has("require_app_version") ? (node.preconditions?.require_app_version !== false) : Boolean(scnDef.require_app_version ?? true);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="require_app_version"><div class="ic-sc-ovr-content"><label class="ic-field-inline"><input type="checkbox" name="require_app_version"${curVer ? " checked" : ""}> Enforce pinned app version</label></div>${removeBtn}</div>`;
+      }
+      if (key === "target_device_id") {
+        return `<div class="ic-sc-ovr-row" data-ovr-row="target_device_id"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent"><span>Recipient profile from</span>` +
+          `<span class="ic-sc-phone-pill"><select name="target_device_id" aria-label="Target phone">${tgtOpts}</select></span><span>.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key === "notes") {
+        return `<div class="ic-sc-ovr-row" data-ovr-row="notes"><div class="ic-sc-ovr-content"><div class="ic-field"><label>Selector override / execution notes</label><textarea name="notes" rows="2" placeholder="Enter selector notes or execution override">${esc(node.advanced?.notes || "")}</textarea></div></div>${removeBtn}</div>`;
+      }
+      if (key.startsWith("in:")) {
+        const fn = key.slice(3);
+        const f = fieldMap[fn];
+        if (!f) return "";
+        const pm = f.presentation || {};
+        return `<div class="ic-sc-ovr-row" data-ovr-row="${esc(key)}"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>${esc(pm.display_name || f.label)}:</span>${renderInlineField(f)}${pm.unit ? `<span>${esc(pm.unit)}</span>` : ""}<span>.</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      if (key.startsWith("sess:")) {
+        const sn = key.slice(5);
+        const sf = allSessFields.find((item) => item.name === sn);
+        if (!sf) return "";
+        const { ctrl } = renderSessCtrl(sf);
+        return `<div class="ic-sc-ovr-row" data-ovr-row="${esc(key)}"><div class="ic-sc-ovr-content"><div class="ic-sc-ovr-sent">` +
+          `<span>${esc(sf.label)}:</span><span class="ic-sc-token-wrap">${ctrl}</span>` +
+          `</div></div>${removeBtn}</div>`;
+      }
+      return "";
+    };
+
+    const inheritedNotes = [];
+    if (resolved?.profile?.account_login) {
+      inheritedNotes.push(`<span class="ic-inherit-badge">Account</span> ${esc(resolved.profile.account_login)}`);
+    }
+    if (suggestions.some((s) => s.kind !== "approved_contact")) {
+      inheritedNotes.push(`<span class="ic-inherit-badge">Recipients</span> other phones`);
+    }
+
+    const ovrCount = activeOverrides.size;
+    const openAdvanced = Boolean(opts.expandAdvanced || (opts.focusField && activeOverrides.has(opts.focusField)));
+    const activeOvrHtml = Array.from(activeOverrides).map(renderOverrideRow).filter(Boolean).join("");
+
+    const buildAccountStripHtml = (resCtx) => {
+      const ac = resCtx?.account_context;
+      if (!ac) return "";
+      const showStrip = Boolean(
+        app?.requires_account || act?.requires_recipient ||
+        ac.account_identifier || ac.account_display || ac.persona_name ||
+        fields.some((f) => RECIPIENT_FIELDS.has(f.name))
+      );
+      if (!showStrip) return "";
+      const acctText = ac.account_display && ac.account_identifier && ac.account_display !== ac.account_identifier
+        ? `${ac.account_display} (${ac.account_identifier})`
+        : (ac.account_display || ac.account_identifier || "No account configured");
+      const statusPill = ac.is_login_confirmed
+        ? `<span class="ic-dev-badge ic-dev-badge-online">Login confirmed</span>`
+        : (ac.account_identifier || ac.account_display)
+          ? `<span class="ic-dev-badge ic-dev-badge-warn">Login unconfirmed</span>`
+          : `<span class="ic-dev-badge ic-dev-badge-offline">No account</span>`;
+      return `<div class="ic-sc-acct-strip" id="sc-acct-strip">` +
+        `<div class="ic-sc-acct-row">` +
+          `<span>From</span>` +
+          (ac.persona_name ? `<span class="ic-dev-badge ic-dev-badge-persona">Persona: ${esc(ac.persona_name)}</span>` : "") +
+          `<span class="ic-dev-badge ic-dev-badge-ok">${esc(acctText)}</span>` +
+          statusPill +
+          `<span>on <strong>${esc(ac.device_alias || "selected device")}</strong></span>` +
+          (node.device_id ? `<button type="button" class="ic-sc-link-btn" data-open-dev-modal="${esc(node.device_id)}">Profile</button>` : "") +
+        `</div>` +
+        `<div class="ic-muted">Account and recipient suggestions inherited from ${esc(ac.device_alias || "device")} profile. ${esc(ac.non_auth_notice || "")}</div>` +
+      `</div>`;
+    };
+
+    const buildRecipWarningHtml = (resCtx) => {
+      const rw = resCtx?.recipient_warning;
+      if (!rw) return "";
+      const sug = (resCtx?.recipient_suggestions || [])[0];
+      const inh = resCtx?.available_sources?.[rw.field]?.inherited;
+      return `<div class="ic-sc-recip-warn" id="sc-recipient-warning" role="status">` +
+        `<div><strong>Manual recipient check:</strong> ${esc(rw.message)}</div>` +
+        `<div class="ic-sc-recip-warn-actions">` +
+          `<button type="button" class="ic-btn-xs" data-rw-keep="1">Keep manual value</button>` +
+          (sug ? `<button type="button" class="ic-btn-xs ic-btn-primary-xs" data-rw-use="${esc(rw.field)}" data-rw-val="${esc(sug.value)}">Use suggestion (${esc(sug.value)})</button>` : "") +
+          (inh?.available && inh.preview ? `<button type="button" class="ic-btn-xs" data-rw-use="${esc(rw.field)}" data-rw-val="${esc(inh.preview)}">Restore inherited (${esc(inh.preview)})</button>` : "") +
+        `</div>` +
+      `</div>`;
+    };
+
+    const knownSessNameSet = new Set(allSessFields.map((f) => f.name));
+    const actionUnavailableEntries = [
+      ...Object.entries(node.inputs || {})
+        .filter(([k, v]) => !Object.prototype.hasOwnProperty.call(fieldMap, k) && v !== undefined)
+        .map(([k, v]) => ({ bucket: "in", key: k, value: v })),
+      ...Object.entries(node.session_inputs || {})
+        .filter(([k, v]) => !knownSessNameSet.has(k) && v !== undefined)
+        .map(([k, v]) => ({ bucket: "sess", key: k, value: v })),
+    ];
+    const actionUnavailableHtml = renderUnavailableParamsHtml(actionUnavailableEntries);
+
+    $("#node-config-form").innerHTML = `
+      <div class="ic-sc-body">
+        <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
+        <p class="ic-inspector-help">Edit this step’s inputs, then select Apply.</p>
+        <div id="sc-acct-strip-wrap">${buildAccountStripHtml(resolved)}</div>
+        <div id="sc-recip-warn-wrap">${buildRecipWarningHtml(resolved)}</div>
+        ${contactsDatalist}
+        ${needsWriteAuth ? `<div class="ic-sc-safety-bar" id="sc-write-auth-bar"><span>Writes to test recipients require authorisation.</span><button type="button" id="sc-auth-writes-btn" class="ic-btn-xs">Authorise writes</button></div><input type="hidden" id="sc-write-auth-hidden" name="sess:writes_authorized" value="">` : ""}
+        ${primaryHtml}
+        ${identitySessHtml ? `<div class="ic-sc-token-rows">${identitySessHtml}</div>` : ""}
+        ${requiredSessHtml ? `<div class="ic-sc-req-sess">${requiredSessHtml}</div>` : ""}
+        ${inheritedNotes.length ? `<div class="ic-sc-inherit-note">${inheritedNotes.join(" · ")} <span class="ic-muted">Edit a value to override it. Type any recipient; suggestions are optional.</span></div>` : ""}
+        ${actionUnavailableHtml}
+        ${node.app_id === "whatsapp" && node.action_id === "send_message" && node.target_device_id ?
+          '<button type="button" id="sc-draft-reply" class="ic-btn-xs">Draft a reply</button>' : ""}
+
+        <details class="ic-sc-details"${openAdvanced ? " open" : ""}>
+          <summary class="ic-sc-details-sum">
+            <span class="ic-sc-sum-left">Execution &amp; overrides</span>
+            <span class="ic-sc-sum-right" id="sc-ovr-summary-badge">${ovrCount ? `<span class="ic-inherit-badge ic-override-badge">${ovrCount} override${ovrCount > 1 ? "s" : ""}</span>` : "Using defaults"}</span>
+          </summary>
+          <div class="ic-sc-ovr-intro">
+            <span>All other settings are inherited from scenario &amp; profiles.</span>
+            <button type="button" id="sc-view-inherited-btn" class="ic-sc-link-btn">View inherited</button>
+          </div>
+          <div id="sc-ovr-list" class="ic-sc-ovr-list">${activeOvrHtml}</div>
+          <div class="ic-sc-ovr-controls">
+            <button type="button" id="sc-add-ovr-btn" class="ic-sc-add-ovr-btn">+ Add override</button>
+          </div>
+        </details>
+      </div>
+
+      <div class="ic-sc-actions">
+        <span id="sc-foot-status" class="ic-sc-foot-note" title="Click to inspect inherited settings">${ovrCount ? `${ovrCount} override${ovrCount > 1 ? "s" : ""} active` : "Scenario defaults inherited"}</span>
+        <div class="ic-sc-actions-right">
+          <button type="button" id="node-cancel-btn" class="ic-btn-xs">Cancel</button>
+          <button type="submit" class="ic-pill ic-pill-run">Apply</button>
+        </div>
+      </div>
+    `;
+
+    const form = $("#node-config-form");
+    form.dataset.nodeId = nodeId;
+    form._resolvedContext = resolved;
+    form._activeOverrides = activeOverrides;
+    form._overrideCatalog = overrideCatalog;
+    form._renderOverrideRow = renderOverrideRow;
+    const syncAllSourceChips = () => {
+      for (const wrap of $$(".ic-sc-token-wrap[data-field-wrap^='in:']", form)) {
+        const fkey = wrap.dataset.fieldWrap || "";
+        const bare = fkey.slice(3);
+        const inp = $(`[name="${CSS.escape(fkey)}"]`, wrap);
+        const chip = $(`.ic-src-chip`, wrap);
+        if (!inp || !chip) continue;
+        const isReq = wrap.dataset.fieldReq === "1";
+        const srcOrigin = describeFieldSource(bare, inp.value, form._resolvedContext, isReq);
+        const nextKey = `${srcOrigin.cls}|${srcOrigin.icon}|${srcOrigin.label}`;
+        if (chip.dataset.srcKey === nextKey) continue;
+        chip.dataset.srcKey = nextKey;
+        chip.className = `ic-src-chip ${srcOrigin.cls}`;
+        chip.title = `${srcOrigin.title} — click to choose value source`;
+        const spans = chip.querySelectorAll("span");
+        if (spans.length === 2) {
+          spans[0].textContent = srcOrigin.icon;
+          spans[1].textContent = srcOrigin.label;
+        } else {
+          chip.innerHTML = `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span>`;
+        }
+      }
+    };
+    form._syncAllSourceChips = syncAllSourceChips;
+
+    form.querySelector(`[name="device_id"]`)?.addEventListener("change", () => {
+      for (const el of form.querySelectorAll("[data-inherited-val]")) {
+        const inherited = el.dataset.inheritedVal || "";
+        if (!inherited) continue;
+        const input = el.matches("input, textarea, select") ? el : el.querySelector("input, textarea, select");
+        const fname = input?.name?.replace(/^(in:|sess:)/, "") || "";
+        if (RECIPIENT_FIELDS.has(fname)) continue; // Never silently alter manual/selected recipients
+        if (input && input.value === inherited) {
+          input.value = "";
+          input.placeholder = "Uses the selected phone's account";
+          delete el.dataset.inheritedVal;
+        }
+      }
+    });
+
+    const syncAssertionVisibility = () => {
+      const checkSel = $(`[name="check"]`, form);
+      if (!checkSel) return;
+      const mode = checkSel.value || "manual";
+      const tWrap = $("#sc-assert-target-wrap", form);
+      const tLbl = $("#sc-assert-target-lbl", form);
+      const note = $("#sc-check-note", form);
+      if (tWrap) tWrap.hidden = !["contains", "equals"].includes(mode);
+      if (tLbl) tLbl.textContent = mode === "equals" ? "Require equals" : "Require contains";
+      if (note) {
+        note.textContent = mode === "manual"
+          ? "Completing without error marks outcome as requiring operator review."
+          : (mode === "true" || mode === "false")
+            ? `Outcome is verified automatically only when action returns ${mode}.`
+            : `Outcome is verified automatically against the returned value.`;
+      }
+    };
+    const syncOverrideCounters = () => {
+      const count = form._activeOverrides.size;
+      const badge = $("#sc-ovr-summary-badge", form);
+      const foot = $("#sc-foot-status", form);
+      if (badge) {
+        badge.innerHTML = count
+          ? `<span class="ic-inherit-badge ic-override-badge">${count} override${count > 1 ? "s" : ""}</span>`
+          : "Using defaults";
+      }
+      if (foot) {
+        foot.textContent = count ? `${count} override${count > 1 ? "s" : ""} active` : "Scenario defaults inherited";
+      }
+    };
+    bindUnavailableParamRemoval(form);
+    const bindTokenWrap = (wrap) => {
+      syncMagicVarDisplay(wrap, form._resolvedContext?.variables);
+      const inp = $(".ic-sc-token-input", wrap);
+      if (inp) {
+        inp.addEventListener("input", () => {
+          const val = inp.value.trim();
+          const defVal = wrap.dataset.defaultVal ?? "";
+          const info = formatMagicVarInfo(val, form._resolvedContext?.variables);
+          wrap.classList.toggle("ic-sc-token-empty", val === "");
+          wrap.classList.toggle("ic-sc-token-override", Boolean(val && defVal !== "" && val !== defVal && !info));
+          wrap.classList.remove("ic-sc-token-var", "ic-sc-token-gen");
+          if (info) wrap.classList.add(info.cssClass);
+          autosizeTokenInput(inp);
+          form._syncAllSourceChips?.();
+        });
+        inp.addEventListener("blur", () => {
+          syncMagicVarDisplay(wrap, form._resolvedContext?.variables);
+          form._syncAllSourceChips?.();
+        });
+        inp.addEventListener("keydown", (kev) => {
+          if (kev.key === "Enter" && inp.tagName === "INPUT") {
+            kev.preventDefault();
+            form.requestSubmit();
+          }
+        });
+      }
+      const badge = $(".ic-sc-var-badge", wrap);
+      if (badge && inp) {
+        badge.addEventListener("click", (ev) => {
+          if (ev.target.closest("[data-clear-var]")) return;
+          badge.hidden = true;
+          inp.hidden = false;
+          inp.focus();
+        });
+      }
+    };
+    form._syncAssertionVisibility = syncAssertionVisibility;
+    form._syncOverrideCounters = syncOverrideCounters;
+    form._bindTokenWrap = bindTokenWrap;
+    form._fieldMap = fieldMap;
+    form._syncRouteSubgroupBadge = () => {
+      const grp = $(`details.ic-sc-subgrp[data-field-group="route_matching"]`, form);
+      const badgeEl = $("#sc-subgrp-badge", form);
+      if (!grp || !badgeEl) return;
+      const inps = $$(".ic-sc-token-input", grp);
+      const miss = inps.filter((el) => !String(el.value || "").trim()).length;
+      badgeEl.className = `ic-subgrp-badge ${miss ? "ic-subgrp-warn" : "ic-subgrp-ok"}`;
+      badgeEl.textContent = miss ? `${miss} missing` : "Matched";
+    };
+    syncAssertionVisibility();
+
+    const syncConditionalParams = () => {
+      for (const f of fields) {
+        const vw = f.presentation?.visible_when;
+        if (f.required || !vw || !Array.isArray(vw.all)) continue;
+        const row = $(`[data-primary-row="in:${CSS.escape(f.name)}"]`, form);
+        if (!row) continue;
+        const show = vw.all.every((cond) => {
+          const ctrl = $(`[name="in:${CSS.escape(cond.field)}"]`, form);
+          const cur = ctrl ? String(ctrl.value || "") : "";
+          if ("not_equals" in cond) return cur !== String(cond.not_equals);
+          if ("equals" in cond) return cur === String(cond.equals);
+          return true;
+        });
+        row.hidden = !show;
+      }
+    };
+    syncConditionalParams();
+    form.addEventListener("change", (ev) => {
+      if (ev.target?.name === "check") syncAssertionVisibility();
+      if (ev.target?.classList?.contains("ic-sc-token-select")) {
+        ev.target.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", ev.target.value === "");
+      }
+      syncConditionalParams();
+    });
+
+    const devSel = $(`[name="device_id"]`, form);
+    if (devSel) {
+      devSel.addEventListener("change", async () => {
+        const choice = readChoice(devSel, state.scenario.phone_roles);
+        const devObj = state.devices.find((d) => d.id === choice.deviceId);
+        const dot = $(`.ic-sc-phone-pill .ic-node-dot`, form);
+        const pill = $(`.ic-sc-phone-pill`, form);
+        const tip = devObj ? `${phoneDisplayName(devObj, state.devices)} · ${devObj.state === "device" ? "online" : "offline"} · Serial: ${devObj.serial || "—"}` : "Select executing phone";
+        if (dot) {
+          dot.className = `ic-node-dot ${devObj?.state === "device" ? "ic-dot-ok" : "ic-dot-off"}`;
+          dot.title = tip;
+        }
+        if (pill) pill.title = tip;
+        const liveInputs = {};
+        for (const [k, v] of new FormData(form).entries()) {
+          if (k.startsWith("in:") && String(v).trim() !== "") liveInputs[k.slice(3)] = String(v);
+        }
+        const clone = {...node,inputs:liveInputs};
+        setNodeChoice(clone,false,choice);
+        const cloneScn = {
+          ...state.scenario,
+          nodes: state.scenario.nodes.map((n) => (n.id === nodeId ? clone : n)),
+        };
+        try {
+          form._resolvedContext = await api("scenarios/resolve-node", { scenario: cloneScn, node_id: nodeId });
+          const stripWrap = $("#sc-acct-strip-wrap", form);
+          if (stripWrap) stripWrap.innerHTML = buildAccountStripHtml(form._resolvedContext);
+          const warnWrap = $("#sc-recip-warn-wrap", form);
+          if (warnWrap) warnWrap.innerHTML = buildRecipWarningHtml(form._resolvedContext);
+          const dl = $("#ic-recipient-suggestions", form);
+          if (dl && form._resolvedContext?.recipient_suggestions) {
+            dl.innerHTML = form._resolvedContext.recipient_suggestions.map((s) => `<option value="${esc(s.value)}"></option>`).join("");
+          }
+          form._syncAllSourceChips?.();
+        } catch { /* keep previous context on network error */ }
+      });
+    }
+    for (const wrap of $$(".ic-sc-token-wrap", form)) {
+      bindTokenWrap(wrap);
+    }
+
+    card.hidden = false;
+    captureNodeCardCleanSnapshot();
+    const routeSubgrp = $(`details.ic-sc-subgrp[data-field-group="route_matching"]`, form);
+    if (routeSubgrp) {
+      form.addEventListener("input", (ev) => {
+        if (routeSubgrp.contains(ev.target)) form._syncRouteSubgroupBadge?.();
+      });
+    }
+    if (opts.focusField && !opts.preserveNewerFocus) {
+      const targetInput = $(`[name="in:${CSS.escape(opts.focusField)}"]`, form) ||
+        $(`[name="sess:${CSS.escape(opts.focusField)}"]`, form) ||
+        $(`[name="${CSS.escape(opts.focusField)}"]`, form);
+      if (targetInput) {
+        const wrap = targetInput.closest(".ic-sc-token-wrap");
+        if (wrap) {
+          const b = $(".ic-sc-var-badge", wrap);
+          if (b) b.hidden = true;
+          targetInput.hidden = false;
+        }
+        targetInput.focus();
+      }
+    }
+  }
+
+  function openOverridePicker(anchorBtn) {
+    const opop = $("#override-picker-pop");
+    const vp = $("#canvas-viewport");
+    const form = $("#node-config-form");
+    if (!opop || !vp || !form) return;
+    closePopovers("override-picker-pop");
+
+    const cat = form._overrideCatalog || [];
+    const active = form._activeOverrides || new Set();
+    const avail = cat.filter((item) => !active.has(item.key));
+
+    const renderList = (query = "") => {
+      const q = query.trim().toLowerCase();
+      const filtered = avail.filter((item) =>
+        !q || item.label.toLowerCase().includes(q) || item.group.toLowerCase().includes(q) || item.key.toLowerCase().includes(q)
+      );
+      const listEl = $("#ovr-picker-list", opop);
+      if (!listEl) return;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="ic-muted" style="padding:6px;">${avail.length ? "No matching settings." : "All settings are already overridden."}</div>`;
+        return;
+      }
+      let lastGrp = "";
+      listEl.innerHTML = filtered.map((item) => {
+        const hdr = item.group !== lastGrp ? `<div class="ic-var-sec-title">${esc(item.group)}</div>` : "";
+        lastGrp = item.group;
+        return `${hdr}<button type="button" class="ic-var-item" data-pick-override="${esc(item.key)}">` +
+          `<div class="ic-var-item-top"><strong>${esc(item.label)}</strong><span class="ic-var-type">${esc(item.inherited)}</span></div>` +
+          `</button>`;
+      }).join("");
+    };
+
+    opop.innerHTML = `<input type="search" id="ovr-picker-search" class="ic-ovr-search" placeholder="Search settings to override..." aria-label="Search settings to override"><div id="ovr-picker-list"></div>`;
+    renderList("");
+    $("#ovr-picker-search", opop)?.addEventListener("input", (ev) => renderList(ev.target.value));
+    opop.onclick = (ev) => {
+      const pick = ev.target.closest("[data-pick-override]");
+      if (!pick) return;
+      const key = pick.dataset.pickOverride;
+      form._activeOverrides.add(key);
+      const html = form._renderOverrideRow(key);
+      const list = $("#sc-ovr-list", form);
+      if (html && list) {
+        list.insertAdjacentHTML("beforeend", html);
+        const newRow = list.lastElementChild;
+        for (const w of $$(".ic-sc-token-wrap", newRow)) form._bindTokenWrap(w);
+        if (key === "assertions") form._syncAssertionVisibility();
+        form._syncOverrideCounters();
+        syncNodeCardDirtyIndicator();
+        const firstInp = $("input,select,textarea", newRow);
+        firstInp?.focus();
+      }
+      opop.hidden = true;
+    };
+
+    positionInspectorPopover(opop, anchorBtn);
+    $("#ovr-picker-search", opop)?.focus();
+  }
+
+  function openInheritedSettingsModal(nodeId) {
+    const node = state.scenario.nodes.find((n) => n.id === nodeId);
+    const form = $("#node-config-form");
+    const resolved = form?._resolvedContext;
+    if (!node || !resolved) return;
+    const app = state.apps[node.app_id];
+    const pol = resolved.policies || {};
+    const src = resolved.sources || {};
+    const failLabels = { stop: "Stop scenario", continue: "Continue other branches", skip_dependents: "Skip dependents" };
+
+    const rows = [
+      ["Wait before starting", `${(Number(pol.delay_before_ms || 0) / 1000)} seconds`, src.delay_before_ms?.label || "Scenario default"],
+      ["Timeout", `${pol.timeout_s ?? 120} seconds`, src.timeout_s?.label || "Scenario default"],
+      ["Retries", `${pol.max_attempts ?? 1} attempt${pol.max_attempts === 1 ? "" : "s"} (${pol.backoff_ms ?? 500}ms interval)`, src.max_attempts?.label || "Scenario default"],
+      ["On failure", failLabels[pol.on_failure] || pol.on_failure, src.on_failure?.label || "Scenario default"],
+      ["Outcome check", node.assertions?.check === "manual" ? "Operator review" : (node.assertions?.check || "Operator review"), node.assertions?.check !== "manual" ? "Action override" : "Default"],
+      ["Capture screenshot", pol.capture_screenshot ? "Yes" : "No", src.capture_screenshot?.label || "Scenario default"],
+      ["Record GTL log", pol.record_gtl ? "Yes" : "No", src.record_gtl?.label || "Scenario default"],
+      ["Enforce pinned app version", pol.require_app_version ? "Yes" : "No", src.require_app_version?.label || "Scenario default"],
+    ];
+    for (const sf of app?.session_fields || []) {
+      const val = resolved.session_inputs?.[sf.name] || "—";
+      const s = src[`session:${sf.name}`]?.label || "Profile";
+      rows.push([sf.label, val, s]);
+    }
+    const act = app?.actions.find((a) => a.id === node.action_id);
+    for (const f of act?.fields || []) {
+      const pm = f.presentation || {};
+      const val = resolved.inputs?.[f.name] || pm.default_display || "—";
+      const s = src[`in:${f.name}`]?.label || (pm.default_display ? "PUMA default" : "Unset");
+      rows.push([pm.display_name || f.label, val + (pm.unit ? ` ${pm.unit}` : ""), s]);
+    }
+
+    $("#aux-dialog-title").textContent = `${node.label} — Inherited & Effective Settings`;
+    $("#aux-dialog-body").innerHTML = `
+      <p class="ic-muted">All effective values evaluated across scenario defaults, device/app profiles, and explicit action overrides.</p>
+      <table class="ic-inh-table">
+        <thead><tr><th>Setting</th><th>Effective value</th><th>Source</th></tr></thead>
+        <tbody>${rows.map(([k, v, s]) => `<tr><td><strong>${esc(k)}</strong></td><td>${esc(v)}</td><td><span class="ic-inherit-badge">${esc(s)}</span></td></tr>`).join("")}</tbody>
+      </table>
+      <div class="ic-dialog-actions">
+        <button type="button" id="inh-edit-defaults-btn" class="ic-btn-xs">Edit scenario &amp; profile defaults</button>
+      </div>
+    `;
+    $("#aux-dialog").showModal();
+    $("#inh-edit-defaults-btn")?.addEventListener("click", () => {
+      closeNodeCard();
+      void openDefaultsModal();
+    });
+  }
+
+  function openTechnicalInfoModal(nodeId) {
+    const node = state.scenario.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    if (node.kind === "blueprint") {
+      const bp = node.blueprint || {};
+      const snap = bp.pinned_snapshot || {};
+      const stepRows = (snap.steps || []).map((st, idx) =>
+        `<tr><td>${idx + 1}</td><td>${esc(st.label || st.action_id)}</td><td><span class="ic-with-logo">${appLogo(st.app_id, 14)}<code>${esc(st.app_id)}.${esc(st.action_id)}</code></span></td><td>${esc(st.role_id || "primary")}</td></tr>`
+      ).join("");
+      $("#aux-dialog-title").textContent = `${node.label} — Blueprint Specification`;
+      $("#aux-dialog-body").innerHTML = `
+        <div class="ic-field"><label>Blueprint provenance &amp; version pinning</label>
+          <div>Blueprint ID: <code>${esc(bp.blueprint_id || snap.id || "—")}</code> · Instance mode: <code>${esc(bp.instance_mode || "linked")}</code></div>
+          <div>Version: <code>v${esc(bp.version || snap.version || "1.0")}</code> (rev ${bp.revision || snap.revision || 1})</div>
+          <div>Content SHA-256: <code>${esc(bp.content_hash || snap.content_hash || "—")}</code></div>
+          <div>Required capabilities: <code>${esc((snap.required_capabilities || []).join(", ") || "—")}</code></div>
+        </div>
+        <div class="ic-field"><label>Constituent steps (${(snap.steps || []).length})</label>
+          <table class="ic-inh-table"><thead><tr><th>#</th><th>Step</th><th>PUMA Action</th><th>Role</th></tr></thead><tbody>${stepRows}</tbody></table>
+        </div>
+        <div class="ic-dialog-actions">
+          <button type="button" id="bp-tech-export-btn" class="ic-pill">Export PUMABP1 / JSON</button>
+        </div>
+      `;
+      $("#aux-dialog").showModal();
+      $("#bp-tech-export-btn")?.addEventListener("click", () => {
+        void openExportBlueprintModal(bp.blueprint_id || snap.id, bp.revision || 0);
+      });
+      return;
+    }
+    const app = state.apps[node.app_id];
+    const act = app?.actions.find((a) => a.id === node.action_id);
+    const stSpec = state.stateModels?.[node.app_id]?.actions?.[node.action_id];
+    const dev = state.devices.find((d) => d.id === node.device_id);
+    const out = act?.output;
+
+    const fieldRows = (act?.fields || []).map((f) => {
+      const pm = f.presentation || {};
+      return `<tr><td><code>${esc(f.name)}</code></td><td>${esc(f.kind)}${f.required ? " *" : ""}</td><td>${esc(pm.category || "behavioural")} / ${esc(pm.placement || "primary")}</td><td><code>${esc(f.default ?? "—")}</code></td></tr>`;
+    }).join("");
+
+    $("#aux-dialog-title").textContent = `${node.label} — Technical Information`;
+    $("#aux-dialog-body").innerHTML = `
+      <div class="ic-field"><label>Implementation</label>
+        <div>Module: <code>${esc(app?.module || "—")}.${esc(app?.class_name || "")}</code></div>
+        <div>Action ID: <code>${esc(node.action_id)}</code> · Node ID: <code>${esc(node.id)}</code></div>
+        <div>Commit: <code>${esc((app?.commit || "").slice(0, 12) || "—")}</code> · App version: <code>${esc(app?.version || "—")}</code></div>
+        <div>Phone: ${esc(dev?.alias || "Unassigned")} (<code>${esc(dev?.serial || "—")}</code>)</div>
+      </div>
+      <div class="ic-field"><label>StateGraph contract</label>
+        <div>${stSpec ? `<code>${esc(stSpec.entry_state || stSpec.navigation_mode)}</code> → <code>${esc(stSpec.end_state || "—")}</code> (effect: <code>${esc(stSpec.effect)}</code>)` : "No StateGraph metadata"}</div>
+      </div>
+      <div class="ic-field"><label>Return / Output contract</label>
+        <div>${out?.has_output ? `<strong>${esc(out.label)}</strong> (<code>${esc(out.return_type)}</code>) — ${esc(out.description || "")}` : `No typed output (<code>${esc(act?.return_type || "unknown")}</code>)`}</div>
+      </div>
+      ${fieldRows ? `<div class="ic-field"><label>Parameter schema</label><table class="ic-inh-table"><thead><tr><th>Python arg</th><th>Type</th><th>Presentation</th><th>Default</th></tr></thead><tbody>${fieldRows}</tbody></table></div>` : ""}
+      ${node.advanced?.notes ? `<div class="ic-field"><label>Selector / execution notes</label><pre class="ic-log-pre" style="max-height:140px;">${esc(node.advanced.notes)}</pre></div>` : ""}
+    `;
+    $("#aux-dialog").showModal();
+  }
+
+  function openCardMoreMenu(anchorEl, nodeId) {
+    const pop = $("#card-more-pop");
+    const vp = $("#canvas-viewport");
+    if (!pop || !vp) return;
+    const willOpen = pop.hidden;
+    closePopovers(willOpen ? "card-more-pop" : "");
+    if (!willOpen) {
+      $("#node-card-more")?.setAttribute("aria-expanded", "false");
+      return;
+    }
+    pop.innerHTML = `
+      <button type="button" class="ic-menu-item" data-cm-action="inherited">View inherited settings</button>
+      <button type="button" class="ic-menu-item" data-cm-action="defaults">Edit scenario &amp; profile defaults</button>
+      <button type="button" class="ic-menu-item" data-cm-action="tech">Technical information</button>
+      <div class="ic-menu-sep"></div>
+      <button type="button" class="ic-menu-item ic-menu-danger" data-cm-action="delete">Delete action</button>
+    `;
+    pop.onclick = (ev) => {
+      const btn = ev.target.closest("[data-cm-action]");
+      if (!btn) return;
+      pop.hidden = true;
+      $("#node-card-more")?.setAttribute("aria-expanded", "false");
+      const actName = btn.dataset.cmAction;
+      if (actName === "inherited") {
+        openInheritedSettingsModal(nodeId);
+      } else if (actName === "defaults") {
+        requestCloseNodeCard(() => void openDefaultsModal());
+      } else if (actName === "tech") {
+        openTechnicalInfoModal(nodeId);
+      } else if (actName === "delete") {
+        state.selectedNodes = new Set([nodeId]);
+        deleteSelected();
+        closeNodeCard();
+      }
+    };
+    positionInspectorPopover(pop, anchorEl);
+    $("#node-card-more")?.setAttribute("aria-expanded", "true");
+    $("button", pop)?.focus();
+  }
+
+  return { getBlueprintParamMeta, _clonePreservedValue, openNodeConfig, openOverridePicker,
+    openInheritedSettingsModal, openCardMoreMenu };
+}

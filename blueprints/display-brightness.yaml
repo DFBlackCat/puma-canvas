@@ -1,0 +1,79 @@
+{
+  "id": "bp-builtin-device-settings",
+  "book_id": "book-validation",
+  "category": "Forensic validation experiments",
+  "name": "Display brightness check and set",
+  "description": "Read the current screen brightness and apply a target brightness level.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "phone",
+      "label": "Target phone",
+      "capabilities": [
+        "android"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "read_pct",
+      "kind": "action",
+      "role_id": "phone",
+      "app_id": "settings",
+      "action_id": "get_brightness",
+      "label": "Read brightness",
+      "x": 0,
+      "y": 0,
+      "inputs": {}
+    },
+    {
+      "id": "set_pct",
+      "kind": "action",
+      "role_id": "phone",
+      "app_id": "settings",
+      "action_id": "set_brightness",
+      "label": "Set brightness",
+      "x": 240,
+      "y": 0,
+      "inputs": {
+        "percentage": "{{bp_in.percentage}}"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "read_pct",
+      "to": "set_pct",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "percentage",
+      "label": "Target brightness (%)",
+      "kind": "integer",
+      "required": true,
+      "default": "50",
+      "placeholder": "50",
+      "bindings": [
+        {
+          "step_id": "set_pct",
+          "target": "inputs",
+          "field": "percentage"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "measured_brightness",
+      "label": "Initial brightness",
+      "step_id": "read_pct",
+      "type": "integer",
+      "return_type": "int"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+{
+  "id": "bp-builtin-file-lifecycle",
+  "book_id": "book-files",
+  "category": "File lifecycle",
+  "name": "File lifecycle",
+  "description": "Create a synthetic folder in Files by Google and verify its presence via directory listing.",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "roles": [
+    {
+      "id": "device",
+      "label": "Target phone",
+      "capabilities": [
+        "android",
+        "storage"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "create_dir",
+      "kind": "action",
+      "role_id": "device",
+      "app_id": "files_by_google",
+      "action_id": "create_folder",
+      "label": "Create folder",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "folder_path": "{{bp_in.folder_path}}",
+        "name": "{{bp_in.folder_name}}"
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.folder_name}}",
+        "expected": "New folder created inside target directory."
+      }
+    },
+    {
+      "id": "list_dir",
+      "kind": "action",
+      "role_id": "device",
+      "app_id": "files_by_google",
+      "action_id": "list_files",
+      "label": "List files",
+      "x": 220,
+      "y": 0,
+      "inputs": {
+        "folder_path": "{{bp_in.folder_path}}"
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.folder_name}}",
+        "expected": "Directory listing contains the newly created folder."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "create_dir",
+      "to": "list_dir",
+      "condition": "always"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "folder_path",
+      "label": "Parent folder",
+      "kind": "text",
+      "required": true,
+      "default": "Documents",
+      "placeholder": "Documents",
+      "description": "Existing parent folder path.",
+      "bindings": [
+        {
+          "step_id": "create_dir",
+          "target": "inputs",
+          "field": "folder_path"
+        },
+        {
+          "step_id": "list_dir",
+          "target": "inputs",
+          "field": "folder_path"
+        }
+      ]
+    },
+    {
+      "name": "folder_name",
+      "label": "Folder name",
+      "kind": "text",
+      "required": true,
+      "default": "PUMA_TEST_{{rand_int}}",
+      "placeholder": "PUMA_TEST_001",
+      "description": "Synthetic folder name to create and verify.",
+      "bindings": [
+        {
+          "step_id": "create_dir",
+          "target": "inputs",
+          "field": "name"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "listing",
+      "label": "Directory listing",
+      "step_id": "list_dir",
+      "type": "list",
+      "return_type": "list[str]"
+    },
+    {
+      "name": "created_folder",
+      "label": "Created folder",
+      "step_id": "create_dir",
+      "type": "string",
+      "return_type": "str"
+    }
+  ]
+}

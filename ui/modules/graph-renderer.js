@@ -1,0 +1,1072 @@
+import { manualActivity } from "/modules/manual-activity.js";
+import {assignedLaneRole} from "/modules/phone-roles.js";
+import { appVersionFindingHtml, blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
+import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
+
+// Rendering and camera share the editor state but never change the saved graph.
+export function createGraphRenderer({
+  $, $$, state, bpEntryRepIndex,
+  deriveExecNodeBadge, deviceById, execBadgeIconSvg, formatExecDuration, formatMagicVarInfo, inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty,
+  parseActionRepetition, positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators,
+  readSnapTarget, readWire, syncDirtyIndicator
+}) {
+  function renderBlueprintCanvasNode(n, commonMeta) {
+    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true } = commonMeta;
+    const densityCls = density === "technical" ? " ic-node-technical" : (density === "compact" ? " ic-node-compact" : " ic-node-detailed");
+    const bp = n.blueprint || {};
+    const snap = bp.pinned_snapshot || {};
+    const steps = snap.steps || [];
+    const roles = snap.roles || [];
+    const roleBindings = bp.role_bindings || {};
+    const firstUnassigned = roles.find(role => !roleBindings[role.id]);
+    const expanded = Boolean(bp.expanded);
+    const ver = bp.version || snap.version || "1.0";
+    const { actions: stepCount, repetitions: reps } = blueprintActionCount(bp);
+    const updateInfo = state.lastValidation?.blueprint_updates?.[n.id];
+
+    // Aggregate execution or test states from expanded node IDs (n.id__...)
+    const prefix = `${n.id}__`;
+    const effectiveTest = state.activeTest || (!state.lastValidation?.latest_test?.stale ? state.lastValidation?.latest_test : null);
+    const runEntries = showExecOnCanvas
+      ? Object.entries(state.activeRun?.nodes || {}).filter(([k]) =>
+          k === n.id || k.startsWith(prefix) || state.activeRun?.node_meta?.[k]?.blueprint_node_id === n.id
+        )
+      : [];
+    const testEntries = (effectiveTest?.step_results || []).filter((r) => r.node_id === n.id || String(r.node_id || "").startsWith(prefix));
+    const stepStatesList = state.lastValidation?.blueprint_step_states?.[n.id] || stInfo?.steps || [];
+    const versionRows = [...new Set(stepStatesList.map(step => versionFor(step.device_id, step.app_id)).filter(Boolean))];
+    const notableVersionRows = versionRows.filter(row => row.comparison !== "matches_pin" || row.latest_scan_failed || row.outside_provider_scope);
+    const versionHtml = (row) => {
+      const dev = row && deviceById(row.device_id);
+      return dev ? appVersionFindingHtml(row, { target: row.app + " · " + phoneDisplayName(dev, state.devices) }) : "";
+    };
+    const collapsedVersion = !expanded && notableVersionRows.length > 0
+      ? versionHtml(notableVersionRows[0]) + (notableVersionRows.length > 1 ? '<small class="ic-muted">Show steps for the other app versions.</small>' : "")
+      : "";
+
+
+    const issues = state.nodeIssues?.[n.id] || [];
+    const opStatus = stInfo?.operational_status || "ready";
+    const opIssues = stInfo?.operational_issues || [];
+    const matchesStepSuffix = (rawId, sid) => String(rawId || "") === `${n.id}__${sid}` || String(rawId || "").endsWith(`__${sid}`);
+    const runActive = ["running", "cancelling"].includes(state.activeRun?.state);
+    const runDone = runEntries.some(([, v]) => v.state && v.state !== "pending");
+    let statusHtml = "";
+    let bpExecAccentCls = "";
+    if (runDone || (runEntries.length > 0 && (runActive || ["failed", "cancelled", "completed", "completed_with_review"].includes(state.activeRun?.state)))) {
+      const derived = runEntries.map(([k, v]) => [k, v, deriveExecNodeBadge(v)]);
+      const total = derived.length;
+      const verifiedCnt = derived.filter(([, , b]) => b.key === "verified").length;
+      const confirmedCnt = derived.filter(([, , b]) => b.key === "confirmed").length;
+      const rejectedCnt = derived.filter(([, , b]) => b.key === "rejected").length;
+      const failedCnt = derived.filter(([, , b]) => b.key === "failed").length;
+      const reviewCnt = derived.filter(([, , b]) => b.key === "needs_review").length;
+      const runningCnt = derived.filter(([, , b]) => b.key === "running").length;
+      const passedCnt = derived.filter(([, v]) => v.state === "passed").length;
+      const cancelledCnt = derived.filter(([, , b]) => b.key === "cancelled").length;
+      const skippedCnt = derived.filter(([, , b]) => b.key === "skipped").length;
+      const execDoneCnt = derived.filter(([, v]) => ["passed", "failed", "inconclusive"].includes(v.state)).length;
+      const awaitingReviewCnt = derived.filter(([, v, b]) =>
+        b.key === "needs_review" || (v.state !== "failed" && v.review?.available && !v.review?.practitioner_review && !v.review?.independently_verified)
+      ).length;
+
+      // Order blueprint segments cleanly by srun.ordered_node_ids so progress track matches execution order
+      const orderIdx = new Map((state.activeRun?.ordered_node_ids || []).map((id, i) => [id, i]));
+      const orderedDerived = [...derived].sort(([a], [b]) => {
+        const ia = orderIdx.has(a) ? orderIdx.get(a) : 999999;
+        const ib = orderIdx.has(b) ? orderIdx.get(b) : 999999;
+        return ia - ib;
+      });
+
+      // Aggregate authoritative elapsed timer across child records (no invented breakdowns)
+      const startTimes = orderedDerived.map(([, v]) => Date.parse(v.started_at || "")).filter(Number.isFinite);
+      const endTimes = orderedDerived.map(([, v]) => Date.parse(v.ended_at || "")).filter(Number.isFinite);
+      const firstStartIso = startTimes.length
+        ? orderedDerived
+            .filter(([, v]) => Number.isFinite(Date.parse(v.started_at || "")))
+            .sort(([, a], [, b]) => Date.parse(a.started_at) - Date.parse(b.started_at))[0]?.[1]?.started_at || ""
+        : "";
+      let bpDurHtml = "";
+      if (runningCnt > 0 && firstStartIso) {
+        const liveElapsed = formatExecDuration(Math.max(0, Date.now() - Date.parse(firstStartIso)));
+        bpDurHtml = `<span class="ic-node-exec-dur" data-live-started-at="${esc(firstStartIso)}">${esc(liveElapsed)}</span>`;
+      } else if (startTimes.length && endTimes.length) {
+        const aggMs = Math.max(0, Math.max(...endTimes) - Math.min(...startTimes));
+        bpDurHtml = `<span class="ic-node-exec-dur">${esc(formatExecDuration(aggMs))}</span>`;
+      }
+
+      // Active blueprint iteration tracking (fixes rAll[rAll.length-1] showing queued iteration)
+      const runningChild = orderedDerived.find(([, , b]) => b.key === "running");
+      const nonPendingChildren = orderedDerived.filter(([, v]) => v.state && v.state !== "pending");
+      const activeRep = runningChild
+        ? bpEntryRepIndex(n.id, runningChild[0], state.activeRun)
+        : (nonPendingChildren.length ? Math.max(...nonPendingChildren.map(([k]) => bpEntryRepIndex(n.id, k, state.activeRun))) : 1);
+
+      let lbl = "";
+      let pillCls = "ic-st-pending";
+      let headBadgeKey = "pending";
+      if (runningCnt > 0) {
+        lbl = `Running (${execDoneCnt}/${total})`;
+        pillCls = "ic-st-running";
+        bpExecAccentCls = " ic-exec-running";
+        headBadgeKey = "running";
+      } else if (failedCnt > 0 || rejectedCnt > 0) {
+        lbl = rejectedCnt > 0 && failedCnt === 0 ? `Rejected (${rejectedCnt}/${total})` : `Failed (${failedCnt + rejectedCnt}/${total})`;
+        pillCls = "ic-st-failed";
+        bpExecAccentCls = " ic-exec-red";
+        headBadgeKey = "failed";
+      } else if (reviewCnt > 0) {
+        lbl = `Needs review (${reviewCnt}/${total})`;
+        pillCls = "ic-st-needs-review";
+        bpExecAccentCls = " ic-exec-amber";
+        headBadgeKey = "needs_review";
+      } else if (verifiedCnt > 0 && verifiedCnt === total) {
+        lbl = `Verified (${verifiedCnt}/${total})`;
+        pillCls = "ic-st-verified";
+        bpExecAccentCls = " ic-exec-verified";
+        headBadgeKey = "verified";
+      } else if ((confirmedCnt + verifiedCnt) > 0 && (confirmedCnt + verifiedCnt) === total) {
+        const resolvedCnt = confirmedCnt + verifiedCnt;
+        lbl = verifiedCnt > 0 ? `Confirmed (${resolvedCnt}/${total}) · ${verifiedCnt} verified` : `Confirmed (${resolvedCnt}/${total})`;
+        pillCls = "ic-st-confirmed";
+        bpExecAccentCls = " ic-exec-green";
+        headBadgeKey = "confirmed";
+      } else if (passedCnt === total) {
+        const extras = [];
+        if (verifiedCnt > 0) extras.push(`${verifiedCnt} verified`);
+        if (confirmedCnt > 0) extras.push(`${confirmedCnt} confirmed`);
+        lbl = extras.length ? `Returned (${passedCnt}/${total}) · ${extras.join(" · ")}` : `Returned (${passedCnt}/${total})`;
+        pillCls = "ic-st-returned";
+        bpExecAccentCls = " ic-exec-returned";
+        headBadgeKey = "returned";
+      } else if (cancelledCnt > 0) {
+        lbl = `Cancelled (${execDoneCnt}/${total})`;
+        pillCls = "ic-st-cancelled";
+        bpExecAccentCls = " ic-exec-muted";
+        headBadgeKey = "cancelled";
+      } else if (skippedCnt > 0) {
+        lbl = `skipped (${execDoneCnt}/${total})`;
+        pillCls = "ic-st-skipped";
+        bpExecAccentCls = " ic-exec-muted";
+        headBadgeKey = "skipped";
+      } else if (runActive) {
+        lbl = execDoneCnt > 0 ? `Running (${execDoneCnt}/${total})` : `Queued (0/${total})`;
+        pillCls = execDoneCnt > 0 ? "ic-st-running" : "ic-st-pending";
+        bpExecAccentCls = execDoneCnt > 0 ? " ic-exec-running" : " ic-exec-muted";
+        headBadgeKey = execDoneCnt > 0 ? "running" : "pending";
+      } else {
+        lbl = `skipped (${execDoneCnt}/${total})`;
+        pillCls = "ic-st-skipped";
+        bpExecAccentCls = " ic-exec-muted";
+        headBadgeKey = "skipped";
+      }
+
+      const inspectCandidate = (
+        orderedDerived.find(([, , b]) => b.key === "failed" || b.key === "rejected") ||
+        orderedDerived.find(([, , b]) => b.key === "needs_review") ||
+        orderedDerived.find(([, v]) => v.review?.available && !v.review?.practitioner_review) ||
+        orderedDerived.find(([, v]) => v.review?.available) ||
+        orderedDerived[0]
+      )?.[0] || n.id;
+
+      const firstUnreviewedChildId = orderedDerived.find(([, v, b]) =>
+        b.key === "needs_review" || (v.review?.available && !v.review?.practitioner_review && !v.review?.independently_verified)
+      )?.[0] || inspectCandidate;
+
+      const bpTrackHtml = orderedDerived.length
+        ? `<div class="ic-bp-progress-wrap"><div class="ic-bp-progress-track">${orderedDerived.map(([cid, , b], sIdx) => {
+            const cMeta = state.activeRun?.node_meta?.[cid];
+            const cTitle = `${cMeta?.label || cid}: ${b.label}${b.durationText ? ` (${b.durationText})` : ""}`;
+            return `<button type="button" class="ic-bp-prog-seg ic-bp-prog-seg-${esc(b.key)}" data-inspect-exec-node="${esc(cid)}" title="${esc(cTitle)}" aria-label="Step ${sIdx + 1}: ${esc(cTitle)}"></button>`;
+          }).join("")}</div></div>`
+        : "";
+
+      const bpIterBadge = reps > 1
+        ? `<span class="ic-bp-iter-pill" title="Active blueprint repetition ${activeRep} of ${reps}">Iter ${activeRep}/${reps}</span>`
+        : "";
+      const bpReviewBadge = awaitingReviewCnt > 0
+        ? `<button type="button" class="ic-bp-review-chip" data-inspect-exec-node="${esc(firstUnreviewedChildId)}" title="Click to review awaiting child action">${awaitingReviewCnt} review</button>`
+        : "";
+
+      statusHtml = bpTrackHtml +
+        `<div class="ic-node-exec-row">` +
+        `<button type="button" class="ic-node-status ic-node-exec-btn ${pillCls}" data-inspect-exec-node="${esc(inspectCandidate)}" title="Click to inspect execution diagnostics &amp; confirmation">${execBadgeIconSvg(headBadgeKey)}${esc(lbl)}</button>` +
+        `<span class="ic-node-exec-right">${bpIterBadge}${bpReviewBadge}${bpDurHtml}</span>` +
+        `</div>`;
+    } else if (testEntries.length) {
+      const firstFailEntry = testEntries.find((r) => r.status === "failed");
+      const hasInconc = testEntries.some((r) => r.status === "inconclusive");
+      const firstFailStepIdx = firstFailEntry ? steps.findIndex((st) => matchesStepSuffix(firstFailEntry.node_id, st.id)) : -1;
+      const cls = firstFailEntry ? "ic-st-failed" : (hasInconc ? "ic-st-stale" : (testEntries.length >= stepCount ? "ic-st-tested" : "ic-st-configured"));
+      const lbl = firstFailEntry
+        ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
+        : hasInconc
+          ? `needs review (${testEntries.length}/${stepCount})`
+          : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
+      const tip = firstFailEntry
+        ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
+        : testEntries.map((r) => `${r.label}: ${r.status}`).join("; ");
+      statusHtml = `<div class="ic-node-status ${cls}" title="${esc(tip)}">${esc(lbl)}</div>`;
+    } else if (firstUnassigned) {
+      // The role chip is already an action in expanded density. Do not add
+      // another status row after asynchronous validation: late card growth
+      // can cross the board edge or the next card.
+      if (density === "compact") statusHtml = `<button type="button" class="ic-node-status ic-node-fix-btn ic-st-configured" data-assign-blueprint-role="${esc(firstUnassigned.id)}">Assign phone</button>`;
+    } else if (issues.length) {
+      const fix = state.nodeFixes?.[n.id];
+      const baseLbl = fix?.label || "Configure blueprint";
+      const lbl = issues.length > 1 ? `${issues.length} issues · ${baseLbl}` : baseLbl;
+      statusHtml = `<button type="button" class="ic-node-status ic-node-fix-btn ic-st-failed" data-fix-node="${esc(n.id)}" title="${esc(issues.join("; "))} — Click to resolve">${esc(lbl)}</button>`;
+    } else if (state.lastValidation?.logical_valid) {
+      const mappedDevs = Object.values(roleBindings).map((did) => deviceById(did)).filter(Boolean);
+      const allOnline = mappedDevs.length > 0 && mappedDevs.every((d) => d.state === "device");
+      const verSt = state.lastValidation?.verification_status;
+      if (verSt === "stale_test") statusHtml = `<div class="ic-node-status ic-st-stale" title="Material change since last run">Stale</div>`;
+      else if (verSt === "rejected" || verSt === "contradicted") statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
+      else if (verSt === "failed") statusHtml = `<div class="ic-node-status ic-st-failed" title="Last run reported a failure — inspect step results or logs">Run failed</div>`;
+      else if (verSt === "needs_review") statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run requires manual review or had uncertain verification — not an unconditional pass">Needs review</div>`;
+      else if (verSt === "verified_passed") statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;
+      else if (verSt === "confirmed_passed") statusHtml = `<div class="ic-node-status ic-st-confirmed" title="Practitioner confirmed">Confirmed</div>`;
+      else if (verSt === "returned_unconfirmed") statusHtml = `<div class="ic-node-status ic-st-returned" title="Runner returned; practitioner confirmation pending">Last run: returned</div>`;
+      else if (!mappedDevs.length) statusHtml = `<div class="ic-node-status ic-st-configured">Assign a test phone</div>`;
+      else if (opStatus === "offline" || !allOnline) statusHtml = `<div class="ic-node-status ic-st-offline" title="${esc(opIssues.join("; ") || "Assigned phone is offline")}">Device offline</div>`;
+      else if (opStatus === "missing_app") statusHtml = `<div class="ic-node-status ic-st-state" title="${esc(opIssues.join("; "))}">Missing app</div>`;
+      else if (opStatus === "version_drift") statusHtml = notableVersionRows.length ? "" : `<div class="ic-node-status ic-st-stale" title="${esc(opIssues.join("; "))}">App version differs from pin</div>`;
+      else if (state.lastValidation?.operational_ready && stInfo?.state_status !== "unknown" && opStatus === "ready") statusHtml = `<div class="ic-node-status ic-st-validated">Ready to run</div>`;
+      else statusHtml = `<div class="ic-node-status ic-st-configured" title="${esc(opIssues.join("; ") || "Configured cleanly; operational checks pending")}">Configured</div>`;
+    }
+
+    const rolePills = roles.map((r) => {
+      const did = roleBindings[r.id] || "";
+      const dev = deviceById(did);
+      const col = dev ? dev.color : "#cbd5e1";
+      const planRole = (state.scenario.phone_roles || []).find(row => row.role_id === bp.scenario_role_ids?.[r.id]);
+      const handset = dev ? phoneDisplayName(dev,state.devices) : "No assigned phone";
+      const lbl = planRole ? `${planRole.label} · ${handset}` : dev ? handset : `Map ${r.label}`;
+      const text=esc(roles.length > 1 ? `${r.label}: ${lbl}` : lbl);
+      const dot=`<span class="ic-dot" style="background-color:${esc(col)}"></span> `;
+      return did
+        ? `<span class="ic-bp-pill" title="${esc(lbl)}">${dot}${text}</span>`
+        : `<button type="button" class="ic-bp-pill" data-assign-blueprint-role="${esc(r.id)}" aria-label="${esc("Assign phone: "+(planRole?.label || r.label || r.id))}" title="${esc(lbl)}">${dot}${text}</button>`;
+    });
+    const paramValues = bp.param_values || {};
+    const paramPills = (snap.exposed_params || []).slice(0, density === "technical" ? 4 : 2).map((p) => {
+      const raw = Object.hasOwn(paramValues, p.name) ? paramValues[p.name] : p.default;
+      const val = String(raw ?? "").trim();
+      if (!val) return p.required && p.kind === "url"
+        ? `<span class="ic-bp-pill ic-bp-pill-warn">${esc(p.label || p.name)} missing</span>` : "";
+      const mv = formatMagicVarInfo(val);
+      const shortVal = mv ? mv.text : (val.startsWith("{{") ? val.replace(/^\{\{|\}\}$/g, "") : val);
+      const varCls = mv ? " ic-bp-pill-var" : "";
+      const prefix = mv ? `<span aria-hidden="true">✦</span> ` : "";
+      return `<span class="ic-bp-pill ic-bp-pill-param${varCls}" title="${esc(`${p.label || p.name}: ${val}`)}">${prefix}${esc(shortVal)}</span>`;
+    }).filter(Boolean);
+    const updatePill = updateInfo?.has_update
+      ? `<button type="button" class="ic-bp-pill ic-bp-pill-warn" data-bp-upgrade="${esc(n.id)}" title="${esc(`Library has v${updateInfo.latest_version} — click to inspect diff`)}">Update v${esc(updateInfo.latest_version)}</button>`
+      : "";
+
+    let stepsHtml = "";
+    if (expanded) {
+      const runningForExp = runEntries.find(([, v]) => v.state === "running");
+      const nonPendingForExp = runEntries.filter(([, v]) => v.state && v.state !== "pending");
+      const detectedActiveRep = runningForExp
+        ? bpEntryRepIndex(n.id, runningForExp[0], state.activeRun)
+        : (nonPendingForExp.length ? Math.max(...nonPendingForExp.map(([k]) => bpEntryRepIndex(n.id, k, state.activeRun))) : 1);
+      const viewRep = reps > 1
+        ? Math.min(reps, Math.max(1, Number(state.bpActiveRep?.[n.id] || detectedActiveRep || 1)))
+        : 1;
+      const scopedRunEntries = (reps > 1 && runEntries.length)
+        ? runEntries.filter(([k]) => bpEntryRepIndex(n.id, k, state.activeRun) === viewRep)
+        : runEntries;
+      const effectiveRunEntries = scopedRunEntries.length ? scopedRunEntries : runEntries;
+
+      let iterStripHtml = "";
+      if (reps > 1 && runEntries.length) {
+        const iterBtns = [];
+        for (let rIdx = 1; rIdx <= reps; rIdx += 1) {
+          const repRows = runEntries.filter(([k]) => bpEntryRepIndex(n.id, k, state.activeRun) === rIdx);
+          const repRunning = repRows.some(([, v]) => v.state === "running");
+          const repFailed = repRows.some(([, v]) => v.state === "failed" || deriveExecNodeBadge(v).key === "rejected");
+          const repDone = repRows.length > 0 && repRows.every(([, v]) => ["passed", "failed", "inconclusive", "skipped", "cancelled", "not_attempted"].includes(v.state));
+          const mark = repRunning ? " ●" : (repFailed ? " ✕" : (repDone ? " ✓" : ""));
+          iterBtns.push(
+            `<button type="button" class="ic-bp-iter-btn${repRunning ? " ic-bp-iter-run" : ""}" data-bp-rep-pick="${esc(n.id)}" data-bp-rep="${rIdx}" aria-pressed="${viewRep === rIdx ? "true" : "false"}" title="View blueprint iteration ${rIdx} of ${reps}">Iter ${rIdx}${mark}</button>`
+          );
+        }
+        iterStripHtml = `<div class="ic-bp-iter-strip">${iterBtns.join("")}</div>`;
+      }
+
+      const firstFailedStepIdx = steps.findIndex((st) => {
+        const rAll = effectiveRunEntries.filter(([k]) => matchesStepSuffix(k, st.id));
+        const tAll = testEntries.filter((r) => matchesStepSuffix(r.node_id, st.id));
+        return rAll.some(([, v]) => v.state === "failed") || tAll.some((r) => r.status === "failed");
+      });
+      const testHalted = effectiveTest?.status === "failed";
+      const runHalted = ["failed", "cancelled"].includes(state.activeRun?.state || "");
+      let prevStepRowCls = "";
+      const stepRows = steps.map((st, idx) => {
+        const rDid = roleBindings[st.role_id] || "";
+        const rDev = deviceById(rDid);
+        const rRole = roles.find((r) => r.id === st.role_id);
+        const expMatches = stepStatesList.filter((s) => s.internal_step_id === st.id);
+        const stepIssues = expMatches.flatMap((s) => s.issues || []);
+        const hasErr = stepIssues.length > 0;
+        const stepOpIssues = expMatches.flatMap((s) => s.operational_issues || []);
+        const stepOpBad = expMatches.some((s) => s.operational_status && s.operational_status !== "ready");
+        const rAll = effectiveRunEntries.filter(([k]) => matchesStepSuffix(k, st.id));
+        const runMatch = rAll.find(([, v]) => v.state === "running") || rAll.find(([, v]) => v.state === "failed") || rAll.find(([, v]) => v.state === "inconclusive") || rAll[rAll.length - 1];
+        const tAll = testEntries.filter((r) => matchesStepSuffix(r.node_id, st.id));
+        const testMatch = tAll.find((r) => r.status === "failed") || tAll.find((r) => r.status === "inconclusive") || tAll[tAll.length - 1];
+        const haltedLater = firstFailedStepIdx >= 0 && idx > firstFailedStepIdx && !testMatch && (!runMatch || runMatch[1].state === "pending" || runMatch[1].state === "skipped") && (testHalted || runHalted);
+        const stepVersion = expMatches.map(step => versionFor(step.device_id, step.app_id)).find(Boolean);
+        const stepVersionHtml = versionHtml(stepVersion);
+        const rawBadge = expMatches.find((s) => s.short_badge)?.short_badge || "";
+        const shortBadge = stepVersionHtml && rawBadge === "Version drift" ? "" : rawBadge;
+
+        const runBadge = runMatch ? deriveExecNodeBadge(runMatch[1]) : null;
+        const runNodeId = runMatch ? runMatch[0] : "";
+        const childMeta = runNodeId ? state.activeRun?.node_meta?.[runNodeId] : null;
+        const stepLabel = st.label || childMeta?.label || st.action_id;
+
+        const stBadge = runBadge && runMatch[1].state !== "pending"
+          ? runBadge.label
+          : (testMatch ? `test:${testMatch.status === "inconclusive" ? "review" : testMatch.status}` : (haltedLater ? "Skipped (halted)" : (hasErr ? (shortBadge || "Issue") : (stepOpBad ? shortBadge : ""))));
+        const rowCls = hasErr || runBadge?.key === "failed" || runBadge?.key === "rejected" || testMatch?.status === "failed"
+          ? " ic-bp-step-err"
+          : (runBadge?.key === "running"
+            ? " ic-bp-step-run"
+            : (testMatch?.status === "inconclusive" || runBadge?.key === "needs_review" || stepOpBad
+              ? " ic-bp-step-warn"
+              : (haltedLater || runBadge?.key === "skipped" || runBadge?.key === "cancelled"
+                ? " ic-bp-step-skip"
+                : (runBadge?.key === "passed" || runBadge?.key === "confirmed" || runBadge?.key === "verified" || testMatch?.status === "passed" ? " ic-bp-step-pass" : ""))));
+        const stepFix = expMatches.find((s) => s.fix)?.fix;
+        const execInspectAttr = runMatch ? ` data-inspect-exec-node="${esc(runNodeId)}"` : "";
+        const fixIdxAttr = !execInspectAttr && stepFix && (hasErr || stepOpBad)
+          ? ` data-fix-bp-step="${esc(JSON.stringify(stepFix))}"`
+          : "";
+        const tipParts = [
+          ...stepIssues,
+          ...stepOpIssues,
+          testMatch?.observation || runMatch?.[1]?.diagnostic_summary?.headline || runMatch?.[1]?.error || runMatch?.[1]?.outcome || "",
+          haltedLater ? `Not executed because step ${firstFailedStepIdx + 1} failed.` : "",
+        ].filter(Boolean);
+        const rightTxt = stBadge || (rDev ? phoneDisplayName(rDev, state.devices) : "") || rRole?.label || st.app_id;
+        const durHtml = runBadge?.durationText
+          ? `<span class="ic-node-exec-dur"${runBadge.liveStartedAt ? ` data-live-started-at="${esc(runBadge.liveStartedAt)}"` : ""}>${esc(runBadge.durationText)}</span>`
+          : "";
+        const rightHtml = stBadge
+          ? `<span class="ic-bp-step-right">${durHtml}<span class="ic-bp-step-badge">${esc(rightTxt)}</span></span>`
+          : (density === "compact" ? "" : `<span class="ic-muted">${esc(rightTxt)}</span>`);
+        const stepIcon = st.app_id ? appLogo(st.app_id, 14) : "";
+        const stepTechSub = density === "technical"
+          ? `<div class="ic-bp-step-tech"><code>${esc(st.app_id || "")}.${esc(st.action_id || "")}</code>${runMatch?.[1]?.run_id ? ` · <code>${esc(String(runMatch[1].run_id).slice(0, 8))}</code>` : ""}${runMatch?.[1]?.diagnostics?.execution_stage ? ` · ${esc(runMatch[1].diagnostics.execution_stage)}` : ""}</div>`
+          : "";
+
+        let arrowStateCls = "";
+        if (effectiveRunEntries.length) {
+          if (runBadge?.key === "running") arrowStateCls = " ic-bp-step-arrow-run";
+          else if (prevStepRowCls === " ic-bp-step-err" || rowCls === " ic-bp-step-skip") arrowStateCls = rowCls === " ic-bp-step-skip" ? " ic-bp-step-arrow-skip" : " ic-bp-step-arrow-fail";
+          else if (prevStepRowCls === " ic-bp-step-pass" || prevStepRowCls === " ic-bp-step-warn") arrowStateCls = " ic-bp-step-arrow-pass";
+        }
+        prevStepRowCls = rowCls;
+        const arrowHtml = (idx > 0 && density !== "compact") ? `<div class="ic-bp-step-arrow${arrowStateCls}">↓</div>` : "";
+        return arrowHtml +
+          `<div class="ic-bp-step-row${rowCls}${execInspectAttr ? " ic-bp-step-clickable" : ""}${fixIdxAttr ? " ic-bp-step-fixable" : ""}"${execInspectAttr}${fixIdxAttr} title="${esc(tipParts.join("; ") || `${st.app_id}.${st.action_id}`)}">` +
+          `<div class="ic-bp-step-main"><span class="ic-with-logo">${stepIcon}<span><strong>${idx + 1}.</strong> ${esc(stepLabel)}</span></span>${stepTechSub}${stepVersionHtml}</div>` +
+          rightHtml +
+          `</div>`;
+      }).join("");
+      stepsHtml = `<div class="ic-bp-steps">${iterStripHtml}${stepRows}</div>`;
+    }
+
+    const techMetaHtml = density === "technical"
+      ? `<div class="ic-node-tech-meta">` +
+        `<div><code>${esc(bp.blueprint_id || n.id)}</code> · <code>v${esc(ver)}</code>${snap.content_hash ? ` · <code>${esc(String(snap.content_hash).slice(0, 8))}</code>` : ""}</div>` +
+        (roles.length ? `<div>Roles: ${roles.slice(0, 3).map((r) => `<code>${esc(r.id)}→${esc(roleBindings[r.id] ? phoneDisplayName(deviceById(roleBindings[r.id]) || {id: roleBindings[r.id]}, state.devices) : "unmapped")}</code>`).join(" ")}</div>` : "") +
+        (runEntries.length ? `<div>Steps: ${runEntries.filter(([, v]) => v.state !== "pending").length}/${runEntries.length} done</div>` : "") +
+        `</div>`
+      : "";
+
+    const bpIcons = (snap.icons && snap.icons.length) ? snap.icons : inferUniqueAppIcons(steps.map((s) => s.app_id));
+    const headIconHtml = renderIconSlotGrid(bpIcons, { isBook: false, compact: true });
+    const actionLabel = `${stepCount} action${stepCount === 1 ? "" : "s"}${reps > 1 ? ` · ${reps} repetitions` : ""}`;
+    const submetaText = density === "compact" ? actionLabel
+      : `Blueprint · v${ver} · ${actionLabel}${bp.instance_mode === "independent" ? " · Unlinked" : ""}`;
+    const pillsHtml = (density !== "compact" || updatePill)
+      ? `<div class="ic-bp-pills">${density !== "compact" ? `${rolePills.join("")}${paramPills.join("")}` : ""}${updatePill}</div>`
+      : "";
+    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
+      `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
+      `<div class="ic-bp-head">` +
+      `<div class="ic-bp-title-block">${headIconHtml}` +
+      `<div><div class="ic-node-title">${esc(n.label)}</div>` +
+      `<div class="ic-bp-submeta">${esc(submetaText)}</div></div></div>` +
+      `<button type="button" class="ic-bp-toggle-btn" data-bp-toggle="${esc(n.id)}" title="${expanded ? "Collapse blueprint" : "Expand internal actions"}">${expanded ? (density === "compact" ? "Hide" : "Hide steps") : (density === "compact" ? "Show" : "Show steps")}</button>` +
+      `</div>` +
+      pillsHtml +
+      stepsHtml +
+      collapsedVersion +
+      techMetaHtml +
+      statusHtml +
+      `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
+      `</div>`;
+  }
+
+  function effectiveNodeDensity() {
+    if (state.nodeDensity === "compact") return "compact";
+    if (state.nodeDensity === "technical") return "technical";
+    return state.zoom < 0.72 ? "compact" : "detailed";
+  }
+
+  function renderSummarySegmentHtml(node, seg) {
+    if (seg.kind === "text") {
+      return `<span class="ic-seg-text">${esc(seg.text)}</span>`;
+    }
+    if (seg.kind === "masked") {
+      return `<span class="ic-seg-chip ic-seg-masked" data-seg-origin="masked" aria-label="Masked secret">••••</span>`;
+    }
+    if (seg.kind === "placeholder" && seg.missing) {
+      const f = seg.field || "";
+      return `<button type="button" class="ic-seg-missing" data-seg-origin="missing" data-missing-node="${esc(node.id)}" data-missing-field="${esc(f)}" aria-label="${esc(seg.text)}" title="Missing required parameter (${esc(f)}) — click to configure">⚠ ${esc(seg.text)}</button>`;
+    }
+    if (seg.kind === "placeholder") {
+      return `<span class="ic-seg-placeholder">${esc(seg.text)}</span>`;
+    }
+    const rawOrigin = String(seg.origin || seg.source || "").toLowerCase();
+    if (seg.kind === "var" || rawOrigin === "magic" || rawOrigin === "variable") {
+      return `<span class="ic-seg-chip ic-seg-var" data-seg-origin="magic" title="Magic Variable"><span aria-hidden="true">✦</span> ${esc(seg.text)}</span>`;
+    }
+    if (rawOrigin === "inherited" || rawOrigin === "app_profile" || rawOrigin === "device_profile" || rawOrigin === "persona" || rawOrigin === "device_default") {
+      return `<span class="ic-seg-chip ic-seg-inherited" data-seg-origin="inherited" title="Inherited from profile"><span aria-hidden="true">↳</span> ${esc(seg.text)}</span>`;
+    }
+    if (rawOrigin === "scenario" || rawOrigin === "blueprint" || rawOrigin === "scenario_input" || rawOrigin === "blueprint_input") {
+      return `<span class="ic-seg-chip ic-seg-scenario" data-seg-origin="${esc(rawOrigin === "blueprint" || rawOrigin === "blueprint_input" ? "blueprint" : "scenario")}" title="Scenario / blueprint input"><span aria-hidden="true">◈</span> ${esc(seg.text)}</span>`;
+    }
+    return `<span class="ic-seg-chip ic-seg-fixed" data-seg-origin="fixed" title="Fixed literal value">${esc(seg.text)}</span>`;
+  }
+
+  function renderInstructionSummaryHtml(node, density) {
+    const rconf = state.lastValidation?.resolved_configs?.[node.id];
+    const sum = rconf?.instruction_summary;
+    if (!sum) return "";
+    const hasCompactPills = Array.isArray(sum.compact_pills) && sum.compact_pills.length > 0;
+    const segs = (density === "compact" || hasCompactPills)
+      ? (Array.isArray(sum.compact_segments) && sum.compact_segments.length ? sum.compact_segments : sum.segments)
+      : sum.segments;
+    if (!Array.isArray(segs) || !segs.length) return "";
+    const row1 = `<div class="ic-node-summary-row">${segs.map((seg) => renderSummarySegmentHtml(node, seg)).join("")}</div>`;
+    const row2 = hasCompactPills
+      ? `<div class="ic-node-summary-pills">${sum.compact_pills.map((p) => renderSummarySegmentHtml(node, p)).join("")}</div>`
+      : "";
+    return `<div class="ic-node-summary">${row1}${row2}</div>`;
+  }
+
+  function renderTechnicalMetaHtml(node, app, runNode = null, stInfo = null) {
+    const rconf = state.lastValidation?.resolved_configs?.[node.id];
+    const inputs = rconf?.inputs || node.inputs || {};
+    const keys = Object.keys(inputs).filter((k) => String(inputs[k] ?? "") !== "");
+    const statePair = stInfo?.expected_entry_state || stInfo?.expected_end_state
+      ? `${stInfo.expected_entry_state || "?"} → ${stInfo.expected_end_state || "?"}`
+      : "";
+    const execStage = runNode?.diagnostics?.execution_stage || runNode?.outcome_status || "";
+    const runLine = runNode?.run_id || execStage
+      ? `<div>${execStage ? `Stage: <code>${esc(execStage)}</code>` : ""}${runNode?.run_id ? ` · <code>${esc(String(runNode.run_id).slice(0, 8))}</code>` : ""}</div>`
+      : "";
+    return `<div class="ic-node-tech-meta">` +
+      `<div><code>${esc(node.app_id || node.kind)}.${esc(node.action_id || "")}</code>${app?.version ? ` · pin <code>v${esc(app.version)}</code>` : ""}</div>` +
+      (statePair ? `<div>State: <code>${esc(statePair)}</code></div>` : "") +
+      (keys.length ? `<div>Fields: ${keys.slice(0, 4).map((k) => `<code>${esc(k)}</code>`).join(" ")}${keys.length > 4 ? ` +${keys.length - 4}` : ""}</div>` : "") +
+      runLine +
+    `</div>`;
+  }
+
+  function rememberView() {
+    if (!state.scenario?.id || isScenarioDirty()) return;
+    const { id, revision } = state.scenario;
+    const { zoom, panX, panY } = state;
+    try {
+      // Tab-local convenience only. Never save actions, parameters or evidence here.
+      sessionStorage.setItem("canvas:view:" + id, JSON.stringify({
+        revision, zoom, panX, panY, nodes: Array.from(state.selectedNodes), edge: state.selectedEdgeId,
+        projection: { choice: projectionChoice, displayed: planProjection, usedDefault: phoneDefaultUsed },
+      }));
+    } catch { /* Session storage may be unavailable. Saved plans still work. */ }
+  }
+
+  function restoreView(scn) {
+    state.panX = state.panY = 0;
+    state.zoom = 1;
+    try {
+      const view = JSON.parse(sessionStorage.getItem("canvas:view:" + scn.id));
+      if (view?.revision !== scn.revision || !Array.isArray(view.nodes)
+          || ![view.zoom, view.panX, view.panY].every(Number.isFinite)
+          || view.zoom < 0.1 || view.zoom > 2) return false;
+      if (view.projection) {
+        const { choice, displayed, usedDefault } = view.projection;
+        if (["", "stack", "lanes"].includes(choice)) projectionChoice = choice;
+        if (["", "stack", "lanes"].includes(displayed)) planProjection = displayed;
+        phoneDefaultUsed = usedDefault === true;
+      }
+      state.zoom = view.zoom;
+      state.panX = view.panX;
+      state.panY = view.panY;
+      state.selectedNodes = new Set(view.nodes.filter(id => scn.nodes.some(n => n.id === id)));
+      state.selectedEdgeId = scn.edges.some(e => e.id === view.edge) ? view.edge : "";
+      return true;
+    } catch { return false; }
+  }
+
+  function fitPlan(selectionOnly = false) {
+    const all = $$(".ic-node", $("#node-layer"));
+    const boxes = all.filter(el => !selectionOnly || state.selectedNodes.has(el.dataset.nodeId));
+    if (!boxes.length) return;
+    const left = Math.min(...boxes.map(el => el.offsetLeft));
+    const top = Math.min(...boxes.map(el => el.offsetTop));
+    const width = Math.max(...boxes.map(el => el.offsetLeft + el.offsetWidth)) - left;
+    const height = Math.max(...boxes.map(el => el.offsetTop + el.offsetHeight)) - top;
+    const vp = $("#canvas-viewport");
+    const start = Math.max(100, $(".ic-top-controls").offsetHeight + 32,
+      $("#run-overlay-pill").hidden ? 0 : $("#run-overlay-pill").offsetTop + $("#run-overlay-pill").offsetHeight + 20);
+    const available = Math.max(120, vp.clientHeight - start - 86);
+    const zoom = Math.max(.1, Math.min(1, (vp.clientWidth - 100) / Math.max(width, 1),
+      available / Math.max(height, 1)));
+    state.panX = Math.round((vp.clientWidth - width * zoom) / 2 - left * zoom);
+    state.panY = Math.round(start + (available - height * zoom) / 2 - top * zoom);
+    state.zoom = zoom;
+    renderCanvas();
+  }
+
+  function zoomAround(next, cx, cy) {
+    const oldDensity = effectiveNodeDensity();
+    state.panX = cx - ((cx - state.panX) / state.zoom) * next;
+    state.panY = cy - ((cy - state.panY) / state.zoom) * next;
+    state.zoom = next;
+    if (effectiveNodeDensity() !== oldDensity) renderCanvas();
+    else applyCamera();
+  }
+
+  function zoomAtCentre(factor) {
+    const vp = $("#canvas-viewport");
+    zoomAround(Math.min(2, Math.max(.1, state.zoom * factor)), vp.clientWidth / 2, vp.clientHeight / 2);
+  }
+
+  function applyCamera() {
+    const vp = $("#canvas-viewport");
+    const stage = $("#canvas-stage");
+    stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+    const gridStep = Math.max(8, 24 * state.zoom);
+    vp.style.backgroundSize = `${gridStep}px ${gridStep}px`;
+    vp.style.backgroundPosition = `${state.panX}px ${state.panY}px`;
+    $("#zoom-reset-btn").textContent = `${Math.round(state.zoom * 100)}%`;
+    if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
+      positionExecNodePopover(null, state.execPopoverNodeId);
+    }
+  }
+
+  let planProjection = "";
+  let projectionSignature = "";
+  let projectionChoice = null;
+  let phoneDefaultUsed = false;
+
+  function resetPlanProjection() {
+    projectionChoice = null;
+    planProjection = "";
+    projectionSignature = "";
+    phoneDefaultUsed = false;
+    state.phoneLanePlacement = "";
+  }
+
+  function projectionPhones(node) {
+    return [...new Set([node.device_id, node.target_device_id,
+      ...Object.values(node.blueprint?.role_bindings || {})].filter(Boolean))];
+  }
+
+  function renderPlanProjection() {
+    const panel = $("#plan-projection");
+    const nodes = state.scenario.nodes || [];
+    const edges = state.scenario.edges || [];
+    const roster = state.devices || [];
+    const devices = new Map(roster.map(phone => [phone.id, phone]));
+    const labels = new Map(roster.map(phone => {
+      const role = assignedLaneRole(state.scenario,phone.id);
+      return [phone.id,(role ? role.label + " · " : "") + phoneDisplayName(phone, roster)];
+    }));
+    const ids = [...new Set(nodes.flatMap(projectionPhones))];
+    if (planProjection === "lanes" && ids.length < 2) planProjection = "";
+    if (ids.length >= 2 && projectionChoice === null && !phoneDefaultUsed &&
+        !state.activeRun && !state.activeConfigNodeId) {
+      planProjection = "lanes";
+      phoneDefaultUsed = true;
+    }
+    for (const button of $$(".ic-view-switch [data-plan-view]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.planView === planProjection));
+      if (button.dataset.planView === "lanes") {
+        button.setAttribute("aria-disabled", String(ids.length < 2));
+        button.title = ids.length < 2 ? "Assign steps to two phones to see their lanes" : "See assignments grouped by phone";
+      }
+    }
+    panel.hidden = !planProjection;
+    panel.dataset.view = planProjection;
+    const lanes = planProjection === "lanes";
+    if (!lanes || !ids.includes(state.phoneLanePlacement) || !devices.has(state.phoneLanePlacement)) state.phoneLanePlacement = "";
+    $("#phone-lane-placement").hidden = !state.phoneLanePlacement;
+    $("#phone-lane-placement-text").textContent = state.phoneLanePlacement
+      ? `Next step goes to ${labels.get(state.phoneLanePlacement)}. Choose an action or blueprint.` : "";
+    $("#canvas-stage").inert = Boolean(planProjection);
+    const viewport = $("#canvas-viewport");
+    viewport.classList.toggle("ic-projecting", Boolean(planProjection));
+    // Every board block is a node. Links and group labels only render around existing nodes.
+    const emptyBoard = Boolean(state.config && !planProjection && !state.activeRun && !nodes.length);
+    $("#board-caption").hidden = !emptyBoard;
+    if (emptyBoard) viewport.setAttribute("aria-describedby", "board-caption");
+    else viewport.removeAttribute("aria-describedby");
+    if (panel.hidden) { projectionSignature = ""; return; }
+    const signature = JSON.stringify([planProjection,nodes.map(n=>[n.id,n.label,projectionPhones(n)]),edges,[...labels],roster.map(d=>[d.id,d.color,recordedPhoneStatus(d)]),state.phoneLanePlacement]);
+    if (signature === projectionSignature) return;
+    projectionSignature = signature;
+    $("#plan-projection-title").textContent = lanes ? "Phone Lanes" : "Step Stack";
+    $("#plan-projection-note").textContent = lanes
+      ? "The same plan, grouped by assigned phone. Links show dependencies, not timings. See Run review for planned order. An observation on the receiving phone is separate."
+      : "The same cards in board order, not execution order. See Run review for the planned order and dependencies.";
+    const nodeNames = new Map(nodes.map(n=>[n.id,n.label]));
+    const list = (entries, lane) => "<ol>" + entries.map(n => {
+      const related = edges.filter(e=>e.to===n.id).map(e=>nodeNames.get(e.from) || e.from);
+      const other = Boolean(lane && lane === n.target_device_id);
+      const phones = projectionPhones(n).map(id => labels.get(id) || id);
+      const device = other ? "Receiving phone · observation not established" : phones.join(" · ") || "No phone assigned";
+      const manual = manualActivity(n);
+      const app = manual ? "Manual activity" : n.app_id && state.apps[n.app_id] ? inventoryAppName(state.apps[n.app_id]) : "";
+      return `<li><button class="ic-projection-card" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(lane)}">` +
+        `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
+          ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
+          : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
+        `<strong>${esc(n.label)}</strong><span class="ic-projection-meta">${esc([app, device].filter(Boolean).join(" · "))}</span></button>` +
+        (related.length ? `<span class="ic-projection-link">Linked from ${esc(related.join(", "))}</span>` : "") + "</li>";
+    }).join("") + "</ol>";
+    $("#plan-projection-content").innerHTML = !nodes.length ? "<p>No cards on this plan yet.</p>" : lanes
+      ? ids.map(id => {
+        const phone = devices.get(id);
+        const name = labels.get(id) || id;
+        const color = /^#[a-f0-9]{6}$/i.test(phone?.color || "") ? phone.color : "#64748b";
+        return `<section class="ic-phone-lane"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color}">
+          <div class="ic-phone-lane-head"><h3><span class="ic-phone-lane-dot" aria-hidden="true"></span>${esc(name)}</h3>
+            <span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>
+            ${phone ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
+              : '<span class="ic-muted">Phone no longer registered</span>'}
+          </div>
+          <div class="ic-phone-lane-body">${list(nodes.filter(n => projectionPhones(n).includes(id)), id)}
+            ${phone ? '<div class="ic-phone-lane-drop" aria-hidden="true">Drop an action or blueprint here</div>' : ""}
+          </div>
+        </section>`;
+      }).join("")
+        + (nodes.some(n=>!projectionPhones(n).length) ? "<section><h3>Not assigned</h3>"+list(nodes.filter(n=>!projectionPhones(n).length),"")+"</section>" : "")
+      : list(nodes,"");
+  }
+
+  function renderCanvas() {
+    renderPlanProjection();
+    const focused = document.activeElement;
+    const roleButton = focused?.closest("button[data-assign-blueprint-role]");
+    const focusId = focused?.matches(".ic-node") ? focused.dataset.nodeId :
+      roleButton?.closest(".ic-node")?.dataset.nodeId || "";
+    const focusRole = roleButton?.dataset.assignBlueprintRole || "";
+    $("#logs-btn").hidden = !!state.activeRun || !(state.lastValidation?.latest_execution?.id || state.activeRunId || state.lastRunId);
+    const inExecMode = Boolean(state.activeRun);
+    $("#app")?.classList.toggle("ic-mode-execution", inExecMode);
+    const vp = $("#canvas-viewport");
+    vp?.classList.toggle("ic-mode-execution", inExecMode);
+
+    applyCamera();
+    $("#fit-btn").disabled = !state.scenario.nodes.length;
+    $("#clear-btn").setAttribute("aria-disabled", String(!state.scenario.nodes.length));
+    $("#edit-selected-node").disabled = state.selectedNodes.size !== 1;
+    $("#scenario-name").value = state.scenario.name;
+    const roles = new Set(state.scenario.nodes.flatMap(projectionPhones)).size;
+    const boxes = state.scenario.nodes;
+    const blueprints = boxes.filter(node => node.kind === "blueprint");
+    const standalone = boxes.filter(node => node.kind === "action").length;
+    const actions = standalone + blueprints.reduce((total, node) => total + blueprintActionCount(node.blueprint).actions, 0);
+    const other = boxes.length - blueprints.length - standalone;
+    $("#plan-caption").textContent = boxes.length ? [
+      blueprints.length ? `${blueprints.length} blueprint${blueprints.length === 1 ? "" : "s"}` : "",
+      `${actions} action${actions === 1 ? "" : "s"}`,
+      other ? `${other} other block${other === 1 ? "" : "s"}` : "",
+      roles ? `${roles} phone${roles === 1 ? "" : "s"} assigned` : "No phone assigned",
+    ].filter(Boolean).join(" · ") : "New plan";
+    syncDirtyIndicator();
+
+    const density = effectiveNodeDensity();
+    for (const btn of $$("#density-control [data-density]")) {
+      const on = btn.dataset.density === state.nodeDensity;
+      btn.classList.toggle("ic-seg-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+
+    const hasBlueprints = state.scenario.nodes.some((n) => n.kind === "blueprint");
+    const expAllBtn = $("#expand-all-bp-btn");
+    if (expAllBtn) {
+      expAllBtn.hidden = !hasBlueprints;
+      const anyCollapsed = state.scenario.nodes.some((n) => n.kind === "blueprint" && !n.blueprint?.expanded);
+      expAllBtn.textContent = anyCollapsed ? "Show all blueprint steps" : "Hide all blueprint steps";
+    }
+
+    // Render Nodes
+    const nodeLayer = $("#node-layer");
+    const showExecOnCanvas = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
+    const versions = state.config?.preview ? [] : (state.lastValidation?.layers?.operational?.saved_app_versions || []);
+    const versionKey = (did, app) => JSON.stringify([did, app]);
+    const versionByTarget = new Map(versions.map(row => [versionKey(row.device_id, row.app_id), row]));
+    const versionFor = (did, app) => versionByTarget.get(versionKey(did, app));
+    nodeLayer.innerHTML = state.scenario.nodes.map((n) => {
+      const dev = deviceById(n.device_id);
+      const app = state.apps[n.app_id];
+      const appLabel = app ? app.name : (n.kind === "action" ? n.app_id : n.kind.toUpperCase());
+      const planRole = (state.scenario.phone_roles || []).find(r => r.role_id === n.device_role_id);
+      const phoneLabel = (planRole ? planRole.label+" · " : "") + (dev ? phoneDisplayName(dev, state.devices) : "No phone");
+      const devColor = dev ? dev.color : "#cbd5e1";
+      const selCls = state.selectedNodes.has(n.id) ? " ic-selected" : "";
+      const snapTarget = readSnapTarget();
+      const snapCls = snapTarget?.nodeId === n.id ? (snapTarget.blocked ? " ic-snap-blocked" : " ic-snap-ready") : "";
+      const runNode = showExecOnCanvas ? (state.activeRun?.nodes?.[n.id] || null) : null;
+      const testStepRes = (state.activeTest?.step_results || []).find((r) => r.node_id === n.id);
+      const issues = state.nodeIssues?.[n.id] || [];
+      const incompleteCls = issues.length ? " ic-node-incomplete" : "";
+      const stInfo = state.lastValidation?.node_states?.[n.id];
+      if (n.kind === "blueprint") {
+        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas });
+      }
+      const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
+      if (manualActivity(n)) {
+        const guidance = n.inputs?.instruction;
+        return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}" tabindex="0"
+          data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}">` +
+          `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
+          `<div class="ic-node-head"><div class="ic-node-title">${esc(n.label)}</div></div>` +
+          `<div class="ic-node-meta"><span>Manual activity</span><span class="ic-node-phone" data-quick-device="${esc(n.id)}"
+          title="${esc(phoneLabel)} · Choose phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span>${esc(phoneLabel)}</span></div>` +
+          (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
+          `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div></div>`;
+      }
+      const version = dev && versionFor(n.device_id, n.app_id);
+      const versionHtml = appVersionFindingHtml(version, { target: density === "compact" && version ? appLabel + " · " + phoneLabel : "" });
+      const summaryHtml = renderInstructionSummaryHtml(n, density);
+      const techHtml = density === "technical" ? renderTechnicalMetaHtml(n, app, runNode, stInfo) : "";
+      let statusHtml = "";
+      let execAccentCls = "";
+      if (runNode && (runNode.state !== "pending" || state.activeRun)) {
+        const ex = deriveExecNodeBadge(runNode);
+        execAccentCls = ` ${ex.accentCls}`;
+        if (!runNode.recovery_label && runNode.state === "skipped") execAccentCls += " ic-exec-skipped";
+        else if (!runNode.recovery_label && runNode.state === "cancelled") execAccentCls += " ic-exec-cancelled";
+        const revDotHtml = ex.needsConfirmDot
+          ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>`
+          : "";
+        const durSpan = ex.durationText
+          ? `<span class="ic-node-exec-dur"${ex.liveStartedAt ? ` data-live-started-at="${esc(ex.liveStartedAt)}"` : ""}>${esc(ex.durationText)}</span>`
+          : "";
+        const rightSideHtml = (revDotHtml || durSpan)
+          ? `<span class="ic-node-exec-right">${revDotHtml}${durSpan}</span>`
+          : "";
+        statusHtml = `<div class="ic-node-exec-row">` +
+          `<button type="button" class="ic-node-status ic-node-exec-btn ${ex.pillCls}" data-inspect-exec-node="${esc(n.id)}" title="${esc(ex.tooltip)}">${execBadgeIconSvg(ex.key)}${esc(ex.label)}</button>` +
+          rightSideHtml +
+          `</div>`;
+      } else if (testStepRes) {
+        const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
+        const lbl = testStepRes.status === "inconclusive" ? "needs review" : `test: ${testStepRes.status}`;
+        statusHtml = `<div class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "")}">${esc(lbl)}</div>`;
+      } else if (issues.length) {
+        const isStateErr = stInfo && ["incompatible", "prerequisite"].includes(stInfo.state_status);
+        const fix = state.nodeFixes?.[n.id];
+        const cls = isStateErr ? "ic-st-state" : "ic-st-failed";
+        const sum = state.lastValidation?.resolved_configs?.[n.id]?.instruction_summary;
+        const fldDef = fix?.field ? (app?.actions?.find((a) => a.id === n.action_id)?.fields || []).find((f) => f.name === fix.field) : null;
+        const friendlyFixLbl = fldDef?.presentation?.missing_placeholder || "";
+        let lbl = fix?.label || (isStateErr ? "Invalid sequence" : "Missing configuration");
+        if (!isStateErr && friendlyFixLbl && /^Fill\s+/i.test(lbl)) lbl = friendlyFixLbl;
+        if (lbl === "Configure box") lbl = "Configure action";
+        const inlineCoversAllMissing = Boolean(
+          !isStateErr && density !== "technical" && summaryHtml && sum?.has_missing &&
+          fix?.kind === "configure_node" && fix?.field &&
+          Array.isArray(sum.missing_fields) && sum.missing_fields.includes(fix.field) &&
+          issues.length <= sum.missing_fields.length
+        );
+        if (!inlineCoversAllMissing) {
+          statusHtml = `<button type="button" class="ic-node-status ic-node-fix-btn ${cls}" data-fix-node="${esc(n.id)}" title="${esc(issues.join("; "))} — Click to resolve">${esc(lbl)}</button>`;
+        }
+      } else if (state.lastValidation?.logical_valid) {
+        const execNode = state.lastValidation?.verification_status;
+        const nodeLastSt = state.lastValidation?.latest_execution?.node_states?.[n.id] || "";
+        const nodeLastRev = state.lastValidation?.latest_execution?.node_review_outcomes?.[n.id] || "";
+        const devOnline = dev ? dev.state === "device" : false;
+        const opSt = stInfo?.operational_status || "ready";
+        const opMsg = (stInfo?.operational_issues || []).join("; ");
+        if (execNode === "stale_test") {
+          statusHtml = `<div class="ic-node-status ic-st-stale" title="Material change since last run">Stale</div>`;
+        } else if (state.lastValidation.latest_execution?.recovery_state === "interrupted") {
+          statusHtml = '<div class="ic-node-status ic-st-needs-review" title="Inspect the saved attempts in Run records">Last run interrupted</div>';
+        } else if (nodeLastRev === "contradicted") {
+          statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected this observed outcome">Review rejected</div>`;
+        } else if (nodeLastSt === "failed" || (!nodeLastSt && execNode === "failed")) {
+          statusHtml = `<div class="ic-node-status ic-st-failed" title="This activity failed in the latest run — inspect step results or logs">Last run failed</div>`;
+        } else if (execNode === "returned_unconfirmed") {
+          statusHtml = `<div class="ic-node-status ic-st-returned" title="Runner returned; practitioner confirmation pending">Last run: returned</div>`;
+        } else if (execNode === "rejected" || execNode === "contradicted" || execNode === "failed" || execNode === "needs_review") {
+          if (nodeLastSt === "passed") {
+            statusHtml = `<div class="ic-node-status ic-st-returned" title="This activity returned in the latest run (another step or review requires attention)">Last run: returned</div>`;
+          } else if (nodeLastSt === "inconclusive") {
+            statusHtml = `<div class="ic-node-status ic-st-needs-review" title="Last run requires practitioner review for this step">Needs review</div>`;
+          } else if (nodeLastSt === "skipped" || nodeLastSt === "cancelled") {
+            statusHtml = `<div class="ic-node-status ic-st-skipped" title="This activity was not executed in the latest run">Last run: ${esc(nodeLastSt)}</div>`;
+          } else if (execNode === "rejected" || execNode === "contradicted") {
+            statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
+          } else {
+            statusHtml = `<div class="ic-node-status ic-st-stale" title="Execution requires review or had uncertain verification">Needs review</div>`;
+          }
+        } else if (execNode === "verified_passed") {
+          statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;
+        } else if (execNode === "confirmed_passed") {
+          statusHtml = `<div class="ic-node-status ic-st-confirmed" title="Practitioner confirmed observed activity">Confirmed</div>`;
+        } else if (!dev) {
+          statusHtml = `<div class="ic-node-status ic-st-configured">Assign a test phone</div>`;
+        } else if (!devOnline || opSt === "offline") {
+          statusHtml = `<div class="ic-node-status ic-st-offline" title="${esc(opMsg || "Action configured cleanly, but assigned phone is offline")}">Device offline</div>`;
+        } else if (opSt === "missing_app") {
+          statusHtml = `<div class="ic-node-status ic-st-state" title="${esc(opMsg)}">Missing app</div>`;
+        } else if (opSt === "version_drift") {
+          statusHtml = versionHtml ? "" : `<div class="ic-node-status ic-st-stale" title="${esc(opMsg)}">App version differs from pin</div>`;
+        } else if (state.lastValidation?.operational_ready && stInfo?.state_status !== "unknown" && opSt === "ready") {
+          statusHtml = `<div class="ic-node-status ic-st-validated" title="Configured and assigned phone is online">Ready to run</div>`;
+        } else {
+          const reason = opMsg || (stInfo?.state_status === "unknown"
+            ? "Configured; state transition unverified offline"
+            : "Configured cleanly; operational checks pending (Appium or app verification)");
+          statusHtml = `<div class="ic-node-status ic-st-configured" title="${esc(reason)}">Configured</div>`;
+        }
+      }
+      const appIcon = (n.kind === "action" && n.app_id) ? appLogo(n.app_id, 16) : "";
+      const repCount = Math.max(1, Number(n.repeat?.count || 1));
+      const repDelay = Math.max(0, Number(n.repeat?.delay_ms || 0));
+      const repInfo = parseActionRepetition(runNode, repCount);
+      const showLiveRep = Boolean(runNode?.state === "running" && repInfo.total > 1);
+      const repBadge = showLiveRep
+        ? `<span class="ic-node-repeat ic-node-repeat-active" title="Executing repetition ${repInfo.current} of ${repInfo.total}">Rep ${repInfo.current}/${repInfo.total}</span>`
+        : (repCount > 1
+          ? `<span class="ic-node-repeat" title="Repeats ${repCount} times${repDelay > 0 ? ` (${repDelay} ms between)` : ""}">×${repCount}</span>`
+          : "");
+      const runningSliverHtml = runNode?.state === "running"
+        ? `<div class="ic-node-run-sliver" aria-hidden="true"><div class="ic-node-run-sliver-bar"></div></div>`
+        : "";
+      const compactHeadIcon = (density === "compact" && appIcon) ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
+      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}">` +
+        `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
+        `<div class="ic-node-head">${compactHeadIcon}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
+        `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
+        `<span class="ic-node-phone" data-quick-device="${esc(n.id)}" title="${esc(phoneLabel)} · Click to choose a role or phone">${`<span class="ic-dot" style="background-color:${esc(devColor)}"></span>`}${esc(phoneLabel)}</span></div>` +
+        summaryHtml +
+        versionHtml +
+        techHtml +
+        statusHtml +
+        runningSliverHtml +
+        `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
+        `</div>`;
+    }).join("");
+
+    if (focusId) {
+      const card = $(`.ic-node[data-node-id="${CSS.escape(focusId)}"]`);
+      // Validation replaces the rendered cards. Preserve this exact slot on
+      // the same card so Enter cannot disappear or select another phone.
+      const sameRole = focusRole && card?.querySelector(`button[data-assign-blueprint-role="${CSS.escape(focusRole)}"]`);
+      (sameRole || card)?.focus({preventScroll: true});
+    }
+    // Measure node boxes & render edges + groups
+    const rects = {};
+    for (const el of $$(".ic-node", nodeLayer)) {
+      rects[el.dataset.nodeId] = {
+        x: parseFloat(el.style.left),
+        y: parseFloat(el.style.top),
+        w: el.offsetWidth,
+        h: el.offsetHeight,
+      };
+    }
+
+    // Render Groups behind nodes
+    const grpLayer = $("#group-layer");
+    grpLayer.innerHTML = (state.scenario.groups || []).map((g) => {
+      const boxes = g.node_ids.map((id) => rects[id]).filter(Boolean);
+      if (!boxes.length) return "";
+      const minX = Math.min(...boxes.map((b) => b.x)) - 16;
+      const minY = Math.min(...boxes.map((b) => b.y)) - 22;
+      const maxX = Math.max(...boxes.map((b) => b.x + b.w)) + 16;
+      const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 14;
+      return `<div class="ic-group-box" style="left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px">` +
+        `<span class="ic-group-label">${esc(g.name)}</span></div>`;
+    }).join("");
+
+    renderEdges(rects);
+    renderStatusIndicators();
+    renderRunOverlayPill();
+  }
+
+  function bezierPath(x1, y1, x2, y2) {
+    const dx = Math.max(48, Math.abs(x2 - x1) * 0.5);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
+  function resolveCanvasEndpointExecState(nodeId, srun, edgeRole) {
+    if (!srun) return { key: "none", returned: false };
+    const canvasNode = state.scenario.nodes.find((n) => n.id === nodeId);
+    if (canvasNode?.kind === "blueprint") {
+      const prefix = `${nodeId}__`;
+      const entries = Object.entries(srun.nodes || {}).filter(([k]) =>
+        k === nodeId || k.startsWith(prefix) || srun.node_meta?.[k]?.blueprint_node_id === nodeId
+      );
+      if (!entries.length) return { key: "pending", returned: false };
+      const orderIdx = new Map((srun.ordered_node_ids || []).map((id, i) => [id, i]));
+      const ordered = [...entries].sort(([a], [b]) => {
+        const ia = orderIdx.has(a) ? orderIdx.get(a) : 999999;
+        const ib = orderIdx.has(b) ? orderIdx.get(b) : 999999;
+        return ia - ib;
+      });
+      const derived = ordered.map(([, v]) => ({ rn: v, b: deriveExecNodeBadge(v) }));
+      if (derived.some((x) => x.b.key === "running")) {
+        return { key: "running", returned: false };
+      }
+      const failedItem = derived.find((x) => x.b.key === "failed" || x.b.key === "rejected");
+      if (failedItem && edgeRole === "from") {
+        return { key: failedItem.b.key, returned: false };
+      }
+      if (edgeRole === "to") {
+        const first = derived[0];
+        if (!first) return { key: "pending", returned: false };
+        return {
+          key: first.b.key,
+          returned: Boolean(first.rn?.review?.execution_returned || ["passed", "returned", "confirmed", "verified"].includes(first.b.key)),
+        };
+      }
+      const last = derived[derived.length - 1];
+      const returned = Boolean(
+        last && (last.rn?.review?.execution_returned || ["passed", "returned", "confirmed", "verified"].includes(last.b.key)
+        || (last.b.key === "needs_review" && last.rn?.review?.execution_returned !== false))
+      );
+      return { key: last?.b.key || "pending", returned };
+    }
+    const rn = srun.nodes?.[nodeId];
+    if (!rn) return { key: "pending", returned: false };
+    const ex = deriveExecNodeBadge(rn);
+    const returned = Boolean(
+      rn.review?.execution_returned
+      || ["passed", "returned", "confirmed", "verified"].includes(ex.key)
+      || (ex.key === "needs_review" && rn.review?.execution_returned !== false && !["skipped", "cancelled", "failed", "pending"].includes(rn.state))
+    );
+    return { key: ex.key, returned };
+  }
+
+  function renderEdges(rects) {
+    const svg = $("#edge-layer");
+    const defs = svg.querySelector("defs").outerHTML;
+    const srun = (state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun)) ? state.activeRun : null;
+    const edgeEval = new Map();
+
+    const paths = state.scenario.edges.map((e) => {
+      const a = rects[e.from];
+      const b = rects[e.to];
+      if (!a || !b) return "";
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h / 2;
+      const x2 = b.x;
+      const y2 = b.y + b.h / 2;
+      const sel = e.id === state.selectedEdgeId;
+      const d = bezierPath(x1 + 4000, y1 + 4000, x2 + 4000, y2 + 4000);
+
+      let execCls = "";
+      let markerId = sel ? "arrow-active" : "arrow";
+      let execMarkerKind = "";
+      if (srun) {
+        const fromSt = resolveCanvasEndpointExecState(e.from, srun, "from");
+        const toSt = resolveCanvasEndpointExecState(e.to, srun, "to");
+        const cond = e.condition || "always";
+        const upstreamFailed = ["failed", "rejected"].includes(fromSt.key);
+        const checked = !srun.is_synthetic_simulation && ["verified", "confirmed"].includes(fromSt.key);
+        const downstreamStopped = ["skipped", "cancelled", "pending"].includes(toSt.key);
+        const downstreamActiveOrDone = !downstreamStopped;
+        if (toSt.key === "running" && (fromSt.returned || (cond === "on_failure" && upstreamFailed))) {
+          execCls = " ic-edge-exec-run";
+          if (!sel) markerId = "arrow-exec-run";
+          if (fromSt.returned && checked) execMarkerKind = "tick";
+        } else if (upstreamFailed && cond !== "on_failure") {
+          execCls = " ic-edge-exec-fail";
+          if (!sel) markerId = "arrow-exec-fail";
+          execMarkerKind = "break";
+        } else if (fromSt.returned && checked && downstreamActiveOrDone) {
+          execCls = " ic-edge-exec-pass";
+          if (!sel) markerId = "arrow-exec-pass";
+          execMarkerKind = "tick";
+        } else if ((fromSt.key === "needs_review" || fromSt.returned) && downstreamActiveOrDone) {
+          execCls = " ic-edge-exec-warn";
+          if (!sel) markerId = "arrow-exec-warn";
+        } else if (downstreamStopped || ["skipped", "cancelled", "pending"].includes(fromSt.key)) {
+          execCls = " ic-edge-exec-dim";
+          if (!sel) markerId = "arrow-exec-dim";
+        }
+      }
+      edgeEval.set(e.id, { execMarkerKind });
+      return `<path class="ic-edge-path${sel ? " ic-edge-selected" : ""}${execCls}" data-edge-id="${esc(e.id)}" d="${d}" ` +
+        `marker-end="url(#${markerId})"></path>`;
+    }).join("");
+
+    let wireSvg = "";
+    const wireTemp = readWire();
+    if (wireTemp) {
+      const a = rects[wireTemp.fromNode];
+      if (a) {
+        const x1 = a.x + a.w + 4000;
+        const y1 = a.y + a.h / 2 + 4000;
+        wireSvg = `<path class="ic-edge-wire" d="${bezierPath(x1, y1, wireTemp.toX + 4000, wireTemp.toY + 4000)}"></path>`;
+      }
+    }
+    svg.innerHTML = defs + paths + wireSvg;
+
+    const badgeLayer = $("#edge-badge-layer");
+    if (badgeLayer) {
+      badgeLayer.innerHTML = state.scenario.edges.map((e) => {
+        const a = rects[e.from];
+        const b = rects[e.to];
+        if (!a || !b) return "";
+        const sel = e.id === state.selectedEdgeId;
+        const hasCondBadge = sel || (e.condition && e.condition !== "always");
+        const mx = (a.x + a.w + b.x) / 2;
+        const my = (a.y + a.h / 2 + b.y + b.h / 2) / 2;
+        let htmlOut = "";
+        if (hasCondBadge) {
+          htmlOut += `<button type="button" class="ic-edge-badge" data-edge-badge="${esc(e.id)}" ` +
+            `style="left:${mx}px;top:${my}px" title="Click to cycle condition (${esc(e.condition || "always")})">` +
+            `${esc(({on_success: "If returned", on_failure: "If failed"})[e.condition] || "Always")}</button>`;
+        }
+        const ev = edgeEval.get(e.id);
+        if (ev?.execMarkerKind === "tick") {
+          const ty = hasCondBadge ? my - 18 : my;
+          htmlOut += `<span class="ic-edge-exec-marker ic-edge-exec-tick" data-edge-exec-marker="tick" data-edge-id="${esc(e.id)}" ` +
+            `style="left:${mx}px;top:${ty}px" title="Predecessor runner succeeded — flow proceeded to next action (practitioner review remains separate)">` +
+            `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6.3 5 8.8 9.7 3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+        } else if (ev?.execMarkerKind === "break") {
+          const ty = hasCondBadge ? my - 18 : my;
+          htmlOut += `<span class="ic-edge-exec-marker ic-edge-exec-break" data-edge-exec-marker="break" data-edge-id="${esc(e.id)}" ` +
+            `style="left:${mx}px;top:${ty}px" title="Execution halted after upstream failure">` +
+            `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3 9 9M9 3 3 9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>`;
+        }
+        return htmlOut;
+      }).join("");
+    }
+  }
+
+  return { effectiveNodeDensity, rememberView, restoreView, fitPlan, zoomAround, zoomAtCentre, applyCamera, renderPlanProjection, renderCanvas,
+    resetPlanProjection,
+    setPlanProjection(view) {
+      projectionChoice = view;
+      planProjection = view;
+      rememberView();
+    },
+    planProjectionActive() { return Boolean(planProjection); } };
+}

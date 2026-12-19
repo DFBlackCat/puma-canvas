@@ -1,0 +1,119 @@
+{
+  "id": "bp-builtin-maps-route",
+  "book_id": "book-location",
+  "category": "Location and navigation",
+  "name": "Google Maps route calculation",
+  "description": "Search a place and calculate a route in Google Maps (subject to installed version compatibility / repair).",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "prerequisites": [
+    "Requires Google Maps integration version matching installed APK (or explicit exploratory override)."
+  ],
+  "roles": [
+    {
+      "id": "navigator",
+      "label": "Navigation phone",
+      "capabilities": [
+        "android",
+        "location"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "search_dest",
+      "kind": "action",
+      "role_id": "navigator",
+      "app_id": "google_maps",
+      "action_id": "search_place",
+      "label": "Search place",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "query": "{{bp_in.destination}}"
+      }
+    },
+    {
+      "id": "calc_route",
+      "kind": "action",
+      "role_id": "navigator",
+      "app_id": "google_maps",
+      "action_id": "calculate_route",
+      "label": "Calculate route",
+      "x": 220,
+      "y": 0,
+      "inputs": {
+        "origin": "{{bp_in.origin}}",
+        "destination": "{{bp_in.destination}}",
+        "origin_suggestion": "{{bp_in.origin}}",
+        "destination_suggestion": "{{bp_in.destination}}",
+        "expected_origin": "{{bp_in.origin}}",
+        "expected_destination": "{{bp_in.destination}}",
+        "mode": "drive"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "search_dest",
+      "to": "calc_route",
+      "condition": "always"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "origin",
+      "label": "Origin",
+      "kind": "text",
+      "required": true,
+      "default": "Amsterdam Centraal",
+      "placeholder": "Start address or place",
+      "bindings": [
+        {
+          "step_id": "calc_route",
+          "target": "inputs",
+          "field": "origin"
+        }
+      ],
+      "picker": {
+        "type": "location_text",
+        "label": "Pick origin"
+      }
+    },
+    {
+      "name": "destination",
+      "label": "Destination",
+      "kind": "text",
+      "required": true,
+      "default": "NFI Ypenburg",
+      "placeholder": "Destination address or place",
+      "bindings": [
+        {
+          "step_id": "search_dest",
+          "target": "inputs",
+          "field": "query"
+        },
+        {
+          "step_id": "calc_route",
+          "target": "inputs",
+          "field": "destination"
+        }
+      ],
+      "picker": {
+        "type": "location_text",
+        "label": "Pick destination"
+      }
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "route_summary",
+      "label": "Route details",
+      "step_id": "calc_route",
+      "type": "json",
+      "return_type": "dict"
+    }
+  ]
+}

@@ -1,0 +1,142 @@
+{
+  "id": "bp-builtin-message-lifecycle",
+  "book_id": "book-multi-device",
+  "category": "Multi-device communication",
+  "name": "Message lifecycle",
+  "description": "Two-phone sender/recipient message send and verification lifecycle (requires explicit test account profiles & write authorisation).",
+  "version": "1.0",
+  "author": "PUMA Research",
+  "builtin": true,
+  "prerequisites": [
+    "Requires distinct authorised Sender and Recipient test accounts."
+  ],
+  "roles": [
+    {
+      "id": "sender",
+      "label": "Sender",
+      "capabilities": [
+        "android",
+        "write_authorized"
+      ]
+    },
+    {
+      "id": "recipient",
+      "label": "Recipient",
+      "capabilities": [
+        "android"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "send_msg",
+      "kind": "action",
+      "role_id": "sender",
+      "target_role_id": "recipient",
+      "app_id": "discord",
+      "action_id": "send_message",
+      "label": "Send message",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "peer_display": "{{bp_in.recipient_name}}",
+        "body": "{{bp_in.message_body}}"
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.message_body}}",
+        "expected": "Sent message appears in Sender DM."
+      }
+    },
+    {
+      "id": "recv_msg",
+      "kind": "action",
+      "role_id": "recipient",
+      "target_role_id": "sender",
+      "app_id": "discord",
+      "action_id": "get_messages",
+      "label": "Read message",
+      "x": 220,
+      "y": 0,
+      "inputs": {
+        "peer_display": "{{bp_in.sender_name}}"
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.message_body}}",
+        "expected": "Recipient observes transmitted message body."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "send_msg",
+      "to": "recv_msg",
+      "condition": "on_success"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "message_body",
+      "label": "Message content",
+      "kind": "multiline",
+      "required": true,
+      "default": "PUMA-BP-{{rand_text}}",
+      "placeholder": "Synthetic test message",
+      "bindings": [
+        {
+          "step_id": "send_msg",
+          "target": "inputs",
+          "field": "body"
+        }
+      ]
+    },
+    {
+      "name": "recipient_name",
+      "label": "Recipient",
+      "kind": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "Approved recipient display name",
+      "bindings": [
+        {
+          "step_id": "send_msg",
+          "target": "inputs",
+          "field": "peer_display"
+        }
+      ]
+    },
+    {
+      "name": "sender_name",
+      "label": "Sender",
+      "kind": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "Approved sender display name",
+      "bindings": [
+        {
+          "step_id": "recv_msg",
+          "target": "inputs",
+          "field": "peer_display"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "sent_record",
+      "label": "Sent message record",
+      "step_id": "send_msg",
+      "type": "json",
+      "return_type": "dict"
+    },
+    {
+      "name": "received_messages",
+      "label": "Received messages",
+      "step_id": "recv_msg",
+      "type": "list",
+      "return_type": "list"
+    }
+  ]
+}
