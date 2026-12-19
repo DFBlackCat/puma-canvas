@@ -742,10 +742,10 @@ export function renderInspector(opts = {}) {
   }
 
   const tabs = [
-    { id: "record", label: "Summary" },
-    { id: "evidence", label: `Evidence (${evCount})` },
-    { id: "values", label: "Details & JSON" },
-    { id: "lineage", label: "History & links" },
+    { id: "record", label: "Summary", title: "Summary and review" },
+    { id: "evidence", label: `Evidence (${evCount})`, title: "Attached evidence files" },
+    { id: "values", label: "Details", title: "Current parameters and JSON data" },
+    { id: "lineage", label: "History", title: "Record history, versions, and linked activities" },
   ];
 
   const html = `
@@ -766,7 +766,7 @@ export function renderInspector(opts = {}) {
     <div class="ov-insp-tabs" role="tablist" aria-label="Inspector sections">
       ${tabs.map((t) => {
         const selected = activeTab === t.id;
-        return `<button type="button" class="ov-insp-tab" role="tab" id="ov-insp-tab-${t.id}" aria-controls="ov-insp-panel" data-ov-insp-tab="${t.id}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}">${esc(t.label)}</button>`;
+        return `<button type="button" class="ov-insp-tab" role="tab" id="ov-insp-tab-${t.id}" aria-controls="ov-insp-panel" data-ov-insp-tab="${t.id}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}" title="${esc(t.title)}">${esc(t.label)}</button>`;
       }).join("")}
     </div>
     <div class="ov-insp-body" role="tabpanel" id="ov-insp-panel" aria-labelledby="ov-insp-tab-${activeTab}">${bodyHtml}</div>

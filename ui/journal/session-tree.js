@@ -389,8 +389,8 @@ export function renderSessionTree({
     </div>
     <div class="ov-tree-footer">
       <div class="ov-tree-footer-row">
-        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="start-session">+ New session</button>
-        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="open-bind"${countSelected > 0 ? "" : " disabled"}>Add to session (${e(countSelected)})</button>
+        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="start-session" title="Start a new recording session">+ Session</button>
+        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="open-bind" title="Add selected entries to a recording session"${countSelected > 0 ? "" : " disabled"}>Assign (${e(countSelected)})</button>
       </div>
     </div>
   `;
