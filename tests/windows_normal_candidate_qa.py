@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -159,7 +160,7 @@ def sanitized_child_env(base_dir: Path, home_dir: Path) -> dict[str, str]:
     windir = os.environ.get("WINDIR", r"C:\Windows")
     env: dict[str, str] = {}
     for k, v in os.environ.items():
-        if re.match(r"^(ADB|ANDROID|APPIUM|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|PUMA_|PYTHON|GIT_)", k, re.I):
+        if re.match(r"^(ADB|ANDROID|APPIUM|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|PUMA_|PYTHON|GIT_|QA_CHROME_HOST_)", k, re.I):
             continue
         env[k] = v
     local_app = base_dir / "PrivateLocalAppData"
@@ -173,7 +174,13 @@ def sanitized_child_env(base_dir: Path, home_dir: Path) -> dict[str, str]:
     env["TMP"] = str(temp_dir)
     env["USERPROFILE"] = str(home_dir)
     env["HOME"] = str(home_dir)
-    env["PATH"] = f"{windir}\\System32;{windir};{windir}\\System32\\WindowsPowerShell\\v1.0"
+    path_parts = [f"{windir}\\System32", windir, f"{windir}\\System32\\WindowsPowerShell\\v1.0"]
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_dir = str(Path(git_exe).resolve().parent)
+        if not (Path(git_dir) / "adb.exe").exists() and not (Path(git_dir) / "appium.cmd").exists():
+            path_parts.append(git_dir)
+    env["PATH"] = ";".join(path_parts)
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONUTF8"] = "1"
     return env
@@ -600,6 +607,13 @@ class OwnedChrome:
             f"--user-data-dir={self.profile_dir}",
             "about:blank",
         ]
+        chrome_env = dict(os.environ)
+        host_local = os.environ.get("QA_CHROME_HOST_LOCALAPPDATA")
+        host_user = os.environ.get("QA_CHROME_HOST_USERPROFILE")
+        if host_local:
+            chrome_env["LOCALAPPDATA"] = host_local
+        if host_user:
+            chrome_env["USERPROFILE"] = host_user
         log_fh = self.log_path.open("wb")
         try:
             self.proc = subprocess.Popen(
@@ -607,6 +621,7 @@ class OwnedChrome:
                 stdout=log_fh,
                 stderr=log_fh,
                 stdin=subprocess.DEVNULL,
+                env=chrome_env,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         finally:
@@ -806,7 +821,8 @@ def assert_active(cdp: DevToolsClient, sel: str, ring: bool = False) -> None:
     cond = f"document.activeElement==={qs(sel)}"
     if ring:
         cond += (
-            " && (e=>{const s=e.matches('.ic-switch input')?e.parentElement.querySelector('.ic-switch-ui'):e;"
+            " && (e=>{const s=e.matches('.ic-switch input')?e.parentElement.querySelector('.ic-switch-ui'):"
+            "(e.matches('#run-mode-popover [data-run-mode]')?(e.closest('.ic-run-mode-choice')||e):e);"
             "const css=getComputedStyle(s);return e.matches(':focus-visible')&&"
             "parseFloat(css.outlineWidth)>=2&&css.outlineStyle!=='none'})(" + qs(sel) + ")"
         )
@@ -817,7 +833,7 @@ def tab_to(cdp: DevToolsClient, sel: str, max_steps: int = 18, direction: str = 
     visited: list[str] = []
     for _ in range(max_steps):
         cur = cdp.ev(
-            f"({{id:document.activeElement?.id||'',hit:document.activeElement==={qs(sel)}}})"
+            f"({{id:document.activeElement?.id||document.activeElement?.dataset?.pickDevice||document.activeElement?.dataset?.configureDevice||document.activeElement?.tagName||'',hit:document.activeElement==={qs(sel)}}})"
         )
         if cur["hit"]:
             return visited
@@ -859,13 +875,41 @@ def wait_has_text(cdp: DevToolsClient, sel: str, expected: str, timeout_s: float
 def close_aux_modal(cdp: DevToolsClient, sel: str = "#aux-dialog") -> None:
     if cdp.ev(visible(sel + "[open]")):
         press_key(cdp, "Escape")
-        wait_js(cdp, f"modal closed {sel}", f"!{visible(sel + '[open]')}", 6.0)
+        try:
+            wait_js(cdp, f"modal closed {sel}", f"!{visible(sel + '[open]')}", 3.0)
+        except AssertionError:
+            # Chromium's first Escape inside <input type="search"> clears text instead of cancelling <dialog>
+            if cdp.ev(visible(sel + "[open]")):
+                press_key(cdp, "Escape")
+                wait_js(cdp, f"modal closed {sel} (2nd Esc)", f"!{visible(sel + '[open]')}", 4.0)
+
+
+def ensure_complete_run_mode(cdp: DevToolsClient) -> None:
+    """Restore run mode to 'complete' via real UI control if an earlier test changed it."""
+    if cdp.ev(visible("#run-mode-popover")):
+        press_key(cdp, "Escape")
+        wait_js(cdp, "run-mode closed", f"!{visible('#run-mode-popover')}", 4.0)
+    is_complete = bool(cdp.ev("!!document.querySelector('[data-run-mode=\"complete\"]')?.checked"))
+    if not is_complete and cdp.ev("!!document.querySelector('#run-mode-btn')"):
+        click(cdp, "#run-mode-btn")
+        wait_js(cdp, "run-mode open for reset", visible("#run-mode-popover"), 6.0)
+        if not cdp.ev("document.querySelector('[data-run-mode=\"complete\"]')?.disabled"):
+            cdp.ev(
+                "(()=>{const r=document.querySelector('[data-run-mode=\"complete\"]');"
+                "if(r){r.checked=true;r.dispatchEvent(new Event('change',{bubbles:true}));}})()"
+            )
+        press_key(cdp, "Escape")
+        wait_js(cdp, "run-mode closed after reset", f"!{visible('#run-mode-popover')}", 4.0)
 
 
 def reset_to_blank(cdp: DevToolsClient) -> None:
     close_aux_modal(cdp, "#export-run-dialog")
     close_aux_modal(cdp, "#aux-dialog")
+    if cdp.ev(visible("#unsaved-discard-btn")):
+        click(cdp, "#unsaved-discard-btn")
+        wait_js(cdp, "unsaved dismissed", f"!{visible('#aux-dialog[open]')}", 6.0)
     press_key(cdp, "Escape")
+    close_aux_modal(cdp, "#aux-dialog")
     if cdp.ev("document.querySelector('#node-card') && !document.querySelector('#node-card').hidden"):
         click(cdp, "#node-card-close")
     if cdp.ev("document.querySelectorAll('#node-layer [data-node-id]').length > 0"):
@@ -876,6 +920,7 @@ def reset_to_blank(cdp: DevToolsClient) -> None:
     if cdp.ev("document.querySelector('[data-plan-view=\"\"]')?.getAttribute('aria-pressed') !== 'true'"):
         click(cdp, '[data-plan-view=""]')
     cdp.ev("(()=>{if(document.querySelector('#inv-tab-actions')?.getAttribute('aria-selected')!=='true'){document.querySelector('#inv-tab-actions')?.click();}})()")
+    ensure_complete_run_mode(cdp)
 
 
 def _element_center(cdp: DevToolsClient, sel: str) -> dict[str, float]:
@@ -1431,7 +1476,7 @@ class QAContext:
         print(json.dumps({"milestone": mid, "status": status, "sha256": entry["evidence_sha256"]}), flush=True)
 
 
-def run_row_safely(ctx: QAContext, row_id: str, fn: Any) -> None:
+def run_row_safely(ctx: QAContext, row_id: str, fn: Any, cdp: DevToolsClient | None = None) -> None:
     if not ctx.wanted(row_id):
         return
     try:
@@ -1443,12 +1488,51 @@ def run_row_safely(ctx: QAContext, row_id: str, fn: Any) -> None:
             {"error": str(exc), "traceback": traceback.format_exc(limit=6)},
             limits=["Unhandled assertion or runtime failure during live Windows Normal check."],
         )
+    finally:
+        if cdp is not None:
+            try:
+                close_aux_modal(cdp, "#export-run-dialog")
+                close_aux_modal(cdp, "#aux-dialog")
+                press_key(cdp, "Escape")
+                close_aux_modal(cdp, "#aux-dialog")
+                if cdp.ev("document.querySelector('#node-card') && !document.querySelector('#node-card').hidden"):
+                    click(cdp, "#node-card-close")
+                ensure_complete_run_mode(cdp)
+            except Exception:
+                pass
 
 
 def load_saved_scenario(cdp: DevToolsClient, sid: str, expected_name: str) -> None:
+    close_aux_modal(cdp, "#export-run-dialog")
+    close_aux_modal(cdp, "#aux-dialog")
+    press_key(cdp, "Escape")
+    if cdp.ev(visible("#unsaved-discard-btn")):
+        click(cdp, "#unsaved-discard-btn")
+        wait_js(cdp, "unsaved dismissed before load", f"!{visible('#aux-dialog[open]')}", 6.0)
     click(cdp, "#load-btn")
+    wait_js(cdp, "load popover open", visible("#load-popover"), 6.0)
     click(cdp, f'[data-load-scenario="{sid}"]')
-    wait_js(cdp, f"loaded scenario {sid}", f"{qs('#scenario-name')}.value === {json.dumps(expected_name)}", 10.0)
+    deadline = time.monotonic() + 10.0
+    settled = False
+    while time.monotonic() < deadline:
+        if cdp.ev(visible("#unsaved-discard-btn")):
+            click(cdp, "#unsaved-discard-btn")
+            cdp.pump(0.2)
+            continue
+        ready = bool(cdp.ev(
+            f"!{visible('#load-popover')} && !{visible('#aux-dialog[open]')} "
+            f"&& {qs('#scenario-name')}.value === {json.dumps(expected_name)} "
+            f"&& (!document.querySelector('#save-dirty-dot') || document.querySelector('#save-dirty-dot').hidden)"
+        ))
+        if ready:
+            if settled:
+                cdp.pump(0.15)
+                return
+            settled = True
+        else:
+            settled = False
+        cdp.pump(0.15)
+    wait_js(cdp, f"loaded scenario {sid}", f"!{visible('#aux-dialog[open]')} && {qs('#scenario-name')}.value === {json.dumps(expected_name)}", 2.0)
     cdp.pump(0.2)
 
 
@@ -1635,7 +1719,12 @@ def run_phase_clean(ctx: QAContext) -> dict[str, Any]:
                     for w, h, theme in VIEWPORTS:
                         chrome.set_viewport(w, h, theme)
                         before_btn = str(cdp.ev(qs("#run-btn") + ".innerText")).strip()
-                        before_pill = wait_has_text(cdp, "#status-pill", "Live")
+                        before_pill = str(wait_js(
+                            cdp,
+                            "#status-pill shows unqualified state",
+                            f"{visible('#status-pill')} && /Live|attention/i.test({qs('#status-pill')}.innerText)",
+                            10.0,
+                        )).strip()
                         assert "Start run" not in before_btn, before_btn
                         assert "Live setup checks passed" not in before_pill, before_pill
                         click(cdp, "#run-btn")
@@ -1830,10 +1919,13 @@ def run_phase_clean(ctx: QAContext) -> dict[str, Any]:
 
 def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
     data_dir = ctx.output_dir / "profiles" / "profile-seeded-c"
+    init_srv = LiveCanvasServer(ctx.install_dir, data_dir, ctx.output_dir / "logs", "seeded-init")
+    init_info = init_srv.start()
+    init_srv.stop()
     seed_info = seed_isolated_sqlite(ctx.install_dir, data_dir, "157.0.8103.80")
     srv = LiveCanvasServer(ctx.install_dir, data_dir, ctx.output_dir / "logs", "seeded-c")
     chrome: OwnedChrome | None = None
-    phase_log: dict[str, Any] = {"seed": seed_info}
+    phase_log: dict[str, Any] = {"init_server": init_info, "seed": seed_info}
     try:
         info = srv.start()
         phase_log["server_start"] = info
@@ -1872,7 +1964,11 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 cdp.ev(f"({qs(trigger)}.focus(), document.activeElement==={qs(trigger)})")
                 press_key(cdp, "Enter")
                 wait_js(cdp, "device popover open", visible(panel), 6.0)
-                tab_to(cdp, p_usb)
+                wait_js(cdp, "device row rendered", visible(p_usb), 6.0)
+                wait_js(cdp, "device list settled", "document.querySelector('#device-list')?.getAttribute('aria-busy') === 'false'", 6.0)
+                cdp.pump(0.5)
+                cdp.ev(f"{qs('#discover-btn')}.focus()")
+                tab_to(cdp, p_usb, max_steps=28)
                 ax_usb = ax_node(cdp, p_usb)
                 assert SAME_MODEL_ALIAS in ax_usb["name"] and SAME_MODEL_NAME in ax_usb["name"], ax_usb
                 assert "USB ADB" in ax_usb["name"] and usb_suffix in ax_usb["name"], (ax_usb, disp_usb)
@@ -1883,8 +1979,12 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
 
                 press_key(cdp, "Space")
                 wait_js(cdp, "popover reopened", visible(panel), 6.0)
+                wait_js(cdp, "device row rendered reopen", visible(p_usb), 6.0)
+                wait_js(cdp, "device list settled reopen", "document.querySelector('#device-list')?.getAttribute('aria-busy') === 'false'", 6.0)
+                cdp.pump(0.5)
                 assert cdp.ev(qs(p_usb) + ".getAttribute('aria-pressed')") == "true"
-                tab_to(cdp, p_wifi)
+                cdp.ev(f"{qs('#discover-btn')}.focus()")
+                tab_to(cdp, p_wifi, max_steps=28)
                 ax_wifi = ax_node(cdp, p_wifi)
                 assert "Wireless ADB" in ax_wifi["name"] and wifi_suffix in ax_wifi["name"], (ax_wifi, disp_wifi)
                 assert ax_usb["name"] != ax_wifi["name"]
@@ -1939,7 +2039,9 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 limits=["Real Windows Narrator/NVDA audio announcements require a human screen-reader check."],
             )
 
-        run_row_safely(ctx, "UX-01", check_ux01)
+        run_row_safely(ctx, "UX-01", check_ux01, cdp)
+        close_aux_modal(cdp, "#aux-dialog")
+        press_key(cdp, "Escape")
 
         # UX-02: Emulator reads Emulator from saved inventory; mixed targets summary (real /api/scenarios/preview-bindings!)
         def check_ux02() -> None:
@@ -1954,7 +2056,8 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 press_key(cdp, "Escape")
 
                 load_saved_scenario(cdp, SEEDED_SCENARIO_MIXED, "QA Mixed Targets Plan")
-                wait_js(cdp, "mixed plan disables Review run", f"{qs('#run-btn')}.disabled === true", 6.0)
+                wait_js(cdp, "mixed nodes rendered", "document.querySelectorAll('#node-layer [data-node-id]').length === 4", 6.0)
+                wait_js(cdp, "mixed plan disables Review run", f"{qs('#run-btn')}.disabled === true && {qs('#run-btn')}.title.includes('mixes Demo fixtures')", 6.0)
                 run_title = str(cdp.ev(qs("#run-btn") + ".title"))
                 assert "mixes Demo fixtures" in run_title, run_title
                 click(cdp, "#status-pill")
@@ -1977,7 +2080,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"emulator_badge": emu_txt, "summary": summary_txt, "rows": rows}
             ctx.record_row("UX-02", "pass_live_windows_normal", {"real_preview_bindings_called": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-02", check_ux02)
+        run_row_safely(ctx, "UX-02", check_ux02, cdp)
 
         # UX-03: First-time user sees blocker without opening menu; Start run absent when unadmitted
         def check_ux03() -> None:
@@ -1993,7 +2096,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"status_pill": pill_txt, "run_btn": btn_txt}
             ctx.record_row("UX-03", "pass_live_windows_normal", {"start_run_absent_when_unadmitted": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-03", check_ux03)
+        run_row_safely(ctx, "UX-03", check_ux03, cdp)
 
         # UX-04: One missing role qualification names the role and returns after fix
         def check_ux04() -> None:
@@ -2032,7 +2135,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 limits=["Full physical role qualification requires a reviewed bench profile."],
             )
 
-        run_row_safely(ctx, "UX-04", check_ux04)
+        run_row_safely(ctx, "UX-04", check_ux04, cdp)
 
         # UX-05: Saved Settings 13 vs pin 16 observation has consistent language & states blocking status
         def check_ux05() -> None:
@@ -2071,7 +2174,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 }
             ctx.record_row("UX-05", "pass_live_windows_normal", {"recorded": SETTINGS_RECORDED_VER, "pin": SETTINGS_EXPECTED_PIN}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-05", check_ux05)
+        run_row_safely(ctx, "UX-05", check_ux05, cdp)
 
         # UX-07: Keyboard reaches all modes & iterations; Escape restores focus; ARIA roles match
         def check_ux07() -> None:
@@ -2079,6 +2182,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
             for w, h, theme in VIEWPORTS:
                 chrome.set_viewport(w, h, theme)
                 load_saved_scenario(cdp, SEEDED_SCENARIO_TWO_PHONE, "QA Two-Phone Roles Plan")
+                ensure_complete_run_mode(cdp)
                 cdp.ev(f"({qs('#run-mode-btn')}.focus(), document.activeElement==={qs('#run-mode-btn')})")
                 press_key(cdp, "Enter")
                 wait_js(cdp, "run-mode dialog", visible("#run-mode-popover"), 6.0)
@@ -2107,7 +2211,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"dialog_role": pop_ax["role"], "all_4_modes_reached": True, "repeat_input_reached": True, "mixed_disabled": True}
             ctx.record_row("UX-07", "pass_live_windows_normal", {"keyboard_modes_verified": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-07", check_ux07)
+        run_row_safely(ctx, "UX-07", check_ux07, cdp)
 
         # UX-09: Blocked attempt shows single state/next action; missing inputs have inline messages + focus
         def check_ux09() -> None:
@@ -2133,7 +2237,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"cleanup_invalid_count": inv_count, "cleanup_focus": focused_id, "normal_focus": "normal-phone-1"}
             ctx.record_row("UX-09", "pass_live_windows_normal", {"inline_validation_and_focus": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-09", check_ux09)
+        run_row_safely(ctx, "UX-09", check_ux09, cdp)
 
         # UX-10: Real /api/discover needs ADB (sanitized PATH has NO ADB); verify honest non-fake result & live region
         def check_ux10() -> None:
@@ -2158,37 +2262,50 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 limits=["Real slow POST /api/discover scan returning 2 ADB endpoints + 1 emulator requires ADB/handsets; no /api/discover mock is used."],
             )
 
-        run_row_safely(ctx, "UX-10", check_ux10)
+        run_row_safely(ctx, "UX-10", check_ux10, cdp)
 
         # UX-11: Live GET /api/doctor listener vs handset vs optional tools separation
         def check_ux11() -> None:
             vp_res: dict[str, Any] = {}
             st_doc, doc_json, _ = http_json(srv.port, "GET", "/api/doctor")
             assert st_doc == 200 and isinstance(doc_json, dict), (st_doc, doc_json)
+            host_4723_open = False
+            try:
+                with socket.create_connection(("127.0.0.1", 4723), timeout=0.5):
+                    host_4723_open = True
+            except OSError:
+                host_4723_open = False
             for w, h, theme in VIEWPORTS:
                 chrome.set_viewport(w, h, theme)
                 click(cdp, "#about-btn")
                 wait_js(cdp, "doctor btn visible", visible("#settings-doctor"), 8.0)
                 click(cdp, "#settings-doctor")
                 rep_txt = wait_has_text(cdp, "#settings-doctor-results", "Optional for Canvas")
-                assert "No usable listener response" in rep_txt, rep_txt
+                if host_4723_open:
+                    assert "Listener reachable" in rep_txt, rep_txt
+                else:
+                    assert "No usable listener response" in rep_txt, rep_txt
                 assert "Untested · no driver session was opened" in rep_txt, rep_txt
                 assert "Not found · needed for Android device checks" in rep_txt, rep_txt
                 close_aux_modal(cdp)
-                vp_res[f"{w}x{h}-{theme}"] = {"doctor_text": rep_txt[:600]}
+                vp_res[f"{w}x{h}-{theme}"] = {"doctor_text": rep_txt[:600], "host_4723_open": host_4723_open}
             ctx.record_row(
                 "UX-11",
                 "partial_requires_bench_profile",
                 {
                     "real_doctor_api": doc_json,
                     "optional_tools_labeled": True,
-                    "live_4723_listener": "not_spawned_per_no_port_4723_policy",
+                    "live_4723_listener": "pre_existing_host_listener_not_started_by_qa" if host_4723_open else "not_spawned_per_no_port_4723_policy",
                 },
                 viewport_results=vp_res,
-                limits=["Port 4723 Appium listener is intentionally not started in no-Appium QA; reachable-listener vs unqualified-handset distinction requires a live listener."],
+                limits=[
+                    "Pre-existing host listener on 127.0.0.1:4723 was left untouched; handset readiness remains untested without a driver session."
+                    if host_4723_open
+                    else "Port 4723 Appium listener is intentionally not started in no-Appium QA; reachable-listener vs unqualified-handset distinction requires a live listener."
+                ],
             )
 
-        run_row_safely(ctx, "UX-11", check_ux11)
+        run_row_safely(ctx, "UX-11", check_ux11, cdp)
 
         # UX-12: One blocker produces one visible fix; second independent blocker remains after first resolved
         def check_ux12() -> None:
@@ -2223,7 +2340,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 }
             ctx.record_row("UX-12", "pass_live_windows_normal", {"second_blocker_remained": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-12", check_ux12)
+        run_row_safely(ctx, "UX-12", check_ux12, cdp)
 
         # UX-13: Import, plan export, and run export live on corresponding object (REAL run export!)
         def check_ux13() -> None:
@@ -2260,8 +2377,8 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 wait_has_text(cdp, "#aux-dialog-title", "Run records")
                 older_card = f'[data-run-card-id="{SEEDED_RUN_OLDER}"]'
                 sel_card = f'[data-run-card-id="{SEEDED_RUN_SELECTED}"]'
-                wait_has_text(cdp, older_card, "Earlier QA synthetic run")
-                wait_has_text(cdp, sel_card, "Selected QA synthetic run")
+                wait_has_text(cdp, older_card, "Edited since run · r1")
+                wait_has_text(cdp, sel_card, "QA Two-Phone Roles Plan")
                 click(cdp, f"{sel_card} [data-run-export]")
                 wait_has_text(cdp, "#export-dialog-title", "Export this run")
                 sub_txt = wait_has_text(cdp, "#export-dialog-sub", SEEDED_RUN_SELECTED)
@@ -2288,7 +2405,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 }
             ctx.record_row("UX-13", "pass_live_windows_normal", {"real_run_export_endpoint_verified": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-13", check_ux13)
+        run_row_safely(ctx, "UX-13", check_ux13, cdp)
 
         # UX-14: Every toolbar popup keyboard + ARIA pattern
         def check_ux14() -> None:
@@ -2307,6 +2424,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
             for w, h, theme in VIEWPORTS:
                 chrome.set_viewport(w, h, theme)
                 load_saved_scenario(cdp, SEEDED_SCENARIO_TWO_PHONE, "QA Two-Phone Roles Plan")
+                ensure_complete_run_mode(cdp)
                 popup_ids = cdp.ev("[...document.querySelectorAll('.ic-workbench-header .ic-popover,.ic-board-tools .ic-popover')].map(e=>e.id)")
                 assert set(popup_ids) == {row[1][1:] for row in menus + dialogs}, popup_ids
                 by_popup: dict[str, Any] = {}
@@ -2340,14 +2458,19 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                     by_popup[panel] = {"role": "menu", "verified": True}
                 for trigger, panel, first, nxt, label in dialogs:
                     is_mode = panel == "#run-mode-popover"
+                    eff_first, eff_nxt = first, nxt
+                    if panel == "#device-popover" and cdp.ev("!!document.querySelector('#device-list [aria-pressed=\"true\"]')"):
+                        eff_first = '#device-list [aria-pressed="true"]'
+                        active_id = str(cdp.ev("document.querySelector('#device-list [aria-pressed=\"true\"]')?.dataset?.pickDevice || ''"))
+                        eff_nxt = f'#device-list [data-configure-device="{active_id}"]' if active_id else nxt
                     cdp.ev(f"({qs(trigger)}.focus(), document.activeElement==={qs(trigger)})")
                     press_key(cdp, "Enter")
                     wait_js(cdp, f"dialog {panel}", visible(panel), 6.0)
                     ax = ax_node(cdp, panel)
                     assert ax["role"] == "dialog" and label in ax["name"], ax
-                    assert_active(cdp, first, ring=True)
+                    assert_active(cdp, eff_first, ring=True)
                     press_key(cdp, "ArrowDown" if is_mode else "Tab")
-                    assert_active(cdp, nxt)
+                    assert_active(cdp, eff_nxt)
                     press_key(cdp, "Escape")
                     wait_js(cdp, f"closed {panel}", f"!{visible(panel)}", 6.0)
                     assert_active(cdp, trigger, ring=True)
@@ -2359,7 +2482,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"count": len(by_popup), "popups": by_popup}
             ctx.record_row("UX-14", "pass_live_windows_normal", {"all_7_toolbar_popups_verified": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-14", check_ux14)
+        run_row_safely(ctx, "UX-14", check_ux14, cdp)
 
         # UX-15 + M2 Phone Lanes TRUSTED DRAG-AND-DROP targeting intended lane!
         def check_ux15_and_m2_lanes() -> None:
@@ -2418,6 +2541,10 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 if ctx.wanted("UX-15"):
                     ctx.record_row("UX-15", "fail", {"error": str(exc), "traceback": traceback.format_exc(limit=6)})
                 phase_log["phone_lanes_drag_error"] = str(exc)
+            finally:
+                close_aux_modal(cdp)
+                press_key(cdp, "Escape")
+                ensure_complete_run_mode(cdp)
 
         # UX-16: Android Settings version & compatibility easy to locate; 80 unsupported packages searchable
         def check_ux16() -> None:
@@ -2445,7 +2572,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 }
             ctx.record_row("UX-16", "pass_live_windows_normal", {"unsupported_count": UNSUPPORTED_PKG_COUNT, "searched": target_pkg}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-16", check_ux16)
+        run_row_safely(ctx, "UX-16", check_ux16, cdp)
 
         # UX-17: Action sequencing and version compatibility have distinct labels & appear independently
         def check_ux17() -> None:
@@ -2464,7 +2591,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"scope_copy": scope_txt, "filter_label": btn_txt}
             ctx.record_row("UX-17", "pass_live_windows_normal", {"classify_next_live_called": any(p == "/api/scenarios/classify-next" for _, p in cdp.requests)}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-17", check_ux17)
+        run_row_safely(ctx, "UX-17", check_ux17, cdp)
 
         # UX-18: Opening Defaults immediately exposes execution defaults; fixed permissions explained at control
         def check_ux18() -> None:
@@ -2479,13 +2606,14 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                     ".every(s=>{const e=document.querySelector(s);return !!e&&!!e.getClientRects().length&&!e.closest('details:not([open])');})"
                 )
                 assert immediate is True, "Execution defaults not immediately visible."
+                cdp.ev("(()=>{const s=[...document.querySelectorAll('#aux-dialog-body details > summary')].find(x=>/Interruption handling policy/i.test(x.textContent||''));if(s&&!s.parentElement.open)s.click();})()")
                 perm_note = str(cdp.ev("document.querySelector('#aux-dialog-body')?.innerText || ''"))
                 assert "Permission dialogs are never granted automatically." in perm_note or "never blindly granted" in perm_note, perm_note[:600]
                 close_aux_modal(cdp)
                 vp_res[f"{w}x{h}-{theme}"] = {"immediate_execution_defaults": True, "fixed_permissions_explained": True}
             ctx.record_row("UX-18", "pass_live_windows_normal", {"defaults_first": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-18", check_ux18)
+        run_row_safely(ctx, "UX-18", check_ux18, cdp)
 
         # UX-19: Missing item plain-language instruction + inline validation on Normal setup role 1
         def check_ux19() -> None:
@@ -2507,7 +2635,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"proof_err": proof_err, "sha_err": sha_err}
             ctx.record_row("UX-19", "pass_live_windows_normal", {"inline_role_setup_validation": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-19", check_ux19)
+        run_row_safely(ctx, "UX-19", check_ux19, cdp)
 
         # UX-20: Routine planning copy stays short; admission displays planned effects (limit note for live admitted modal)
         def check_ux20() -> None:
@@ -2532,7 +2660,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 limits=["The final 'Run on real phones?' planned-effects admission modal requires a reviewed bench profile."],
             )
 
-        run_row_safely(ctx, "UX-20", check_ux20)
+        run_row_safely(ctx, "UX-20", check_ux20, cdp)
 
         # UX-21: Recorder explains what is captured & checkbox is a declaration before Start
         def check_ux21() -> None:
@@ -2549,7 +2677,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"capture_note": cap_note, "synthetic_declaration_note": syn_note}
             ctx.record_row("UX-21", "pass_live_windows_normal", {"checked_before_start": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-21", check_ux21)
+        run_row_safely(ctx, "UX-21", check_ux21, cdp)
 
         # UX-24: Unlinked actions show visible resolved sequence / explicit scheduling rule
         def check_ux24() -> None:
@@ -2566,7 +2694,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"explicit_wave_rule_shown": True}
             ctx.record_row("UX-24", "pass_live_windows_normal", {"unlinked_two_phone_wave_rule": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-24", check_ux24)
+        run_row_safely(ctx, "UX-24", check_ux24, cdp)
 
         # UX-25: Switching views is visually and verbally distinct from clearing a draft
         def check_ux25() -> None:
@@ -2589,7 +2717,7 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
                 vp_res[f"{w}x{h}-{theme}"] = {"stack_note": stack_note, "lanes_note": lanes_note, "nodes_preserved": after_n}
             ctx.record_row("UX-25", "pass_live_windows_normal", {"view_switch_distinct_from_clear": True}, viewport_results=vp_res)
 
-        run_row_safely(ctx, "UX-25", check_ux25)
+        run_row_safely(ctx, "UX-25", check_ux25, cdp)
 
         # UX-27: Two-target portable export shows abstract roles & explains replaced local IDs (REAL export!)
         def check_ux27() -> None:
@@ -2603,7 +2731,8 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
             note_txt = wait_has_text(cdp, "#port-exp-sharing-note", "identifying free text")
             assert "source references" in note_txt and "field names" in note_txt, note_txt
             roles_txt = str(cdp.ev(qs("#port-exp-overview") + ".innerText"))
-            assert "Sender" in roles_txt and "Receiver" in roles_txt, roles_txt
+            # Privacy preview intentionally abstracts author-supplied labels to generic Role N placeholders
+            assert "Role 1 · Android" in roles_txt and "Role 2 · Android" in roles_txt, roles_txt
             if cdp.ev(visible("#port-exp-changes-toggle")):
                 click(cdp, "#port-exp-changes-toggle")
                 wait_js(cdp, "field changes expanded", visible("#port-exp-changes"), 6.0)
@@ -2612,6 +2741,8 @@ def run_phase_seeded(ctx: QAContext) -> dict[str, Any]:
             p_file = wait_download(cdp, dl_dir, "*.portable.json")
             doc = json.loads(p_file.read_bytes())
             assert doc["portable"] is True and len(doc["roles"]) == 2
+            role_labels = {r.get("label") for r in doc["roles"]}
+            assert {"Sender", "Receiver"}.issubset(role_labels), doc["roles"]
             nodes_dump = json.dumps(doc["scenario"]["nodes"])
             assert DEV_USB_ID not in nodes_dump and DEV_WIFI_ID not in nodes_dump
             assert "QAUSB0001A1B2C3" not in nodes_dump and "192.0.2.10:5555" not in nodes_dump

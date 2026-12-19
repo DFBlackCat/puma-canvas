@@ -81,6 +81,14 @@ function Get-TempIsolatedEnv([string]$Root) {
     $tempDir = Join-Path $Root 'Temp'
     $homeDir = Join-Path $Root 'Home'
     New-Item -ItemType Directory -Path $localApp, $appData, $tempDir, $homeDir -Force | Out-Null
+    $safePathParts = @("$env:WINDIR\System32", "$env:WINDIR", "$env:WINDIR\System32\WindowsPowerShell\v1.0")
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($gitCmd -and $gitCmd.Source) {
+        $gitDir = Split-Path -Parent $gitCmd.Source
+        if (!(Test-Path (Join-Path $gitDir 'adb.exe')) -and !(Test-Path (Join-Path $gitDir 'appium.cmd'))) {
+            $safePathParts += $gitDir
+        }
+    }
     return [ordered]@{
         LOCALAPPDATA = $localApp
         APPDATA = $appData
@@ -88,7 +96,7 @@ function Get-TempIsolatedEnv([string]$Root) {
         TMP = $tempDir
         USERPROFILE = $homeDir
         HOME = $homeDir
-        PATH = "$env:WINDIR\System32;$env:WINDIR;$env:WINDIR\System32\WindowsPowerShell\v1.0"
+        PATH = ($safePathParts -join ';')
     }
 }
 
@@ -129,6 +137,9 @@ $m1 = [ordered]@{
 
 $exitCode = 0
 try {
+    # Capture host Chrome path env for IsCustomUserDataDir check strictly on chrome.exe (never passed to Canvas server).
+    [Environment]::SetEnvironmentVariable('QA_CHROME_HOST_LOCALAPPDATA', $env:LOCALAPPDATA, 'Process')
+    [Environment]::SetEnvironmentVariable('QA_CHROME_HOST_USERPROFILE', $env:USERPROFILE, 'Process')
     # Isolate process environment before any child launch; ensure zero ADB/Appium in PATH.
     $iso = Get-TempIsolatedEnv (Join-Path $resolvedOutput 'ps-isolated-env')
     foreach ($k in $iso.Keys) {
