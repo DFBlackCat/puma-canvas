@@ -10,12 +10,109 @@ export function bindBoardInteractions({
   renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
   screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport, snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
   toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
-  dismissLongRunPrompt = () => {}, reopenLongRunPrompt = () => {}
+  dismissLongRunPrompt = () => {}, reopenLongRunPrompt = () => {},
+  getTrackControl = () => ({ locked: false, muted: false }),
+  toggleTrackControl = () => {},
+  retimeTimelineNode = () => false,
+  adjustNodeWaitMs = () => false,
+  rippleDeleteNodes = () => 0,
+  toggleTimelineRippleMode = () => {},
 }) {
+  const LOCKED_TRACK_TOAST = "Unlock this phone track before editing or moving its steps.";
   const vp = $("#canvas-viewport");
   let activeContextMenu = null;
   let contextMenuReturnFocus = null;
+  let activeWaitPopover = null;
+  let trimDrag = null;
   let lastSnapHoverNodeId = "";
+
+  const nodePhonesOf = (node) => {
+    if (!node) return [];
+    return [...new Set([node.device_id, node.target_device_id,
+      ...Object.values(node.blueprint?.role_bindings || {})].filter(Boolean))];
+  };
+  const isNodeLocked = (node) => nodePhonesOf(node).some((pid) => Boolean(getTrackControl(pid)?.locked));
+  const isNodeLockedById = (nodeId) => isNodeLocked((state.scenario.nodes || []).find((n) => n.id === nodeId));
+  const formatWaitSeconds = (ms) => {
+    const v = Math.max(0, Number(ms) || 0);
+    return v >= 1000 ? `${Math.round(v / 100) / 10}s` : `${Math.round(v)}ms`;
+  };
+  const closeWaitEditPopover = () => {
+    if (activeWaitPopover) {
+      activeWaitPopover.remove();
+      activeWaitPopover = null;
+    }
+  };
+  const openWaitEditPopover = (nodeId, anchorEl) => {
+    closeWaitEditPopover();
+    closeContextMenu();
+    if (guardMatchingRunOverlayEdit("edit step wait delay")) return;
+    const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+    if (!node) return;
+    if (isNodeLocked(node)) {
+      toast(LOCKED_TRACK_TOAST);
+      return;
+    }
+    const curSec = Math.round((Math.max(0, Number(node.timing?.delay_before_ms || 0) || 0)) / 100) / 10;
+    const pop = document.createElement("div");
+    pop.className = "ic-popover ic-tl-wait-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", `Wait delay before ${node.label}`);
+    pop.innerHTML = `
+      <form class="ic-tl-wait-form">
+        <label class="ic-tl-wait-label">Wait before step (seconds)</label>
+        <input type="number" class="ic-tl-wait-input" min="0" max="300" step="0.5" value="${esc(String(curSec))}" aria-label="Wait seconds">
+        <div class="ic-tl-wait-chips">
+          <button type="button" class="ic-btn-xs" data-wait-chip="0">0s</button>
+          <button type="button" class="ic-btn-xs" data-wait-delta="1">+1s</button>
+          <button type="button" class="ic-btn-xs" data-wait-delta="5">+5s</button>
+          <button type="button" class="ic-btn-xs" data-wait-delta="10">+10s</button>
+        </div>
+        <div class="ic-tl-wait-actions">
+          <button type="button" class="ic-btn-xs" data-wait-cancel>Cancel</button>
+          <button type="submit" class="ic-pill ic-pill-run ic-btn-xs">Apply</button>
+        </div>
+      </form>
+    `;
+    document.body.appendChild(pop);
+    const anchorRect = anchorEl?.getBoundingClientRect?.() || { left: 24, bottom: 80 };
+    const popRect = pop.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(anchorRect.left, window.innerWidth - popRect.width - pad));
+    const top = Math.max(pad, Math.min(anchorRect.bottom + 6, window.innerHeight - popRect.height - pad));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    activeWaitPopover = pop;
+    const input = pop.querySelector(".ic-tl-wait-input");
+    input?.focus();
+    input?.select();
+
+    pop.addEventListener("click", (ev) => {
+      const chip = ev.target.closest("[data-wait-chip]");
+      if (chip && input) {
+        input.value = String(Number(chip.dataset.waitChip || 0));
+        input.focus();
+        return;
+      }
+      const delta = ev.target.closest("[data-wait-delta]");
+      if (delta && input) {
+        const cur = Math.max(0, Number(input.value || 0) || 0);
+        input.value = String(Math.min(300, Math.round((cur + Number(delta.dataset.waitDelta || 0)) * 10) / 10));
+        input.focus();
+        return;
+      }
+      if (ev.target.closest("[data-wait-cancel]")) {
+        closeWaitEditPopover();
+      }
+    });
+    pop.querySelector("form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const rawSec = Number(input?.value ?? 0);
+      const ms = Math.max(0, Math.min(300000, Math.round((Number.isFinite(rawSec) ? rawSec : 0) * 1000)));
+      closeWaitEditPopover();
+      adjustNodeWaitMs(nodeId, ms, { absolute: true, pushUndo: true, notify: true });
+    });
+  };
   const closeContextMenu = ({ restoreFocus = false } = {}) => {
     if (activeContextMenu) {
       activeContextMenu.remove();
@@ -209,6 +306,10 @@ export function bindBoardInteractions({
         void refreshNextCompat();
       } else if (action === "del") {
         if (guardMatchingRunOverlayEdit("delete block")) return;
+        if (isNodeLockedById(node.id)) {
+          toast(LOCKED_TRACK_TOAST);
+          return;
+        }
         snapshotHistory();
         state.scenario.nodes = state.scenario.nodes.filter((n) => n.id !== node.id);
         state.scenario.edges = state.scenario.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
@@ -219,6 +320,93 @@ export function bindBoardInteractions({
       }
     });
   };
+
+  // Capture-phase timeline NLE controls so clicks never bubble into toolbar-interactions openNodeConfig.
+  vp.addEventListener("click", (event) => {
+    const lockBtn = event.target.closest("[data-lane-lock]");
+    if (lockBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTrackControl(lockBtn.dataset.laneLock, "locked");
+      return;
+    }
+    const muteBtn = event.target.closest("[data-lane-mute]");
+    if (muteBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTrackControl(muteBtn.dataset.laneMute, "muted");
+      return;
+    }
+    const rippleToggle = event.target.closest("[data-ripple-toggle]");
+    if (rippleToggle) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTimelineRippleMode();
+      return;
+    }
+    const rippleDel = event.target.closest("[data-ripple-delete]");
+    if (rippleDel) {
+      event.preventDefault();
+      event.stopPropagation();
+      rippleDeleteNodes([rippleDel.dataset.rippleDelete]);
+      return;
+    }
+    const waitEditBtn = event.target.closest("[data-edit-wait]");
+    if (waitEditBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      openWaitEditPopover(waitEditBtn.dataset.editWait, waitEditBtn);
+      return;
+    }
+    if (event.target.closest("[data-retime-wait]")) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const addLaneBtn = event.target.closest("[data-add-lane-step]");
+    if (addLaneBtn && getTrackControl(addLaneBtn.dataset.addLaneStep)?.locked) {
+      event.preventDefault();
+      event.stopPropagation();
+      toast(LOCKED_TRACK_TOAST);
+      return;
+    }
+    const chainBtn = event.target.closest("[data-chain-next-from]");
+    if (chainBtn && getTrackControl(chainBtn.dataset.chainNextPhone)?.locked) {
+      event.preventDefault();
+      event.stopPropagation();
+      toast(LOCKED_TRACK_TOAST);
+    }
+  }, true);
+
+  // Capture-phase trim handle pointer drag (left-edge wait-delay trim).
+  vp.addEventListener("pointerdown", (e) => {
+    const trim = e.target.closest("[data-retime-wait]");
+    if (!trim || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeWaitEditPopover();
+    closeContextMenu();
+    const nodeId = trim.dataset.retimeWait;
+    if (guardMatchingRunOverlayEdit("adjust step wait delay")) return;
+    const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+    if (!node) return;
+    if (isNodeLocked(node)) {
+      toast(LOCKED_TRACK_TOAST);
+      return;
+    }
+    const origMs = Math.max(0, Number(node.timing?.delay_before_ms || 0) || 0);
+    const badgeEl = document.createElement("div");
+    badgeEl.className = "ic-tl-wait-float";
+    badgeEl.setAttribute("role", "status");
+    badgeEl.setAttribute("aria-live", "polite");
+    badgeEl.textContent = origMs > 0 ? `+${formatWaitSeconds(origMs)} wait` : "0s wait";
+    badgeEl.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - 140))}px`;
+    badgeEl.style.top = `${Math.max(8, e.clientY - 30)}px`;
+    document.body.appendChild(badgeEl);
+    trim.classList.add("is-trimming");
+    try { trim.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    trimDrag = { nodeId, startX: e.clientX, origMs, nextMs: origMs, badgeEl, handleEl: trim };
+  }, true);
 
   vp.addEventListener("click", event => {
     const renameBtn = event.target.closest("[data-rename-group]");
@@ -241,6 +429,10 @@ export function bindBoardInteractions({
       event.preventDefault();
       if (guardMatchingRunOverlayEdit("assign a blueprint role")) return;
       const nodeId = button.dataset.bpNodeId || button.closest("[data-node-id]")?.dataset.nodeId;
+      if (nodeId && isNodeLockedById(nodeId)) {
+        toast(LOCKED_TRACK_TOAST);
+        return;
+      }
       if (nodeId) openQuickDevicePicker(nodeId, button, { bpRoleId: button.dataset.assignBlueprintRole });
       return;
     }
@@ -252,12 +444,61 @@ export function bindBoardInteractions({
       // detail === 0 handles keyboard Enter/Space and programmatic clicks.
       if (event.detail !== 0) return;
       if (guardMatchingRunOverlayEdit("change device assignment")) return;
+      if (quickBtn.dataset.quickDevice && isNodeLockedById(quickBtn.dataset.quickDevice)) {
+        toast(LOCKED_TRACK_TOAST);
+        return;
+      }
       if (quickBtn.dataset.quickDevice) openQuickDevicePicker(quickBtn.dataset.quickDevice, quickBtn);
     }
   });
   const dropLane = event => event.target.closest("section[data-phone-lane]");
-  const clearLaneHighlights = () => $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
+  const clearLaneHighlights = () => {
+    $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
+    $$(".ic-timeline-cell.is-retime-target").forEach(cell => cell.classList.remove("is-retime-target"));
+  };
+  vp.addEventListener("dragstart", (e) => {
+    if (e.target.closest?.("[data-retime-wait]")) {
+      e.preventDefault();
+      return;
+    }
+    const card = e.target.closest?.("[data-timeline-node-id]");
+    if (!card) return;
+    const nid = card.dataset.timelineNodeId || "";
+    if (!nid) return;
+    if (isNodeLockedById(nid)) {
+      e.preventDefault();
+      toast(LOCKED_TRACK_TOAST);
+      return;
+    }
+    if (isMatchingRunOverlayActive()) {
+      e.preventDefault();
+      guardMatchingRunOverlayEdit("retime timeline step");
+      return;
+    }
+    pointerState.draggingTimelineNodeId = nid;
+    e.dataTransfer.setData("application/x-puma-timeline-node", nid);
+    e.dataTransfer.effectAllowed = "move";
+    card.classList.add("is-dragging-timeline");
+  });
+  vp.addEventListener("dragend", () => {
+    pointerState.draggingTimelineNodeId = "";
+    clearLaneHighlights();
+    $$(".is-dragging-timeline").forEach(el => el.classList.remove("is-dragging-timeline"));
+  });
   vp.addEventListener("dragover", (e) => {
+    const isTimelineDrag = e.dataTransfer.types.includes("application/x-puma-timeline-node");
+    if (isTimelineDrag) {
+      e.preventDefault();
+      clearLaneHighlights();
+      const cell = e.target.closest?.("[data-phone-lane][data-stage-col]");
+      if (!cell || getTrackControl(cell.dataset.phoneLane)?.locked) {
+        e.dataTransfer.dropEffect = "none";
+        return;
+      }
+      cell.classList.add("is-retime-target");
+      e.dataTransfer.dropEffect = "move";
+      return;
+    }
     const isActionDrag = e.dataTransfer.types.includes("application/x-puma-action");
     const isBpDrag = e.dataTransfer.types.includes("application/x-puma-blueprint");
     if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); return; }
@@ -271,6 +512,10 @@ export function bindBoardInteractions({
       hint.hidden = true;
       const lane = dropLane(e);
       clearLaneHighlights();
+      if (lane && getTrackControl(lane.dataset.phoneLane)?.locked) {
+        e.dataTransfer.dropEffect = "none";
+        return;
+      }
       lane?.classList.add("is-drop-target");
       e.dataTransfer.dropEffect = lane ? "copy" : "none";
       return;
@@ -339,6 +584,18 @@ export function bindBoardInteractions({
       }
       return;
     }
+    const timelineNodeId = e.dataTransfer.getData("application/x-puma-timeline-node") || pointerState.draggingTimelineNodeId || "";
+    if (timelineNodeId) {
+      e.preventDefault();
+      clearLaneHighlights();
+      $$(".is-dragging-timeline").forEach(el => el.classList.remove("is-dragging-timeline"));
+      pointerState.draggingTimelineNodeId = "";
+      if (guardMatchingRunOverlayEdit("retime timeline step")) return;
+      const cell = e.target.closest?.("[data-phone-lane][data-stage-col]");
+      if (!cell) return;
+      retimeTimelineNode(timelineNodeId, cell.dataset.phoneLane, Number(cell.dataset.stageCol));
+      return;
+    }
     const rawAct = e.dataTransfer.getData("application/x-puma-action");
     const rawBp = e.dataTransfer.getData("application/x-puma-blueprint");
     lastSnapHoverNodeId = "";
@@ -361,6 +618,11 @@ export function bindBoardInteractions({
         toast("Drop this inside a named phone lane.");
         return;
       }
+      const laneId = lane.dataset.phoneLane;
+      if (getTrackControl(laneId)?.locked) {
+        toast(LOCKED_TRACK_TOAST);
+        return;
+      }
       let item;
       try {
         item = rawBp ? { ...JSON.parse(rawBp), kind: "blueprint" } : { ...JSON.parse(rawAct), kind: "action" };
@@ -368,7 +630,6 @@ export function bindBoardInteractions({
         toast("That item could not be added.");
         return;
       }
-      const laneId = lane.dataset.phoneLane;
       const stageCell = e.target.closest("[data-stage-col]");
       let connectFromId = state.phoneLaneChainFrom || "";
       if (!connectFromId && stageCell) {
@@ -442,13 +703,23 @@ export function bindBoardInteractions({
     if (activeContextMenu && !e.target.closest?.(".ic-context-menu")) {
       closeContextMenu();
     }
+    if (activeWaitPopover && !e.target.closest?.(".ic-tl-wait-pop")) {
+      closeWaitEditPopover();
+    }
   }, true);
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activeWaitPopover) {
+      closeWaitEditPopover();
+      return;
+    }
     if (e.key === "Escape" && activeContextMenu) {
       closeContextMenu({ restoreFocus: true });
     }
   });
-  vp.addEventListener("scroll", closeContextMenu, true);
+  vp.addEventListener("scroll", () => {
+    closeContextMenu();
+    closeWaitEditPopover();
+  }, true);
 
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
@@ -584,6 +855,17 @@ export function bindBoardInteractions({
   });
 
   window.addEventListener("pointermove", (e) => {
+    if (trimDrag) {
+      const dx = e.clientX - trimDrag.startX;
+      const stepMs = e.shiftKey ? 5000 : 1000;
+      const steps = Math.round(dx / 16);
+      const nextMs = Math.max(0, Math.min(300000, trimDrag.origMs + steps * stepMs));
+      trimDrag.nextMs = nextMs;
+      trimDrag.badgeEl.textContent = `${nextMs > 0 ? `+${formatWaitSeconds(nextMs)} wait` : "0s wait"}${e.shiftKey ? " · 5s" : ""}`;
+      trimDrag.badgeEl.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - 150))}px`;
+      trimDrag.badgeEl.style.top = `${Math.max(8, e.clientY - 30)}px`;
+      return;
+    }
     if (!pointerState.dragMode) return;
     if (pointerState.dragMode === "wire") {
       const pt = screenToCanvas(e.clientX, e.clientY);
@@ -600,6 +882,13 @@ export function bindBoardInteractions({
       const dx = pt.x - pointerState.dragMode.startPt.x;
       const dy = pt.y - pointerState.dragMode.startPt.y;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      if (Object.keys(pointerState.dragMode.origins).some((id) => isNodeLockedById(id))) {
+        if (!pointerState.dragMode.lockWarned) {
+          pointerState.dragMode.lockWarned = true;
+          toast(LOCKED_TRACK_TOAST);
+        }
+        return;
+      }
       if (!pointerState.dragMode.snapshotted) {
         snapshotHistory();
         pointerState.dragMode.snapshotted = true;
@@ -625,6 +914,16 @@ export function bindBoardInteractions({
   });
 
   window.addEventListener("pointerup", async (e) => {
+    if (trimDrag) {
+      const done = trimDrag;
+      trimDrag = null;
+      done.handleEl?.classList.remove("is-trimming");
+      done.badgeEl?.remove();
+      if (done.nextMs !== done.origMs) {
+        adjustNodeWaitMs(done.nodeId, done.nextMs, { absolute: true, pushUndo: true, notify: true });
+      }
+      return;
+    }
     if (!pointerState.dragMode) return;
     if (pointerState.dragMode === "wire") {
       const targetNode = e.target.closest(".ic-node");
@@ -715,6 +1014,12 @@ export function bindBoardInteractions({
       void applyFix(fix);
     } else if (pointerState.dragMode.type === "nodes" && !pointerState.dragMode.snapshotted && pointerState.dragMode.quickDeviceId) {
       if (guardMatchingRunOverlayEdit("change device assignment")) { pointerState.dragMode = null; vp.classList.remove("ic-panning"); return; }
+      if (isNodeLockedById(pointerState.dragMode.quickDeviceId)) {
+        toast(LOCKED_TRACK_TOAST);
+        pointerState.dragMode = null;
+        vp.classList.remove("ic-panning");
+        return;
+      }
       const el = $(`[data-quick-device="${CSS.escape(pointerState.dragMode.quickDeviceId)}"]`);
       if (el) openQuickDevicePicker(pointerState.dragMode.quickDeviceId, el);
     }
@@ -842,6 +1147,26 @@ export function bindBoardInteractions({
     const bpRoleId = pointerState.quickDeviceBpRoleId || "";
     const node = state.scenario.nodes.find((n) => n.id === nodeId);
     if (node) {
+      if (isNodeLocked(node)) {
+        $("#quick-device-pop").hidden = true;
+        pointerState.quickDeviceNodeId = "";
+        pointerState.quickDeviceBpRoleId = "";
+        toast(LOCKED_TRACK_TOAST);
+        return;
+      }
+      if (!clearBtn) {
+        const roleId = btn.dataset.qdRole || "";
+        const targetDid = roleId
+          ? ((state.scenario.phone_roles || []).find((r) => r.role_id === roleId)?.device_id || "")
+          : (btn.dataset.qdPick || "");
+        if (targetDid && getTrackControl(targetDid)?.locked) {
+          $("#quick-device-pop").hidden = true;
+          pointerState.quickDeviceNodeId = "";
+          pointerState.quickDeviceBpRoleId = "";
+          toast(LOCKED_TRACK_TOAST);
+          return;
+        }
+      }
       snapshotHistory();
       if (bpRoleId) {
         node.blueprint = node.blueprint || {};
@@ -910,8 +1235,16 @@ export function bindBoardInteractions({
     zoomAround(nextZoom, cx, cy);
   }, { passive: false });
 
+  window.addEventListener("pointercancel", () => {
+    if (!trimDrag) return;
+    trimDrag.handleEl?.classList.remove("is-trimming");
+    trimDrag.badgeEl?.remove();
+    trimDrag = null;
+  });
+
   window.addEventListener("resize", () => {
     closeContextMenu();
+    closeWaitEditPopover();
     positionRunOverlayPill();
     if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
       positionExecNodePopover(null, state.execPopoverNodeId);

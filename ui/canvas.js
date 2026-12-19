@@ -107,6 +107,7 @@ const state = {
   editingGroupId: "",
   selectGroupMode: false,
   phoneLaneChainFrom: "",
+  timelineRippleMode: false,
   activeRunId: "",
   lastRunId: "",
   activeRun: null,
@@ -164,6 +165,18 @@ function setStoredReviewer(val) {
   } catch { /* ignore storage errors */ }
 }
 
+function normalizedTrackControls(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const key of Object.keys(src).sort()) {
+    const entry = src[key];
+    if (entry?.locked || entry?.muted) {
+      out[key] = { locked: Boolean(entry.locked), muted: Boolean(entry.muted) };
+    }
+  }
+  return out;
+}
+
 function scenarioDirtyFingerprint(scn = state.scenario) {
   const s = scn || {};
   return JSON.stringify({
@@ -171,6 +184,7 @@ function scenarioDirtyFingerprint(scn = state.scenario) {
     seed: Number(s.seed ?? 42),
     defaults: s.defaults || {}, defaults_overrides: s.defaults_overrides || [],
     params: s.params || {}, metadata: s.metadata || {}, phone_roles:s.phone_roles || [],
+    track_controls: normalizedTrackControls(s.track_controls),
     nodes: (s.nodes || []).map((n) => ({
       id: n.id, kind: n.kind, app_id: n.app_id, action_id: n.action_id,
       label: n.label, device_id: n.device_id, target_device_id: n.target_device_id, device_role_id:n.device_role_id, target_device_role_id:n.target_device_role_id,
@@ -374,7 +388,9 @@ async function api(route, data) {
 
 function draftSnapshot() {
   const { name, seed, nodes, edges, groups, defaults, defaults_overrides, metadata } = state.scenario;
+  const track_controls = normalizedTrackControls(state.scenario.track_controls);
   return JSON.stringify({ name, seed, nodes, edges, groups, defaults, defaults_overrides, metadata, phone_roles:state.scenario.phone_roles || [],
+    track_controls: Object.keys(track_controls).length ? track_controls : null,
     selection: Array.from(state.selectedNodes), edge: state.selectedEdgeId });
 }
 
@@ -385,8 +401,11 @@ function snapshotHistory() {
 }
 
 function restoreSnapshot(rawJson) {
-  const { selection = [], edge = "", ...snap } = JSON.parse(rawJson);
+  const { selection = [], edge = "", track_controls = null, ...snap } = JSON.parse(rawJson);
   Object.assign(state.scenario, snap);
+  const normTc = normalizedTrackControls(track_controls);
+  if (Object.keys(normTc).length) state.scenario.track_controls = normTc;
+  else delete state.scenario.track_controls;
   state.lastValidation = null;
   latestAuthoringCheck = null;
   state.selectedNodes = new Set(selection.filter((id) => snap.nodes.some((n) => n.id === id)));
@@ -429,6 +448,268 @@ $("#plan-phone-roles").addEventListener("click", () => openPlanRoles({
   $, state, closePopovers, guardMatchingRunOverlayEdit, renderCanvas, snapshotHistory, scheduleValidation, toast,
 }));
 
+const LOCKED_TRACK_TOAST = "Unlock this phone track before editing or moving its steps.";
+
+function nodePhonesForTimeline(node) {
+  if (!node) return [];
+  return [...new Set([node.device_id, node.target_device_id,
+    ...Object.values(node.blueprint?.role_bindings || {})].filter(Boolean))];
+}
+
+function getTrackControl(phoneId) {
+  if (!phoneId) return { locked: false, muted: false };
+  const raw = state.scenario?.track_controls?.[phoneId];
+  return {
+    locked: Boolean(raw?.locked),
+    muted: Boolean(raw?.muted),
+  };
+}
+
+function isNodeOnLockedTrack(node) {
+  return nodePhonesForTimeline(node).some((pid) => getTrackControl(pid).locked);
+}
+
+function guardLockedTrack(phoneId) {
+  if (phoneId && getTrackControl(phoneId).locked) {
+    toast(LOCKED_TRACK_TOAST);
+    return true;
+  }
+  return false;
+}
+
+function guardLockedNodes(nodeIds) {
+  const ids = Array.isArray(nodeIds) ? nodeIds : Array.from(nodeIds || []);
+  for (const id of ids) {
+    const node = (state.scenario.nodes || []).find((n) => n.id === id);
+    if (node && isNodeOnLockedTrack(node)) {
+      toast(LOCKED_TRACK_TOAST);
+      return true;
+    }
+  }
+  return false;
+}
+
+function toggleTrackControl(phoneId, key) {
+  if (!phoneId || (key !== "locked" && key !== "muted")) return false;
+  if (guardMatchingRunOverlayEdit("change track controls")) return false;
+  snapshotHistory();
+  const cur = getTrackControl(phoneId);
+  const next = { locked: cur.locked, muted: cur.muted };
+  next[key] = !next[key];
+  if (!next.locked && !next.muted) {
+    if (state.scenario.track_controls) {
+      delete state.scenario.track_controls[phoneId];
+      if (!Object.keys(state.scenario.track_controls).length) {
+        delete state.scenario.track_controls;
+      }
+    }
+  } else {
+    state.scenario.track_controls = {
+      ...(state.scenario.track_controls || {}),
+      [phoneId]: next,
+    };
+  }
+  syncDirtyIndicator();
+  playSound("ui", "apply");
+  renderCanvas();
+  return true;
+}
+
+function toggleTimelineRippleMode() {
+  state.timelineRippleMode = !state.timelineRippleMode;
+  playSound("ui", "apply");
+  renderPlanProjection();
+  toast(state.timelineRippleMode
+    ? "Ripple delete mode ON — Delete stitches prev → next."
+    : "Ripple delete mode OFF.");
+}
+
+function formatWaitLabel(ms) {
+  const v = Math.max(0, Number(ms) || 0);
+  return v >= 1000 ? `${Math.round(v / 100) / 10}s` : `${Math.round(v)}ms`;
+}
+
+function adjustNodeWaitMs(nodeId, nextValue, { absolute = false, pushUndo = true, notify = false } = {}) {
+  if (guardMatchingRunOverlayEdit("edit step wait delay")) return false;
+  const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+  if (!node) return false;
+  if (guardLockedNodes([node.id])) return false;
+  const curMs = Math.max(0, Number(node.timing?.delay_before_ms || 0) || 0);
+  const rawMs = absolute ? Number(nextValue) : curMs + Number(nextValue);
+  const clampedMs = Math.max(0, Math.min(300000, Math.round(Number.isFinite(rawMs) ? rawMs : 0)));
+  if (clampedMs === curMs) return false;
+  if (pushUndo) snapshotHistory();
+  node.timing = { ...(node.timing || {}), delay_before_ms: clampedMs };
+  const ovrs = Array.isArray(node.overrides) ? node.overrides.filter((k) => k !== "delay_before_ms") : [];
+  if (clampedMs > 0) ovrs.push("delay_before_ms");
+  node.overrides = ovrs;
+  syncDirtyIndicator();
+  playSound("ui", "apply");
+  renderCanvas();
+  scheduleValidation(40);
+  if (notify) {
+    toast(clampedMs > 0
+      ? `Set wait before "${node.label}" to ${formatWaitLabel(clampedMs)}.`
+      : `Cleared wait before "${node.label}".`);
+  }
+  return true;
+}
+
+function hasGraphPath(edges, srcId, dstId) {
+  if (srcId === dstId) return true;
+  const adj = new Map();
+  for (const e of edges) {
+    if (!e?.from || !e?.to) continue;
+    if (!adj.has(e.from)) adj.set(e.from, []);
+    adj.get(e.from).push(e.to);
+  }
+  const seen = new Set();
+  const stack = [srcId];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === dstId) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const nxt of (adj.get(cur) || [])) stack.push(nxt);
+  }
+  return false;
+}
+
+function retimeTimelineNode(nodeId, targetLaneId, targetStageCol) {
+  if (guardMatchingRunOverlayEdit("retime timeline step")) return false;
+  const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+  if (!node) return false;
+  if (guardLockedNodes([nodeId])) return false;
+  if (guardLockedTrack(targetLaneId)) return false;
+
+  const seqBefore = computePlanSequence(state.scenario.nodes || [], state.scenario.edges || [], null, nodePhonesForTimeline);
+  const oldStageCol = seqBefore.byNode[nodeId]?.stageIndex ?? 0;
+  const currentPhones = nodePhonesForTimeline(node);
+  const destStageCol = Math.max(0, Math.floor(Number(targetStageCol) || 0));
+  const samePhone = Boolean(targetLaneId && currentPhones.includes(targetLaneId));
+  if (samePhone && oldStageCol === destStageCol) return false;
+
+  snapshotHistory();
+
+  if (targetLaneId && !samePhone) {
+    if (node.kind === "blueprint") {
+      node.blueprint = node.blueprint || {};
+      node.blueprint.role_bindings = node.blueprint.role_bindings || {};
+      const firstRoleId = node.blueprint.pinned_snapshot?.roles?.[0]?.id || Object.keys(node.blueprint.role_bindings)[0] || "";
+      if (firstRoleId) {
+        node.blueprint.role_bindings[firstRoleId] = targetLaneId;
+        if (node.blueprint.scenario_role_ids) {
+          delete node.blueprint.scenario_role_ids[firstRoleId];
+        }
+        if (node.device_id !== undefined) node.device_id = targetLaneId;
+      } else {
+        node.device_id = targetLaneId;
+      }
+    } else {
+      delete node.device_role_id;
+      node.device_id = targetLaneId;
+    }
+  }
+
+  // Rewire edges deterministically so the node lands in destStageCol without cycles.
+  const edges = (state.scenario.edges || [])
+    .filter((e) => !(e.to === nodeId && (e.from === nodeId || (seqBefore.byNode[e.from]?.stageIndex ?? 0) >= destStageCol)))
+    .map((e) => ({ ...e }));
+
+  if (destStageCol > 0) {
+    const hasPredInPrev = edges.some((e) => e.to === nodeId && (seqBefore.byNode[e.from]?.stageIndex ?? -1) === destStageCol - 1);
+    if (!hasPredInPrev) {
+      let predCandidates = [];
+      for (let s = destStageCol - 1; s >= 0; s -= 1) {
+        const list = (seqBefore.stages[s]?.nodes || []).filter((n) => n.id !== nodeId);
+        if (list.length) { predCandidates = list; break; }
+      }
+      const samePhonePreds = targetLaneId
+        ? predCandidates.filter((n) => nodePhonesForTimeline(n).includes(targetLaneId))
+        : [];
+      const chosenPool = samePhonePreds.length ? samePhonePreds : predCandidates;
+      const pred = chosenPool[chosenPool.length - 1] || null;
+      if (pred && !edges.some((e) => e.from === pred.id && e.to === nodeId)) {
+        edges.push({ id: "e-" + Math.random().toString(36).slice(2, 7), from: pred.id, to: nodeId, condition: "always" });
+      }
+    }
+  }
+
+  for (let i = edges.length - 1; i >= 0; i -= 1) {
+    const e = edges[i];
+    if (e.from !== nodeId) continue;
+    const others = edges.filter((_, idx) => idx !== i);
+    if (e.to === nodeId || hasGraphPath(others, e.to, nodeId)) {
+      edges.splice(i, 1);
+    }
+  }
+
+  state.scenario.edges = edges;
+  syncDirtyIndicator();
+  playSound("interface", "connect");
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  const dev = deviceById(targetLaneId);
+  const targetName = dev ? phoneDisplayName(dev, state.devices) : (targetLaneId || "track");
+  toast(`Moved "${node.label}" to ${targetName} · Stage ${destStageCol + 1}.`);
+  return true;
+}
+
+function rippleDeleteNodes(nodeIds) {
+  const validNodeIds = new Set((state.scenario.nodes || []).map((n) => n.id));
+  const targetIds = [...new Set((Array.isArray(nodeIds) ? nodeIds : Array.from(nodeIds || [])).filter((id) => validNodeIds.has(id)))];
+  if (!targetIds.length) return 0;
+  if (guardMatchingRunOverlayEdit("ripple delete steps")) return 0;
+  if (guardLockedNodes(targetIds)) return 0;
+
+  snapshotHistory();
+  closeExecNodePopover();
+
+  const origEdgeIds = new Set((state.scenario.edges || []).map((e) => e.id));
+  let edges = (state.scenario.edges || []).map((e) => ({ ...e }));
+
+  for (const xId of targetIds) {
+    const incoming = edges.filter((e) => e.to === xId && e.from !== xId);
+    const outgoing = edges.filter((e) => e.from === xId && e.to !== xId);
+    edges = edges.filter((e) => e.from !== xId && e.to !== xId);
+    for (const pEdge of incoming) {
+      for (const sEdge of outgoing) {
+        const src = pEdge.from;
+        const dst = sEdge.to;
+        if (src === dst) continue;
+        if (edges.some((e) => e.from === src && e.to === dst)) continue;
+        if (hasGraphPath(edges, dst, src)) continue;
+        const pCond = pEdge.condition || "always";
+        const sCond = sEdge.condition || "always";
+        const condition = pCond === sCond ? pCond : "always";
+        edges.push({ id: "e-" + Math.random().toString(36).slice(2, 7), from: src, to: dst, condition });
+      }
+    }
+  }
+
+  const delSet = new Set(targetIds);
+  state.scenario.nodes = state.scenario.nodes.filter((n) => !delSet.has(n.id));
+  state.scenario.edges = edges;
+  for (const id of targetIds) state.selectedNodes.delete(id);
+  if (state.selectedEdgeId && !edges.some((e) => e.id === state.selectedEdgeId)) {
+    state.selectedEdgeId = "";
+  }
+  if (Array.isArray(state.scenario.groups)) {
+    state.scenario.groups = state.scenario.groups
+      .map((g) => ({ ...g, node_ids: (g.node_ids || []).filter((id) => !delSet.has(id)) }))
+      .filter((g) => g.node_ids.length > 0);
+  }
+  const stitchedCount = edges.filter((e) => !origEdgeIds.has(e.id)).length;
+  syncDirtyIndicator();
+  playSound("ui", "delete");
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  toast(`Ripple deleted — stitched ${stitchedCount} link(s)`);
+  return stitchedCount;
+}
+
 function lanePlacementView() {
   return $("#plan-projection")?.dataset.view === "lanes";
 }
@@ -444,6 +725,7 @@ function placePhoneLaneItem(phoneId, item, { point, keyboard = false, connectFro
       toast("That phone lane is no longer in this plan.");
       return false;
     }
+    if (guardLockedTrack(phoneId)) return false;
     return true;
   };
   if (!guard()) return;
@@ -632,6 +914,10 @@ function setWorkspaceMode(mode) {
   if (scenarioBar) scenarioBar.hidden = isJournal;
   if (boardTools) boardTools.hidden = isJournal;
   if (journalMount) journalMount.hidden = !isJournal;
+  const brandMark = $("#masthead-brand-mark");
+  const brandName = $("#masthead-brand-name");
+  if (brandMark) brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
+  if (brandName) brandName.textContent = isJournal ? "PUMA Journal" : "PUMA Canvas";
   for (const btn of $$("[data-workspace-mode]")) {
     const active = btn.dataset.workspaceMode === target;
     btn.setAttribute("aria-pressed", String(active));
@@ -1236,7 +1522,7 @@ const { effectiveNodeDensity, rememberView, restoreView, fitPlan, zoomAround, zo
   formatMagicVarInfo: (...args) => formatMagicVarInfo(...args), inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty, parseActionRepetition,
   positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators, syncDirtyIndicator,
   readSnapTarget: () => pointerState.snapTarget, readWire: () => pointerState.wireTemp,
-  isLongRunPromptDismissed,
+  isLongRunPromptDismissed, getTrackControl,
 });
 
 const { isNodeCardDirty, syncNodeCardDirtyIndicator, captureNodeCardCleanSnapshot, closeNodeCard,
@@ -1835,6 +2121,7 @@ function setupEvents() {
     screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport: (...args) => showPortableImport(...args), snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
     toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
     dismissLongRunPrompt, reopenLongRunPrompt,
+    getTrackControl, toggleTrackControl, retimeTimelineNode, adjustNodeWaitMs, rippleDeleteNodes, toggleTimelineRippleMode,
   });
 
   window.addEventListener("beforeunload", (e) => {
@@ -1975,7 +2262,18 @@ function setupEvents() {
       state.selectedNodes = new Set(state.scenario.nodes.map((n) => n.id));
       renderCanvas();
     } else if (e.key === "Delete" || e.key === "Backspace") {
-      deleteSelected();
+      const focusedCard = e.target?.closest?.("#plan-projection-content [data-timeline-node-id], #plan-projection-content [data-projection-node]");
+      const focusedNodeId = focusedCard?.dataset?.timelineNodeId || focusedCard?.dataset?.projectionNode || "";
+      const rippleTargets = focusedNodeId ? [focusedNodeId] : Array.from(state.selectedNodes);
+      const shouldRipple = rippleTargets.length > 0 && (
+        e.shiftKey || (planProjectionActive() && lanePlacementView() && state.timelineRippleMode)
+      );
+      if (shouldRipple) {
+        e.preventDefault();
+        rippleDeleteNodes(rippleTargets);
+      } else {
+        deleteSelected();
+      }
     }
   });
 
@@ -2063,6 +2361,7 @@ function setupEvents() {
 function deleteSelected() {
   if (!state.selectedNodes.size && !state.selectedEdgeId) return;
   if (guardMatchingRunOverlayEdit("delete selected items")) return;
+  if (state.selectedNodes.size && guardLockedNodes(state.selectedNodes)) return;
   snapshotHistory();
   closeExecNodePopover();
   if (state.selectedEdgeId) {

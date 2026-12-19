@@ -276,4 +276,17 @@ def normalize_scenario(raw: dict) -> dict:
         apply_to_nodes(out_scn["phone_roles"], nodes)
     elif any((n.get("blueprint") or {}).get("scenario_role_ids") for n in nodes):
         raise ValueError("The Blueprint refers to missing plan phone roles.")
+    raw_tc = raw.get("track_controls")
+    if isinstance(raw_tc, dict):
+        clean_tc = {}
+        for k, v in raw_tc.items():
+            key = str(k or "").strip()
+            if not key or not isinstance(v, dict):
+                continue
+            locked = bool(v.get("locked", False))
+            muted = bool(v.get("muted", False))
+            if locked or muted:
+                clean_tc[key] = {"locked": locked, "muted": muted}
+        if clean_tc:
+            out_scn["track_controls"] = clean_tc
     return out_scn

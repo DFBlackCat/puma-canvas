@@ -27,19 +27,25 @@
                 <circle cx="3" cy="8" r="1.45"></circle><circle cx="8" cy="8" r="1.45"></circle><circle cx="13" cy="8" r="1.45"></circle>
                 <circle cx="3" cy="13" r="1.45"></circle><circle cx="8" cy="13" r="1.45"></circle><circle cx="13" cy="13" r="1.45"></circle>
               </svg>
-              <img class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
-              <span class="ic-brand-name">PUMA Canvas</span>
+              <img id="masthead-brand-mark" class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+              <span id="masthead-brand-name" class="ic-brand-name">PUMA Canvas</span>
               <span class="ic-suite-caret" aria-hidden="true">▾</span>
             </button>
             <div id="suite-switcher-pop" class="ic-popover ic-suite-switcher-pop" hidden role="menu" aria-label="PUMA Suite">
               <div class="ic-pop-head" role="presentation"><strong>PUMA Suite</strong></div>
-              <button type="button" class="ic-menu-item ic-suite-item" role="menuitem" tabindex="-1" data-suite-mode="build" aria-current="true">
-                <strong>PUMA Canvas</strong>
-                <span class="ic-muted">Visual scenario builder &amp; executor</span>
+              <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="build" aria-current="true">
+                <img class="ic-suite-item-thumb" src="/assets/canvas-mark.png" alt="" width="44" height="24">
+                <span class="ic-suite-item-copy">
+                  <strong>PUMA Canvas</strong>
+                  <span class="ic-muted">Visual scenario builder &amp; executor</span>
+                </span>
               </button>
-              <button type="button" class="ic-menu-item ic-suite-item" role="menuitem" tabindex="-1" data-suite-mode="journal" aria-current="false">
-                <strong>PUMA Journal</strong>
-                <span class="ic-muted">Run history, inspection, outcomes &amp; exports</span>
+              <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="journal" aria-current="false">
+                <img class="ic-suite-item-thumb" src="/assets/journal-mark.png" alt="" width="44" height="24">
+                <span class="ic-suite-item-copy">
+                  <strong>PUMA Journal</strong>
+                  <span class="ic-muted">Run history, inspection, outcomes &amp; exports</span>
+                </span>
               </button>
               <div class="ic-menu-sep" role="separator"></div>
               <div class="ic-suite-section-head" role="presentation">Connected Stack</div>

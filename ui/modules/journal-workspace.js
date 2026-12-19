@@ -160,9 +160,9 @@ function injectStylesOnce() {
 :where(.ic-j-card) {
   border: 1px solid var(--studio-line, var(--ic-border));
   border-left: 4px solid var(--studio-card-line, var(--ic-border-strong));
-  border-radius: 10px; padding: 12px 14px;
+  border-radius: 10px; padding: 10px 12px;
   background: var(--studio-shell, var(--ic-bg));
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; gap: 6px;
 }
 :where(.ic-j-card[data-tone="good"]) { border-left-color: var(--ic-good); }
 :where(.ic-j-card[data-tone="warn"]) { border-left-color: var(--ic-warn); }
@@ -323,11 +323,20 @@ function injectStylesOnce() {
   border-color: var(--ic-bad-border);
   background: color-mix(in srgb, var(--ic-bad-wash) 45%, var(--studio-shell, var(--ic-bg)));
 }
+:where(.ic-j-export-section) {
+  padding: 12px 14px; margin-bottom: 10px; gap: 9px;
+}
 :where(.ic-j-scopes) {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+}
+@media (max-width: 899px) {
+  :where(.ic-j-scopes) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  :where(.ic-j-scopes) { grid-template-columns: minmax(0, 1fr); }
 }
 :where(.ic-j-scope-card) {
-  display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 9px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border-radius: 9px; cursor: pointer;
   border: 1px solid var(--studio-line, var(--ic-border));
   background: var(--ic-bg); color: var(--ic-text); text-align: left;
 }
@@ -1998,7 +2007,7 @@ export function createJournalWorkspace({
     const sampleIso = jState.entries[0]?.started_at || new Date().toISOString();
 
     host.innerHTML = `
-      <section class="ic-j-panel" aria-label="Export scope">
+      <section class="ic-j-panel ic-j-export-section" aria-label="Export scope">
         <h3 style="margin:0;font-size:15px;">1. Choose export scope</h3>
         <div class="ic-j-scopes" role="radiogroup" aria-label="Export scope">
           ${EXPORT_SCOPES.map((sc) => {
@@ -2016,7 +2025,7 @@ export function createJournalWorkspace({
           ${renderExportScopeParamsHtml(ec, devices, runs, sessions)}
         </div>
       </section>
-      <section class="ic-j-panel" aria-label="Export formats">
+      <section class="ic-j-panel ic-j-export-section" aria-label="Export formats">
         <h3 style="margin:0;font-size:15px;">2. Select formats</h3>
         <div class="ic-j-formats">
           ${EXPORT_FORMATS.map((f) => `
@@ -2030,7 +2039,7 @@ export function createJournalWorkspace({
           `).join("")}
         </div>
       </section>
-      <section class="ic-j-panel" aria-label="Export timezone">
+      <section class="ic-j-panel ic-j-export-section" aria-label="Export timezone">
         <h3 style="margin:0;font-size:15px;">3. Timezone &amp; export</h3>
         <div class="ic-j-form-grid">
           <div class="ic-j-form-field">

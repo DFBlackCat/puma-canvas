@@ -26,6 +26,8 @@ def _required_edge_eligible(edge: dict, predecessor: dict, edge_is_eligible,
     cond = str(edge.get("condition") or "always")
     state = str(predecessor.get("state") or "")
     out_st = str(predecessor.get("outcome_status") or "")
+    if state == "skipped" and predecessor.get("muted_track") is True and cond == "always":
+        return True
     if state in {"skipped", "cancelled", "pending", ""}:
         return False
     if cond == "on_success":
@@ -100,6 +102,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
     defs = action_catalog.definitions(wb.RESEARCH)
     halt_all_phones = scn.get("halt_all_phones") is True
     scn = expand_scenario_blueprints(scn)
+    muted_devices = {
+        str(did).strip()
+        for did, ctrl in (scn.get("track_controls") or {}).items()
+        if str(did).strip() and isinstance(ctrl, dict) and ctrl.get("muted")
+    }
     if exploratory_scope:
         current_fingerprint = scenario_fingerprint(scn, devs=devices, defs=defs)
         binding, _ = _grant_binding(scn, current_fingerprint, mode=mode, iterations=iterations,
@@ -382,6 +389,82 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             with state_lock:
                 node_results[nid]["state"] = "passed"
             _update_node_db(srun_id, nid, did, 1, "passed", wb.now(), wb.now(), f"Control node ({node['kind']})")
+            return
+
+        if did in muted_devices:
+            now_ts = wb.now()
+            skip_msg = "Skipped (phone track muted)"
+            rep_total = max(1, int((node.get("repeat") or {}).get("count") or 1))
+            action_iter_id = f"{nid}:iter-1"
+            with state_lock:
+                node_results[nid] = {
+                    "state": "skipped",
+                    "outcome": skip_msg,
+                    "error": "",
+                    "run_id": "",
+                    "muted_track": True,
+                    "outcome_status": "skipped_muted_track",
+                }
+                attempt_history.append({
+                    "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                    "action_iteration": 1, "action_iteration_total": rep_total,
+                    "action_iteration_id": action_iter_id,
+                    "attempt": 0, "state": "skipped", "attempted": False,
+                    "outcome_status": "skipped_muted_track", "stage": "pre_dispatch",
+                    "termination_reason": "muted_track",
+                    "muted_track": True,
+                    "reason": skip_msg,
+                    "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                    "run_id": "", "evidence_persisted": False,
+                })
+            _record_rep_outcome(nid, {
+                "iteration": it_idx, "action_iteration": 1,
+                "action_iteration_total": rep_total, "action_iteration_id": action_iter_id,
+                "attempt": 0, "state": "skipped",
+                "outcome_status": "skipped_muted_track",
+                "outcome": skip_msg, "error": "", "run_id": "",
+                "started_at": now_ts, "ended_at": now_ts,
+                "evidence_persisted": False, "exit_code": None,
+            })
+            _update_node_db(srun_id, nid, did, 1, "skipped", now_ts, now_ts, skip_msg)
+            try:
+                import journal_store
+                dev_obj = (devs or {}).get(did, {})
+                app_id = node.get("app_id", "")
+                app_meta = defs.get(app_id) if isinstance(defs, dict) else None
+                app_meta = app_meta if isinstance(app_meta, dict) else {}
+                act_label = node.get("label") or node.get("action_id") or "Action"
+                journal_store.record_automated_action(
+                    scenario_run_id=srun_id,
+                    run_id="",
+                    node_id=nid,
+                    attempt_index=0,
+                    source_key=f"snode:{srun_id}:{nid}:i{it_idx}:muted:{seq}",
+                    device_id=did,
+                    device_label=dev_obj.get("alias", ""),
+                    target_device_id=node.get("target_device_id", ""),
+                    scenario_id=scn.get("id", ""),
+                    scenario_name=scn.get("name", ""),
+                    scenario_revision=int(scn.get("revision") or 0),
+                    session_id=recording_session_id,
+                    app_id=app_id,
+                    app_name=app_meta.get("name") or node.get("label", ""),
+                    app_package=app_meta.get("package", ""),
+                    app_version="",
+                    action_id=node.get("action_id", ""),
+                    action_label=act_label,
+                    intended_activity=act_label,
+                    parameters=node.get("inputs") if isinstance(node.get("inputs"), dict) else {},
+                    started_at=now_ts,
+                    finished_at=now_ts,
+                    state="skipped",
+                    execution_outcome="skipped_muted_track",
+                    exit_code=None,
+                    evidence_refs=[],
+                    error=skip_msg,
+                )
+            except Exception:
+                pass
             return
 
         dev = (devs or {}).get(did, {})

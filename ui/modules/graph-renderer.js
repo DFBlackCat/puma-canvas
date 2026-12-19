@@ -11,8 +11,41 @@ export function createGraphRenderer({
   $, $$, state, bpEntryRepIndex,
   deriveExecNodeBadge, deviceById, execBadgeIconSvg, formatExecDuration, formatMagicVarInfo, inventoryAppName, isRunHistoricalAgainstCanvas, isScenarioDirty,
   parseActionRepetition, positionExecNodePopover, renderRunOverlayPill, renderStatusIndicators,
-  readSnapTarget, readWire, syncDirtyIndicator, isLongRunPromptDismissed = () => false
+  readSnapTarget, readWire, syncDirtyIndicator, isLongRunPromptDismissed = () => false,
+  getTrackControl = () => ({ locked: false, muted: false }),
 }) {
+  function lockIconSvg(locked) {
+    return locked
+      ? `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.18"/><path d="M5.2 7V5.1a2.8 2.8 0 0 1 5.6 0V7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`
+      : `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" stroke-width="1.6"/><path d="M5.2 7V5.1a2.8 2.8 0 0 1 5.4-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+  }
+
+  function formatWaitShort(ms) {
+    const v = Math.max(0, Number(ms) || 0);
+    return v >= 1000 ? `${Math.round(v / 100) / 10}s` : `${Math.round(v)}ms`;
+  }
+
+  function nodeTrackFlags(node) {
+    let locked = false;
+    let muted = false;
+    for (const pid of projectionPhones(node)) {
+      const tc = getTrackControl(pid);
+      if (tc?.locked) locked = true;
+      if (tc?.muted) muted = true;
+    }
+    return { locked, muted };
+  }
+
+  function trackBadgesHtml(tc) {
+    const parts = [];
+    if (tc?.muted) {
+      parts.push(`<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>`);
+    }
+    if (tc?.locked) {
+      parts.push(`<span class="ic-locked-track-pill" title="Track is locked — unlock to edit or move">${lockIconSvg(true)}Locked</span>`);
+    }
+    return parts.join("");
+  }
   function shortVersionToken(ver) {
     const clean = String(ver || "").trim();
     if (!clean) return "?";
@@ -480,10 +513,13 @@ export function createGraphRenderer({
       ? `<div class="ic-bp-pills">${density !== "compact" ? `${rolePills.join("")}${paramPills.join("")}` : ""}${updatePill}</div>`
       : "";
     const opNoteBadge = renderOperatorNoteBadge(n);
+    const tc = nodeTrackFlags(n);
+    const trackCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
+    const trackBadgeHtml = trackBadgesHtml(tc);
     const stagePillHtml = stageNumber > 0
       ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
       : "";
-    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
+    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
       `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
       `<div class="ic-bp-head">` +
       `<div class="ic-bp-title-block">${headIconHtml}` +
@@ -496,6 +532,7 @@ export function createGraphRenderer({
       collapsedVersion +
       techMetaHtml +
       statusHtml +
+      trackBadgeHtml +
       opNoteBadge +
       `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
       `</div>`;
@@ -967,7 +1004,7 @@ export function createGraphRenderer({
   function delayPillHtml(node) {
     const ms = Number(node?.timing?.delay_before_ms || 0);
     if (!Number.isFinite(ms) || ms <= 0) return "";
-    const sec = ms >= 1000 ? `${Math.round(ms / 100) / 10}s` : `${Math.round(ms)}ms`;
+    const sec = formatWaitShort(ms);
     return `<span class="ic-delay-pill" title="Wait ${sec} before starting">+${esc(sec)} wait</span>`;
   }
 
@@ -1111,6 +1148,8 @@ export function createGraphRenderer({
       roster.map(d => [d.id, d.color, recordedPhoneStatus(d)]),
       state.phoneLanePlacement,
       state.phoneLaneChainFrom,
+      Boolean(state.timelineRippleMode),
+      state.scenario.track_controls || {},
     ]);
     if (signature === projectionSignature) return;
     projectionSignature = signature;
@@ -1134,7 +1173,7 @@ export function createGraphRenderer({
       return `↳ After ${parts.join(", ")}`;
     };
 
-    const renderCardHtml = (n, laneId, { showChainBar = false } = {}) => {
+    const renderCardHtml = (n, laneId, { showChainBar = false, isTimeline = false } = {}) => {
       const meta = seq.byNode[n.id] || { stageNumber: 1, perPhoneStep: {}, globalOrder: 1 };
       const other = Boolean(laneId && laneId === n.target_device_id);
       const nodePhones = projectionPhones(n);
@@ -1147,12 +1186,15 @@ export function createGraphRenderer({
       const app = manual ? (manualApp ? "Manual · " + manualApp : "Manual activity") : n.app_id && state.apps[n.app_id] ? inventoryAppName(state.apps[n.app_id]) : "";
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
       const payload = compactNodePayload(n);
-      const delayHtml = delayPillHtml(n);
+      const tc = nodeTrackFlags(n);
+      const trackCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
+      const delayHtml = isTimeline ? "" : delayPillHtml(n);
       const phoneStepNum = primaryPhoneId && meta.perPhoneStep?.[primaryPhoneId];
       const badgesHtml = `<span class="ic-projection-badges">` +
         `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
         (phoneStepNum ? `<span class="ic-phone-step-num" title="Step ${phoneStepNum} on this phone">#${phoneStepNum}</span>` : "") +
         delayHtml +
+        trackBadgesHtml(tc) +
         `</span>`;
       const styleParts = [`--card-phone-color:${phoneColor}`];
       if (appColor) styleParts.push(`--app-color:${esc(appColor)}`);
@@ -1163,7 +1205,23 @@ export function createGraphRenderer({
         ? `<span class="ic-node-run-sliver" aria-hidden="true"><span class="ic-node-run-sliver-bar"></span></span>`
         : "";
       const predText = predSummaryText(n, laneId);
-      const chainBtns = showChainBar && !showExecOnProjection && primaryPhoneId
+      const dragAttrs = isTimeline
+        ? ` draggable="${tc.locked ? "false" : "true"}" data-timeline-node-id="${esc(n.id)}"`
+        : "";
+      const waitMs = Math.max(0, Number(n?.timing?.delay_before_ms || 0) || 0);
+      const waitBtnHtml = isTimeline
+        ? `<button type="button" class="ic-delay-pill ic-delay-pill-btn${waitMs > 0 ? "" : " is-zero"}" data-edit-wait="${esc(n.id)}" title="${tc.locked ? "Unlock track to edit wait delay" : "Click to edit wait delay before starting"}">${waitMs > 0 ? `+${esc(formatWaitShort(waitMs))} wait` : "+ wait"}</button>`
+        : "";
+      const rippleBtnHtml = isTimeline && !tc.locked && !showExecOnProjection
+        ? `<button type="button" class="ic-ripple-del-btn" data-ripple-delete="${esc(n.id)}" title="Ripple delete (stitch prev → next)">Ripple ×</button>`
+        : "";
+      const cardToolsHtml = (waitBtnHtml || rippleBtnHtml)
+        ? `<div class="ic-tl-card-tools">${waitBtnHtml}${rippleBtnHtml}</div>`
+        : "";
+      const trimHandleHtml = isTimeline
+        ? `<span class="ic-tl-trim-handle" data-retime-wait="${esc(n.id)}" title="${tc.locked ? "Unlock track to adjust wait delay" : "Drag left/right to adjust wait delay before step"}"></span>`
+        : "";
+      const chainBtns = showChainBar && !showExecOnProjection && primaryPhoneId && !tc.locked
         ? orderedIds.filter((pid) => devices.has(pid)).slice(0, 3).map((pid) => {
             const isSame = pid === primaryPhoneId;
             const targetLabel = isSame ? "this phone" : (shortLabels.get(pid) || "phone");
@@ -1173,7 +1231,7 @@ export function createGraphRenderer({
           }).join("")
         : "";
       const chainBarHtml = chainBtns ? `<div class="ic-chain-bar">${chainBtns}</div>` : "";
-      return `<li><button class="ic-projection-card${accentCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${cardStyle}>` +
+      const cardBtnHtml = `<button class="ic-projection-card${accentCls}${trackCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${dragAttrs}${cardStyle}>` +
         `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
           ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
@@ -1183,7 +1241,10 @@ export function createGraphRenderer({
         (payload ? `<span class="ic-projection-payload">${esc(payload)}</span>` : "") +
         exec.rowHtml +
         sliverHtml +
-        `</button>` +
+        `</button>`;
+      return `<li>` +
+        (isTimeline ? `<div class="ic-tl-card-shell${trackCls}">${trimHandleHtml}${cardBtnHtml}</div>` : cardBtnHtml) +
+        cardToolsHtml +
         (predText ? `<span class="ic-projection-link">${esc(predText)}</span>` : "") +
         chainBarHtml +
         `</li>`;
@@ -1212,7 +1273,10 @@ export function createGraphRenderer({
       }).filter(Boolean);
 
       const rulerHtml = `<div class="ic-timeline-ruler" style="grid-template-columns:${colTemplate}">` +
-        `<div class="ic-timeline-corner">Tracks</div>` +
+        `<div class="ic-timeline-corner">` +
+          `<span>Tracks</span>` +
+          `<button type="button" id="timeline-ripple-toggle" class="ic-ripple-toggle" data-ripple-toggle aria-pressed="${Boolean(state.timelineRippleMode)}" title="When active, Delete/Backspace ripple-deletes selected steps (stitch prev → next)">Ripple</button>` +
+        `</div>` +
         seq.stages.map((st) => {
           const playhead = st.index === seq.activeStageIndex;
           const parTxt = st.isParallel ? " · parallel" : "";
@@ -1227,6 +1291,8 @@ export function createGraphRenderer({
         const phone = devices.get(id);
         const name = labels.get(id) || id;
         const color = colorOfPhone(id);
+        const tc = getTrackControl(id);
+        const trackStateCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
         const cells = [];
         for (let sIdx = 0; sIdx < stageCount; sIdx++) {
           const cellNodes = (seq.stages[sIdx]?.nodes || []).filter((n) => projectionPhones(n).includes(id));
@@ -1234,23 +1300,31 @@ export function createGraphRenderer({
           cells.push(
             `<div class="ic-timeline-cell${isPlayhead ? " is-playhead" : ""}" data-phone-lane="${esc(id)}" data-stage-col="${sIdx}">` +
               (cellNodes.length
-                ? `<ol>${cellNodes.map((n) => renderCardHtml(n, id, { showChainBar: true })).join("")}</ol>`
+                ? `<ol>${cellNodes.map((n) => renderCardHtml(n, id, { showChainBar: true, isTimeline: true })).join("")}</ol>`
                 : `<div class="ic-timeline-cell-empty" aria-hidden="true"></div>`) +
             `</div>`
           );
         }
         cells.push(
           `<div class="ic-timeline-cell is-next-slot" data-phone-lane="${esc(id)}" data-stage-col="${stageCount}">` +
-            (phone ? `<div class="ic-phone-lane-drop" aria-hidden="true">Drop here to chain next</div>` : "") +
+            (phone ? `<div class="ic-phone-lane-drop" aria-hidden="true">${tc.locked ? "Track locked" : "Drop here to chain next"}</div>` : "") +
           `</div>`
         );
-        return `<section class="ic-phone-lane ic-timeline-track"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color};grid-template-columns:${colTemplate}">` +
+        const trackCtrlsHtml = `<div class="ic-tl-track-ctrls" role="group" aria-label="Track controls for ${esc(name)}">` +
+          `<button type="button" class="ic-tl-track-ctrl ic-tl-lock-btn" data-lane-lock="${esc(id)}" aria-pressed="${Boolean(tc.locked)}" title="${tc.locked ? "Unlock phone track" : "Lock phone track (prevent edits/moves)"}" aria-label="${tc.locked ? "Unlock" : "Lock"} ${esc(name)} track">${lockIconSvg(tc.locked)}</button>` +
+          `<button type="button" class="ic-tl-track-ctrl ic-tl-mute-btn" data-lane-mute="${esc(id)}" aria-pressed="${Boolean(tc.muted)}" title="${tc.muted ? "Unmute phone track" : "Mute phone track (mark skipped)"}" aria-label="${tc.muted ? "Unmute" : "Mute"} ${esc(name)} track">M</button>` +
+        `</div>`;
+        return `<section class="ic-phone-lane ic-timeline-track${trackStateCls}"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color};grid-template-columns:${colTemplate}">` +
           `<div class="ic-phone-lane-head">` +
             `<h3><span class="ic-phone-lane-dot" aria-hidden="true"></span><span>${esc(name)}</span></h3>` +
             `<span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>` +
-            (phone
-              ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
-              : `<span class="ic-muted">Phone no longer registered</span>`) +
+            (tc.muted ? `<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>` : "") +
+            `<div class="ic-phone-lane-actions">` +
+              (phone
+                ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
+                : `<span class="ic-muted">Phone no longer registered</span>`) +
+              trackCtrlsHtml +
+            `</div>` +
           `</div>` +
           cells.join("") +
         `</section>`;
@@ -1372,16 +1446,20 @@ export function createGraphRenderer({
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
       const appColorStyle = appColor ? `;--app-color:${esc(appColor)};` : "";
       const opNoteBadge = renderOperatorNoteBadge(n);
+      const tc = nodeTrackFlags(n);
+      const trackCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
+      const trackBadgeHtml = trackBadgesHtml(tc);
       if (manualActivity(n)) {
         const guidance = n.inputs?.instruction;
         const manualApp = String(n.inputs?.application || "").trim();
         const manualMetaLabel = manualApp ? `Manual · ${manualApp}` : "Manual activity";
-        return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}" tabindex="0"
+        return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}${trackCls}" tabindex="0"
           data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
           `<div class="ic-node-head">${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div></div>` +
           `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
+          trackBadgeHtml +
           opNoteBadge +
           `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div></div>`;
       }
@@ -1510,7 +1588,7 @@ export function createGraphRenderer({
         ? `<div class="ic-node-run-sliver" aria-hidden="true"><div class="ic-node-run-sliver-bar"></div></div>`
         : "";
       const compactHeadIcon = (density === "compact" && appIcon) ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
-      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
+      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
         `<div class="ic-node-head">${compactHeadIcon}${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
         `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
@@ -1519,6 +1597,7 @@ export function createGraphRenderer({
         versionHtml +
         techHtml +
         statusHtml +
+        trackBadgeHtml +
         opNoteBadge +
         runningSliverHtml +
         `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +

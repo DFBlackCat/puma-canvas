@@ -209,6 +209,79 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     def _surface_nid(exp_node: dict) -> str:
         return str((exp_node.get("blueprint_provenance") or {}).get("source_blueprint_node_id") or exp_node["id"])
 
+    muted_devices = {
+        str(did).strip()
+        for did, ctrl in (scn.get("track_controls") or {}).items()
+        if str(did).strip() and isinstance(ctrl, dict) and ctrl.get("muted")
+    }
+    if muted_devices:
+        _control_kinds = {"group", "loop", "condition", "parallel"}
+        eval_node_map = {n["id"]: n for n in eval_scn["nodes"]}
+        muted_node_ids = {
+            n["id"]
+            for n in eval_scn["nodes"]
+            if n.get("kind") not in _control_kinds
+            and str(n.get("device_id") or "") in muted_devices
+        }
+        if muted_node_ids:
+            for e in eval_scn["edges"]:
+                cond = str(e.get("condition") or "always")
+                if cond == "on_success" or cond.startswith("if_contains:"):
+                    src_id = e.get("from", "")
+                    dst_id = e.get("to", "")
+                    if src_id in muted_node_ids and dst_id not in muted_node_ids:
+                        dst_node = eval_node_map.get(dst_id) or {}
+                        if dst_node.get("kind") in _control_kinds:
+                            continue
+                        src_node = eval_node_map.get(src_id) or {}
+                        vis_dst = _surface_nid(dst_node)
+                        src_lbl = src_node.get("label") or src_id
+                        dst_lbl = dst_node.get("label") or dst_id
+                        sem_warnings.append({
+                            "node_id": vis_dst,
+                            "message": (
+                                f"'{dst_lbl}': Depends on '{cond}' from muted-track step '{src_lbl}', "
+                                "so this step will be skipped while that phone track is muted."
+                            ),
+                            "fix": {"kind": "select_node", "node_id": vis_dst, "label": "Review edge"},
+                        })
+            seen_muted_var_warns: set[tuple[str, str]] = set()
+            for node in eval_scn["nodes"]:
+                nid = node["id"]
+                if nid in muted_node_ids or node.get("kind") in _control_kinds:
+                    continue
+                rconf = exp_resolved.get(nid) or {}
+                asr = node.get("assertions") if isinstance(node.get("assertions"), dict) else {}
+                values_to_scan = [
+                    *(rconf.get("inputs") or {}).values(),
+                    *(rconf.get("session_inputs") or {}).values(),
+                    asr.get("target") or "",
+                    asr.get("expected") or "",
+                ]
+                vis_dst = _surface_nid(node)
+                dst_lbl = node.get("label") or nid
+                for raw_val in values_to_scan:
+                    if not isinstance(raw_val, str) or not action_catalog.contains_template_var(raw_val):
+                        continue
+                    for tok in action_catalog.extract_template_vars(raw_val):
+                        parsed = action_catalog.parse_node_output_var(tok)
+                        src_id = parsed["source_node_id"] if parsed else ""
+                        if src_id and src_id in muted_node_ids:
+                            wkey = (vis_dst, src_id)
+                            if wkey in seen_muted_var_warns:
+                                continue
+                            seen_muted_var_warns.add(wkey)
+                            src_node = eval_node_map.get(src_id) or {}
+                            src_lbl = src_node.get("label") or src_id
+                            sem_warnings.append({
+                                "node_id": vis_dst,
+                                "message": (
+                                    f"'{dst_lbl}': Variable '{{{{{tok}}}}}' references muted-track step '{src_lbl}', "
+                                    "which will not produce output while that phone track is muted."
+                                ),
+                                "fix": {"kind": "configure_node", "node_id": vis_dst, "label": "Review variable"},
+                            })
+
     exp_issues: dict[str, list[str]] = {n["id"]: [] for n in eval_scn["nodes"]}
     exp_fixes: dict[str, dict[str, Any]] = {}
     exp_badges: dict[str, str] = {}
