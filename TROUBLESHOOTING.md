@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Use this reference to resolve common installation, startup, safeguard, and hardware issues in PUMA Canvas (private 1.0.0-rc.2; versions are shown in Settings and the launcher).
+Use this reference to resolve common installation, startup, safeguard, and hardware issues in **PUMA Canvas `0.5.0-beta.1`** (versions are shown in Settings and the launcher).
 
 ---
 
@@ -32,8 +32,8 @@ Use this reference to resolve common installation, startup, safeguard, and hardw
 
 ### Live ADB discovery or `Run` returns `HTTP 403`
 
-- **Cause:** Canvas is running in **Demonstration mode** (`Start-PUMA-Canvas-Demo.ps1`, or `Start-PUMA-Canvas-Native.ps1` without `-Live`).
-- **Action:** This build intentionally refuses unqualified physical sessions, including in Normal. Use Demo for a no-phone exercise.
+- **Cause:** Canvas is running in **Demonstration mode** (`Start-PUMA-Canvas-Demo.ps1`, or `Start-PUMA-Canvas-Native.ps1` without `-Live`), which intentionally blocks physical access server-side.
+- **Action:** Launch **Normal mode** via `Start-PUMA-Canvas.ps1 -Port 0` for physical Android runs, or stay in Demo mode for zero-phone fixture rehearsals.
 
 ### `Choose an empty data directory for a fresh native installation` or `belongs to a different Native pin`
 
@@ -55,15 +55,25 @@ Use this reference to resolve common installation, startup, safeguard, and hardw
 - **Cause:** The scenario assigns some steps to physical handsets and other steps to `[SIMULATION]` fixtures.
 - **Action:** Reassign every step and blueprint role so the scenario targets either physical handsets only or synthetic fixtures only.
 
+### `ADB was not found on PATH` during phone scan
+
+- **Cause:** `adb.exe` (Android SDK Platform-Tools) is not on the Windows `PATH` seen by the launcher terminal.
+- **Action:** Install Android SDK Platform-Tools, add its folder (e.g. `platform-tools`) to Windows `PATH`, restart your terminal and launcher, and verify `adb devices` prints `device`. See `/help.html` inside Canvas for step-by-step instructions.
+
+### Handset shows a hold / quarantine after an interrupted run
+
+- **Cause:** Canvas fails closed after an unclean exit to avoid blindly repeating an action that may have already modified the test handset.
+- **Action:** Physically inspect the handset state first, then click **Phone checked — clear hold** in **Phones** (guarded — unavailable while a run is active or under strict bench profiles).
+
 ### `No online Appium session` or ADB device remains `offline`
 
-- **Future qualified physical sessions only:**
+- **Check:**
   1. Confirm USB debugging authorisation on the handset and verify that `adb devices` reports `device` (not `unauthorized` or `offline`).
   2. Start Appium on loopback before running a scenario:
      ```powershell
      appium --address 127.0.0.1 --port 4723
      ```
-  3. Open **Phones** in Canvas and read **Can’t see my phone?** before trying discovery. Use this path only on an authorised test bench.
+  3. Open **Phones** in Canvas and click **Find connected phones** (also review `/help.html`).
 
 ### Export fails with `HTTP 400` (`Provide a non-empty run_ids list`)
 

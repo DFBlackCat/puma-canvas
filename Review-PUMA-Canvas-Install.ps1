@@ -101,7 +101,9 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/modules/toolbar-interactions.js','canvas/ui/modules/dialog-interactions.js','canvas/ui/modules/run-controls.js',
         'canvas/ui/modules/recorder-controls.js',
         'canvas/ui/modules/node-draft-and-variables.js','canvas/ui/modules/workbench-settings.js','canvas/ui/modules/run-overlay.js',
-        'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js')
+        'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js',
+        'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
+        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
 }
 if ($evidence.canvas_source_receipt_scope -ceq 'source_manifest_all_canvas_files') {
     $runtime += 'docs/puma_app_capabilities.json'
@@ -127,17 +129,17 @@ if ($evidence.PSObject.Properties.Name -contains 'runtime_files') {
 $source = $null
 $verifiedStage = $null
 $versionFile = Join-Path $root 'canvas/VERSION'
-if ((Test-Path -LiteralPath $versionFile) -or $evidence.canvas_version -cmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$') {
+if ((Test-Path -LiteralPath $versionFile) -or $evidence.canvas_version -cmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$') {
     $v = Read-LocalFile 'canvas/VERSION'
     $installedVersion = [IO.File]::ReadAllText($v).Trim()
     $saved = @($evidence.runtime_files | Where-Object file -CEQ 'canvas/VERSION')
     if ($saved.Count -ne 1 -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $v).Hash -ine $saved[0].sha256 -or
-        $installedVersion -cnotmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$' -or
+        $installedVersion -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$' -or
         $installedVersion -cne $evidence.canvas_version) {
         throw 'The installed version differs from its receipt.'
     }
-    $verifiedStage = if ($installedVersion.Contains('-rc.')) { 'preliminary_v1_candidate' } else { 'offline_v1' }
+    $verifiedStage = if ($installedVersion.Contains('-beta.')) { 'public_beta' } elseif ($installedVersion.Contains('-rc.')) { 'preliminary_v1_candidate' } else { 'offline_v1' }
     if ($evidence.release_stage -cne $verifiedStage) { throw 'The installation receipt release stage differs from the installed version.' }
     if ($evidence.source_git_commit -or $evidence.source_manifest_sha256) {
         if ($evidence.source_git_commit -cnotmatch '^[a-f0-9]{40}$' -or

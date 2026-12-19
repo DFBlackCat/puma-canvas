@@ -583,7 +583,7 @@ export function createWorkbenchSettings({
         <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
         <dl class="ic-settings-facts">
           <dt>Active mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
-          <dt>Canvas version</dt><dd><code>${esc(cfg.app_version || "Build not reported")}</code>${cfg.release_stage === "preliminary_v1_candidate" ? " · Preliminary" : cfg.release_stage === "offline_v1" ? " · Offline" : ""}</dd>
+          <dt>Canvas version</dt><dd><code>${esc(cfg.app_version || "Build not reported")}</code>${cfg.release_stage === "public_beta" ? " · Beta" : cfg.release_stage === "preliminary_v1_candidate" ? " · Preliminary" : cfg.release_stage === "offline_v1" ? " · Offline" : ""}</dd>
           <dt>Canvas source</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
           <dt>Required PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
           <dt>Installation</dt><dd>${esc(platforms)}</dd>

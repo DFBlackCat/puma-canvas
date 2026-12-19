@@ -3,7 +3,7 @@ param(
     [string]$SourceDir = '',
     [Parameter(Mandatory)][string]$OutputDir,
     [string]$ArchiveName = '',
-    [ValidateSet('preliminary_v1_candidate', 'offline_v1')][string]$Stage = 'preliminary_v1_candidate',
+    [ValidateSet('', 'public_beta', 'preliminary_v1_candidate', 'offline_v1')][string]$Stage = '',
     [switch]$ReviewOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -100,10 +100,13 @@ if (-not (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
     throw "Missing VERSION file in SourceDir: $SourceDir"
 }
 $version = [IO.File]::ReadAllText((Test-NoReparseChain -RootPath $SourceDir -RelativePosixPath 'VERSION')).Trim()
-if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$') {
+if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$') {
     throw "Invalid VERSION value '$version'."
 }
-$expectedStage = if ($version -cmatch '-rc\.') { 'preliminary_v1_candidate' } else { 'offline_v1' }
+$expectedStage = if ($version -cmatch '-beta\.') { 'public_beta' } elseif ($version -cmatch '-rc\.') { 'preliminary_v1_candidate' } else { 'offline_v1' }
+if (-not $Stage) {
+    $Stage = $expectedStage
+}
 if ($Stage -cne $expectedStage) {
     throw "Stage '$Stage' does not match VERSION '$version' (expected '$expectedStage')."
 }

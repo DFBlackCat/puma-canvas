@@ -1,6 +1,33 @@
 # Changelog
 
-## 1.0.0 Offline · private release qualification
+## `0.5.0-beta.1` — Functional Windows + Android Beta (`2026-12-19`)
+
+First functional **Windows x64 + Android** beta release (`public_beta` stage), advancing from `0.1.0-alpha.1` with modular architecture, automated tests, CI, live Android Quick Run execution, DaVinci-style multi-phone sequencing, and beautified forensic exports.
+
+### Execution & multi-phone sequencing
+- **Quick Run direct Android execution:** Run connected, ADB/Appium-ready Android test handsets directly from a saved plan with explicit test-device confirmation (`TEST DEVICE ONLY` pledge), cooperative device ownership locks, single-use receipts, exact saved-plan SHA approval, no automatic retry, and sticky quarantine on unclean exits (plus guarded **Phone checked — clear hold** recovery).
+- **DaVinci-style Phone Lanes timeline & shared stage ordering (`ui/modules/plan-sequence.js`):** One deterministic topological stage sequence drives **Canvas** (`S1`/`S2` stage pills and multi-phone `Arrange`), **Step Stack** (grouped by concurrent execution stage with phone colour indicators), and **Phone Lanes** (sticky stage ruler, Phone × Stage tracks ordered top-to-bottom by first stage appearance, live playhead, SVG cross-track Bezier connectors, compact payload snippets, `+Xs wait` delay pills, explicit `After S# · Phone` dependency badges, one-click **`+ Next on [Phone]`** cross-phone chaining, and drop-to-chain in `+ Next stage`).
+- **Always-visible Stop & long-running detection:** Dedicated **Stop** button during active runs (top bar, overlay pill, and inspector), optimistic `"Stopping…"` state, and automatic long-running prompt (`60s` warning / `120s` critical) with pulsing ring, floating `?` dismissal dialog, operator-reported note logging, and `? Slow` reopen chip.
+- **Explicit app-version drift handling:** One-time confirmation for testing a different installed app version without blocking the workflow or misrepresenting compatibility.
+
+### Authoring UX, visual polish & audio
+- **Modular frontend (zero build step):** Split monolithic `ui/canvas.js` down from ~637 KB to 31 focused ES modules (~92 KB entry point) with zero Node build requirement.
+- **Original artwork & persistent per-app colours:** 23 original PUMA Canvas SVG application cues (`EUPL-1.2`), deterministic per-app card colours across Canvas / Step Stack / Phone Lanes, inline phone selector dropdown directly on action and blueprint blocks, Select-group drag-box marquee with inline group renaming, and manual activity app-context inheritance.
+- **Traffic-light execution styling & Power Automate indicators:** Crisp green (returned/confirmed/verified), orange (needs review / drift), red (failed/rejected), and blue (running) borders, progress tracks, spinners, and live elapsed counters across all views; fixed execution overlay clearance, unclipped `Return to Canvas`, expanded Blueprint `z-index`, and wrapping drift pills.
+- **Audio cues (`24` CC0 Soft `.mp3` files):** Bundled 24 unmodified CC0 cues from `romainsimon/uisfx` mapped by action valence (positive, negative, neutral) with mute/volume controls.
+- **Built-in offline Help guide (`/help.html`):** Self-contained, CSP-compliant plain-English help guide covering setup, ADB/Appium prerequisites, authoring, execution, and evidence export.
+
+### Exports, timezones & verification
+- **Offline IANA timezone engine (`puma_canvas/timezones.py` + `iana_tz_data.json`):** 419 zones and 4,132 DST transitions (2020–2035) with **UK (`Europe/London`)** default and live filterable pickers in Settings and Export modals.
+- **Beautified Excel & CSV exports (all writers):** Upgraded both `export.py` (pure Python `openpyxl`, removing `excel.mjs` / Node runtime coupling) and `session_recorder.py` (`xlsxwriter`) with navy banners, `#2563EB` accent borders, coloured sheet tabs, `Segoe UI` typography, zebra rows, crisp borders, `auto_filter` dropdowns (preserving custom fills instead of `TableStyleLight9`), traffic-light status badges across all sheets, primary vs secondary header hierarchy, `>= 27`-char date columns (preventing `######`), UK day-first `dd/mm/yyyy hh:mm:ss.000` dates, left-aligned key operational columns, clean UTC CSV timestamps (`dd/mm/yyyy HH:MM:SS.mmm UTC`), UTF-8 BOM + CRLF, newline collapsing, and formula-injection neutralisation. Canonical ISO UTC remains preserved in `manifest.json` and `activities.jsonl`.
+- **Automated testing, CI & packaging:** Added `.gitignore`, `.github/workflows/ci.yml`, `151` Python unit/integration/adversarial tests, `46` JS `node --check` syntax checks, deterministic `New-PUMA-Canvas-NativeArchive.ps1` source manifests, and `Review-PUMA-Canvas-Install.ps1` receipt verification covering `timezones.py`, `iana_tz_data.json`, `app-colors.js`, `plan-sequence.js`, and `help.html`.
+
+### Known Beta boundaries
+- Windows x64 + **Android** physical execution only (physical iOS execution requires macOS/Xcode/WDA and is unsupported on Windows).
+- Interactive drag-to-retime and ripple-delete on Phone Lanes, Run Journal, and automated parser verification remain planned for `0.6-beta` / later milestones.
+- See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) for full details.
+
+## 1.0.0 Offline · private release qualification (historical snapshot)
 
 - Clear Canvas drag-and-drop, Step Stack and Phone Lanes share one plan, with a readable inspector, Library and named dialogs.
 - Reuse pinned blueprint books and typed inputs. Planned links, unresolved prerequisites and verified outcomes remain distinct.

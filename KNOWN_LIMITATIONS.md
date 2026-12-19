@@ -1,6 +1,6 @@
 # Known Limitations and Forensic Positioning
 
-This private PUMA Canvas qualification build supports authoring and isolated rehearsal. Physical dispatch is blocked pending admission and current hardware qualification. Do not use it for operational casework or rely on it as a validated method.
+**PUMA Canvas `0.5.0-beta.1` (Windows x64 + Android Beta)** supports scenario authoring, isolated local rehearsal, and direct Android execution via ADB and Appium on authorised test handsets. It is a **functional practitioner beta**, not a formally validated forensic method or `1.0` release. Always verify outcomes independently before relying on them in operational reporting.
 
 ---
 
@@ -35,31 +35,33 @@ Keep these dimensions distinct. Records may be absent or incomplete. Rehearsals 
 
 ## 3. Platform and application limitations
 
-- **Android:** An earlier alpha reported use of a Moto G32 running Android 13. Physical acceptance is deferred and was not run for this release.
-- **iOS:** Action catalogue included. Physical-device execution has not been tested for this release.
+- **Android (Windows x64):** Functional via Quick Run (and optional strict bench profiles) over USB/Wireless ADB + Appium on dedicated test handsets. Observed live in solo and concurrent 2-phone runs on Moto G32 (Android 13); broader OEM/OS matrix testing remains ongoing.
+- **iOS:** Action catalogue metadata is included, but physical iOS execution requires macOS, Xcode, and WebDriverAgent (`XCUITest`) and is **not supported on Windows**.
 - **Google Maps (`26.49.00` vs `26.47.00` pin):** Official NFI PUMA `7.1.0` pins `google_maps` at `26.47.00`. On Google Maps `26.49.00`, rotating search prompts replaced `@content-desc="Search here"`, causing `home_state` detection failures unless the matching APK version is installed or upstream PUMA is updated.
 - **Motorola Android 13 Settings (`COMPAT-SETTINGS-A13-MOTO`):** System settings layouts and Wi-Fi or Display sub-screens vary across OEM Android builds. Settings automation may fail state detection outside PUMA `7.1.0`'s reference device environment.
-- **Messaging applications (`WhatsApp`, `Telegram`, `Messaging`):** Automated messaging tests require active authenticated sessions, registered accounts, and approved recipient contacts. Where dedicated lab test accounts are absent or restricted, messaging steps cannot be qualified on physical devices.
+- **Messaging applications (`WhatsApp`, `Telegram`, `Messaging`):** Automated messaging tests require active authenticated sessions, registered accounts, and approved recipient contacts. Cross-app messaging soak testing beyond Chrome blueprints remains part of ongoing beta acceptance.
 - **Catalogue availability vs tested compatibility:** Presence of an action in `docs/puma_app_capabilities.json` shows only that Canvas extracted its contract from NFI PUMA `7.1.0` source code. Catalogue availability does not imply tested execution capability; unless separately verified on your target handset build, physical compatibility remains `not_verified`.
 
 ---
 
-## 4. Architectural and alpha workflow boundaries
+## 4. Architectural and beta workflow boundaries
 
-- **Physical execution is not qualified:** Demo fixtures are isolated. Real handset execution, live ordering and concurrent handset dispatch are open release gates.
-- **No dynamic `Loop`, `Condition`, or `Parallel` blocks:** Control-flow block nodes are disabled under **...** → **Evolution & control flow** in this alpha. Use per-action **Repeat**, scenario **Repeat ×N**, and directional edges (`on_success` / `on_failure`).
+- **Quick Run & strict bench modes:** Windows Normal supports direct Quick Run for connected Android test handsets (requiring explicit `TEST DEVICE ONLY` confirmation and keeping cooperative locks, exact saved-plan SHA approval, single-use receipts, no automatic retry, and sticky quarantine active). Optional strict bench profiles remain available for lab-controlled environments.
+- **Timeline editing scope (`0.5.0-beta.1`):** Phone Lanes supports sequential `Phone × Stage` ordering, SVG cross-track links, **`+ Next on [Phone]`** chaining, and drop-to-chain in `+ Next stage`. Interactive drag-to-retime, ripple delete, and track mute/lock are planned for `0.6-beta`.
+- **No dynamic `Loop`, `Condition`, or `Parallel` blocks:** Control-flow block nodes remain disabled in this beta. Use per-action **Repeat**, scenario **Repeat ×N**, and directional edges (`on_success` / `on_failure`).
 - **Single-step repetition:** Single-step mode (`mode="step"`) runs one attempt per step by design. Per-action `repeat.count > 1` runs under `complete`, `selected`, and `repeat` modes.
 - **Manual breakpoints:** Actions representing manual intervention checkpoints record `Uncertain` / review pending rather than pausing a live Appium WebDriver session indefinitely.
-- **Third-party application icons (`ui/assets/app-icons/`):** Application-specific and platform icons (`33` third-party PNGs alongside locally drawn `android_settings.png`) were present in the alpha. This candidate’s source and recipient archives exclude the 33 third-party PNGs; a full historical checkout may still contain them. They are **explicitly excluded from the PUMA Canvas `EUPL-1.2` licensing grant** and carry unresolved redistribution rights; attribution in [Third-party notices](THIRD_PARTY_NOTICES.md) and [`ui/assets/app-icons/NOTICE.md`](ui/assets/app-icons/NOTICE.md) does not constitute permission. Canvas falls back automatically to built-in monogram badges if any third-party icon is absent.
+- **Application icons (`ui/assets/app-icons/`):** `0.5.0-beta.1` source and recipient archives ship **23 original PUMA Canvas SVG cues** (`EUPL-1.2`) and the locally drawn `android_settings.png`, excluding the 33 historical third-party PNGs. Historical checkouts may still contain those PNGs; see [Third-party notices](THIRD_PARTY_NOTICES.md). Canvas falls back automatically to built-in monogram badges if any icon is absent.
 - **Unavailable scenario parameters (remediated in `0.1.0-alpha.1`):** When a saved scenario or blueprint references an action or parameter absent from the active catalogue, Canvas preserves the stored parameter names, original JSON types, nested structures, and Magic Variable bindings across **Apply**, save/reload, export/reimport, and blueprint expansion, and displays them in an **Unavailable parameters** section with explicit confirmation-gated removal. Incompatible actions remain blocked from execution until a compatible catalogue is restored or the unavailable parameters are explicitly removed.
 - **Upstream `pumapy 7.1.0` dependency advisories:** Locked dependencies preserve strict compatibility with `pumapy 7.1.0` compatible-release (`~=`) bounds and carry upstream PyPI advisories. Code-path reachability for every advisory is documented in [Security policy](SECURITY.md).
+- **Playwright E2E QA refresh pending for `v1.0`:** Automated unit, invariant, export, and JS syntax checks run in CI (`151` tests + `46` JS checks). Ten legacy rows in `tests/windows_normal_candidate_qa.py` target pre-Wave-6 UI selectors and are scheduled to be refreshed before the `v1.0` freeze.
 
 
-## 5. Current qualification boundaries
+## 5. Beta verification boundaries
 
-- **Forward testing only.** Native data directories are mode- and pin-specific. There is no qualified migration; keep earlier evidence and software untouched. The installer is not a transaction. A partial installation needs a new destination.
-- **Limited simulation.** The offline exercise substitutes a deterministic final action. A simulated page miss is not a DNS test, a browser failure or an observation from a phone. The example's versions describe fixtures. No physical version check is inferred.
-- **Independent observation required.** A returned command may not have achieved its aim. An error after an action may still have affected a test phone. Inspect before retrying. Neither a failed run nor a missing child record means nothing happened.
-- **Partial integrity, not completeness.** The offline checker is not a signature or a comprehensive verifier for non-demo adapters. Keep independent digests and observations. It does not discover unrecorded actions or check acquisition and decoding.
-- **Sensitive data.** Portable scenarios, screenshots, logs and exported files may retain private text. Redaction is not guaranteed. Use only invented test data and review the complete package before sharing.
-- **Approval remains external.** A successful script, accessibility sample or browser journey is not human acceptance. Earlier Windows x64 install and fallback receipts apply only to the exact builds named in them. This build needs its own platform proof, physical execution and independent examiner acceptance.
+- **Forward testing only.** Native data directories are mode- and pin-specific. There is no automatic migration between major profile formats; keep earlier evidence and software untouched. The installer is not a transaction — if interrupted, install to a fresh destination.
+- **Offline rehearsal vs physical execution.** Demonstration mode (`Start-PUMA-Canvas-Demo.ps1`) substitutes deterministic fixtures for local regression checks and never proves handset behaviour. Only Normal runs against physical Android devices produce handset evidence.
+- **Independent observation required.** A returned command may not have achieved its aim. An error after an action may still have affected a test phone. Inspect before retrying (no automatic retry is performed). Neither a failed run nor a missing child record means nothing happened.
+- **Partial integrity, not completeness.** `check_package.py` verifies archive digests, hashes, and consistency of recorded files. It does not cryptographically sign exports, prove the absence of missing events, or validate forensic parser outputs.
+- **Sensitive data.** Portable scenarios, screenshots, logs and exported files may retain private text. Redaction is not guaranteed. Use only invented test data on dedicated test handsets and review the complete package before sharing.
+- **Approval remains external.** Automated unit tests, CI checks, or browser smoke checks are not formal laboratory validation or independent examiner acceptance.

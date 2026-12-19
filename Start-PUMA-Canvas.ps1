@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $canvasDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $canvasDir
 $version = [IO.File]::ReadAllText((Join-Path $canvasDir 'VERSION')).Trim()
-if ($version -notmatch '-rc\.') { throw 'Canvas v1 is offline only. Use Start-PUMA-Canvas-Demo.ps1. Physical execution is deferred.' }
+if ($version -notmatch '-(?:beta|rc)\.') { throw 'Canvas v1 is offline only. Use Start-PUMA-Canvas-Demo.ps1. Physical execution is deferred.' }
 $python = Join-Path $root 'puma\.venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python)) {
     throw 'Run Install-PUMA-Canvas-Native.ps1 first to provision the isolated PUMA runtime.'
@@ -76,7 +76,7 @@ $env:PYTHONNOUSERSITE = '1'
 Write-Host "PUMA Canvas $version | Normal" -ForegroundColor Cyan
 Write-Host "Data directory: $resolvedData"
 if ($ReviewedDiscoveryOnly) { Write-Host 'Selected-phone discovery only. No driver or physical dispatch is approved.' }
-elseif (!$ReviewedBenchProfileSha256) { Write-Host 'Author and save plans. Physical dispatch is not qualified in this profile.' }
+elseif (!$ReviewedBenchProfileSha256) { Write-Host 'Author, save, and run Android plans locally (Quick Run enabled; strict bench profiles optional).' }
 
 $canvasArgs = @('start', '--research-root', $root, '--port', "$Port", '--data-dir', $resolvedData)
 if ($NoBrowser) { $canvasArgs += '--no-browser' }

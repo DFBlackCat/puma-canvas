@@ -29,9 +29,12 @@ PYTHON = RESEARCH / "puma" / ".venv" / ("Scripts/python.exe" if os.name == "nt" 
 APPIUM = "http://127.0.0.1:4723"
 PREVIEW_ONLY = False  # Set once by server.main before accepting any requests.
 CANVAS_BUILD = (PROJECT / "VERSION").read_text(encoding="utf-8").strip()
-if not re.fullmatch(r"\d+\.\d+\.\d+(?:-rc\.\d+)?", CANVAS_BUILD):
+if not re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?", CANVAS_BUILD):
     raise ValueError("This standalone qualification build needs an explicit release version.")
-CANVAS_RELEASE_STAGE = "preliminary_v1_candidate" if "-rc." in CANVAS_BUILD else "offline_v1"
+CANVAS_RELEASE_STAGE = (
+    "public_beta" if "-beta." in CANVAS_BUILD
+    else ("preliminary_v1_candidate" if "-rc." in CANVAS_BUILD else "offline_v1")
+)
 CANVAS_SOURCE_COMMIT = ""
 try:
     _receipt = json.loads((PROJECT.parent / "install-evidence.json").read_text(encoding="utf-8-sig"))

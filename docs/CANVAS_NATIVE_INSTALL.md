@@ -1,4 +1,4 @@
-# Installation, isolation and recovery · private RC2 on Windows
+# Installation, isolation and recovery · `0.5.0-beta.1` on Windows
 
 **Default route:** [First run](../GETTING_STARTED.md). This is editable source for a Windows x64 test installation, not a self-contained executable. A fresh destination is mandatory. A previous alpha, operational records and other products must remain separate.
 
@@ -9,8 +9,8 @@ Check the SHA-256 of the delivered ZIP against a separately supplied value befor
 ```powershell
 $downloads = 'C:\Path\To\Canvas Downloads'
 $staging = 'C:\Path\To\Extracted Canvas'
-$root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Standalone-RC2'
-$archive = Join-Path $downloads 'PUMA-Canvas-1.0.0-rc.2-Windows.zip'
+$root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta05'
+$archive = Join-Path $downloads 'PUMA-Canvas-0.5.0-beta.1-Source-<commit>.zip'
 $manifest = "$archive.manifest.json"
 $installer = Join-Path $staging 'Install-PUMA-Canvas-Native.ps1'
 $expected = Read-Host 'Paste the independently retained archive SHA-256'
@@ -53,15 +53,11 @@ The installer requires Git for Windows and AMD64 CPython 3.12 x64 (`py -3.12`). 
 
 Both launchers accept `-Port 0` to request an OS-selected port. When a port cannot be bound, the launcher prints the failure, not a stale address. Use only the newly printed URL. The [earlier startup evidence](CANDIDATE_3_STARTUP_GATE.md) concerns an older build.
 
-Prefer the explicit Normal launcher and its own profile. This candidate opens Normal authoring and readiness; it refuses physical dispatch. Do not interpret a working local address, an Appium status response, or a Demo receipt as a phone run.
+Prefer the explicit Normal launcher and its own profile for Windows + Android execution (Quick Run enabled; optional strict bench profiles supported). Do not interpret a Demo receipt as a physical phone run.
 
-## Physical execution acceptance is open
+## Platform scope & app version notes
 
-The dedicated USB Moto on Android 13 was read only for relevant package
-versions. Its Android Settings 13 is not the pinned Pixel Settings 16, and its
-Chrome 152.0.7977.75 does not match 157.0.8103.80. No handset session
-was opened for these comparisons. Do not override support, update a handset,
-change its security settings or infer compatibility from its ability to connect.
+Android physical execution is functional on Windows x64 via ADB and loopback Appium (`127.0.0.1:4723`). Physical iOS execution requires macOS, Xcode, and WebDriverAgent and is unsupported on Windows. When an installed app version differs from NFI PUMA `7.1.0`'s pin (for example Chrome or Settings on Android 13), Canvas surfaces the drift explicitly and requires one-time confirmation before dispatching. Do not update a handset or alter its security settings merely to satisfy a pin.
 
 To qualify Normal, choose an authorised clean test app/device at the exact
 provider version and applicable device state, or qualify a separately built

@@ -150,8 +150,8 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
 
     def test_version_and_normal_mode_gates(self) -> None:
         version = VERSION_FILE.read_text(encoding="utf-8").strip()
-        self.assertEqual(version, "1.0.0-rc.3")
-        self.assertRegex(version, r"^\d+\.\d+\.\d+-rc\.\d+$")
+        self.assertEqual(version, "0.5.0-beta.1")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+-(?:beta|rc)\.\d+$")
 
         install_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
         review_text = REVIEW_SCRIPT.read_text(encoding="utf-8")
@@ -162,8 +162,8 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertIn(EXPECTED_PUMA_TREE, install_text)
         self.assertIn(EXPECTED_PUMA_REVISION, review_text)
         self.assertIn(EXPECTED_PUMA_TREE, review_text)
-        self.assertIn("-notmatch '-rc\\.'", start_normal_text)
-        self.assertIn("-notmatch '-rc\\.'", start_native_text)
+        self.assertIn("-notmatch '-(?:beta|rc)\\.'", start_normal_text)
+        self.assertIn("-notmatch '-(?:beta|rc)\\.'", start_native_text)
         self.assertIn("if ($verifiedStage -eq 'offline_v1' -and $Mode -ne 'Demo')", review_text)
 
     def test_runtime_allowlists_synchronized_and_existing_entries_present(self) -> None:
@@ -204,7 +204,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertIn("outside SourceDir", res_inside.stderr + res_inside.stdout)
         self.assertFalse(inside.exists())
 
-        # Reject stage mismatch (offline_v1 against 1.0.0-rc.3).
+        # Reject stage mismatch (offline_v1 against 0.5.0-beta.1).
         out_root = self._make_temp_dir("puma-w5-review-")
         nonexistent_out = out_root / "never-created"
         res_stage = _run_ps1(
@@ -231,8 +231,8 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         summary = json.loads(res_ok.stdout)
         self.assertEqual(summary["status"], "review_only")
         self.assertTrue(REQUIRED_SUMMARY_KEYS.issubset(summary.keys()))
-        self.assertEqual(summary["version"], "1.0.0-rc.3")
-        self.assertEqual(summary["stage"], "preliminary_v1_candidate")
+        self.assertEqual(summary["version"], "0.5.0-beta.1")
+        self.assertEqual(summary["stage"], "public_beta")
         self.assertRegex(summary["source_git_commit"], r"^[a-f0-9]{40}$")
         self.assertRegex(summary["source_git_tree"], r"^[a-f0-9]{40}$")
         self.assertEqual(
@@ -285,8 +285,8 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         manifest = json.loads(man_a.read_text(encoding="utf-8"))
         self.assertEqual(list(manifest.keys()), EXPECTED_MANIFEST_KEYS)
         self.assertEqual(manifest["format"], "canvas-native-source-manifest-v1")
-        self.assertEqual(manifest["stage"], "preliminary_v1_candidate")
-        self.assertEqual(manifest["version"], "1.0.0-rc.3")
+        self.assertEqual(manifest["stage"], "public_beta")
+        self.assertEqual(manifest["version"], "0.5.0-beta.1")
         self.assertEqual(manifest["source_git_commit"], sum_a["source_git_commit"])
         self.assertEqual(manifest["archive_sha256"], sum_a["archive_sha256"])
         self.assertEqual(manifest["archive_bytes"], arch_a.stat().st_size)
@@ -347,7 +347,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertEqual(review_out["input_type"], "archive")
         self.assertTrue(review_out["canvas_archive_sha256_matched"])
         self.assertTrue(review_out["source_manifest_sha256_verified"])
-        self.assertEqual(review_out["canvas_version"], "1.0.0-rc.3")
+        self.assertEqual(review_out["canvas_version"], "0.5.0-beta.1")
         self.assertEqual(review_out["source_git_commit"], sum_a["source_git_commit"])
         self.assertEqual(review_out["install_mode"], "offline_if_later_installed")
         self.assertEqual(review_out["expected_puma_version"], "7.1.0")

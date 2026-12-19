@@ -1,6 +1,6 @@
 # PUMA Canvas User Guide
 
-This guide covers the standalone Windows qualification build. Check **Settings → Canvas version** for the installed version. A saved draft, a local rehearsal and a physical run are different records.
+This guide covers **PUMA Canvas `0.5.0-beta.1`** on Windows x64 (**Android physical execution** + optional Demo mode). Check **Settings → Canvas version** for the installed version, or open **`/help.html`** inside Canvas for the built-in offline Help guide. A saved draft, a local rehearsal, and a physical run are distinct records.
 
 ---
 
@@ -8,9 +8,10 @@ This guide covers the standalone Windows qualification build. Check **Settings �
 
 The interface is divided into three areas:
 
-- **Top toolbar:** Use **Phones**, **New**, **Save**, **Open**, **Run records**, **Export plan** and **Settings**. In **Demo · no phone**, use **Rehearse** and inspect the result. The physical launcher has separate execution controls. **Record** opens the session panel, which is not required for a run ZIP.
-- **Canvas viewport:** An infinite dotted pan-and-zoom workspace. Bottom controls provide **-** / **100%** / **+** zoom, **Compact** / **Detailed** / **Technical** card density views, **Arrange**, **Undo**, **Redo**, **Clear**, and **Canvas tools**.
-- **Left panel (Actions / Blueprints):** Search for an action or choose a reusable blueprint. The platform filter changes the catalogue you see; an entry in the catalogue does not mean its app, device or driver can run here.
+- **Top toolbar:** Use **Phones**, **New**, **Save**, **Open**, **Run records**, **Export plan**, **Help**, **Sound**, and **Settings**. In **Normal** mode, click **Run** to execute via Quick Run on connected Android test handsets (with an always-visible **Stop** button during active runs). In **Demo · no phone**, use **Rehearse** against synthetic fixtures. **Record** opens the optional session log panel.
+- **View switcher:** Switch freely between **Canvas**, **Step stack** (stage-grouped vertical list), and **Phone lanes** (DaVinci Resolve-style `Phone × Stage` multi-phone timeline). All three views inherit the exact same topological execution order.
+- **Canvas viewport:** An infinite dotted pan-and-zoom workspace. Bottom controls provide **-** / **100%** / **+** zoom, **Compact** / **Detailed** / **Technical** card density views, **Arrange** (multi-phone Phone × Stage layout when 2+ phones are assigned), **Undo**, **Redo**, **Clear**, and **Canvas tools** (including **Select group** drag-box marquee with inline group renaming).
+- **Left panel (Actions / Blueprints):** Search for an action or choose a reusable blueprint. Includes 23 original SVG app cues, persistent per-app card colours, and manual-activity inheritance (when filtered to a specific app, adding a Manual activity inherits that app name automatically).
 
 ---
 
@@ -24,8 +25,11 @@ A portable export keeps the role names and clears local assignments. On another 
 ### Add and connect actions
 
 1. Select an action in the left **Actions** panel, drag it onto the canvas, or double-click empty canvas space to open quick search.
-2. Drag from an action's output port (`○`) to another action's input port to create a directional edge.
-3. Select the edge condition badge to cycle between `always`, `on_success`, and `on_failure`.
+2. Pick the target handset directly from the **inline phone selector** inside any action or blueprint card (no double-click required).
+3. Drag from an action's output port (`○`) to another action's input port to create a directional edge.
+4. Select the edge condition badge to cycle between `always`, `on_success`, and `on_failure`.
+5. In **Phone lanes** (2+ phones), use **`+ Next on [Phone]`** on any card — or drop into **`+ Next stage`** — to chain cross-phone turns (`Persona A → Persona B → Persona A`) automatically.
+6. Right-click any card during authoring or execution to log an operator-reported dismissed prompt / notification note.
 
 ### Configure an action card
 
@@ -72,17 +76,17 @@ Follow [First run](GETTING_STARTED.md). **Rehearse** uses one to twelve individu
 
 If a plan changes during a check, or another tab saves a newer revision, pause. Preserve your current work as a separate portable definition before loading the saved revision. Compare the two plans before resubmitting. If a save is already in progress, later edits still need saving.
 
-### Physical test mode (separate qualification required)
+### Physical Android execution (Quick Run & optional strict bench profiles)
 
-In Normal, use **Run options** to choose the scope. Saving a plan, seeing a connected phone or opening a review does not grant a driver session. If Canvas identifies a blocker, use the action it offers and review again. General multistep execution on arbitrary apps is not qualified by this build.
+In **Normal** mode, click **Phones → Find connected phones** with `adb` on `PATH` and Appium running on `127.0.0.1:4723`. Assign phones on your cards, **Save** the scenario, and click **Run** (**Review run**). Quick Run lets you confirm **`TEST DEVICE ONLY`** in one tick, acknowledge any one-time app-version drift warning, and start immediately — while keeping cooperative ownership locks, exact saved-plan SHA approval, single-use receipts, no automatic retry, always-visible **Stop**, and sticky quarantine (recoverable via **Phone checked — clear hold** after inspecting the handset) enforced. Strict bench-profile launches remain supported optionally via `Start-PUMA-Canvas.ps1 -ReviewedBenchProfileSha256 ...`.
 
-| Choice | What it does in Normal with physical phone roles |
+| Choice | What it does in Normal with physical Android phones |
 | --- | --- |
-| **Run complete scenario** | Reviews the whole saved plan and its assigned phones. Starting is a separate decision and is available only for an eligible, independently reviewed bench setup and a supported plan shape. |
-| **Run selected actions** | Checks the selected actions and their prerequisites. It does not approve or start a live session. |
-| **Step through scenario** / **Repeat scenario** | Not available for physical execution in this build. Choose **Run complete scenario**. No phone is checked or approved by choosing these modes. |
+| **Run complete scenario** | Runs the whole saved plan across its assigned Android handset(s) after explicit pledge confirmation. |
+| **Run selected actions** | Checks and scopes execution to the selected actions and their prerequisites. |
+| **Step through scenario** / **Repeat scenario** | Use **Run complete scenario** or per-action **Repeat** for repeated physical Android steps. |
 
-**Phone Lanes** shows assignments and dependencies. Two lanes on the board do not establish that two handsets executed concurrently. Inspect the separate run records for what was actually attempted and observed.
+**Phone Lanes** displays the inherited `Phone × Stage` execution order (same column runs concurrently on different phones; next column right runs strictly after). Always inspect the saved run record for exact timing, receipts, and outcomes. During execution, any step taking longer than `60s` displays a floating **`?`** prompt so you can log a dismissed notification, stop the run, or dismiss and reopen via `? Slow`.
 
 ### Review outcomes on the canvas and in the inspector
 
@@ -95,7 +99,7 @@ In Normal, use **Run options** to choose the scope. Saving a plan, seeing a conn
 ## 6. Execution history, exports, and ground-truth recording
 
 - **Execution history (**Run records**):** Browse and filter all historical runs across scenarios, including failed or cancelled runs and runs whose editable scenario was later modified or deleted. From any run, you can reopen read-only inspection, finish pending reviews, duplicate the preserved scenario revision into a new draft, or export artefacts.
-- **Recorder-independent exports:** Choose **Export evidence** from **Run records**, or open **Inspect run** and choose its export to download **CSV**, **Excel workbook (.xlsx)**, **JSONL**, **Execution manifest (.json)**, individual native artefacts, or a **Complete evidence package (.zip)** with `SHA256SUMS.txt`. For historical review prefer the complete package. A session log is separate from this run history. The full package is not a copy of every session, acquisition or database.
+- **Recorder-independent exports:** Choose **Export evidence** from **Run records**, or open **Inspect run** and choose its export to download beautified **CSV**, **Excel workbook (.xlsx)** (navy banners, autofilters, traffic-light badges, key columns leftmost, full `>= 27`-char date widths), **JSONL**, **Execution manifest (.json)**, individual native artefacts, or a **Complete evidence package (.zip)** with `OPEN-FIRST.html` and `SHA256SUMS.txt`. Select any of **419 offline IANA timezones** (default **UK `Europe/London`**, day-first `dd/mm/yyyy`) in **Settings** or directly inside the **Export** dialog; canonical ISO UTC remains preserved in `manifest.json` and `activities.jsonl`.
 - **Ground-truth recorder (`Record`):** Open the optional live session panel to log automated scenario steps alongside manual practitioner observations in chronological order.
 
 

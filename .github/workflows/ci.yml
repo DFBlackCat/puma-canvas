@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  js-syntax:
+    name: JS syntax checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check all UI JavaScript files
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+            count=$((count + 1))
+          done < <(find ui -type f -name '*.js' -print0 | sort -z)
+          echo "Checked $count JavaScript files."
+
+  python-windows:
+    name: Python syntax & unit tests (Windows)
+    runs-on: windows-latest
+    env:
+      PUMA_MAP_OFFLINE: "1"
+      PUMA_RUN_PHYSICAL_ACCEPTANCE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lightweight test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-canvas.txt lxml
+      - name: Compile all Python files
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Recurse -Filter '*.py' | Where-Object { $_.FullName -notmatch '\\\.venv\\|\\__pycache__\\' }
+          foreach ($f in $files) {
+            python -m py_compile $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Host "Compiled $($files.Count) Python files."
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p "test_*.py"

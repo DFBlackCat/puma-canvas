@@ -182,7 +182,10 @@ class TestFileInputContractAndAudit(unittest.TestCase):
         )
 
     def test_honest_audit_on_real_installed_puma_7_1_0(self) -> None:
-        import puma
+        try:
+            import puma
+        except ImportError:
+            self.skipTest("pumapy is not installed in standalone CI environment")
 
         self.assertTrue(Path(puma.__file__).exists())
         defs = _load_installed_puma_definitions()

@@ -56,8 +56,8 @@ if ($SourceManifest -or $SourceManifestSha256) {
     if ($manifestHash -ine $SourceManifestSha256) { throw 'Source manifest SHA-256 mismatch.' }
     $sourceIdentity = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
     if ($sourceIdentity.format -cne 'canvas-native-source-manifest-v1' -or
-        $sourceIdentity.stage -cne $(if ($sourceIdentity.version -cmatch '-rc\.') { 'preliminary_v1_candidate' } else { 'offline_v1' }) -or
-        $sourceIdentity.version -cnotmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$' -or
+        $sourceIdentity.stage -cne $(if ($sourceIdentity.version -cmatch '-beta\.') { 'public_beta' } elseif ($sourceIdentity.version -cmatch '-rc\.') { 'preliminary_v1_candidate' } else { 'offline_v1' }) -or
+        $sourceIdentity.version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$' -or
         $sourceIdentity.source_git_commit -cnotmatch '^[a-f0-9]{40}$' -or
         $sourceIdentity.archive_sha256 -ine $CanvasArchiveSha256 -or
         $sourceIdentity.archive_bytes -ne (Get-Item -LiteralPath $CanvasArchive).Length) {
@@ -149,7 +149,7 @@ if ($CanvasArchive) {
 }
 
 $canvasVersion = [IO.File]::ReadAllText((Join-Path $canvas 'VERSION')).Trim()
-if ($canvasVersion -cnotmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$' -or
+if ($canvasVersion -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$' -or
     ($sourceIdentity -and $sourceIdentity.version -cne $canvasVersion)) {
     throw 'The extracted version does not match the versioned source manifest.'
 }
@@ -235,7 +235,7 @@ if ($CanvasArchive) { $inputPaths += $CanvasArchive }
 if ($PumaBundle) { $inputPaths += $PumaBundle }
 $evidence = [ordered]@{
     canvas_version = $canvasVersion
-    release_stage = if ($canvasVersion.Contains('-rc.')) { 'preliminary_v1_candidate' } else { 'offline_v1' }
+    release_stage = if ($canvasVersion.Contains('-beta.')) { 'public_beta' } elseif ($canvasVersion.Contains('-rc.')) { 'preliminary_v1_candidate' } else { 'offline_v1' }
     source_git_commit = if ($sourceIdentity) { $sourceIdentity.source_git_commit } else { $null }
     source_manifest_sha256 = if ($sourceIdentity) { $manifestHash } else { $null }
     ui_receipt_scope = $uiScope
@@ -321,7 +321,9 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/modules/toolbar-interactions.js','canvas/ui/modules/dialog-interactions.js','canvas/ui/modules/run-controls.js',
         'canvas/ui/modules/recorder-controls.js',
         'canvas/ui/modules/node-draft-and-variables.js','canvas/ui/modules/workbench-settings.js','canvas/ui/modules/run-overlay.js',
-        'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js')
+        'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js',
+        'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
+        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {
     [ordered]@{ file = $_; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Destination $_)).Hash.ToLowerInvariant() }
@@ -334,5 +336,5 @@ Move-Item -LiteralPath $tempReceipt -Destination (Join-Path $Destination 'instal
 $normalLauncher = Join-Path $canvas 'Start-PUMA-Canvas.ps1'
 $demoLauncher = Join-Path $canvas 'Start-PUMA-Canvas-Demo.ps1'
 Write-Output "Canvas $canvasVersion ($($evidence.release_stage)) · source: $($evidence.source_git_commit)"
-if ($evidence.release_stage -eq "preliminary_v1_candidate") { Write-Output "Normal launcher: $normalLauncher" }
+if ($evidence.release_stage -in @('public_beta', 'preliminary_v1_candidate')) { Write-Output "Normal launcher: $normalLauncher" }
 Write-Output "Demo launcher:   $demoLauncher"
