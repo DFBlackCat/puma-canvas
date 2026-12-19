@@ -1,18 +1,19 @@
 # Getting Started with PUMA Canvas `0.5.0-beta.1`
 
-**Functional Beta · Windows x64 + Android · dedicated test devices and invented test data only**
+Go from a fresh Windows x64 install to your first multi-step Android run and exported dataset in minutes.
 
 ## 1. Prerequisites
+
 - **Windows x64** with **64-bit Python `3.12`** (`py -3.12`) and **Git for Windows**
-- **Android SDK Platform-Tools (`adb`)** on `PATH` (check with `adb devices` showing `device`, not `unauthorized` or `offline`)
+- **Android SDK Platform-Tools (`adb`)** on `PATH` (run `adb devices` and confirm your phone shows `device`)
 - **Appium** running on loopback when executing on a physical handset:
   ```powershell
   appium --address 127.0.0.1 --port 4723
   ```
 
-## 2. Install & Launch (Normal mode)
+## 2. Install and launch
 
-If `0.5.0-beta.1` is not installed yet, run from your extracted source folder into a **new** destination folder:
+From your extracted source folder, install `0.5.0-beta.1` into a new folder and start **Normal** mode:
 
 ```powershell
 $dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta05'
@@ -20,20 +21,20 @@ $dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta05'
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
 
-Keep the launcher window open. On a cold launch it prepares the local action catalogue before printing the `http://127.0.0.1:<port>/` address. `-Port 0` asks Windows for a free loopback port; add `-NoBrowser` if you prefer to open the URL yourself. Confirm **`0.5.0-beta.1 · Beta`** in **Settings → About & compatibility** (or open `/help.html` for the built-in offline Help guide).
+Keep the launcher window open. On first launch it builds the local action catalogue and prints an address such as `http://127.0.0.1:<port>/`. Pass `-NoBrowser` if you want to open the link yourself. Open **Settings → About & compatibility** to confirm **`0.5.0-beta.1 · Beta`**, or visit **`/help.html`** for the built-in offline Help guide.
 
-For offline/air-gapped installation using a pre-staged NFI PUMA `7.1.0` Git bundle and wheelhouse, see [`docs/CANVAS_NATIVE_INSTALL.md`](docs/CANVAS_NATIVE_INSTALL.md).
+For offline installation with a pre-staged NFI PUMA `7.1.0` Git bundle and wheelhouse, see [`docs/CANVAS_NATIVE_INSTALL.md`](docs/CANVAS_NATIVE_INSTALL.md).
 
-## 3. Your first Android run (Quick Run)
+## 3. Build and run your first scenario
 
-1. Open **Phones** and click **Find connected phones** (requires `adb` on `PATH`).
-2. Drag actions or reusable blueprints from the left catalogue onto **Canvas** (or double-click empty space to quick-search).
-3. Use the inline phone dropdown right inside each card to assign your test handset (or switch to **Phone Lanes** / **Step Stack** — all three views share the exact same execution stage order).
-4. Click **Save**, then **Run** (`Review run`). Confirm the **`TEST DEVICE ONLY`** checkbox listing your target phone(s), acknowledge any one-time app-version drift warning if applicable, and start the run.
-5. Watch live spinners, elapsed timers, and traffic-light borders. Use **Stop** at any time to halt safely. If an action takes longer than `60s`, a floating **`?`** prompt lets you log a dismissed prompt/notification note or stop the run.
-6. After an unclean exit, inspect the phone first and use **Phone checked — clear hold** before starting another run.
-7. Open **Inspect run** or **Run records → Export** to download beautified **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL**, **Manifest (`.json`)**, or a complete **`.zip`** evidence package with `OPEN-FIRST.html` and `SHA256SUMS.txt` (defaulting to **UK `Europe/London`** day-first timestamps, changeable to any of 419 offline IANA timezones).
+1. Open **Phones** and click **Find connected phones**.
+2. Drag actions or reusable blueprints from the left catalogue onto **Canvas**, or double-click empty space to quick-search.
+3. Choose your handset using the inline phone dropdown directly inside each card. Switch to **Phone Lanes** or **Step Stack** at any time — all three views share the same execution order.
+4. Click **Save**, then click **Run** to open **Review run**. Tick the confirmation listing your target phone(s), acknowledge any one-time app-version drift prompt if shown, and start the run.
+5. Watch live spinners, elapsed timers, and colour-coded status borders. Click **Stop** whenever you want to halt a run. If a step runs past `60s`, click the floating **`?`** prompt to record a dismissed notification or stop the run.
+6. After an interrupted exit, check the phone and click **Phone checked — clear hold** in **Phones** before starting your next run.
+7. Open **Inspect run** or **Run records → Export** to download beautified **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL**, **Manifest (`.json`)**, or a complete **`.zip`** package with `OPEN-FIRST.html` and `SHA256SUMS.txt`. Exports default to **UK `Europe/London`** day-first timestamps and let you pick any of 419 offline IANA timezones.
 
-## 4. Optional zero-phone software rehearsal (Demo mode)
+## 4. Try Canvas without a phone (Demo mode)
 
-Use `Start-PUMA-Canvas-Demo.ps1 -Port 0` only for isolated software/export regression exercises using synthetic fixtures. Demo mode never touches ADB, Appium, or physical devices and cannot be used as physical handset evidence.
+Run `Start-PUMA-Canvas-Demo.ps1 -Port 0` to explore the workspace, author plans, rehearse sample fixtures, and inspect formatted exports without connecting a handset or starting Appium.

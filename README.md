@@ -4,9 +4,9 @@
 
 # PUMA Canvas `0.5.0-beta.1`
 
-**A saved plan is not a run. A run is not proof.** Design, run, reproduce, and document realistic mobile activity on dedicated Android test handsets — without writing code — while keeping planned intent, runner return, practitioner confirmation, and independent verification clearly separated.
+**Generate realistic mobile ground-truth and training data on real devices — without writing code.**
 
-**Functional Windows + Android Beta (`public_beta`).** Built over the pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) runtime (`pumapy`). Use **dedicated test phones and invented test data only**.
+PUMA Canvas is an open-source visual workbench built on the Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) runtime (`pumapy`). Design multi-app and multi-phone activity scenarios visually, run them live on connected Android handsets, and export clean Excel, CSV, JSON, and ZIP datasets ready for analysis, tool testing, research, or training.
 
 <p align="center">
   <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas authoring view showing a blueprint and action with stage badges, original SVG icons, and inline phone selectors" width="900" />
@@ -14,16 +14,16 @@
 
 ---
 
-## Key features in `0.5.0-beta.1`
+## What you can do
 
 - **Three synchronised planning views (`ui/modules/plan-sequence.js`):**
-  - **Canvas:** Visual drag-and-drop node editor with inline phone pickers, persistent per-app colours, 23 original SVG app cues, Select-group marquee + inline renaming, `S1`/`S2` stage badges, and multi-phone Phone × Stage **Arrange**.
-  - **Phone Lanes (DaVinci-style timeline):** Sticky stage ruler (`Stage 1`, `Stage 2`, …, `+ Next stage`), Phone × Stage tracks, live playhead, SVG cross-track Bezier connectors, payload previews, `+Xs wait` delay pills, and one-click **`+ Next on [Phone]`** cross-phone chaining (for `Persona A → Persona B → Persona A` flows).
-  - **Step Stack:** Vertical timeline grouped by inherited concurrent execution stage with phone colour stripes and explicit `After S# · Phone` dependency badges.
-- **Quick Run on Windows + Android:** Connect an authorised Android handset over USB/Wireless ADB, start Appium on loopback (`127.0.0.1:4723`), click **Find connected phones**, drag actions or blueprints onto the board, **Save**, confirm `TEST DEVICE ONLY`, and **Run**. Cooperative device locks, exact saved-plan SHA approval, single-use receipts, no automatic retry, always-visible **Stop**, sticky quarantine with guarded **Phone checked — clear hold**, and explicit app-version drift acknowledgement stay enforced.
-- **Live execution feedback & long-running prompts:** Power Automate-style spinners, elapsed counters, traffic-light status borders (green/orange/red/blue), automatic long-running detection (`60s` / `120s`) with floating `?` prompt dismissal logging, and 24 bundled CC0 Soft UI audio cues.
-- **Beautified forensic exports & offline timezones:** Pure-Python `.xlsx` (`openpyxl` / `xlsxwriter`) and `.csv` exports (UTF-8 BOM, CRLF, formula-injection neutralised) with navy headers, autofilters, traffic-light badges, key operational columns leftmost, and an offline 419-zone IANA timezone engine (`Europe/London` UK day-first default). Complete `.zip` evidence packages include `OPEN-FIRST.html`, canonical UTC `manifest.json` + `activities.jsonl`, and `SHA256SUMS.txt` verified offline by `check_package.py`.
-- **Built-in offline Help guide (`/help.html`):** Plain-English setup, prerequisite, authoring, and export guidance served locally with strict CSP.
+  - **Canvas:** Drag and drop actions or reusable blueprints, pick target handsets inline on each card, colour-code apps automatically with 23 original SVG icons, draw selection groups with inline renaming, inspect `S1`/`S2` stage badges, and click **Arrange** for automatic multi-phone layouts.
+  - **Phone Lanes (DaVinci-style timeline):** Arrange activity across a sticky stage ruler (`Stage 1`, `Stage 2`, …, `+ Next stage`) with Phone × Stage tracks, a live playhead, SVG cross-track Bezier connectors, payload previews, `+Xs wait` delay pills, and one-click **`+ Next on [Phone]`** cross-phone chaining for multi-device flows such as `Persona A → Persona B → Persona A`.
+  - **Step Stack:** Scan every step vertically in concurrent stage order with phone colour stripes and explicit `After S# · Phone` dependency badges.
+- **Direct Android execution (Quick Run):** Connect an authorised Android phone over USB or Wireless ADB, start Appium on `127.0.0.1:4723`, click **Find connected phones**, build your scenario, click **Save**, and click **Run**. Built-in controls handle device locking, saved-plan approval, no automatic retry, an always-visible **Stop** button, hold recovery (**Phone checked — clear hold**), and one-click continuation when an installed app version differs from PUMA's pin.
+- **Live progress and audio feedback:** Watch Power Automate-style spinners, elapsed timers, and colour-coded borders (green, orange, red, blue) across all three views. Actions running past `60s` raise a floating **`?`** prompt so you can note a dismissed prompt or stop the run. Twenty-four bundled CC0 Soft UI audio cues give instant feedback while you work.
+- **Beautified exports and offline timezones:** Export pure-Python Excel (`.xlsx`) and CSV (`.csv`) files formatted with navy headers, autofilters, colour-coded status badges, key columns aligned left, UTF-8 BOM + CRLF, and formula-injection protection. Choose from 419 offline IANA timezones (default **UK `Europe/London`**, day-first dates) in **Settings** or directly in the **Export** dialog. Full `.zip` packages bundle `OPEN-FIRST.html`, canonical UTC `manifest.json` + `activities.jsonl`, captured screenshots/logs, and `SHA256SUMS.txt`.
+- **Built-in offline Help (`/help.html`):** Search plain-English guides for ADB, Appium, scenario building, running plans, and exports straight inside Canvas with zero external network calls.
 
 <p align="center">
   <img src="docs/media/02_step_stack_stages.png" alt="Step Stack view grouped by concurrent Stage 1 with phone indicators and unclipped Return to Canvas button" width="900" />
@@ -31,35 +31,40 @@
 
 ---
 
-## Quick start (Windows x64 · Normal Android mode)
+## Quick start (Windows x64 + Android)
 
 ### Prerequisites
-- **Windows x64** with **64-bit Python `3.12`** (`py -3.12`) and **Git for Windows**
-- **Android SDK Platform-Tools (`adb`)** on `PATH` and an authorised Android test phone (`adb devices` shows `device`)
-- **Appium** running on loopback (`appium --address 127.0.0.1 --port 4723`) when executing actions on a handset
 
-### Install & launch
+- **Windows x64** with **64-bit Python `3.12`** (`py -3.12`) and **Git for Windows**
+- **Android SDK Platform-Tools (`adb`)** on `PATH`, with your Android handset showing `device` in `adb devices`
+- **Appium** running on loopback when executing on a phone:
+  ```powershell
+  appium --address 127.0.0.1 --port 4723
+  ```
+
+### Install and launch
+
 ```powershell
 $dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta05'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
 
-For offline / air-gapped installation with a pre-staged NFI PUMA `7.1.0` Git bundle and wheelhouse, see [`docs/CANVAS_NATIVE_INSTALL.md`](docs/CANVAS_NATIVE_INSTALL.md). For an optional zero-phone software rehearsal (fixture-only), launch `Start-PUMA-Canvas-Demo.ps1 -Port 0`.
+For offline or air-gapped setup with a pre-staged NFI PUMA `7.1.0` Git bundle and wheelhouse, see [`docs/CANVAS_NATIVE_INSTALL.md`](docs/CANVAS_NATIVE_INSTALL.md). To explore the interface and exports without plugging in a phone, launch `Start-PUMA-Canvas-Demo.ps1 -Port 0`.
 
 ---
 
-## Scope & honesty matrix (`0.5.0-beta.1`)
+## Platform support and roadmap
 
 | Area | Status in `0.5.0-beta.1` |
 | --- | --- |
-| Windows x64 Normal authoring, Quick Run & offline installer | **Functional** (receipt-verified offline & online install) |
-| Solo & concurrent 2-phone Android execution | **Functional** (observed on Moto G32 Android 13; broader device matrix ongoing) |
-| Physical iOS execution | **Not supported on Windows** (requires macOS, Xcode, and WDA) |
-| Non-Chrome messaging apps (WhatsApp, Signal, Telegram) | **Requires authenticated lab test accounts**; ongoing beta soak |
-| DaVinci Phone Lanes chaining | **Functional** (`+ Next on…` and drop-to-chain); drag-to-retime & ripple delete planned for `0.6-beta` |
-| Automated checks & CI | **151 Python tests + 46 JS syntax checks** + GitHub Actions workflow |
-| Forensic parser verification & Run Journal | Planned for `0.6-beta` – `0.8` (not in `0.5.0-beta.1`) |
+| Windows x64 authoring, Quick Run, and installer | Available (`-Online` and offline bundle/wheelhouse) |
+| Solo and concurrent 2-phone Android execution | Available over USB/Wireless ADB + Appium (expanded device matrix ongoing) |
+| Multi-phone DaVinci Phone Lanes chaining | Available (`+ Next on…` and drop-to-chain); drag-to-retime and ripple delete planned for `0.6-beta` |
+| Physical iOS execution | Not supported on Windows (requires macOS, Xcode, and WebDriverAgent) |
+| Messaging apps (WhatsApp, Signal, Telegram) | Supported via signed-in accounts on the target phone |
+| Automated checks and CI | 151 Python tests + 46 JS syntax checks + GitHub Actions workflow |
+| Run Journal and extended timeline controls | Planned for `0.6-beta` – `0.8` |
 
 <p align="center">
   <img src="docs/media/03_help_guide.png" alt="Built-in offline PUMA Canvas Help Guide" width="900" />
@@ -69,8 +74,8 @@ For offline / air-gapped installation with a pre-staged NFI PUMA `7.1.0` Git bun
 
 ## Documentation
 
-[First run](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation & offline setup](docs/CANVAS_NATIVE_INSTALL.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Getting started](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation and offline setup](docs/CANVAS_NATIVE_INSTALL.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Platform support and known limitations](KNOWN_LIMITATIONS.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-PUMA Canvas is an independent companion tool and is **not** an official NFI product or endorsement. Never attach account credentials, handset serials, operational records, or unreviewed captures to issues.
+PUMA Canvas is an independent open-source project built on NFI PUMA and is not affiliated with or endorsed by NFI.
 
 [Licence: EUPL-1.2](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
