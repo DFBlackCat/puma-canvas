@@ -3,7 +3,8 @@ import { bindPreparedFileChain } from "/modules/prepared-file-chain.js";
 import { createPlanAuthoring } from "/modules/plan-authoring.js";
 import { captureRunStatusScope, createRunStatus, rememberRunStatusCheck } from "/modules/run-status.js";
 import { createRunOverlay } from "/modules/run-overlay.js";
-import { createWorkbenchSettings, setWorkbenchReady } from "/modules/workbench-settings.js";
+import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
+import { createJournalWorkspace } from "/modules/journal-workspace.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
 import { createRecorderControls } from "/modules/recorder-controls.js";
 import { createRunControls } from "/modules/run-controls.js";
@@ -66,6 +67,7 @@ const state = {
   personas: [],
   pendingReconciliations: [],
   defaultDeviceId: "",
+  workspaceMode: "build",
   nodeDensity: "detailed",
   savedScenarios: [],
   nodeConfigRequest: 0,
@@ -536,6 +538,116 @@ function settlePointerDrop(node) {
 
 function deviceById(id) {
   return state.devices.find((d) => d.id === id) || null;
+}
+
+const DEVICE_FALLBACK_COLORS = ["#2563eb", "#0d9488", "#9333ea", "#d97706", "#0284c7", "#16a34a"];
+function deviceColor(idOrLabel) {
+  const key = String(idOrLabel || "").trim();
+  if (!key) return "#64748b";
+  const match = (state.devices || []).find((d) => d.id === key || d.alias === key || d.serial === key);
+  if (match?.color && /^#[a-f0-9]{3,8}$/i.test(match.color)) return match.color;
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+  return DEVICE_FALLBACK_COLORS[Math.abs(hash) % DEVICE_FALLBACK_COLORS.length];
+}
+
+function readStackLinks() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STACK_LINKS_KEY) || "{}");
+    const valid = (v) => {
+      const s = String(v || "").trim();
+      return /^https?:\/\/\S+$/i.test(s) ? s : "";
+    };
+    return { farmUrl: valid(raw?.farmUrl), libraryUrl: valid(raw?.libraryUrl) };
+  } catch {
+    return { farmUrl: "", libraryUrl: "" };
+  }
+}
+
+function renderSuiteSwitcherLinks() {
+  const host = $("#suite-switcher-stack-links");
+  if (!host) return;
+  const links = readStackLinks();
+  const entries = [
+    { label: "OpenVAL Farm", desc: "Device farm & lab scheduling", url: links.farmUrl },
+    { label: "OpenVAL Library", desc: "Shared plans & reference packs", url: links.libraryUrl },
+  ];
+  host.innerHTML = entries.map((item) => {
+    if (item.url) {
+      return `<a class="ic-menu-item ic-suite-stack-link" role="menuitem" tabindex="-1" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">` +
+        `<strong>${esc(item.label)} <span class="ic-suite-ext" aria-hidden="true">↗</span></strong>` +
+        `<span class="ic-muted">${esc(item.desc)}</span></a>`;
+    }
+    return `<button type="button" class="ic-menu-item ic-suite-stack-link is-unconfigured" role="menuitem" tabindex="-1" data-open-settings-tab="stack">` +
+      `<strong>${esc(item.label)}</strong>` +
+      `<span class="ic-muted">Configure in Settings</span></button>`;
+  }).join("");
+}
+
+function syncJournalChrome() {
+  const legacyBadge = $("#runs-review-badge");
+  const journalBadge = $("#journal-review-badge");
+  if (journalBadge && legacyBadge) {
+    const text = (legacyBadge.textContent || "0").trim();
+    const num = Number(text);
+    journalBadge.textContent = text;
+    journalBadge.hidden = legacyBadge.hidden || !Number.isFinite(num) || num <= 0;
+  }
+  const runLive = Boolean(state.activeRunId && ["running", "cancelling"].includes(state.activeRun?.state || ""));
+  const recLive = state.recording?.status === "recording";
+  const liveDot = $("#journal-live-dot");
+  if (liveDot) {
+    liveDot.hidden = !(runLive || recLive);
+    liveDot.title = runLive && recLive
+      ? "Run and recording active"
+      : runLive
+        ? "Run in progress"
+        : recLive
+          ? "Recording session active"
+          : "";
+  }
+  const recChip = $("#build-rec-chip");
+  const recLabel = $("#build-rec-chip-label");
+  if (recChip) {
+    recChip.hidden = !recLive;
+    const recName = String(state.recording?.name || "").trim();
+    if (recLabel) recLabel.textContent = recName ? `REC · ${recName.slice(0, 22)}` : "REC";
+    recChip.title = recName
+      ? `Recording "${recName}" — open Journal Sessions`
+      : "Recording session active — open Journal Sessions";
+  }
+  try { journalWorkspace?.syncChrome?.(); } catch {}
+}
+
+function setWorkspaceMode(mode) {
+  const target = mode === "journal" ? "journal" : "build";
+  const isJournal = target === "journal";
+  state.workspaceMode = target;
+  closePopovers();
+  const buildWorkspace = $(".ic-workspace");
+  const scenarioBar = $("#scenario-top-controls") || $(".ic-top-controls");
+  const boardTools = $("#board-tools") || $(".ic-board-tools");
+  const journalMount = $("#journal-workspace");
+  if (buildWorkspace) buildWorkspace.hidden = isJournal;
+  if (scenarioBar) scenarioBar.hidden = isJournal;
+  if (boardTools) boardTools.hidden = isJournal;
+  if (journalMount) journalMount.hidden = !isJournal;
+  for (const btn of $$("[data-workspace-mode]")) {
+    const active = btn.dataset.workspaceMode === target;
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("is-active", active);
+  }
+  for (const item of $$("#suite-switcher-pop [data-suite-mode]")) {
+    const active = item.dataset.suiteMode === target;
+    item.setAttribute("aria-current", active ? "true" : "false");
+    item.classList.toggle("is-active", active);
+  }
+  syncJournalChrome();
+  if (!isJournal) {
+    requestAnimationFrame(() => {
+      renderCanvas();
+    });
+  }
 }
 
 function matchesOrigin(app) {
@@ -1337,6 +1449,7 @@ async function openCurrentPlanCheck() {
 const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, openAboutModal, openHistoricalCleanup,
     showValidationDialog, openTestDevicePledge, openRegisterDeviceModal, applyFix, refreshBootstrapCatalog, openIntegrationsModal } = createWorkbenchSettings({
   $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
+  onStackLinksChanged: renderSuiteSwitcherLinks,
   openDefaultsModal: (...args) => openDefaultsModal(...args), openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
   toast, validateCurrentScenario,
@@ -1353,6 +1466,7 @@ const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, register
 });
 
 function applyLoadedScenario(scn, {draft = false} = {}) {
+  if (state.workspaceMode === "journal") setWorkspaceMode("build");
   rememberView();
   resetPlanProjection();
   // Undo belongs to one draft. Never insert a prior scenario into this ID.
@@ -1386,23 +1500,59 @@ function applyLoadedScenario(scn, {draft = false} = {}) {
 }
 
 const { refreshRunsSummaryBadge, duplicateRunScenario, openPackageCheck,
-    openRunExportModal, openRunsHistoryModal, openRunHistory } = createRunHistory({
+    openRunExportModal, openRunsHistoryModal: rawOpenRunsHistoryModal, openRunHistory: rawOpenRunHistory } = createRunHistory({
   $, $$, state, api, applyLoadedScenario, confirmUnsavedScenarioChanges, isScenarioDirty,
   getCurrentPlanCheck: () => state.runStatusCheck?.current() && latestAuthoringCheck && latestAuthoringCheck.validation === state.lastValidation &&
       latestAuthoringCheck.snapshot === JSON.stringify(state.scenario) ? latestAuthoringCheck.validation : null,
-  openExecutionInspector: (...args) => openExecutionInspector(...args), openTrialQueues, playSound, toast, validateCurrentScenario,
+  openExecutionInspector: (...args) => rawOpenExecutionInspector(...args), openTrialQueues, playSound, toast, validateCurrentScenario,
 });
 
-const openExecutionInspector = createRunInspector({
+const rawOpenExecutionInspector = createRunInspector({
   $, $$, state, api, buildConciseDiagnosticText, collectNodeEvidence, computeRunElapsedText,
   copyDiagnosticSummary, deriveExecNodeBadge, derivePractitionerReviewSummary, deviceById,
   duplicateRunScenario, execBadgeIconSvg, execToneClassForBadge, formatPractitionerTimestamp,
   getStoredReviewer, humanNodeLabelFromRun, isRunHistoricalAgainstCanvas, isScenarioDirty,
-  openHistoricalCleanup, openRunExportModal, openRunsHistoryModal, playSound, refreshRecording: () => refreshRecording(), refreshRunsSummaryBadge,
+  openHistoricalCleanup, openRunExportModal, openRunsHistoryModal: () => openRunsHistoryModal(), playSound, refreshRecording: () => refreshRecording(), refreshRunsSummaryBadge,
   renderCanvas, renderConfigSnapshotHtml, renderEvidenceBarHtml, renderIntendedActivityCard,
   renderStepReviewFormHtml, renderTimingGridHtml, runDeviceAliasesText, safeArtifactDownloadUrl,
   setStoredReviewer, showEvidencePreview, submitStepReview, toast, validateCurrentScenario,
 });
+
+const journalWorkspace = createJournalWorkspace({
+  $, $$, state, api, esc, appLogo, deviceColor,
+  applyLoadedScenario, confirmUnsavedScenarioChanges,
+  openExecutionInspector: rawOpenExecutionInspector,
+  playSound, toast, onSwitchMode: setWorkspaceMode,
+});
+
+function openExecutionInspector(run, history, focusNodeId, opts) {
+  const runId = typeof run === "string" ? run : (run?.id || "");
+  if (runId && journalWorkspace?.open) {
+    setWorkspaceMode("journal");
+    void journalWorkspace.open({ tab: "runs", runId, nodeId: focusNodeId || "" });
+    return;
+  }
+  return rawOpenExecutionInspector(run, history, focusNodeId, opts);
+}
+
+async function openRunsHistoryModal() {
+  if (journalWorkspace?.open) {
+    setWorkspaceMode("journal");
+    await journalWorkspace.open({ tab: "runs" });
+    return;
+  }
+  return rawOpenRunsHistoryModal();
+}
+
+async function openRunHistory() {
+  const targetId = state.activeRun?.id || state.lastRunId || state.activeRunId || state.lastValidation?.latest_execution?.id || "";
+  if (journalWorkspace?.open) {
+    setWorkspaceMode("journal");
+    await journalWorkspace.open({ tab: "runs", runId: targetId });
+    return;
+  }
+  return rawOpenRunHistory();
+}
 
 function countRunFinishedNodes(run) {
   return Object.values(run?.nodes || {}).filter((v) =>
@@ -1442,6 +1592,7 @@ function startRunPolling() {
       state.activeRun = srun;
       state.lastRunId = srun.id;
       renderCanvas();
+      syncJournalChrome();
       if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
         const pop = $("#exec-node-popover");
         if (!pop.contains(document.activeElement)) {
@@ -1481,6 +1632,8 @@ function startRunPolling() {
         void validateCurrentScenario(true);
         void refreshRecording();
         void refreshRunsSummaryBadge();
+        void journalWorkspace?.handleRunFinished?.(srun.id);
+        syncJournalChrome();
       } else {
         if (srun.current_node_id && srun.current_node_id !== prevCurrentNodeId) {
           playSound("execution", "step_start");
@@ -1492,7 +1645,7 @@ function startRunPolling() {
       if ($("#aux-dialog").open && $("#run-log-pre")) {
         const body = $("#aux-dialog-body");
         if (body.dataset.runInspector === srun.id) {
-          if (!["running", "cancelling"].includes(srun.state)) openExecutionInspector(srun, body._runHistory);
+          if (!["running", "cancelling"].includes(srun.state)) rawOpenExecutionInspector(srun, body._runHistory);
           else $("#run-log-pre").textContent = srun.log_text || "Waiting for output...";
         }
       }
@@ -1694,7 +1847,9 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    const inJournal = state.workspaceMode === "journal";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
+      if (inJournal) return;
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
       const card = $("#node-card");
       const form = $("#node-config-form");
@@ -1712,6 +1867,7 @@ function setupEvents() {
       }
     }
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (inJournal) return;
       const target = e.target;
       const editable = target?.isContentEditable || target?.closest?.("input,textarea,select,[contenteditable='true'],[contenteditable='']");
       if (!editable && !$("#aux-dialog")?.open && !$("#export-run-dialog")?.open && !$("#picker-dialog")?.open && !$("#device-config-modal")?.open) {
@@ -1725,6 +1881,7 @@ function setupEvents() {
       }
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+      if (inJournal) return;
       e.preventDefault();
       if ($("#device-config-modal")?.open) {
         if (devModal.mode === "device" && devModal.dirty) void saveDeviceModalProfile(false);
@@ -1801,7 +1958,7 @@ function setupEvents() {
         return;
       }
     }
-    if (($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || e.target.closest(`input,textarea,select,${toolbarPopupSelector}`)) return;
+    if (inJournal || ($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || e.target.closest(`input,textarea,select,${toolbarPopupSelector}`)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
@@ -1824,6 +1981,53 @@ function setupEvents() {
 
   bindPreparedFileChain({ $, state, api, isScenarioDirty, closePopovers });
   $("#manual-activity-chip").hidden = Boolean(state.config?.preview);
+
+  const suiteBtn = $("#suite-switcher-btn");
+  const suitePop = $("#suite-switcher-pop");
+  if (suiteBtn && suitePop) {
+    renderSuiteSwitcherLinks();
+    const suitePopup = bindToolbarPopup({
+      trigger: suiteBtn,
+      panel: suitePop,
+      closePopovers,
+      beforeOpen: renderSuiteSwitcherLinks,
+      focusTarget: () => suitePop.querySelector('[aria-current="true"], [role="menuitem"]'),
+    });
+    suitePop.addEventListener("click", (e) => {
+      const modeBtn = e.target.closest("[data-suite-mode]");
+      if (modeBtn) {
+        suitePopup.dismiss(false);
+        const mode = modeBtn.dataset.suiteMode === "journal" ? "journal" : "build";
+        setWorkspaceMode(mode);
+        if (mode === "journal") void journalWorkspace?.open?.();
+        return;
+      }
+      const settingsBtn = e.target.closest("[data-open-settings-tab]");
+      if (settingsBtn) {
+        suitePopup.dismiss(false);
+        openAboutModal(null, settingsBtn.dataset.openSettingsTab || "stack");
+        return;
+      }
+      if (e.target.closest("a.ic-suite-stack-link")) {
+        suitePopup.dismiss(false);
+      }
+    });
+  }
+  for (const modeBtn of $$("#workspace-mode-switch [data-workspace-mode]")) {
+    modeBtn.addEventListener("click", () => {
+      const mode = modeBtn.dataset.workspaceMode === "journal" ? "journal" : "build";
+      setWorkspaceMode(mode);
+      if (mode === "journal") void journalWorkspace?.open?.();
+    });
+  }
+  $("#build-rec-chip")?.addEventListener("click", () => {
+    setWorkspaceMode("journal");
+    void journalWorkspace?.open?.({ tab: "sessions" });
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === STACK_LINKS_KEY) renderSuiteSwitcherLinks();
+  });
+
   const toolbarActions = bindToolbarInteractions({
     $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
     confirmUnsavedScenarioChanges, createGroupForNodes, dismissExecutionOverlay, duplicateSelected, fitPlan, groupSelected,
@@ -2070,10 +2274,25 @@ async function boot() {
     $("#load-btn").disabled = false;
     bindRecorder();
     bindSoundControls();
+    renderSuiteSwitcherLinks();
+    setWorkspaceMode("build");
+    const legacyRunsBadge = $("#runs-review-badge");
+    if (legacyRunsBadge && typeof MutationObserver === "function") {
+      new MutationObserver(() => syncJournalChrome()).observe(legacyRunsBadge, {
+        attributes: true, childList: true, characterData: true, subtree: true,
+      });
+    }
+    const legacyRecBtn = $("#rec-record-btn");
+    if (legacyRecBtn && typeof MutationObserver === "function") {
+      new MutationObserver(() => syncJournalChrome()).observe(legacyRecBtn, {
+        attributes: true, attributeFilter: ["class", "aria-expanded"],
+      });
+    }
     renderDeviceControl();
     renderInventory();
     renderCanvas();
     renderRecorderPanel();
+    syncJournalChrome();
     setWorkbenchReady(true);
     void refreshDevicesAndReconciliations();
     void refreshRunsSummaryBadge();
@@ -2098,6 +2317,7 @@ async function boot() {
         if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
         if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
         renderCanvas();
+        syncJournalChrome();
         if (isActive) {
           startRunPolling();
           toast("Reconnected to active execution.");

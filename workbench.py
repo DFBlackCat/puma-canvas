@@ -85,6 +85,8 @@ def setup() -> None:
         migrations.apply_migrations(db)
         import session_recorder
         session_recorder.ensure_schema(db)
+        import journal_store
+        journal_store.ensure_schema(db)
         from puma_canvas.engine.recovery import ensure_schema
         ensure_schema(db)
         from puma_canvas.engine.continuation import ensure_schema as ensure_tickets
@@ -99,6 +101,11 @@ def setup() -> None:
                 db.execute("UPDATE run_attempts SET execution_state = 'interrupted', ended_at = ?, summary = ? WHERE job_id = ?",
                            (ts, msg, job["id"]))
     session_recorder.recover_pending_journals()
+    try:
+        import journal_store
+        journal_store.sync_from_existing_history()
+    except Exception:
+        pass
     recover_scenario_owners()
 
 

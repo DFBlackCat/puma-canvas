@@ -188,9 +188,103 @@ function versionOnFile(value) {
   return /^(?:unknown|not recorded|n\/a|—|\*)$/i.test(raw) ? "" : raw;
 }
 
+export const STACK_LINKS_KEY = "puma-canvas-stack-links";
+
+function readStackLinks() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STACK_LINKS_KEY) || "{}");
+    const valid = (v) => {
+      const s = String(v || "").trim();
+      return /^https?:\/\/\S+$/i.test(s) ? s : "";
+    };
+    return { farmUrl: valid(raw?.farmUrl), libraryUrl: valid(raw?.libraryUrl) };
+  } catch {
+    return { farmUrl: "", libraryUrl: "" };
+  }
+}
+
+function normalizeStackUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return { ok: true, url: "" };
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, error: "URL must start with http:// or https://." };
+    }
+    return { ok: true, url: parsed.href };
+  } catch {
+    return { ok: false, error: "Enter a valid URL starting with http:// or https://." };
+  }
+}
+
+function settingsSoundPanelHtml() {
+  return `<div id="settings-sound-panel" class="ic-settings-sound-panel">
+    <p class="ic-muted">Offline soft audio cues for Canvas actions, connections, phone events, and run outcomes.</p>
+    <label class="ic-switch" for="sound-master-mute">
+      <span>Mute all sound</span>
+      <input id="sound-master-mute" type="checkbox">
+      <span class="ic-switch-ui" aria-hidden="true"></span>
+    </label>
+    <div class="ic-field">
+      <label for="sound-master-volume">Master volume <span id="sound-master-volume-value" class="ic-muted">50%</span></label>
+      <input id="sound-master-volume" type="range" min="0" max="100" step="1" value="50">
+    </div>
+    <div class="ic-sound-presets" role="group" aria-label="Sound presets">
+      <button type="button" class="ic-sound-preset-btn" data-sound-preset="studio">Studio Soft</button>
+      <button type="button" class="ic-sound-preset-btn" data-sound-preset="execution">Runs &amp; alerts</button>
+      <button type="button" class="ic-sound-preset-btn" data-sound-preset="mute">Mute all</button>
+    </div>
+    <div class="ic-sound-cat">
+      <label class="ic-switch" for="sound-ui-enabled">
+        <span>Subtle UI clicks</span>
+        <input id="sound-ui-enabled" type="checkbox" checked>
+        <span class="ic-switch-ui" aria-hidden="true"></span>
+      </label>
+      <div class="ic-sound-cat-row">
+        <input id="sound-ui-volume" type="range" min="0" max="100" step="1" value="35" aria-label="Subtle UI clicks volume">
+        <button type="button" class="ic-btn-xs" data-sound-preview="ui">Preview</button>
+      </div>
+    </div>
+    <div class="ic-sound-cat">
+      <label class="ic-switch" for="sound-flow-enabled">
+        <span>Flow &amp; connections</span>
+        <input id="sound-flow-enabled" type="checkbox" checked>
+        <span class="ic-switch-ui" aria-hidden="true"></span>
+      </label>
+      <div class="ic-sound-cat-row">
+        <input id="sound-flow-volume" type="range" min="0" max="100" step="1" value="45" aria-label="Flow &amp; connections volume">
+        <button type="button" class="ic-btn-xs" data-sound-preview="flow">Preview</button>
+      </div>
+    </div>
+    <div class="ic-sound-cat">
+      <label class="ic-switch" for="sound-devices-enabled">
+        <span>Phone events</span>
+        <input id="sound-devices-enabled" type="checkbox" checked>
+        <span class="ic-switch-ui" aria-hidden="true"></span>
+      </label>
+      <div class="ic-sound-cat-row">
+        <input id="sound-devices-volume" type="range" min="0" max="100" step="1" value="55" aria-label="Phone events volume">
+        <button type="button" class="ic-btn-xs" data-sound-preview="devices">Preview</button>
+      </div>
+    </div>
+    <div class="ic-sound-cat">
+      <label class="ic-switch" for="sound-execution-enabled">
+        <span>Runs &amp; alerts</span>
+        <input id="sound-execution-enabled" type="checkbox" checked>
+        <span class="ic-switch-ui" aria-hidden="true"></span>
+      </label>
+      <div class="ic-sound-cat-row">
+        <input id="sound-execution-volume" type="range" min="0" max="100" step="1" value="60" aria-label="Runs &amp; alerts volume">
+        <button type="button" class="ic-btn-xs" data-sound-preview="execution">Preview</button>
+      </div>
+    </div>
+    <p class="ic-muted ic-sound-note">Bundled offline Soft pack audio assets from uisfx.com (CC0 1.0).</p>
+  </div>`;
+}
+
 export function createWorkbenchSettings({
   $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
-  openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
+  onStackLinksChanged, openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
   toast, validateCurrentScenario
 }) {
@@ -271,6 +365,80 @@ export function createWorkbenchSettings({
   }
 
   let settingsDock = null;
+  let unsubscribeSound = null;
+  function cleanupSoundSubscription() {
+    if (typeof unsubscribeSound === "function") {
+      try { unsubscribeSound(); } catch {}
+      unsubscribeSound = null;
+    }
+  }
+
+  function bindSettingsSoundPanel(panel) {
+    cleanupSoundSubscription();
+    if (!panel) return;
+    const sfx = window.PumaSound;
+    const categories = ["ui", "flow", "devices", "execution"];
+    const get = (sel) => panel.querySelector(sel);
+    const getAll = (sel) => Array.from(panel.querySelectorAll(sel));
+
+    const syncUi = (cfg) => {
+      if (!cfg || !panel.isConnected) return;
+      const muteEl = get("#sound-master-mute");
+      const volEl = get("#sound-master-volume");
+      const volLbl = get("#sound-master-volume-value");
+      if (muteEl) muteEl.checked = Boolean(cfg.muted);
+      const masterPct = Math.round(Number(cfg.masterVolume ?? 0.5) * 100);
+      if (volEl) volEl.value = String(masterPct);
+      if (volLbl) volLbl.textContent = `${masterPct}%`;
+      for (const cat of categories) {
+        const enEl = get(`#sound-${cat}-enabled`);
+        const cVolEl = get(`#sound-${cat}-volume`);
+        if (enEl && cfg[cat]) enEl.checked = Boolean(cfg[cat].enabled);
+        if (cVolEl && cfg[cat]) cVolEl.value = String(Math.round(Number(cfg[cat].volume ?? 0.5) * 100));
+      }
+      const activePreset = sfx?.getActivePreset?.() || "";
+      for (const presetBtn of getAll("[data-sound-preset]")) {
+        const isMatch = Boolean(activePreset) && presetBtn.dataset.soundPreset === activePreset;
+        presetBtn.classList.toggle("is-active", isMatch);
+        presetBtn.classList.toggle("ic-sound-preset-active", isMatch);
+        presetBtn.setAttribute("aria-pressed", String(isMatch));
+      }
+    };
+
+    if (sfx?.subscribe) {
+      unsubscribeSound = sfx.subscribe(syncUi);
+    } else if (sfx?.getSettings) {
+      syncUi(sfx.getSettings());
+    }
+
+    get("#sound-master-mute")?.addEventListener("change", (e) => {
+      sfx?.setMuted?.(e.target.checked);
+    });
+    get("#sound-master-volume")?.addEventListener("input", (e) => {
+      const pct = Number(e.target.value);
+      const volLbl = get("#sound-master-volume-value");
+      if (volLbl) volLbl.textContent = `${pct}%`;
+      sfx?.setMasterVolume?.(pct / 100);
+    });
+    for (const cat of categories) {
+      get(`#sound-${cat}-enabled`)?.addEventListener("change", (e) => {
+        sfx?.setCategoryEnabled?.(cat, e.target.checked);
+      });
+      get(`#sound-${cat}-volume`)?.addEventListener("input", (e) => {
+        sfx?.setCategoryVolume?.(cat, Number(e.target.value) / 100);
+      });
+    }
+    for (const presetBtn of getAll("[data-sound-preset]")) {
+      presetBtn.addEventListener("click", () => {
+        sfx?.applyPreset?.(presetBtn.dataset.soundPreset);
+      });
+    }
+    for (const prevBtn of getAll("[data-sound-preview]")) {
+      prevBtn.addEventListener("click", () => {
+        sfx?.preview?.(prevBtn.dataset.soundPreview);
+      });
+    }
+  }
   function bindCleanupEvidence(scope = null) {
     const fields = $("#settings-cleanup-fields");
     const result = $("#settings-cleanup-result");
@@ -536,11 +704,19 @@ export function createWorkbenchSettings({
     (paired ? $("#guided-run-return") : $(first)).focus();
   }
 
-  function openAboutModal(guided = null) {
+  function openAboutModal(guided = null, initialTab = "general") {
     const dlg = $("#aux-dialog");
     settingsDock?.unmount();
+    cleanupSoundSubscription();
     dlg?.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
     if (guided) return openGuidedRunReview(guided);
+    const tabAliases = {
+      general: "general", canvas: "general", appearance: "general", timezone: "general",
+      sound: "sound", audio: "sound",
+      stack: "stack", connected: "stack", links: "stack",
+      runtime: "runtime", versions: "runtime", setup: "runtime", cleanup: "runtime", compatibility: "runtime", about: "runtime", help: "runtime",
+    };
+    const activeTab = tabAliases[String(initialTab || "general").toLowerCase()] || "general";
     const cfg = state.config || {};
     const native = cfg.native_distribution || {};
     const modeLabel = cfg.preview
@@ -548,6 +724,14 @@ export function createWorkbenchSettings({
       : native.revision
         ? "Normal mode · plan and review test phone roles; live transport requires separate qualification"
         : "Workspace mode";
+    const versionLabel = cfg.app_version || "0.6.0-beta.1";
+    const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
+      ? " · Beta"
+      : cfg.release_stage === "preliminary_v1_candidate"
+        ? " · Preliminary"
+        : cfg.release_stage === "offline_v1"
+          ? " · Offline"
+          : "";
     const pumaPin = native.version
       ? `${native.version} (${String(native.revision || "").slice(0, 8)})`
       : (cfg.pin || "Unknown");
@@ -557,122 +741,250 @@ export function createWorkbenchSettings({
     const registeredChoices = state.devices.filter(d => d.recorded_device_kind === "physical" && !d.is_synthetic)
       .map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
     const identityNote = "If your test phone is missing, run discovery and resolve any pending identity review. An emulator or unconfirmed ADB entry is not a registered physical phone.";
-    $("#aux-dialog-title").textContent = "Settings & compatibility";
+    const stackLinks = readStackLinks();
+    const tabMeta = [
+      ["general", "General & Timezone"],
+      ["sound", "Audio & Sound"],
+      ["stack", "Connected Stack"],
+      ["runtime", "Runtime & About"],
+    ];
+    $("#aux-dialog-title").textContent = "Settings";
     $("#aux-dialog-body").innerHTML = `
-      <p class="ic-settings-intro">Check this installation and set up test phones.</p>
-      <nav class="ic-settings-jump" aria-label="Settings sections">
-        <button type="button" data-settings-section="canvas">Appearance</button>
-        <button type="button" data-settings-section="runtime">Versions</button>
-        ${cfg.preview ? "" : '<button type="button" data-settings-section="setup">Test setup</button>'}
-        <button type="button" data-settings-section="compatibility">Compatibility</button>
-      </nav>
-      <div class="ic-settings-section-grid">
-      <section class="ic-layer-card" data-settings-card="canvas" aria-labelledby="settings-section-canvas">
-        <h3 id="settings-section-canvas" tabindex="-1">Clear Canvas appearance</h3>
-        <label for="settings-board-skin">Board colours</label>
-        <select id="settings-board-skin"><option value="standard">Standard</option><option value="blueprint">Blueprint blue</option></select>
-        <p class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</p>
-        <div class="ic-field" style="margin-top:10px;">
-          <label for="settings-tz-select">Display &amp; export timezone</label>
-          <input type="search" id="settings-tz-filter" placeholder="Filter timezones (e.g. London, New York, Tokyo)…" autocomplete="off">
-          <select id="settings-tz-select">${renderTimezoneOptionsHtml(getDisplayTimezone())}</select>
-          <small id="settings-tz-preview" class="ic-muted" role="status" aria-live="polite"></small>
-        </div>
-      </section>
-      <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
-        <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
-        <dl class="ic-settings-facts">
-          <dt>Active mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
-          <dt>Canvas version</dt><dd><code>${esc(cfg.app_version || "Build not reported")}</code>${cfg.release_stage === "public_beta" ? " · Beta" : cfg.release_stage === "preliminary_v1_candidate" ? " · Preliminary" : cfg.release_stage === "offline_v1" ? " · Offline" : ""}</dd>
-          <dt>Canvas source</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
-          <dt>Required PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
-          <dt>Installation</dt><dd>${esc(platforms)}</dd>
-        </dl>
-        <p class="ic-muted">You can edit plans without a phone. Demo does not contact one.</p>
-        <button type="button" id="settings-runtime-check" class="ic-btn-xs">Check installed versions</button>
-        <p id="settings-runtime-result" role="status"></p>
-        <div id="settings-runtime-deltas"></div>
-        <button type="button" id="settings-doctor" class="ic-btn-xs">Check workstation setup</button>
-        <button type="button" id="settings-phones" class="ic-btn-xs">Open test phones and accounts</button>
-        <div id="settings-doctor-results" role="status"></div>
-        <button type="button" class="ic-btn-xs" id="settings-stage-review" aria-expanded="false" aria-controls="settings-stage-guide">Review a separate installation</button>
-        <div id="settings-stage-guide" hidden>
-          <ol>
-            <li>Keep this installation and its records where they are. Get the approved Canvas archive and its SHA-256 from a separate trusted source.</li>
-            <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Choose a new folder and run the installer first with <code>-ReviewOnly</code>. This checks the inputs without installing or changing the current profile.</li>
-            <li>If you choose to install in the new folder, start its Demo, test the required workflows and retain its installation record. Continue using the original until the staged copy is approved.</li>
-            <li>To go back, close the staged copy and use your original launcher. Do not copy the staged database over your original records.</li>
-          </ol>
-          <p>Canvas does not download or apply updates from this screen.</p>
-        </div>
-      </section>
-      ${cfg.preview ? "" : `<section class="ic-layer-card" data-settings-card="setup" aria-labelledby="settings-section-setup">
-        <h3 id="settings-section-setup" tabindex="-1">Normal setup review</h3>
-        <p>Compare the selected test phones with their independently retained setup records.</p>
-        <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review Normal setup</button>
-        <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
-          <p>For each role, select the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for optional strict bench profiles.</p>
-          ${[1,2].map(i => `<fieldset><legend>Phone ${i}${i === 2 ? " (optional)" : ""}</legend>
-            <label>Role name <input id="normal-role-${i}" value="Phone ${i}" maxlength="80"></label>
-            ${evidenceField("normal-phone-" + i, "Registered test phone", '<select ATTRS><option value="">Choose a phone</option>' + registeredChoices + '</select>',
-              "Choose the exact phone that this role’s observation covers.")}
-            ${evidenceField("normal-proof-" + i, "Retained setup observation JSON", JSON_FILE,
-              "Use the observation made after independently checking the app’s starting state.")}
-            ${evidenceField("normal-sha-" + i, "Retained observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
-            ${evidenceField("normal-before-" + i, "Original matching before-state JSON", JSON_FILE,
-              "Keep the original paired file from ComposeObservation. Required only to download launch inputs.")}
-          </fieldset>`).join("")}
-          <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup requirements</button>
-          <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
-          <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download reviewed launch profile</button>
-          <p>Use this profile from the intended dedicated Windows Canvas installation without editing its files. Starting a run still requires separate approval.</p>
-          <div role="status" id="settings-normal-result"></div>
-        </div>
-      </section>
-      <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
-        <h3 id="settings-section-cleanup" tabindex="-1">Test phone cleanup</h3>
-        <p>After an interrupted or completed physical run, the phone stays on hold until cleanup is reviewed.</p>
-        ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field" style="margin-bottom:8px;">
-          <label for="settings-direct-hold-device">Quick Run hold</label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select id="settings-direct-hold-device">${registeredChoices}</select>
-            <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Clear Quick Run hold</button>
-          </div>
-          <p id="settings-direct-hold-result" class="ic-muted" role="status" aria-live="polite"></p>
-        </div>` : ""}
-        <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Review cleanup records</button>
-        <div id="settings-cleanup-fields" hidden>
-          <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
-          ${cleanupEvidenceFields(registeredChoices, false)}
-          <p>See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
-        </div>
-      </section>`}
-      <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
-        <h3 id="settings-section-compatibility" tabindex="-1">Known compatibility limitations</h3>
-        <ul class="ic-settings-limitations">
-          <li><strong>Android:</strong> The application catalogue is included. Physical-device acceptance of this build is still outstanding.</li>
-          <li><strong>iOS:</strong> The action catalogue is included. This build has not been tested on an iPhone.</li>
-          <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> pins <code>26.47.00</code>; Google Maps <code>26.49.00</code> fails <code>home_state</code> detection.</li>
-          <li><strong>Motorola Android 13 Settings &amp; messaging:</strong> Verify app version pins and test accounts locally before relying on automation.</li>
-          <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. This build has not qualified simultaneous handset use.</li>
-        </ul>
-      </section>
-      <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
-        <h3 id="settings-section-help" tabindex="-1">About Canvas and local help</h3>
-        <p class="ic-muted">Canvas is an independent tool for making test plans and recording their runs. It uses the Netherlands Forensic Institute’s PUMA runtime.</p>
-        <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
-        <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · See also <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
-        <p class="ic-muted" style="margin:4px 0 0;">Before reporting a bug, attach Canvas version, active mode (Normal/Demo), sanitised logs, and synthetic reproduction steps — never include live case evidence, serials, or credentials.</p>
-      </section>
+      <div class="ic-settings-tabs" role="tablist" aria-label="Settings sections">
+        ${tabMeta.map(([key, label]) => {
+          const sel = key === activeTab;
+          return `<button type="button" role="tab" id="settings-tab-${key}" class="ic-settings-tab" data-settings-tab="${key}" aria-controls="settings-panel-${key}" aria-selected="${sel}" tabindex="${sel ? "0" : "-1"}">${esc(label)}</button>`;
+        }).join("")}
       </div>
+
+      <section id="settings-panel-general" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-panel="general"${activeTab === "general" ? "" : " hidden"}>
+        <div class="ic-layer-card" data-settings-card="canvas">
+          <h3 id="settings-section-canvas" tabindex="-1">Appearance</h3>
+          <div class="ic-field">
+            <label for="settings-board-skin">Board colours</label>
+            <select id="settings-board-skin"><option value="standard">Standard</option><option value="blueprint">Blueprint blue</option></select>
+            <small class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</small>
+          </div>
+        </div>
+        <div class="ic-layer-card" data-settings-card="timezone">
+          <h3 id="settings-section-timezone" tabindex="-1">Display &amp; export timezone</h3>
+          <div class="ic-field">
+            <label for="settings-tz-filter">Filter timezones</label>
+            <input type="search" id="settings-tz-filter" placeholder="Filter timezones (e.g. London, New York, Tokyo)…" autocomplete="off">
+          </div>
+          <div class="ic-field">
+            <label for="settings-tz-select">Active timezone</label>
+            <select id="settings-tz-select">${renderTimezoneOptionsHtml(getDisplayTimezone())}</select>
+            <small id="settings-tz-preview" class="ic-muted" role="status" aria-live="polite"></small>
+          </div>
+        </div>
+      </section>
+
+      <section id="settings-panel-sound" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-sound" data-settings-panel="sound"${activeTab === "sound" ? "" : " hidden"}>
+        <div class="ic-layer-card" data-settings-card="sound">
+          <h3 id="settings-section-sound" tabindex="-1">Audio &amp; Sound</h3>
+          ${settingsSoundPanelHtml()}
+        </div>
+      </section>
+
+      <section id="settings-panel-stack" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-stack" data-settings-panel="stack"${activeTab === "stack" ? "" : " hidden"}>
+        <div class="ic-layer-card" data-settings-card="stack">
+          <h3 id="settings-section-stack" tabindex="-1">Connected Stack</h3>
+          <p class="ic-muted">Configure optional links shown inside the PUMA Suite switcher menu. Only <code>http://</code> and <code>https://</code> URLs are accepted.</p>
+          <div class="ic-stack-links-grid">
+            <div class="ic-field">
+              <label for="stack-farm-url">OpenVAL Farm URL</label>
+              <input id="stack-farm-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://farm.example.local" value="${esc(stackLinks.farmUrl)}">
+            </div>
+            <div class="ic-field">
+              <label for="stack-library-url">OpenVAL Library URL</label>
+              <input id="stack-library-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://library.example.local" value="${esc(stackLinks.libraryUrl)}">
+            </div>
+          </div>
+          <div class="ic-stack-actions">
+            <button type="button" id="stack-links-save" class="ic-pill ic-pill-run">Save links</button>
+            <button type="button" id="stack-links-clear" class="ic-pill">Clear</button>
+          </div>
+          <p id="stack-links-status" class="ic-stack-status ic-muted" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section id="settings-panel-runtime" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-runtime" data-settings-panel="runtime"${activeTab === "runtime" ? "" : " hidden"}>
+        <div class="ic-settings-section-grid">
+          <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
+            <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
+            <dl class="ic-settings-facts">
+              <dt>Active mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
+              <dt>Canvas version</dt><dd><code>${esc(versionLabel)}</code>${esc(stageLabel)}</dd>
+              <dt>Canvas source</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
+              <dt>Required PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
+              <dt>Installation</dt><dd>${esc(platforms)}</dd>
+            </dl>
+            <p class="ic-muted">You can edit plans without a phone. Demo does not contact one.</p>
+            <div class="ic-settings-btn-row">
+              <button type="button" id="settings-runtime-check" class="ic-btn-xs">Check installed versions</button>
+              <button type="button" id="settings-doctor" class="ic-btn-xs">Check workstation setup</button>
+              <button type="button" id="settings-phones" class="ic-btn-xs">Open test phones and accounts</button>
+              <button type="button" class="ic-btn-xs" id="settings-stage-review" aria-expanded="false" aria-controls="settings-stage-guide">Review a separate installation</button>
+            </div>
+            <p id="settings-runtime-result" role="status"></p>
+            <div id="settings-runtime-deltas"></div>
+            <div id="settings-doctor-results" role="status"></div>
+            <div id="settings-stage-guide" hidden>
+              <ol>
+                <li>Keep this installation and its records where they are. Get the approved Canvas archive and its SHA-256 from a separate trusted source.</li>
+                <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Choose a new folder and run the installer first with <code>-ReviewOnly</code>. This checks the inputs without installing or changing the current profile.</li>
+                <li>If you choose to install in the new folder, start its Demo, test the required workflows and retain its installation record. Continue using the original until the staged copy is approved.</li>
+                <li>To go back, close the staged copy and use your original launcher. Do not copy the staged database over your original records.</li>
+              </ol>
+              <p>Canvas does not download or apply updates from this screen.</p>
+            </div>
+          </section>
+          ${cfg.preview ? "" : `<section class="ic-layer-card" data-settings-card="setup" aria-labelledby="settings-section-setup">
+            <h3 id="settings-section-setup" tabindex="-1">Normal setup review</h3>
+            <p>Compare the selected test phones with their independently retained setup records.</p>
+            <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review Normal setup</button>
+            <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
+              <p>For each role, select the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for optional strict bench profiles.</p>
+              ${[1,2].map(i => `<fieldset><legend>Phone ${i}${i === 2 ? " (optional)" : ""}</legend>
+                <label>Role name <input id="normal-role-${i}" value="Phone ${i}" maxlength="80"></label>
+                ${evidenceField("normal-phone-" + i, "Registered test phone", '<select ATTRS><option value="">Choose a phone</option>' + registeredChoices + '</select>',
+                  "Choose the exact phone that this role’s observation covers.")}
+                ${evidenceField("normal-proof-" + i, "Retained setup observation JSON", JSON_FILE,
+                  "Use the observation made after independently checking the app’s starting state.")}
+                ${evidenceField("normal-sha-" + i, "Retained observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
+                ${evidenceField("normal-before-" + i, "Original matching before-state JSON", JSON_FILE,
+                  "Keep the original paired file from ComposeObservation. Required only to download launch inputs.")}
+              </fieldset>`).join("")}
+              <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup requirements</button>
+              <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
+              <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download reviewed launch profile</button>
+              <p>Use this profile from the intended dedicated Windows Canvas installation without editing its files. Starting a run still requires separate approval.</p>
+              <div role="status" id="settings-normal-result"></div>
+            </div>
+          </section>
+          <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
+            <h3 id="settings-section-cleanup" tabindex="-1">Test phone cleanup</h3>
+            <p>After an interrupted or completed physical run, the phone stays on hold until cleanup is reviewed.</p>
+            ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field" style="margin-bottom:8px;">
+              <label for="settings-direct-hold-device">Quick Run hold</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="settings-direct-hold-device">${registeredChoices}</select>
+                <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Clear Quick Run hold</button>
+              </div>
+              <p id="settings-direct-hold-result" class="ic-muted" role="status" aria-live="polite"></p>
+            </div>` : ""}
+            <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Review cleanup records</button>
+            <div id="settings-cleanup-fields" hidden>
+              <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
+              ${cleanupEvidenceFields(registeredChoices, false)}
+              <p>See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
+            </div>
+          </section>`}
+          <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
+            <h3 id="settings-section-compatibility" tabindex="-1">Known compatibility limitations</h3>
+            <ul class="ic-settings-limitations">
+              <li><strong>Android:</strong> The application catalogue is included. Physical-device acceptance of this build is still outstanding.</li>
+              <li><strong>iOS:</strong> The action catalogue is included. This build has not been tested on an iPhone.</li>
+              <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> pins <code>26.47.00</code>; Google Maps <code>26.49.00</code> fails <code>home_state</code> detection.</li>
+              <li><strong>Motorola Android 13 Settings &amp; messaging:</strong> Verify app version pins and test accounts locally before relying on automation.</li>
+              <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. This build has not qualified simultaneous handset use.</li>
+            </ul>
+          </section>
+          <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
+            <h3 id="settings-section-help" tabindex="-1">About Canvas and local help</h3>
+            <p class="ic-muted">Canvas is an independent tool for making test plans and recording their runs. It uses the Netherlands Forensic Institute’s PUMA runtime.</p>
+            <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
+            <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · See also <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
+            <p class="ic-muted" style="margin:4px 0 0;">Before reporting a bug, attach Canvas version, active mode (Normal/Demo), sanitised logs, and synthetic reproduction steps — never include live case evidence, serials, or credentials.</p>
+          </section>
+        </div>
+      </section>
     `;
-    for (const button of dlg.querySelectorAll("[data-settings-section]")) {
-      button.onclick = () => {
-        const heading = document.getElementById("settings-section-" + button.dataset.settingsSection);
-        heading?.scrollIntoView({block: "start"});
-        heading?.focus({preventScroll: true});
-      };
-    }
+
+    const tabButtons = Array.from(dlg.querySelectorAll("[data-settings-tab]"));
+    const tabPanels = Array.from(dlg.querySelectorAll("[data-settings-panel]"));
+    const activateTab = (tabKey, focusTab = false) => {
+      for (const btn of tabButtons) {
+        const isSelected = btn.dataset.settingsTab === tabKey;
+        btn.setAttribute("aria-selected", String(isSelected));
+        btn.tabIndex = isSelected ? 0 : -1;
+        if (isSelected && focusTab) btn.focus();
+      }
+      for (const panel of tabPanels) {
+        panel.hidden = panel.dataset.settingsPanel !== tabKey;
+      }
+    };
+    tabButtons.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activateTab(btn.dataset.settingsTab));
+      btn.addEventListener("keydown", (e) => {
+        let next = -1;
+        if (e.key === "ArrowRight") next = (idx + 1) % tabButtons.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = tabButtons.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          activateTab(tabButtons[next].dataset.settingsTab, true);
+        }
+      });
+    });
+
+    bindSettingsSoundPanel($("#settings-sound-panel"));
+    dlg.addEventListener("close", cleanupSoundSubscription, { once: true });
+
+    const stackSave = $("#stack-links-save");
+    const stackClear = $("#stack-links-clear");
+    const stackStatus = $("#stack-links-status");
+    const farmInput = $("#stack-farm-url");
+    const libInput = $("#stack-library-url");
+    stackSave?.addEventListener("click", () => {
+      const farm = normalizeStackUrl(farmInput?.value);
+      const lib = normalizeStackUrl(libInput?.value);
+      if (!farm.ok) {
+        if (stackStatus) {
+          stackStatus.textContent = "OpenVAL Farm: " + farm.error;
+          stackStatus.classList.add("is-error");
+        }
+        farmInput?.focus();
+        return;
+      }
+      if (!lib.ok) {
+        if (stackStatus) {
+          stackStatus.textContent = "OpenVAL Library: " + lib.error;
+          stackStatus.classList.add("is-error");
+        }
+        libInput?.focus();
+        return;
+      }
+      try {
+        localStorage.setItem(STACK_LINKS_KEY, JSON.stringify({ farmUrl: farm.url, libraryUrl: lib.url }));
+      } catch {
+        if (stackStatus) {
+          stackStatus.textContent = "Could not save links to local browser storage.";
+          stackStatus.classList.add("is-error");
+        }
+        return;
+      }
+      if (farmInput) farmInput.value = farm.url;
+      if (libInput) libInput.value = lib.url;
+      if (stackStatus) {
+        stackStatus.textContent = "Connected stack links saved.";
+        stackStatus.classList.remove("is-error");
+      }
+      try { onStackLinksChanged?.(); } catch {}
+      toast("Connected stack links saved.");
+    });
+    stackClear?.addEventListener("click", () => {
+      try { localStorage.removeItem(STACK_LINKS_KEY); } catch {}
+      if (farmInput) farmInput.value = "";
+      if (libInput) libInput.value = "";
+      if (stackStatus) {
+        stackStatus.textContent = "Connected stack links cleared.";
+        stackStatus.classList.remove("is-error");
+      }
+      try { onStackLinksChanged?.(); } catch {}
+    });
     const skin = $("#settings-board-skin");
     skin.value = $("#app").dataset.boardSkin || "standard";
     skin.onchange = () => applyBoardSkin(skin.value, true);
@@ -849,7 +1161,11 @@ export function createWorkbenchSettings({
     if (cfg.runtime_preflight) showVersionComparison(cfg.runtime_preflight);
     settingsDock = mountSettingsDock(dlg);
     showAuxModal(dlg);
-    settingsDock.focus();
+    if (activeTab !== "general") {
+      activateTab(activeTab, true);
+    } else {
+      settingsDock.focus();
+    }
   }
 
   async function reviewPlannedBindings(back) {

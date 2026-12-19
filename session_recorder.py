@@ -716,7 +716,30 @@ def add_manual_activity(session_id: str, body: dict) -> dict:
                 "note": "Manual entry is the practitioner's report. It is not an independent observation.",
             },
         })
-    return _finish_activity(session_id, row)
+    result = _finish_activity(session_id, row)
+    try:
+        import journal_store
+        journal_store.add_manual_entry(
+            {
+                "device_id": result.get("device_id", ""),
+                "device_label": result.get("device_label", ""),
+                "session_id": session_id,
+                "app_id": result.get("app_id", ""),
+                "app_name": result.get("application", ""),
+                "app_package": result.get("app_package", ""),
+                "activity": result.get("activity", ""),
+                "intended_activity": result.get("intended_activity", ""),
+                "details": result.get("details", ""),
+                "started_at": result.get("occurred_at", ""),
+                "finished_at": result.get("occurred_at", ""),
+                "evidence_refs": result.get("evidence_refs") or [],
+                "practitioner_outcome": "unreviewed",
+            },
+            source_key=f"recact:{result['id']}",
+        )
+    except Exception:
+        pass
+    return result
 
 _CHECKPOINT_OUTCOMES = {
     "observed": "Observed by practitioner",
@@ -953,7 +976,61 @@ def correct_activity(session_id: str, activity_id: str, body: dict) -> dict:
                 "note": "Correction appended. The original activity was kept.",
             },
         })
-    return _finish_activity(session_id, row)
+    result = _finish_activity(session_id, row)
+    try:
+        import journal_store
+        orig_id = ""
+        with wb.transaction() as jdb:
+            journal_store.ensure_schema(jdb)
+            orig_row = jdb.execute(
+                "SELECT id FROM journal_entries WHERE source_key = ?",
+                (f"recact:{activity_id}",),
+            ).fetchone()
+            if orig_row:
+                orig_id = str(orig_row["id"])
+        skey = f"recact:{result['id']}"
+        if orig_id:
+            journal_store.amend_entry(
+                orig_id,
+                {
+                    "reason": reason,
+                    "device_id": result.get("device_id", ""),
+                    "device_label": result.get("device_label", ""),
+                    "app_name": result.get("application", ""),
+                    "activity": result.get("activity", ""),
+                    "intended_activity": result.get("intended_activity", ""),
+                    "note": result.get("details", ""),
+                    "started_at": result.get("occurred_at", ""),
+                    "finished_at": result.get("occurred_at", ""),
+                    "evidence_refs": result.get("evidence_refs") or [],
+                },
+                source_key=skey,
+            )
+        else:
+            journal_store.add_manual_entry(
+                {
+                    "device_id": result.get("device_id", ""),
+                    "device_label": result.get("device_label", ""),
+                    "session_id": session_id,
+                    "scenario_run_id": result.get("scenario_run_id", ""),
+                    "run_id": result.get("run_id", ""),
+                    "node_id": result.get("node_id", ""),
+                    "app_id": result.get("app_id", ""),
+                    "app_name": result.get("application", ""),
+                    "app_package": result.get("app_package", ""),
+                    "activity": result.get("activity", ""),
+                    "intended_activity": result.get("intended_activity", ""),
+                    "details": result.get("details", ""),
+                    "started_at": result.get("occurred_at", ""),
+                    "finished_at": result.get("occurred_at", ""),
+                    "evidence_refs": result.get("evidence_refs") or [],
+                    "practitioner_outcome": "unreviewed",
+                },
+                source_key=skey,
+            )
+    except Exception:
+        pass
+    return result
 
 
 def _independent(db, run_id: str, attempt_id: str = "", verification_step_id: str = "") -> bool:

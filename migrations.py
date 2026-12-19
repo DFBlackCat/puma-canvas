@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 
 LEGACY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -839,6 +839,61 @@ def apply_migrations(db: sqlite3.Connection) -> int:
         db.execute("INSERT INTO schema_migrations VALUES (11,'v11_scoped_phone_observations',?)", (_utc_now(),))
         db.execute("PRAGMA user_version = 11")
         current = 11
+    if current < 12:
+        db.execute("""CREATE TABLE IF NOT EXISTS journal_entries (
+            id TEXT PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            entry_kind TEXT NOT NULL,
+            device_id TEXT NOT NULL DEFAULT '',
+            device_label TEXT NOT NULL DEFAULT '',
+            device_epoch_id TEXT NOT NULL DEFAULT '',
+            scenario_id TEXT NOT NULL DEFAULT '',
+            scenario_name TEXT NOT NULL DEFAULT '',
+            scenario_revision INTEGER NOT NULL DEFAULT 0,
+            scenario_run_id TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            node_id TEXT NOT NULL DEFAULT '',
+            attempt_index INTEGER NOT NULL DEFAULT 1,
+            session_id TEXT NOT NULL DEFAULT '',
+            session_name TEXT NOT NULL DEFAULT '',
+            app_id TEXT NOT NULL DEFAULT '',
+            app_name TEXT NOT NULL DEFAULT '',
+            app_package TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            action_id TEXT NOT NULL DEFAULT '',
+            action_label TEXT NOT NULL DEFAULT '',
+            intended_activity TEXT NOT NULL DEFAULT '',
+            parameters_json TEXT NOT NULL DEFAULT '{}',
+            data_direction TEXT NOT NULL DEFAULT 'local',
+            counterparty_device_id TEXT NOT NULL DEFAULT '',
+            counterparty_device_label TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            run_outcome TEXT NOT NULL DEFAULT '',
+            exit_code INTEGER,
+            practitioner_outcome TEXT NOT NULL DEFAULT 'unreviewed',
+            practitioner_note TEXT NOT NULL DEFAULT '',
+            practitioner_reviewed_at TEXT NOT NULL DEFAULT '',
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            amends_entry_id TEXT NOT NULL DEFAULT '',
+            amendment_reason TEXT NOT NULL DEFAULT '',
+            source_key TEXT NOT NULL DEFAULT '',
+            recorded_at TEXT NOT NULL,
+            ledger_hash TEXT NOT NULL DEFAULT ''
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_started ON journal_entries(started_at, seq)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_device ON journal_entries(device_id, started_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_srun ON journal_entries(scenario_run_id)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_session ON journal_entries(session_id)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_amends ON journal_entries(amends_entry_id)")
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_entries_source_key "
+            "ON journal_entries(source_key) WHERE source_key != ''"
+        )
+        db.execute("INSERT OR REPLACE INTO schema_migrations(version,name,applied_at) VALUES (12,'v12_append_only_journal',?)", (_utc_now(),))
+        db.execute("PRAGMA user_version = 12")
+        current = 12
     return current
 
 

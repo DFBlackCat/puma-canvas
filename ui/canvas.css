@@ -3861,17 +3861,20 @@ fieldset.ic-field > legend {
   border-radius: 12px;
 }
 
-.ic-sound-pop .ic-switch {
+.ic-sound-pop .ic-switch,
+.ic-settings-sound-panel .ic-switch {
   padding: 4px 0;
   font-size: var(--ic-fs-md);
 }
 
-.ic-sound-pop .ic-field {
+.ic-sound-pop .ic-field,
+.ic-settings-sound-panel .ic-field {
   margin-top: 4px;
   margin-bottom: 6px;
 }
 
-.ic-sound-pop .ic-field input[type="range"] {
+.ic-sound-pop .ic-field input[type="range"],
+.ic-settings-sound-panel .ic-field input[type="range"] {
   width: 100%;
   padding: 0;
   border: 0;
@@ -7489,8 +7492,7 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
   .ic-top-controls #active-device-label { max-width: 92px; }
   .ic-bp-prefix { display:none; }
   #save-bp-btn { text-transform:capitalize; }
-  /* Load already contains New blank. Keep the working row in reach on a laptop. */
-  .ic-top-controls #new-scenario-btn { display:none; }
+  /* Load also contains New blank; keep #new-scenario-btn visible in the two-row suite bar. */
   .ic-top-controls .ic-title-input { text-overflow:ellipsis; width:160px; }
 }
 @media (prefers-color-scheme: dark) {

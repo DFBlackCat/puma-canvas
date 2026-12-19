@@ -27,6 +27,7 @@ import blueprints
 import export
 import farm_domain
 import integration_hub
+import journal_store
 import location_provider
 import presentation_catalog
 from puma_canvas.app_artwork import read_asset as read_app_artwork
@@ -88,6 +89,7 @@ SERVE = {
     "/modules/trace-inspector.js": ("modules/trace-inspector.js", "text/javascript"),
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
+    "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
@@ -344,6 +346,28 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/overview":
             self._json(farm_domain.overview_summary())
+            return
+
+        if route == "/api/journal/summary":
+            self._json(journal_store.get_summary())
+            return
+
+        if route == "/api/journal":
+            raw_limit = query.get("limit")
+            limit = 500 if raw_limit in (None, "") else int(raw_limit)
+            include_am = str(query.get("include_amendments") or "").strip().lower() in {"1", "true", "yes"}
+            self._json(journal_store.list_entries(
+                device_id=str(query.get("device_id") or ""),
+                scenario_run_id=str(query.get("scenario_run_id") or ""),
+                session_id=str(query.get("session_id") or ""),
+                from_iso=str(query.get("from") or ""),
+                to_iso=str(query.get("to") or ""),
+                outcome=str(query.get("outcome") or ""),
+                entry_kind=str(query.get("entry_kind") or ""),
+                search=str(query.get("search") or ""),
+                include_amendments=include_am,
+                limit=limit,
+            ))
             return
 
         getters = {
@@ -1704,6 +1728,41 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(farm_domain.confirm_account_login(acct_id, body))
             else:
                 self._json(farm_domain.log_activity(str(body.get("device_id") or ""), body), 201)
+        elif route == "/api/journal/manual":
+            self._json(journal_store.add_manual_entry(body), 201)
+        elif re.fullmatch(r"/api/journal/entries/([^/]+)/amend", route):
+            entry_id = route.split("/")[4]
+            self._json(journal_store.amend_entry(entry_id, body), 201)
+        elif re.fullmatch(r"/api/journal/entries/([^/]+)/outcome", route):
+            entry_id = route.split("/")[4]
+            self._json(journal_store.set_practitioner_outcome(entry_id, body), 201)
+        elif route == "/api/journal/export":
+            def _opt_str(val: object) -> str:
+                if val is None:
+                    return ""
+                if not isinstance(val, str):
+                    raise ValueError("Journal export filter fields must be strings.")
+                return val
+
+            tz_raw = (
+                body.get("tz_name") if "tz_name" in body
+                else body.get("timezone") if "timezone" in body
+                else body.get("tz", "Europe/London")
+            )
+            from_raw = body.get("from_iso") if "from_iso" in body else body.get("from")
+            to_raw = body.get("to_iso") if "to_iso" in body else body.get("to")
+            fname, mime, data = export.export_journal_bundle(
+                scope=_opt_str(body.get("scope")),
+                formats=body.get("formats"),
+                tz_name="Europe/London" if tz_raw is None else tz_raw,
+                device_id=_opt_str(body.get("device_id")),
+                scenario_run_id=_opt_str(body.get("scenario_run_id")),
+                session_id=_opt_str(body.get("session_id")),
+                entry_ids=body.get("entry_ids"),
+                from_iso=_opt_str(from_raw),
+                to_iso=_opt_str(to_raw),
+            )
+            self._send(data, mime, filename=fname)
         elif route == "/api/export/runs.xlsx":
             if not isinstance(body, dict):
                 raise ValueError("Export request body must be a JSON object.")

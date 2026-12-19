@@ -2,12 +2,13 @@
 
 import csv
 import hashlib
+import html
 import io
 import json
 import mimetypes
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import action_catalog
@@ -45,10 +46,22 @@ VERIF_LABELS = {
 GTL_STAGES = {"INTENDED", "ATTEMPTED", "OBSERVED", "VERIFIED", "FAILED", "Executing", "Executed"}
 
 
+_HOST_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\(?:Users|Windows|Program Files|ProgramData)\\[^\s\"',;|)]+|\\\\[^\s\"',;|)]+|/(?:Users|home|var|tmp)/[^\s\"',;|)]+)",
+    re.I,
+)
+_BEARER_HEADER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}")
+_KV_SECRET_RE = re.compile(
+    r"(?i)(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|access_?token|refresh_?token)\s*[:=]"
+)
+
+
 def _scrub_text(value: object) -> str:
     text = str(value or "")
-    if re.search(r"(?i)(password|passcode|otp|secret|bearer|token)\s*[:=]", text):
+    if _KV_SECRET_RE.search(text) or "BEGIN PRIVATE KEY" in text or "BEGIN RSA PRIVATE KEY" in text:
         return "[REDACTED]"
+    text = _BEARER_HEADER_RE.sub("Bearer [REDACTED]", text)
+    text = _HOST_PATH_RE.sub("[PATH_REDACTED]", text)
     return text
 
 
@@ -809,7 +822,7 @@ def _safe_export_stem(scenario_name: str, started_at: str, srun_id: str, *, is_s
 
 
 _SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|[_-])(password|passcode|passwd|otp|secret|bearer|token|api_?key|cookie|credential|pin)(?:$|[_-])",
+    r"(?:^|[_-])(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|pin)(?:$|[_-])|accessToken|refreshToken|apiKey|privateKey",
     re.I,
 )
 
@@ -824,7 +837,7 @@ def _scrub_json_value(value: object) -> object:
         scrubbed: dict = {}
         for k, v in value.items():
             kl = str(k).lower()
-            if kl in {"path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "serial"}:
+            if kl in {"path", "file_path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "serial"}:
                 continue
             if _SENSITIVE_KEY_RE.search(kl):
                 if isinstance(v, (dict, list)):
@@ -2037,3 +2050,1256 @@ def make_native_artifact_download(run_id: str, index: int) -> tuple[str, str, by
     if mime.startswith("text/"):
         mime = f"{mime}; charset=utf-8"
     return safe_name, mime, data
+
+
+# --- Wave 10+ Run Journal 6-Scope Export Engine ---
+
+_JOURNAL_SCOPES = frozenset({"phone", "run", "selected", "date_range", "session", "all_phones"})
+_JOURNAL_SCOPE_LABELS = {
+    "phone": "Single phone",
+    "run": "Scenario run",
+    "selected": "Selected entries",
+    "date_range": "Date range",
+    "session": "Named session",
+    "all_phones": "All phones",
+}
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_JOURNAL_EVIDENCE_KINDS = frozenset({
+    "screenshot", "image", "ui_hierarchy", "log", "gtl", "evidence", "file", "artifact", "artefact",
+})
+_JOURNAL_EVIDENCE_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".xml", ".log", ".txt", ".gtl", ".json", ".jsonl", ".csv", ".pdf",
+})
+
+
+def _local_bound_to_utc_iso(raw_val: object, tz_name: str, *, is_end: bool = False) -> str:
+    """Parse an ISO/date-only bound, interpreting naive values in ``tz_name``, and return UTC ISO."""
+    if raw_val is None:
+        return ""
+    if not isinstance(raw_val, str):
+        raise ValueError("Date range bounds must be strings.")
+    text = raw_val.strip()
+    if not text:
+        return ""
+    canonical = canvas_tz.normalize_timezone(tz_name, default="Europe/London")
+    if _DATE_ONLY_RE.fullmatch(text):
+        try:
+            d_obj = datetime.fromisoformat(text)
+        except ValueError as err:
+            raise ValueError(f"Invalid date bound: {text!r}") from err
+        dt = d_obj.replace(hour=23, minute=59, second=59, microsecond=999000) if is_end else d_obj.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+    else:
+        candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+        try:
+            dt = datetime.fromisoformat(candidate)
+        except ValueError as err:
+            raise ValueError(f"Invalid date/time bound: {text!r}") from err
+    if dt.tzinfo is not None:
+        dt_utc = dt.astimezone(timezone.utc)
+    elif canonical == "UTC":
+        dt_utc = dt.replace(tzinfo=timezone.utc)
+    else:
+        zi = canvas_tz._resolve_zoneinfo(canonical)
+        if zi is not None:
+            dt_utc = dt.replace(tzinfo=zi).astimezone(timezone.utc)
+        else:
+            guess_utc = dt.replace(tzinfo=timezone.utc)
+            _, _, off_min = canvas_tz._lookup_bundled(guess_utc, canonical)
+            cand_utc = (dt - timedelta(minutes=off_min)).replace(tzinfo=timezone.utc)
+            _, _, off_min2 = canvas_tz._lookup_bundled(cand_utc, canonical)
+            if off_min2 != off_min:
+                cand_utc = (dt - timedelta(minutes=off_min2)).replace(tzinfo=timezone.utc)
+            dt_utc = cand_utc
+    return dt_utc.isoformat(timespec="milliseconds")
+
+
+def _safe_journal_stem(scope_key: str, *, device_id: str = "", scenario_run_id: str = "",
+                       session_id: str = "", entry_count: int = 0, from_iso: str = "", to_iso: str = "") -> str:
+    if scope_key == "phone":
+        return f"puma-journal-phone-{_safe_archive_component(device_id[:16], fallback='device', max_len=24).lower()}"
+    if scope_key == "run":
+        return f"puma-journal-run-{_safe_archive_component(scenario_run_id.replace('srun-', '')[:16], fallback='run', max_len=24).lower()}"
+    if scope_key == "selected":
+        return f"puma-journal-selected-{entry_count}-entries"
+    if scope_key == "date_range":
+        f_part = re.sub(r"[^0-9]", "", from_iso[:10]) or "start"
+        t_part = re.sub(r"[^0-9]", "", to_iso[:10]) or "end"
+        return f"puma-journal-range-{f_part}-to-{t_part}"
+    if scope_key == "session":
+        return f"puma-journal-session-{_safe_archive_component(session_id[:16], fallback='session', max_len=24).lower()}"
+    return "puma-journal-all-phones"
+
+
+def _journal_badge_palette(value: object) -> tuple[str, str] | None:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    if raw == "manual":
+        return ("FFDBEAFE", "FF1D4ED8")
+    if raw == "unable_to_confirm":
+        return ("FFFFEDD5", "FFC2410C")
+    if raw == "unreviewed":
+        return ("FFF1F5F9", "FF475569")
+    return _status_badge_palette(value)
+
+
+def _scrub_journal_evidence_refs(refs: object) -> list[dict]:
+    if not isinstance(refs, list):
+        return []
+    out: list[dict] = []
+    for ref in refs:
+        if isinstance(ref, dict):
+            item: dict = {}
+            for k, v in ref.items():
+                kl = str(k).lower()
+                if kl in {"path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "file_path"}:
+                    if v:
+                        item["filename"] = _scrub_text(Path(str(v)).name)
+                    continue
+                if kl == "serial":
+                    continue
+                if _SENSITIVE_KEY_RE.search(kl):
+                    item[str(k)] = "[REDACTED]" if v not in (None, "") else v
+                    continue
+                item[str(k)] = _scrub_json_value(v)
+            out.append(item)
+        elif ref is not None:
+            out.append({"value": _scrub_text(str(ref))})
+    return out
+
+
+def _format_evidence_refs_cell(refs: object) -> str:
+    cleaned = _scrub_journal_evidence_refs(refs)
+    if not cleaned:
+        return ""
+    parts: list[str] = []
+    for ref in cleaned:
+        kind = str(ref.get("kind") or "").strip()
+        label = (
+            str(ref.get("filename") or "").strip()
+            or str(ref.get("run_id") or "").strip()
+            or str(ref.get("text") or "").strip()
+            or str(ref.get("value") or "").strip()
+        )
+        if kind and label:
+            parts.append(f"{kind}: {label}")
+        elif label:
+            parts.append(label)
+        elif kind:
+            parts.append(kind)
+    return _scrub_text("; ".join(parts))
+
+
+def _format_activity_cell(entry: dict) -> str:
+    action = str(entry.get("effective_action_label") or entry.get("action_label") or entry.get("action_id") or "").strip()
+    intended = str(entry.get("effective_intended_activity") or entry.get("intended_activity") or "").strip()
+    if action and intended and action.lower() != intended.lower():
+        return _scrub_text(f"{action} — {intended}")
+    return _scrub_text(action or intended or "")
+
+
+def _format_params_cell(params: object) -> str:
+    if not isinstance(params, dict) or not params:
+        return ""
+    scrubbed = _scrub_json_value(params)
+    return json.dumps(scrubbed, ensure_ascii=False, sort_keys=True, default=str) if scrubbed else ""
+
+
+def _scrub_journal_entry(entry: dict) -> dict:
+    clean: dict = {}
+    for k, v in entry.items():
+        if k == "evidence_refs":
+            clean[k] = _scrub_journal_evidence_refs(v)
+        elif k == "amendments" and isinstance(v, list):
+            clean[k] = [_scrub_journal_entry(a) if isinstance(a, dict) else _scrub_json_value(a) for a in v]
+        elif k in {"parameters", "effective_parameters"}:
+            clean[k] = _scrub_json_value(v)
+        elif k in {"source_key"}:
+            continue
+        elif isinstance(v, str):
+            clean[k] = _scrub_text(v)
+        else:
+            clean[k] = _scrub_json_value(v)
+    return clean
+
+
+def _collect_journal_evidence_files(entries: list[dict]) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    """Collect existing local screenshot/evidence files referenced by journal entries."""
+    files: list[tuple[str, bytes]] = []
+    index_items: list[dict] = []
+    seen_paths: set[str] = set()
+    used_arc: set[str] = set()
+    remaining_budget = 256 * 1024 * 1024
+    counter = 0
+    for entry in entries:
+        refs = entry.get("evidence_refs")
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if not isinstance(ref, dict):
+                continue
+            raw_path = ""
+            for pk in ("path", "absolute_path", "screenshot_path", "file_path"):
+                cand = ref.get(pk)
+                if isinstance(cand, str) and cand.strip():
+                    raw_path = cand.strip()
+                    break
+            if not raw_path:
+                continue
+            kind = str(ref.get("kind") or "evidence").strip().lower()
+            fpath = Path(raw_path)
+            suffix = fpath.suffix.lower()
+            if kind not in _JOURNAL_EVIDENCE_KINDS and suffix not in _JOURNAL_EVIDENCE_SUFFIXES:
+                continue
+            if not fpath.is_file():
+                continue
+            try:
+                resolved = str(fpath.resolve())
+            except OSError:
+                continue
+            if resolved in seen_paths:
+                continue
+            try:
+                with fpath.open("rb") as fh:
+                    data = fh.read(min(_ARCHIVE_MAX_FILE_BYTES, remaining_budget) + 1)
+            except OSError:
+                continue
+            if len(data) > min(_ARCHIVE_MAX_FILE_BYTES, remaining_budget):
+                continue
+            digest = hashlib.sha256(data).hexdigest().lower()
+            expected_sha = str(ref.get("sha256") or "").strip().lower()
+            if expected_sha and digest != expected_sha:
+                continue
+            seen_paths.add(resolved)
+            counter += 1
+            safe_name = _safe_archive_component(fpath.name, fallback=f"evidence-{counter}")
+            arc_path = f"evidence/{counter:03d}_{safe_name}"
+            bump = 1
+            while arc_path in used_arc:
+                bump += 1
+                arc_path = f"evidence/{counter:03d}_{bump}_{safe_name}"
+            used_arc.add(arc_path)
+            files.append((arc_path, data))
+            remaining_budget -= len(data)
+            index_items.append({
+                "archive_path": arc_path,
+                "filename": safe_name,
+                "kind": kind or "evidence",
+                "entry_id": str(entry.get("id") or ""),
+                "bytes": len(data),
+                "sha256": digest,
+            })
+    return files, index_items
+
+
+def _collect_journal_export_context(
+    *,
+    scope: str,
+    tz_name: str = "Europe/London",
+    device_id: str = "",
+    scenario_run_id: str = "",
+    session_id: str = "",
+    entry_ids: list[str] | None = None,
+    from_iso: str = "",
+    to_iso: str = "",
+) -> dict:
+    import journal_store
+
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="Europe/London")
+    scope_key = str(scope or "").strip().lower() if isinstance(scope, str) else ""
+    if scope_key not in _JOURNAL_SCOPES:
+        raise ValueError(
+            f"Unsupported journal export scope: {scope!r}. Choose one of: {', '.join(sorted(_JOURNAL_SCOPES))}."
+        )
+
+    dev_id = str(device_id or "").strip()
+    srun_id = str(scenario_run_id or "").strip()
+    sess_id = str(session_id or "").strip()
+    clean_ids: list[str] | None = None
+    from_utc = ""
+    to_utc = ""
+    scope_params: dict = {}
+    scope_detail = "All participating phones and recorded journal entries"
+
+    if scope_key == "phone":
+        if not dev_id:
+            raise ValueError("device_id is required for 'phone' scope.")
+        scope_params = {"device_id": dev_id}
+        scope_detail = f"Phone ID: {dev_id}"
+        query_kwargs = {"device_id": dev_id}
+    elif scope_key == "run":
+        if not srun_id:
+            raise ValueError("scenario_run_id is required for 'run' scope.")
+        scope_params = {"scenario_run_id": srun_id}
+        scope_detail = f"Scenario run ID: {srun_id}"
+        query_kwargs = {"scenario_run_id": srun_id}
+    elif scope_key == "selected":
+        if not isinstance(entry_ids, list) or not entry_ids:
+            raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
+        deduped_ids: list[str] = []
+        for raw_id in entry_ids:
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise ValueError("Every entry_ids value must be a non-empty string.")
+            item_id = raw_id.strip()
+            if item_id not in deduped_ids:
+                deduped_ids.append(item_id)
+        if not deduped_ids:
+            raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
+        clean_ids = deduped_ids
+        scope_params = {"entry_ids": clean_ids}
+        scope_detail = f"{len(clean_ids)} selected entr{'y' if len(clean_ids) == 1 else 'ies'}"
+        query_kwargs = {"entry_ids": clean_ids}
+    elif scope_key == "date_range":
+        from_raw = str(from_iso or "").strip()
+        to_raw = str(to_iso or "").strip()
+        if not from_raw and not to_raw:
+            raise ValueError("Provide at least one bound (from_iso or to_iso) for 'date_range' scope.")
+        from_utc = _local_bound_to_utc_iso(from_raw, canonical_tz, is_end=False) if from_raw else ""
+        to_utc = _local_bound_to_utc_iso(to_raw, canonical_tz, is_end=True) if to_raw else ""
+        if from_utc and to_utc and from_utc > to_utc:
+            raise ValueError("Start date/time must be on or before end date/time.")
+        scope_params = {
+            "from_iso_input": from_raw,
+            "to_iso_input": to_raw,
+            "from_iso_utc": from_utc,
+            "to_iso_utc": to_utc,
+            "timezone": canonical_tz,
+        }
+        f_disp = canvas_tz.format_timestamp(from_utc, canonical_tz) if from_utc else "Beginning"
+        t_disp = canvas_tz.format_timestamp(to_utc, canonical_tz) if to_utc else "Latest"
+        scope_detail = f"{f_disp} to {t_disp}"
+        query_kwargs = {"from_iso": from_utc, "to_iso": to_utc}
+    elif scope_key == "session":
+        if not sess_id:
+            raise ValueError("session_id is required for 'session' scope.")
+        scope_params = {"session_id": sess_id}
+        scope_detail = f"Session ID: {sess_id}"
+        query_kwargs = {"session_id": sess_id}
+    else:
+        scope_params = {}
+        query_kwargs = {}
+
+    data = journal_store.list_entries(include_amendments=True, limit=0, **query_kwargs)
+    raw_entries = sorted(
+        list(data.get("entries") or []),
+        key=lambda r: (str(r.get("started_at") or r.get("recorded_at") or ""), int(r.get("seq") or 0), str(r.get("id") or "")),
+    )
+    raw_amendments = sorted(
+        list(data.get("amendment_rows") or []),
+        key=lambda r: (int(r.get("seq") or 0), str(r.get("recorded_at") or ""), str(r.get("id") or "")),
+    )
+    if scope_key == "phone":
+        dev_match = next((d for d in data.get("known_devices") or [] if d.get("id") == dev_id), None)
+        if dev_match and dev_match.get("label"):
+            scope_detail = f"{dev_match['label']} ({dev_id})"
+    elif scope_key == "session":
+        sess_match = next((s for s in data.get("known_sessions") or [] if s.get("id") == sess_id), None)
+        if sess_match and sess_match.get("name"):
+            scope_detail = f"{sess_match['name']} ({sess_id})"
+
+    generated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    stem = _safe_journal_stem(
+        scope_key,
+        device_id=dev_id,
+        scenario_run_id=srun_id,
+        session_id=sess_id,
+        entry_count=len(clean_ids) if clean_ids else len(raw_entries),
+        from_iso=from_utc or from_iso,
+        to_iso=to_utc or to_iso,
+    )
+    return {
+        "scope": scope_key,
+        "scope_label": _JOURNAL_SCOPE_LABELS[scope_key],
+        "scope_detail": _scrub_text(scope_detail),
+        "scope_params": _scrub_json_value(scope_params),
+        "tz_name": canonical_tz,
+        "generated_at": generated_at,
+        "stem": stem,
+        "entries": raw_entries,
+        "amendment_rows": raw_amendments,
+        "summary": dict(data.get("summary") or {}),
+        "phones": list(data.get("phones") or []),
+        "directions": list(data.get("directions") or []),
+    }
+
+
+def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
+    canonical_tz = ctx["tz_name"]
+    started_hdr = "Started UTC" if canonical_tz == "UTC" else f"Started ({canonical_tz})"
+    finished_hdr = "Finished UTC" if canonical_tz == "UTC" else f"Finished ({canonical_tz})"
+    headers = [
+        "Seq", "Entry ID", "Entry Kind", started_hdr, finished_hdr, "Duration (s)",
+        "Phone", "Device ID", "Direction", "Counterparty", "Counterparty ID",
+        "App", "Action / Intended Activity", "Run Outcome", "Practitioner Outcome",
+        "Note", "Scenario", "Run ID", "Session", "Parameters",
+        "Evidence Refs", "Amendments", "Ledger Hash",
+    ]
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(headers)
+    for entry in ctx["entries"]:
+        dur_s = round(max(0, int(entry.get("duration_ms") or 0)) / 1000.0, 3)
+        started_str = _format_csv_timestamp(entry.get("started_at") or "", canonical_tz)
+        finished_str = _format_csv_timestamp(entry.get("finished_at") or "", canonical_tz)
+        writer.writerow([
+            int(entry.get("seq") or 0),
+            _clean_csv_text(entry.get("id") or ""),
+            _clean_csv_text(entry.get("entry_kind") or ""),
+            _clean_csv_text(started_str),
+            _clean_csv_text(finished_str),
+            dur_s,
+            _clean_csv_text(_scrub_text(entry.get("device_label") or entry.get("device_id") or "")),
+            _clean_csv_text(entry.get("device_id") or ""),
+            _clean_csv_text(entry.get("data_direction") or ""),
+            _clean_csv_text(_scrub_text(entry.get("counterparty_device_label") or entry.get("counterparty_device_id") or "")),
+            _clean_csv_text(entry.get("counterparty_device_id") or ""),
+            _clean_csv_text(_scrub_text(entry.get("app_name") or entry.get("app_id") or "")),
+            _clean_csv_text(_scrub_text(_format_activity_cell(entry))),
+            _clean_csv_text(entry.get("run_outcome") or ""),
+            _clean_csv_text(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed"),
+            _clean_csv_text(_scrub_text(entry.get("effective_note") or entry.get("practitioner_note") or "")),
+            _clean_csv_text(_scrub_text(entry.get("scenario_name") or entry.get("scenario_id") or "")),
+            _clean_csv_text(entry.get("scenario_run_id") or entry.get("run_id") or ""),
+            _clean_csv_text(_scrub_text(entry.get("session_name") or entry.get("session_id") or "")),
+            _clean_csv_text(_scrub_text(_format_params_cell(entry.get("effective_parameters") or entry.get("parameters")))),
+            _clean_csv_text(_format_evidence_refs_cell(entry.get("evidence_refs"))),
+            int(entry.get("amendment_count") or 0),
+            _clean_csv_text(entry.get("ledger_hash") or ""),
+        ])
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def _journal_jsonl_bytes_from_ctx(ctx: dict) -> bytes:
+    lines: list[str] = []
+    for entry in ctx["entries"]:
+        record = {
+            "schema_version": "puma-canvas-journal-record-v1",
+            "display_timezone": ctx["tz_name"],
+            **_scrub_journal_entry(entry),
+        }
+        lines.append(json.dumps(record, ensure_ascii=False, allow_nan=False, default=str) + "\n")
+    return "".join(lines).encode("utf-8")
+
+
+def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] | None = None) -> dict:
+    return {
+        "schema_version": "puma-canvas-journal-manifest-v1",
+        "export_build": wb.CANVAS_BUILD,
+        "export_source_commit": wb.CANVAS_SOURCE_COMMIT,
+        "exported_at": ctx["generated_at"],
+        "display_timezone": ctx["tz_name"],
+        "scope": ctx["scope"],
+        "scope_label": ctx["scope_label"],
+        "scope_detail": ctx["scope_detail"],
+        "scope_params": ctx["scope_params"],
+        "summary": ctx["summary"],
+        "phones": _scrub_json_value(ctx["phones"]),
+        "directions": _scrub_json_value(ctx["directions"]),
+        "entries": [_scrub_journal_entry(e) for e in ctx["entries"]],
+        "amendments": [_scrub_journal_entry(a) for a in ctx["amendment_rows"]],
+        **({"packaged_evidence": packaged_evidence} if packaged_evidence is not None else {}),
+    }
+
+
+def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
+    """Build the 4-sheet beautified Run Journal workbook (Overview, Journal Activities, Phones & Directions, Amendments)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    canonical_tz = ctx["tz_name"]
+    date_num_fmt = canvas_tz.excel_date_number_format(canonical_tz)
+    tz_caption = "Host clock UTC" if canonical_tz == "UTC" else f"Displayed in {canonical_tz} · source Host clock UTC"
+
+    thin_side = Side(style="thin", color="FFCBD5E1")
+    header_bottom = Side(style="medium", color="FF0F172A")
+    caption_bottom = Side(style="medium", color="FF2563EB")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=header_bottom)
+    caption_border = Border(bottom=caption_bottom)
+
+    font_name = "Segoe UI"
+    body_font = Font(name=font_name, size=10, color="FF0F172A")
+    key_font = Font(name=font_name, size=10, bold=True, color="FF1E293B")
+    title_font = Font(name=font_name, size=14, bold=True, color="FFFFFFFF")
+    caption_font = Font(name=font_name, size=10, italic=True, color="FF334155")
+    header_font = Font(name=font_name, size=10.5, bold=True, color="FFFFFFFF")
+    section_font = Font(name=font_name, size=10.5, bold=True, color="FF1E3A5F")
+
+    title_fill = PatternFill("solid", fgColor="FF0F172A")
+    caption_fill = PatternFill("solid", fgColor="FFEFF6FF")
+    header_fill = PatternFill("solid", fgColor="FF1E3A5F")
+    header_fill_secondary = PatternFill("solid", fgColor="FF334155")
+    section_fill = PatternFill("solid", fgColor="FFE2E8F0")
+    zebra_fill = PatternFill("solid", fgColor="FFF8FAFC")
+    white_fill = PatternFill("solid", fgColor="FFFFFFFF")
+    summary_key_fill = PatternFill("solid", fgColor="FFF1F5F9")
+
+    title_align = Alignment(horizontal="left", vertical="center", indent=1)
+    caption_align = Alignment(horizontal="left", vertical="center", indent=1, wrap_text=True)
+    header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    date_align = Alignment(horizontal="left", vertical="center")
+    num_align = Alignment(horizontal="right", vertical="center")
+    wrap_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    badge_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    def write_text(cell, value: object) -> None:
+        if value is not None:
+            cell.value = _sanitize_formula_text(str(value))
+            cell.data_type = "s"
+
+    def write_date_cell(cell, raw_ts: object) -> None:
+        serial = _excel_serial(raw_ts, tz_name=canonical_tz)
+        if serial is not None:
+            cell.value = serial
+            cell.number_format = date_num_fmt
+            cell.alignment = date_align
+        else:
+            write_text(cell, "" if raw_ts is None else raw_ts)
+            cell.number_format = "@"
+            cell.alignment = wrap_align
+
+    def write_badge_cell(cell, raw_val: object) -> None:
+        write_text(cell, raw_val)
+        cell.number_format = "@"
+        pal = _journal_badge_palette(raw_val)
+        if pal:
+            bg, fg = pal
+            cell.fill = PatternFill("solid", fgColor=bg)
+            cell.font = Font(name=font_name, size=10, bold=True, color=fg)
+            cell.alignment = badge_align
+        else:
+            cell.alignment = wrap_align
+
+    def apply_banner(ws, col_count: int, title: str, subtitle: str) -> None:
+        end_col = get_column_letter(col_count)
+        ws.sheet_view.showGridLines = False
+        ws.row_dimensions[1].height = 32
+        ws.row_dimensions[2].height = 24
+        ws.row_dimensions[3].height = 8
+        for r_no, val, r_font, r_fill, r_align, r_border in (
+            (1, title, title_font, title_fill, title_align, None),
+            (2, subtitle, caption_font, caption_fill, caption_align, caption_border),
+        ):
+            for c_idx in range(1, col_count + 1):
+                bc = ws.cell(r_no, c_idx)
+                bc.fill = r_fill
+                if r_border is not None:
+                    bc.border = r_border
+            ws.merge_cells(f"A{r_no}:{end_col}{r_no}")
+            cell = ws.cell(r_no, 1)
+            write_text(cell, val)
+            cell.font = r_font
+            cell.alignment = r_align
+
+    def configure_print(ws, title_rows: str = "1:4") -> None:
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.print_title_rows = title_rows
+
+    def est_row_height(row_texts: list[str], col_widths: list[float]) -> float:
+        max_lines = 1
+        for txt, width in zip(row_texts, col_widths):
+            if not txt:
+                continue
+            eff = max(int(width) - 2, 10)
+            for part in txt.splitlines() or [""]:
+                max_lines = max(max_lines, int((len(part) + eff - 1) // eff))
+            max_lines = max(max_lines, txt.count("\n") + 1)
+        return min(max(max_lines * 15 + 6, 22), 78)
+
+    summary = ctx["summary"]
+    book = Workbook()
+    book.remove(book.active)
+
+    # --- Sheet 1: Overview ---
+    ws_ov = book.create_sheet(title="Overview")
+    ws_ov.sheet_properties.tabColor = "1E3A8A"
+    ov_rows = [
+        ("Scope", f"{ctx['scope_label']} ({ctx['scope']})", "text"),
+        ("Scope detail", ctx["scope_detail"], "text"),
+        ("Timezone", canonical_tz, "text"),
+        ("Generated", ctx["generated_at"], "date"),
+        ("Participating phones", len(ctx["phones"]), "int"),
+        ("Directed interaction rows", len(ctx["directions"]), "int"),
+        ("Total", int(summary.get("total") or 0), "int"),
+        ("Returned", int(summary.get("returned") or 0), "int"),
+        ("Confirmed", int(summary.get("confirmed") or 0), "int"),
+        ("Partial", int(summary.get("partial") or 0), "int"),
+        ("Failed", int(summary.get("failed") or 0), "int"),
+        ("Unreviewed", int(summary.get("unreviewed") or 0), "int"),
+        ("Manual", int(summary.get("manual") or 0), "int"),
+        ("Amendments", int(summary.get("amendments") or 0), "int"),
+    ]
+    apply_banner(
+        ws_ov,
+        2,
+        "PUMA Canvas · Run Journal Overview",
+        f"Scope: {ctx['scope_label']} · {ctx['scope_detail']} · {tz_caption}",
+    )
+    ws_ov.row_dimensions[4].height = 28
+    ws_ov.freeze_panes = "A5"
+    for c_idx, hdr in enumerate(("Field", "Value"), 1):
+        hc = ws_ov.cell(4, c_idx)
+        write_text(hc, hdr)
+        hc.font = header_font
+        hc.fill = header_fill
+        hc.alignment = header_align
+        hc.border = header_border
+    ov_widths = [32.0, 56.0]
+    for r_off, (k_label, val, kind) in enumerate(ov_rows):
+        row_no = 5 + r_off
+        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
+        kc = ws_ov.cell(row_no, 1)
+        write_text(kc, k_label)
+        kc.font = key_font
+        kc.fill = summary_key_fill
+        kc.border = cell_border
+        kc.alignment = wrap_align
+        vc = ws_ov.cell(row_no, 2)
+        vc.font = body_font
+        vc.fill = r_fill
+        vc.border = cell_border
+        if kind == "date":
+            write_date_cell(vc, val)
+        elif kind == "int":
+            vc.value = int(val)
+            vc.number_format = "#,##0"
+            vc.alignment = num_align
+        else:
+            write_text(vc, val)
+            vc.number_format = "@"
+            vc.alignment = wrap_align
+        ws_ov.row_dimensions[row_no].height = est_row_height([k_label, str(val)], ov_widths)
+    ws_ov.column_dimensions["A"].width = ov_widths[0]
+    ws_ov.column_dimensions["B"].width = ov_widths[1]
+    ws_ov.auto_filter.ref = f"A4:B{4 + len(ov_rows)}"
+    configure_print(ws_ov)
+
+    # --- Sheet 2: Journal Activities ---
+    ws_ja = book.create_sheet(title="Journal Activities")
+    ws_ja.sheet_properties.tabColor = "2563EB"
+    ja_cols = [
+        "Seq", "Entry ID", "Started", "Finished", "Duration (s)",
+        "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
+        "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
+        "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
+    ]
+    ja_date_cols = {2, 3}  # 0-based indices for Started, Finished
+    ja_matrix: list[list] = []
+    for entry in ctx["entries"]:
+        ja_matrix.append([
+            int(entry.get("seq") or 0),
+            str(entry.get("id") or ""),
+            entry.get("started_at") or "",
+            entry.get("finished_at") or "",
+            round(max(0, int(entry.get("duration_ms") or 0)) / 1000.0, 3),
+            _scrub_text(entry.get("device_label") or entry.get("device_id") or ""),
+            str(entry.get("data_direction") or ""),
+            _scrub_text(entry.get("counterparty_device_label") or entry.get("counterparty_device_id") or ""),
+            _scrub_text(entry.get("app_name") or entry.get("app_id") or ""),
+            _scrub_text(_format_activity_cell(entry)),
+            str(entry.get("run_outcome") or ""),
+            str(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed"),
+            _scrub_text(entry.get("effective_note") or entry.get("practitioner_note") or ""),
+            _scrub_text(entry.get("scenario_name") or entry.get("scenario_id") or ""),
+            str(entry.get("scenario_run_id") or entry.get("run_id") or ""),
+            _scrub_text(entry.get("session_name") or entry.get("session_id") or ""),
+            _scrub_text(_format_params_cell(entry.get("effective_parameters") or entry.get("parameters"))),
+            _format_evidence_refs_cell(entry.get("evidence_refs")),
+            int(entry.get("amendment_count") or 0),
+            str(entry.get("ledger_hash") or ""),
+        ])
+
+    ja_widths: list[float] = []
+    for c_idx, hdr in enumerate(ja_cols):
+        if c_idx in ja_date_cols:
+            ja_widths.append(29.0)
+            continue
+        max_len = len(hdr)
+        for row_vals in ja_matrix:
+            s = str(row_vals[c_idx]) if row_vals[c_idx] is not None else ""
+            longest = max((len(p) for p in s.splitlines()), default=0)
+            max_len = max(max_len, longest)
+        cap = 52 if c_idx in {9, 12, 16, 17} else 44
+        ja_widths.append(min(max(max_len + 4, 12), cap))
+
+    apply_banner(
+        ws_ja,
+        len(ja_cols),
+        "PUMA Canvas · Journal Activities",
+        f"{len(ja_matrix)} entr{'y' if len(ja_matrix) == 1 else 'ies'} · Primary columns A–K highlighted in navy · {tz_caption}",
+    )
+    ws_ja.row_dimensions[4].height = 28
+    ws_ja.freeze_panes = "A5"
+    for c_idx, hdr in enumerate(ja_cols, 1):
+        hc = ws_ja.cell(4, c_idx)
+        write_text(hc, hdr)
+        hc.font = header_font
+        hc.fill = header_fill if c_idx <= 11 else header_fill_secondary
+        hc.alignment = header_align
+        hc.border = header_border
+    for c_idx, w in enumerate(ja_widths, 1):
+        ws_ja.column_dimensions[get_column_letter(c_idx)].width = w
+    for r_off, row_vals in enumerate(ja_matrix):
+        row_no = 5 + r_off
+        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
+        text_lens: list[str] = []
+        for c_idx, val in enumerate(row_vals):
+            cell = ws_ja.cell(row_no, c_idx + 1)
+            cell.font = body_font
+            cell.fill = r_fill
+            cell.border = cell_border
+            if c_idx in ja_date_cols:
+                write_date_cell(cell, val)
+                text_lens.append("")
+            elif c_idx in {0, 18}:
+                cell.value = int(val)
+                cell.number_format = "#,##0"
+                cell.alignment = num_align
+                text_lens.append(str(val))
+            elif c_idx == 4:
+                cell.value = float(val)
+                cell.number_format = "#,##0.000"
+                cell.alignment = num_align
+                text_lens.append(str(val))
+            elif c_idx in {10, 11}:
+                write_badge_cell(cell, val)
+                text_lens.append(str(val))
+            else:
+                write_text(cell, val)
+                cell.number_format = "@"
+                cell.alignment = wrap_align
+                text_lens.append(str(val))
+        ws_ja.row_dimensions[row_no].height = est_row_height(text_lens, ja_widths)
+    if ja_matrix:
+        ws_ja.auto_filter.ref = f"A4:{get_column_letter(len(ja_cols))}{4 + len(ja_matrix)}"
+    configure_print(ws_ja)
+
+    # --- Sheet 3: Phones & Directions (two stacked tables) ---
+    ws_pd = book.create_sheet(title="Phones & Directions")
+    ws_pd.sheet_properties.tabColor = "0F766E"
+    phone_cols = [
+        "Phone", "Device ID", "Total Actions", "Outbound", "Inbound", "Bidirectional",
+        "Local", "System", "Returned", "Partial", "Failed", "First Seen", "Last Seen",
+    ]
+    dir_cols = [
+        "Source Phone → Target Phone", "Direction", "App", "Count",
+        "Returned", "Partial", "Failed", "First Seen", "Last Seen",
+    ]
+    total_pd_cols = len(phone_cols)
+    phone_rows_data = [
+        [
+            str(p.get("device_label") or p.get("device_id") or "Unassigned"),
+            str(p.get("device_id") or ""),
+            int(p.get("total_actions") or 0),
+            int(p.get("outbound") or 0),
+            int(p.get("inbound") or 0),
+            int(p.get("bidirectional") or 0),
+            int(p.get("local") or 0),
+            int(p.get("system") or 0),
+            int(p.get("returned") or 0),
+            int(p.get("partial") or 0),
+            int(p.get("failed") or 0),
+            p.get("first_seen") or "",
+            p.get("last_seen") or "",
+        ]
+        for p in ctx["phones"]
+    ]
+    dir_rows_data = [
+        [
+            f"{d.get('source_label') or d.get('source_device_id') or 'Unassigned'} → {d.get('target_label') or d.get('target_device_id') or 'External / Local'}",
+            str(d.get("data_direction") or ""),
+            str(d.get("app_name") or ""),
+            int(d.get("action_count") or 0),
+            int(d.get("returned") or 0),
+            int(d.get("partial") or 0),
+            int(d.get("failed") or 0),
+            d.get("first_at") or "",
+            d.get("last_at") or "",
+        ]
+        for d in ctx["directions"]
+    ]
+
+    pd_widths = [12.0] * total_pd_cols
+    for c_idx in range(total_pd_cols):
+        w = len(phone_cols[c_idx]) + 4
+        if c_idx in {11, 12}:
+            w = max(w, 29)
+        for rv in phone_rows_data:
+            if c_idx not in {11, 12}:
+                w = max(w, len(str(rv[c_idx])) + 4)
+        if c_idx < len(dir_cols):
+            w = max(w, len(dir_cols[c_idx]) + 4)
+            if c_idx in {7, 8}:
+                w = max(w, 29)
+            for rv in dir_rows_data:
+                if c_idx not in {7, 8}:
+                    w = max(w, len(str(rv[c_idx])) + 4)
+        pd_widths[c_idx] = min(max(w, 12.0), 46.0)
+
+    apply_banner(
+        ws_pd,
+        total_pd_cols,
+        "PUMA Canvas · Phones & Directions",
+        f"{len(phone_rows_data)} participating phone(s) · {len(dir_rows_data)} directed interaction row(s) · {tz_caption}",
+    )
+    ws_pd.freeze_panes = "A6"
+    for c_idx, w in enumerate(pd_widths, 1):
+        ws_pd.column_dimensions[get_column_letter(c_idx)].width = w
+
+    # Table 1 section banner (row 4) + headers (row 5)
+    ws_pd.merge_cells(f"A4:{get_column_letter(total_pd_cols)}4")
+    sec1 = ws_pd.cell(4, 1)
+    write_text(sec1, "Participating Phones")
+    sec1.font = section_font
+    sec1.alignment = title_align
+    for c_idx in range(1, total_pd_cols + 1):
+        sc = ws_pd.cell(4, c_idx)
+        sc.fill = section_fill
+        sc.border = cell_border
+    ws_pd.row_dimensions[4].height = 24
+
+    ws_pd.row_dimensions[5].height = 28
+    for c_idx, hdr in enumerate(phone_cols, 1):
+        hc = ws_pd.cell(5, c_idx)
+        write_text(hc, hdr)
+        hc.font = header_font
+        hc.fill = header_fill
+        hc.alignment = header_align
+        hc.border = header_border
+
+    cur_row = 6
+    if phone_rows_data:
+        for r_off, rv in enumerate(phone_rows_data):
+            r_fill = zebra_fill if r_off % 2 == 1 else white_fill
+            for c_idx, val in enumerate(rv):
+                cell = ws_pd.cell(cur_row, c_idx + 1)
+                cell.font = body_font
+                cell.fill = r_fill
+                cell.border = cell_border
+                if c_idx in {11, 12}:
+                    write_date_cell(cell, val)
+                elif 2 <= c_idx <= 10:
+                    cell.value = int(val)
+                    cell.number_format = "#,##0"
+                    cell.alignment = num_align
+                else:
+                    write_text(cell, val)
+                    cell.number_format = "@"
+                    cell.alignment = wrap_align
+            ws_pd.row_dimensions[cur_row].height = est_row_height([str(rv[0]), str(rv[1])], pd_widths[:2])
+            cur_row += 1
+        ws_pd.auto_filter.ref = f"A5:{get_column_letter(total_pd_cols)}{cur_row - 1}"
+    else:
+        ws_pd.merge_cells(f"A{cur_row}:{get_column_letter(total_pd_cols)}{cur_row}")
+        ec = ws_pd.cell(cur_row, 1)
+        write_text(ec, "No participating phones in this scope.")
+        ec.font = body_font
+        ec.alignment = wrap_align
+        for c_idx in range(1, total_pd_cols + 1):
+            ws_pd.cell(cur_row, c_idx).border = cell_border
+        ws_pd.row_dimensions[cur_row].height = 24
+        cur_row += 1
+
+    # Spacer row + Table 2: Directed Interactions Matrix
+    ws_pd.row_dimensions[cur_row].height = 14
+    cur_row += 1
+    dir_end_col = get_column_letter(len(dir_cols))
+    ws_pd.merge_cells(f"A{cur_row}:{dir_end_col}{cur_row}")
+    sec2 = ws_pd.cell(cur_row, 1)
+    write_text(sec2, "Directed Interactions Matrix (Source Phone → Target Phone)")
+    sec2.font = section_font
+    sec2.alignment = title_align
+    for c_idx in range(1, len(dir_cols) + 1):
+        sc = ws_pd.cell(cur_row, c_idx)
+        sc.fill = section_fill
+        sc.border = cell_border
+    ws_pd.row_dimensions[cur_row].height = 24
+    cur_row += 1
+
+    ws_pd.row_dimensions[cur_row].height = 28
+    for c_idx, hdr in enumerate(dir_cols, 1):
+        hc = ws_pd.cell(cur_row, c_idx)
+        write_text(hc, hdr)
+        hc.font = header_font
+        hc.fill = header_fill_secondary
+        hc.alignment = header_align
+        hc.border = header_border
+    cur_row += 1
+
+    if dir_rows_data:
+        for r_off, rv in enumerate(dir_rows_data):
+            r_fill = zebra_fill if r_off % 2 == 1 else white_fill
+            for c_idx, val in enumerate(rv):
+                cell = ws_pd.cell(cur_row, c_idx + 1)
+                cell.font = body_font
+                cell.fill = r_fill
+                cell.border = cell_border
+                if c_idx in {7, 8}:
+                    write_date_cell(cell, val)
+                elif 3 <= c_idx <= 6:
+                    cell.value = int(val)
+                    cell.number_format = "#,##0"
+                    cell.alignment = num_align
+                else:
+                    write_text(cell, val)
+                    cell.number_format = "@"
+                    cell.alignment = wrap_align
+            ws_pd.row_dimensions[cur_row].height = est_row_height([str(rv[0]), str(rv[2])], [pd_widths[0], pd_widths[2]])
+            cur_row += 1
+    else:
+        ws_pd.merge_cells(f"A{cur_row}:{dir_end_col}{cur_row}")
+        ec = ws_pd.cell(cur_row, 1)
+        write_text(ec, "No directed interactions in this scope.")
+        ec.font = body_font
+        ec.alignment = wrap_align
+        for c_idx in range(1, len(dir_cols) + 1):
+            ws_pd.cell(cur_row, c_idx).border = cell_border
+        ws_pd.row_dimensions[cur_row].height = 24
+    configure_print(ws_pd, title_rows="1:3")
+
+    # --- Sheet 4: Amendments ---
+    ws_am = book.create_sheet(title="Amendments")
+    ws_am.sheet_properties.tabColor = "475569"
+    am_cols = [
+        "Seq", "Amendment ID", "Amends Entry ID", "Phone", "Reason",
+        "Updated Outcome", "Updated Note", "Amended At", "Ledger Hash",
+    ]
+    am_matrix = [
+        [
+            int(a.get("seq") or 0),
+            str(a.get("id") or ""),
+            str(a.get("amends_entry_id") or ""),
+            str(a.get("device_label") or a.get("device_id") or ""),
+            _scrub_text(a.get("amendment_reason") or ""),
+            str(a.get("practitioner_outcome") or "unreviewed"),
+            _scrub_text(a.get("practitioner_note") or ""),
+            a.get("recorded_at") or "",
+            str(a.get("ledger_hash") or ""),
+        ]
+        for a in ctx["amendment_rows"]
+    ]
+    am_widths: list[float] = []
+    for c_idx, hdr in enumerate(am_cols):
+        if c_idx == 7:
+            am_widths.append(29.0)
+            continue
+        max_len = len(hdr)
+        for rv in am_matrix:
+            s = str(rv[c_idx]) if rv[c_idx] is not None else ""
+            longest = max((len(p) for p in s.splitlines()), default=0)
+            max_len = max(max_len, longest)
+        am_widths.append(min(max(max_len + 4, 12), 52 if c_idx in {4, 6} else 44))
+
+    apply_banner(
+        ws_am,
+        len(am_cols),
+        "PUMA Canvas · Amendments Audit Log",
+        f"{len(am_matrix)} append-only amendment row(s) · Original journal entries are never overwritten · {tz_caption}",
+    )
+    ws_am.row_dimensions[4].height = 28
+    ws_am.freeze_panes = "A5"
+    for c_idx, hdr in enumerate(am_cols, 1):
+        hc = ws_am.cell(4, c_idx)
+        write_text(hc, hdr)
+        hc.font = header_font
+        hc.fill = header_fill
+        hc.alignment = header_align
+        hc.border = header_border
+    for c_idx, w in enumerate(am_widths, 1):
+        ws_am.column_dimensions[get_column_letter(c_idx)].width = w
+    for r_off, rv in enumerate(am_matrix):
+        row_no = 5 + r_off
+        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
+        text_lens = []
+        for c_idx, val in enumerate(rv):
+            cell = ws_am.cell(row_no, c_idx + 1)
+            cell.font = body_font
+            cell.fill = r_fill
+            cell.border = cell_border
+            if c_idx == 7:
+                write_date_cell(cell, val)
+                text_lens.append("")
+            elif c_idx == 0:
+                cell.value = int(val)
+                cell.number_format = "#,##0"
+                cell.alignment = num_align
+                text_lens.append(str(val))
+            elif c_idx == 5:
+                write_badge_cell(cell, val)
+                text_lens.append(str(val))
+            else:
+                write_text(cell, val)
+                cell.number_format = "@"
+                cell.alignment = wrap_align
+                text_lens.append(str(val))
+        ws_am.row_dimensions[row_no].height = est_row_height(text_lens, am_widths)
+    if am_matrix:
+        ws_am.auto_filter.ref = f"A4:{get_column_letter(len(am_cols))}{4 + len(am_matrix)}"
+    configure_print(ws_am)
+
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+def _render_journal_open_first_html(ctx: dict, included_files: list[str], evidence_items: list[dict]) -> bytes:
+    """Render a self-contained, escaped OPEN-FIRST.html index for a Journal export package."""
+    esc = html.escape
+    tz_name = ctx["tz_name"]
+    summary = ctx["summary"]
+
+    def fmt_ts(val: object) -> str:
+        return esc(_format_csv_timestamp(val, tz_name) or "—")
+
+    kpi_cards = "".join(
+        f'<div class="kpi"><span class="kpi-val">{int(summary.get(k) or 0)}</span>'
+        f'<span class="kpi-lbl">{esc(lbl)}</span></div>'
+        for k, lbl in (
+            ("total", "Total"),
+            ("returned", "Returned"),
+            ("confirmed", "Confirmed"),
+            ("partial", "Partial"),
+            ("failed", "Failed"),
+            ("unreviewed", "Unreviewed"),
+            ("manual", "Manual"),
+            ("amendments", "Amendments"),
+        )
+    )
+    phone_rows_html = "".join(
+        "<tr>"
+        f"<td>{esc(str(p.get('device_label') or p.get('device_id') or 'Unassigned'))}</td>"
+        f"<td>{int(p.get('total_actions') or 0)}</td>"
+        f"<td>{int(p.get('outbound') or 0)}</td>"
+        f"<td>{int(p.get('inbound') or 0)}</td>"
+        f"<td>{int(p.get('bidirectional') or 0)}</td>"
+        f"<td>{int(p.get('local') or 0)}</td>"
+        f"<td>{int(p.get('system') or 0)}</td>"
+        f"<td>{fmt_ts(p.get('first_seen'))}</td>"
+        f"<td>{fmt_ts(p.get('last_seen'))}</td>"
+        "</tr>"
+        for p in ctx["phones"]
+    ) or '<tr><td colspan="9" class="muted">No participating phones in this scope.</td></tr>'
+
+    dir_rows_html = "".join(
+        "<tr>"
+        f"<td>{esc(str(d.get('source_label') or 'Unassigned'))} &rarr; {esc(str(d.get('target_label') or 'External / Local'))}</td>"
+        f"<td>{esc(str(d.get('data_direction') or ''))}</td>"
+        f"<td>{esc(str(d.get('app_name') or '—'))}</td>"
+        f"<td>{int(d.get('action_count') or 0)}</td>"
+        f"<td>{int(d.get('returned') or 0)}</td>"
+        f"<td>{int(d.get('partial') or 0)}</td>"
+        f"<td>{int(d.get('failed') or 0)}</td>"
+        "</tr>"
+        for d in ctx["directions"]
+    ) or '<tr><td colspan="7" class="muted">No directed interactions in this scope.</td></tr>'
+
+    entry_rows_html = "".join(
+        "<tr>"
+        f"<td>{int(e.get('seq') or 0)}</td>"
+        f"<td>{fmt_ts(e.get('started_at'))}</td>"
+        f"<td>{esc(str(e.get('device_label') or e.get('device_id') or ''))}</td>"
+        f"<td>{esc(str(e.get('data_direction') or ''))}</td>"
+        f"<td>{esc(str(e.get('app_name') or e.get('app_id') or '—'))}</td>"
+        f"<td>{esc(_format_activity_cell(e))}</td>"
+        f"<td><span class=\"badge\">{esc(str(e.get('run_outcome') or ''))}</span></td>"
+        f"<td><span class=\"badge\">{esc(str(e.get('effective_practitioner_outcome') or 'unreviewed'))}</span></td>"
+        f"<td>{esc(_scrub_text(e.get('effective_note') or ''))}</td>"
+        "</tr>"
+        for e in ctx["entries"]
+    ) or '<tr><td colspan="9" class="muted">No journal entries match this scope.</td></tr>'
+
+    am_rows_html = "".join(
+        "<tr>"
+        f"<td>{int(a.get('seq') or 0)}</td>"
+        f"<td>{esc(str(a.get('amends_entry_id') or ''))}</td>"
+        f"<td>{esc(_scrub_text(a.get('amendment_reason') or ''))}</td>"
+        f"<td>{esc(str(a.get('practitioner_outcome') or 'unreviewed'))}</td>"
+        f"<td>{esc(_scrub_text(a.get('practitioner_note') or ''))}</td>"
+        f"<td>{fmt_ts(a.get('recorded_at'))}</td>"
+        "</tr>"
+        for a in ctx["amendment_rows"]
+    ) or '<tr><td colspan="6" class="muted">No amendments recorded for entries in this scope.</td></tr>'
+
+    ev_rows_html = "".join(
+        "<tr>"
+        f"<td><a href=\"{esc(it['archive_path'])}\">{esc(it['archive_path'])}</a></td>"
+        f"<td>{esc(it['kind'])}</td>"
+        f"<td>{esc(it['entry_id'])}</td>"
+        f"<td>{int(it['bytes'])}</td>"
+        f"<td><code>{esc(it['sha256'])}</code></td>"
+        "</tr>"
+        for it in evidence_items
+    ) or '<tr><td colspan="5" class="muted">No local evidence files were packaged.</td></tr>'
+
+    files_html = "".join(f"<li><code>{esc(fn)}</code></li>" for fn in sorted(set(included_files + ["SHA256SUMS.txt"])))
+
+    doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PUMA Canvas — Run Journal Package</title>
+<style>
+  body {{ font-family: "Segoe UI", system-ui, -apple-system, sans-serif; margin: 0; color: #0f172a; background: #f8fafc; }}
+  header {{ background: #0f172a; color: #fff; padding: 20px 28px; border-bottom: 4px solid #2563eb; }}
+  header h1 {{ margin: 0 0 6px; font-size: 20px; }}
+  header p {{ margin: 0; color: #cbd5e1; font-size: 13px; }}
+  main {{ max-width: 1280px; margin: 0 auto; padding: 20px 28px 40px; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 16px 0 24px; }}
+  .kpi {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; }}
+  .kpi-val {{ display: block; font-size: 22px; font-weight: 700; color: #1e3a5f; }}
+  .kpi-lbl {{ font-size: 12px; color: #475569; }}
+  section {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 16px 18px; margin-bottom: 18px; }}
+  h2 {{ margin: 0 0 12px; font-size: 15px; color: #1e3a5f; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+  th {{ background: #1e3a5f; color: #fff; text-align: left; padding: 7px 8px; border: 1px solid #cbd5e1; }}
+  td {{ padding: 6px 8px; border: 1px solid #cbd5e1; vertical-align: top; }}
+  tr:nth-child(even) td {{ background: #f8fafc; }}
+  .badge {{ display: inline-block; padding: 2px 7px; border-radius: 10px; background: #e2e8f0; font-size: 11.5px; font-weight: 600; }}
+  .muted {{ color: #64748b; font-style: italic; }}
+  code {{ font-family: Consolas, monospace; font-size: 11.5px; }}
+</style>
+</head>
+<body>
+<header>
+  <h1>PUMA Canvas · Run Journal Export Package</h1>
+  <p>Scope: {esc(ctx['scope_label'])} — {esc(ctx['scope_detail'])} · Timezone: {esc(tz_name)} · Generated: {fmt_ts(ctx['generated_at'])}</p>
+</header>
+<main>
+  <div class="kpis">{kpi_cards}</div>
+  <section>
+    <h2>Included Files</h2>
+    <ul>{files_html}</ul>
+  </section>
+  <section>
+    <h2>Participating Phones</h2>
+    <table>
+      <thead><tr><th>Phone</th><th>Total</th><th>Outbound</th><th>Inbound</th><th>Bidirectional</th><th>Local</th><th>System</th><th>First Seen</th><th>Last Seen</th></tr></thead>
+      <tbody>{phone_rows_html}</tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Directed Interactions Matrix</h2>
+    <table>
+      <thead><tr><th>Source Phone → Target Phone</th><th>Direction</th><th>App</th><th>Count</th><th>Returned</th><th>Partial</th><th>Failed</th></tr></thead>
+      <tbody>{dir_rows_html}</tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Journal Activities</h2>
+    <table>
+      <thead><tr><th>Seq</th><th>Started</th><th>Phone</th><th>Direction</th><th>App</th><th>Action / Intended Activity</th><th>Run Outcome</th><th>Practitioner Outcome</th><th>Note</th></tr></thead>
+      <tbody>{entry_rows_html}</tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Amendments</h2>
+    <table>
+      <thead><tr><th>Seq</th><th>Amends Entry ID</th><th>Reason</th><th>Updated Outcome</th><th>Updated Note</th><th>Amended At</th></tr></thead>
+      <tbody>{am_rows_html}</tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Packaged Evidence Files</h2>
+    <table>
+      <thead><tr><th>Archive Path</th><th>Kind</th><th>Entry ID</th><th>Bytes</th><th>SHA-256</th></tr></thead>
+      <tbody>{ev_rows_html}</tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>
+"""
+    return doc.encode("utf-8")
+
+
+def export_journal_bundle(
+    *,
+    scope: str,
+    formats: list[str],
+    tz_name: str = "Europe/London",
+    device_id: str = "",
+    scenario_run_id: str = "",
+    session_id: str = "",
+    entry_ids: list[str] | None = None,
+    from_iso: str = "",
+    to_iso: str = "",
+) -> tuple[str, str, bytes]:
+    """Export the Run Journal for one of 6 scopes in a single format or SHA-256 ZIP package."""
+    if not isinstance(formats, list) or not formats:
+        raise ValueError("Select at least one export format.")
+    deduped: list[str] = []
+    for raw in formats:
+        if not isinstance(raw, str) or raw.strip().lower() not in _EXPORT_FORMAT_KEYS:
+            raise ValueError(f"Unsupported export format: {raw!r}")
+        key = raw.strip().lower()
+        if key not in deduped:
+            deduped.append(key)
+
+    ctx = _collect_journal_export_context(
+        scope=scope,
+        tz_name=tz_name,
+        device_id=device_id,
+        scenario_run_id=scenario_run_id,
+        session_id=session_id,
+        entry_ids=entry_ids,
+        from_iso=from_iso,
+        to_iso=to_iso,
+    )
+
+    if len(deduped) == 1 and deduped[0] != "package":
+        fmt = deduped[0]
+        if fmt == "xlsx":
+            return (
+                f"{ctx['stem']}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                _journal_xlsx_bytes_from_ctx(ctx),
+            )
+        if fmt == "csv":
+            return f"{ctx['stem']}.csv", "text/csv; charset=utf-8", _journal_csv_bytes_from_ctx(ctx)
+        if fmt == "jsonl":
+            return f"{ctx['stem']}.jsonl", "application/x-ndjson; charset=utf-8", _journal_jsonl_bytes_from_ctx(ctx)
+        manifest_bytes = json.dumps(
+            _journal_manifest_dict_from_ctx(ctx), indent=2, ensure_ascii=False, allow_nan=False, default=str
+        ).encode("utf-8")
+        return f"{ctx['stem']}-manifest.json", "application/json; charset=utf-8", manifest_bytes
+
+    has_pkg = "package" in deduped
+    only_pkg = has_pkg and len(deduped) == 1
+    include_xlsx = only_pkg or ("xlsx" in deduped)
+    include_csv = only_pkg or ("csv" in deduped)
+    include_jsonl = only_pkg or ("jsonl" in deduped)
+    include_manifest = only_pkg or ("manifest" in deduped)
+
+    zip_entries: list[tuple[str, bytes]] = []
+    evidence_items: list[dict] = []
+    if has_pkg:
+        ev_files, evidence_items = _collect_journal_evidence_files(ctx["entries"])
+        zip_entries.extend(ev_files)
+    if include_xlsx:
+        zip_entries.append(("journal.xlsx", _journal_xlsx_bytes_from_ctx(ctx)))
+    if include_csv:
+        zip_entries.append(("journal.csv", _journal_csv_bytes_from_ctx(ctx)))
+    if include_jsonl:
+        zip_entries.append(("journal.jsonl", _journal_jsonl_bytes_from_ctx(ctx)))
+    if include_manifest:
+        manifest_bytes = json.dumps(
+            _journal_manifest_dict_from_ctx(ctx, packaged_evidence=evidence_items if has_pkg else None),
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False,
+            default=str,
+        ).encode("utf-8")
+        zip_entries.append(("manifest.json", manifest_bytes))
+    if has_pkg:
+        included_names = [name for name, _ in zip_entries] + ["OPEN-FIRST.html"]
+        zip_entries.append(("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items)))
+
+    suffix = "package" if only_pkg else "export-bundle"
+    return f"{ctx['stem']}-{suffix}.zip", "application/zip", _write_deterministic_zip(zip_entries)

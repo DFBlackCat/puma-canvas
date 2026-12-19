@@ -323,6 +323,7 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/modules/node-draft-and-variables.js','canvas/ui/modules/workbench-settings.js','canvas/ui/modules/run-overlay.js',
         'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js',
         'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
+        'canvas/journal_store.py','canvas/ui/modules/journal-workspace.js',
         'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {

@@ -19,224 +19,190 @@
     <a class="ic-skip-board" href="#canvas-viewport">Skip to the board</a>
     <header class="ic-workbench-header" aria-label="PUMA Canvas">
       <div class="ic-masthead">
-      <div class="ic-corner-brand">
-        <img class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
-        <span class="ic-brand-name">PUMA Canvas</span>
-        <span id="canvas-build-label" class="ic-build-label" hidden></span>
+        <div class="ic-corner-brand">
+          <div class="ic-suite-switcher-wrap">
+            <button id="suite-switcher-btn" type="button" class="ic-suite-switcher-btn" aria-expanded="false" aria-haspopup="menu" aria-controls="suite-switcher-pop" title="Switch PUMA suite app">
+              <svg class="ic-suite-grid-ico" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <circle cx="3" cy="3" r="1.45"></circle><circle cx="8" cy="3" r="1.45"></circle><circle cx="13" cy="3" r="1.45"></circle>
+                <circle cx="3" cy="8" r="1.45"></circle><circle cx="8" cy="8" r="1.45"></circle><circle cx="13" cy="8" r="1.45"></circle>
+                <circle cx="3" cy="13" r="1.45"></circle><circle cx="8" cy="13" r="1.45"></circle><circle cx="13" cy="13" r="1.45"></circle>
+              </svg>
+              <img class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+              <span class="ic-brand-name">PUMA Canvas</span>
+              <span class="ic-suite-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="suite-switcher-pop" class="ic-popover ic-suite-switcher-pop" hidden role="menu" aria-label="PUMA Suite">
+              <div class="ic-pop-head" role="presentation"><strong>PUMA Suite</strong></div>
+              <button type="button" class="ic-menu-item ic-suite-item" role="menuitem" tabindex="-1" data-suite-mode="build" aria-current="true">
+                <strong>PUMA Canvas</strong>
+                <span class="ic-muted">Visual scenario builder &amp; executor</span>
+              </button>
+              <button type="button" class="ic-menu-item ic-suite-item" role="menuitem" tabindex="-1" data-suite-mode="journal" aria-current="false">
+                <strong>PUMA Journal</strong>
+                <span class="ic-muted">Run history, inspection, outcomes &amp; exports</span>
+              </button>
+              <div class="ic-menu-sep" role="separator"></div>
+              <div class="ic-suite-section-head" role="presentation">Connected Stack</div>
+              <div id="suite-switcher-stack-links" role="presentation"></div>
+            </div>
+          </div>
+          <span id="canvas-build-label" class="ic-build-label" hidden></span>
+        </div>
+
+        <div id="workspace-mode-switch" class="ic-workspace-switch" role="group" aria-label="Workspace">
+          <button type="button" data-workspace-mode="build" aria-pressed="true">Build</button>
+          <button type="button" data-workspace-mode="journal" aria-pressed="false">Journal <span id="journal-live-dot" class="ic-journal-dot" hidden aria-hidden="true"></span><span id="journal-review-badge" class="ic-runs-badge" hidden>0</span></button>
+        </div>
+
+        <div class="ic-mast-utilities">
+          <div class="ic-device-wrap">
+            <button id="device-pill" type="button" class="ic-pill" aria-expanded="false" aria-haspopup="dialog" aria-controls="device-popover">
+              <span class="ic-phones-label">Phones</span><span id="active-device-dot" class="ic-dot" aria-hidden="true"></span>
+              <span id="active-device-label">No phone</span>
+              <span id="device-count-badge" class="ic-muted">0 connected</span>
+            </button>
+            <div id="device-popover" class="ic-popover ic-device-popover" hidden role="dialog" aria-label="Phones and test accounts" aria-describedby="phone-default-scope">
+              <div class="ic-pop-head ic-dev-pop-head">
+                <strong>Phones</strong>
+                <div class="ic-dev-pop-actions">
+                  <button id="discover-btn" type="button" class="ic-btn-xs ic-btn-primary-xs">Find connected phones</button>
+                  <button id="plan-phone-roles" type="button" class="ic-btn-xs">Phone roles</button>
+                  <button id="manage-personas-btn" type="button" class="ic-btn-xs">Manage personas</button>
+                  <button id="device-popover-close" type="button" class="ic-mini-btn" aria-label="Close devices popover" title="Close">Close</button>
+                </div>
+              </div>
+              <div id="device-reconcile-banner" class="ic-reconcile-banner" hidden></div>
+              <p id="phone-default-scope" class="ic-muted"><strong>Default for new steps.</strong> Existing steps keep their phone assignments.</p>
+              <p id="device-scan-status" class="ic-device-scan-status" role="status" aria-atomic="true"></p>
+              <div id="device-list" class="ic-pop-list ic-dev-pop-list" aria-busy="false"></div>
+              <details class="ic-device-help"><summary>Can’t see my phone?</summary>
+                <ul>
+                  <li><strong>Not listed:</strong> For an authorised Android test phone, unlock it and connect it directly with a USB data cable. Then choose <em>Find connected phones</em>.</li>
+                  <li><strong>Awaiting authorisation:</strong> Check the debugging prompt on the phone. Approve only a recognised lab computer, then check again.</li>
+                  <li><strong>Desktop setup error:</strong> Open <em>Settings</em> to check the installed versions, then follow the Android and Appium setup in <code>TROUBLESHOOTING.md</code>.</li>
+                </ul>
+                <p>You can close Phones and keep planning without a connected device.</p>
+              </details>
+              <div class="ic-dev-pop-foot">
+                <button id="popover-register-device-btn" type="button" class="ic-btn-xs">+ Add offline phone</button>
+              </div>
+            </div>
+          </div>
+          <span id="preview-mode-badge" class="ic-preview-badge" hidden title="Isolated demonstration mode — physical device discovery and execution are disabled">Device execution disabled</span>
+          <a id="help-btn" class="ic-pill ic-help-btn" href="/help.html" target="_blank" rel="noopener" title="Open PUMA Canvas Help Guide (ADB, Appium, running plans)">Help</a>
+          <button id="about-btn" type="button" class="ic-pill">Settings</button>
+        </div>
       </div>
+
+      <div id="scenario-top-controls" class="ic-top-controls" role="group" aria-label="Scenario controls">
+        <div class="ic-scenario-left">
+          <button type="button" id="inventory-toggle" class="ic-pill" aria-controls="inventory" aria-expanded="true">Actions</button>
+          <div class="ic-plan-name">
+            <input id="scenario-name" class="ic-title-input" type="text" value="Untitled scenario" maxlength="120" aria-label="Scenario name">
+            <small id="plan-caption">New plan</small>
+          </div>
+          <div class="ic-work-utilities">
+            <button id="new-scenario-btn" type="button" class="ic-pill" title="Start a new blank scenario">New</button>
+            <button id="save-btn" type="button" class="ic-pill" title="Save scenario (Ctrl+S)">Save<span id="save-dirty-dot" class="ic-save-dirty-dot" hidden aria-hidden="true"></span></button>
+            <div class="ic-load-wrap">
+              <button id="load-btn" type="button" disabled class="ic-pill" aria-expanded="false" aria-haspopup="menu" aria-controls="load-popover">Open</button>
+              <div id="load-popover" class="ic-popover ic-popover-wide" hidden role="menu" aria-labelledby="load-menu-title">
+                <div class="ic-pop-head" role="presentation">
+                  <strong id="load-menu-title" aria-hidden="true">Open or import a plan</strong>
+                  <button id="new-canvas-btn" type="button" class="ic-btn-xs" role="menuitem" tabindex="-1">New blank</button>
+                </div>
+                <button type="button" id="demo-open" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1" hidden><strong id="demo-open-label">Open example</strong><span class="ic-muted">Rehearse a brightness reading and a browser visit with local test data.</span></button>
+                <div id="load-list" class="ic-pop-list" role="presentation"></div>
+                <button type="button" id="load-portable-btn" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Import a portable plan…</strong><span class="ic-muted">Open editable steps and assign your own test phones.</span></button>
+                <div class="ic-pop-head" role="presentation"><strong>Check an evidence file</strong></div>
+                <button type="button" id="check-package-btn" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Check a saved package…</strong><span class="ic-muted">Check recorded files without adding steps or running anything.</span></button>
+              </div>
+            </div>
+            <div class="ic-load-wrap">
+              <button id="plan-export-btn" type="button" class="ic-pill" aria-expanded="false" aria-haspopup="menu" aria-controls="plan-export-popover">Export plan</button>
+              <div id="plan-export-popover" class="ic-popover ic-popover-wide" hidden role="menu" aria-labelledby="export-menu-title">
+                <div class="ic-pop-head" role="presentation"><strong id="export-menu-title" aria-hidden="true">Export the plan on the board</strong></div>
+                <button id="export-json-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Canvas draft (.json)</strong><span class="ic-muted">Keep a copy of the draft. To import it into Canvas later, choose Portable plan instead.</span></button>
+                <button id="export-portable-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Portable plan (.json)</strong><span class="ic-muted">Send someone the steps; they assign their own phones.</span></button>
+                <button id="export-py-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Python source (.py)</strong><span class="ic-muted">Saves the plan and downloads PUMA code. Canvas does not run it.</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div class="ic-view-switch" role="group" aria-label="Plan view">
           <button type="button" data-plan-view="" aria-pressed="true">Canvas</button>
           <button type="button" data-plan-view="stack" aria-pressed="false">Step stack</button>
           <button type="button" data-plan-view="lanes" aria-pressed="false" aria-disabled="true" title="Assign steps to two phones to see their lanes">Phone lanes</button>
         </div>
-        <div class="ic-mast-utilities">
-          <button type="button" id="inventory-toggle" class="ic-pill" aria-controls="inventory" aria-expanded="true">Actions</button>
-        <span id="preview-mode-badge" class="ic-preview-badge" hidden title="Isolated demonstration mode — physical device discovery and execution are disabled">Device execution disabled</span>
-      <div class="ic-sound-wrap">
-        <button id="sound-btn" type="button" class="ic-pill ic-sound-btn" aria-expanded="false" aria-haspopup="dialog" aria-controls="sound-popover"
-                title="Sound settings — offline soft audio">Sound</button>
-        <div id="sound-popover" class="ic-popover ic-sound-pop" hidden role="dialog" aria-label="Sound settings">
-          <div class="ic-pop-head">
-            <strong>Sound</strong>
-            <span class="ic-muted">Offline soft audio</span>
-          </div>
-          <label class="ic-switch" for="sound-master-mute">
-            <span>Mute all sound</span>
-            <input id="sound-master-mute" type="checkbox">
-            <span class="ic-switch-ui" aria-hidden="true"></span>
-          </label>
-          <div class="ic-field">
-            <label for="sound-master-volume">Master volume <span id="sound-master-volume-value" class="ic-muted">50%</span></label>
-            <input id="sound-master-volume" type="range" min="0" max="100" step="1" value="50">
-          </div>
-          <div class="ic-sound-presets" role="group" aria-label="Sound presets">
-            <button type="button" class="ic-sound-preset-btn" data-sound-preset="studio">Studio Soft</button>
-            <button type="button" class="ic-sound-preset-btn" data-sound-preset="execution">Runs &amp; alerts</button>
-            <button type="button" class="ic-sound-preset-btn" data-sound-preset="mute">Mute all</button>
-          </div>
-          <div class="ic-sound-cat">
-            <label class="ic-switch" for="sound-ui-enabled">
-              <span>Subtle UI clicks</span>
-              <input id="sound-ui-enabled" type="checkbox" checked>
-              <span class="ic-switch-ui" aria-hidden="true"></span>
-            </label>
-            <div class="ic-sound-cat-row">
-              <input id="sound-ui-volume" type="range" min="0" max="100" step="1" value="35" aria-label="Subtle UI clicks volume">
-              <button type="button" class="ic-btn-xs" data-sound-preview="ui">Preview</button>
-            </div>
-          </div>
-          <div class="ic-sound-cat">
-            <label class="ic-switch" for="sound-flow-enabled">
-              <span>Flow &amp; connections</span>
-              <input id="sound-flow-enabled" type="checkbox" checked>
-              <span class="ic-switch-ui" aria-hidden="true"></span>
-            </label>
-            <div class="ic-sound-cat-row">
-              <input id="sound-flow-volume" type="range" min="0" max="100" step="1" value="45" aria-label="Flow &amp; connections volume">
-              <button type="button" class="ic-btn-xs" data-sound-preview="flow">Preview</button>
-            </div>
-          </div>
-          <div class="ic-sound-cat">
-            <label class="ic-switch" for="sound-devices-enabled">
-              <span>Phone events</span>
-              <input id="sound-devices-enabled" type="checkbox" checked>
-              <span class="ic-switch-ui" aria-hidden="true"></span>
-            </label>
-            <div class="ic-sound-cat-row">
-              <input id="sound-devices-volume" type="range" min="0" max="100" step="1" value="55" aria-label="Phone events volume">
-              <button type="button" class="ic-btn-xs" data-sound-preview="devices">Preview</button>
-            </div>
-          </div>
-          <div class="ic-sound-cat">
-            <label class="ic-switch" for="sound-execution-enabled">
-              <span>Runs &amp; alerts</span>
-              <input id="sound-execution-enabled" type="checkbox" checked>
-              <span class="ic-switch-ui" aria-hidden="true"></span>
-            </label>
-            <div class="ic-sound-cat-row">
-              <input id="sound-execution-volume" type="range" min="0" max="100" step="1" value="60" aria-label="Runs &amp; alerts volume">
-              <button type="button" class="ic-btn-xs" data-sound-preview="execution">Preview</button>
-            </div>
-          </div>
-          <p class="ic-muted ic-sound-note">Bundled offline Soft pack audio assets from uisfx.com (CC0 1.0).</p>
-        </div>
-      </div>
-      <a id="help-btn" class="ic-pill ic-help-btn" href="/help.html" target="_blank" rel="noopener" title="Open PUMA Canvas Help Guide (ADB, Appium, running plans)">Help</a>
 
-        </div>
-      </div>
-      <div class="ic-top-controls" role="group" aria-label="Scenario controls">
-        <div class="ic-plan-name">
-        <input id="scenario-name" class="ic-title-input" type="text" value="Untitled scenario" maxlength="120" aria-label="Scenario name">
-          <small id="plan-caption">New plan</small>
-        </div>
-        <div class="ic-work-utilities">
-        <div class="ic-device-wrap">
-          <button id="device-pill" type="button" class="ic-pill" aria-expanded="false" aria-haspopup="dialog" aria-controls="device-popover">
-            <span class="ic-phones-label">Phones</span><span id="active-device-dot" class="ic-dot" aria-hidden="true"></span>
-            <span id="active-device-label">No phone</span>
-            <span id="device-count-badge" class="ic-muted">0 connected</span>
-          </button>
-          <div id="device-popover" class="ic-popover ic-device-popover" hidden role="dialog" aria-label="Phones and test accounts" aria-describedby="phone-default-scope">
-            <div class="ic-pop-head ic-dev-pop-head">
-              <strong>Phones</strong>
-              <div class="ic-dev-pop-actions">
-                <button id="discover-btn" type="button" class="ic-btn-xs ic-btn-primary-xs">Find connected phones</button>
-                <button id="plan-phone-roles" type="button" class="ic-btn-xs">Phone roles</button>
-                <button id="manage-personas-btn" type="button" class="ic-btn-xs">Manage personas</button>
-                <button id="device-popover-close" type="button" class="ic-mini-btn" aria-label="Close devices popover" title="Close">Close</button>
-              </div>
-            </div>
-            <div id="device-reconcile-banner" class="ic-reconcile-banner" hidden></div>
-            <p id="phone-default-scope" class="ic-muted"><strong>Default for new steps.</strong> Existing steps keep their phone assignments.</p>
-            <p id="device-scan-status" class="ic-device-scan-status" role="status" aria-atomic="true"></p>
-            <div id="device-list" class="ic-pop-list ic-dev-pop-list" aria-busy="false"></div>
-            <details class="ic-device-help"><summary>Can’t see my phone?</summary>
-              <ul>
-                <li><strong>Not listed:</strong> For an authorised Android test phone, unlock it and connect it directly with a USB data cable. Then choose <em>Find connected phones</em>.</li>
-                <li><strong>Awaiting authorisation:</strong> Check the debugging prompt on the phone. Approve only a recognised lab computer, then check again.</li>
-                <li><strong>Desktop setup error:</strong> Open <em>Settings</em> to check the installed versions, then follow the Android and Appium setup in <code>TROUBLESHOOTING.md</code>.</li>
-              </ul>
-              <p>You can close Phones and keep planning without a connected device.</p>
-            </details>
-            <div class="ic-dev-pop-foot">
-              <button id="popover-register-device-btn" type="button" class="ic-btn-xs">+ Add offline phone</button>
-            </div>
-          </div>
-        </div>
-
-
-
-        <button id="new-scenario-btn" type="button" class="ic-pill" title="Start a new blank scenario">New</button>
-        <button id="save-btn" type="button" class="ic-pill" title="Save scenario (Ctrl+S)">Save<span id="save-dirty-dot" class="ic-save-dirty-dot" hidden aria-hidden="true"></span></button>
-        <div class="ic-load-wrap">
-          <button id="load-btn" type="button" disabled class="ic-pill" aria-expanded="false" aria-haspopup="menu" aria-controls="load-popover">Open</button>
-          <div id="load-popover" class="ic-popover ic-popover-wide" hidden role="menu" aria-labelledby="load-menu-title">
-            <div class="ic-pop-head" role="presentation">
-              <strong id="load-menu-title" aria-hidden="true">Open or import a plan</strong>
-              <button id="new-canvas-btn" type="button" class="ic-btn-xs" role="menuitem" tabindex="-1">New blank</button>
-            </div>
-            <button type="button" id="demo-open" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1" hidden><strong id="demo-open-label">Open example</strong><span class="ic-muted">Rehearse a brightness reading and a browser visit with local test data.</span></button>
-            <div id="load-list" class="ic-pop-list" role="presentation"></div>
-            <button type="button" id="load-portable-btn" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Import a portable plan…</strong><span class="ic-muted">Open editable steps and assign your own test phones.</span></button>
-            <div class="ic-pop-head" role="presentation"><strong>Check an evidence file</strong></div>
-            <button type="button" id="check-package-btn" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Check a saved package…</strong><span class="ic-muted">Check recorded files without adding steps or running anything.</span></button>
-          </div>
-        </div>
-        <button id="runs-btn" type="button" class="ic-pill ic-runs-btn" title="Browse previous executions across all scenarios">
-          <svg class="ic-runs-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.65M2.5 2.5v2.75h2.75M8 4.75V8l2.25 1.35" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span>Run records</span>
-          <span id="runs-review-badge" class="ic-runs-badge" hidden>0</span>
-        </button>
-
-        <div class="ic-load-wrap">
-          <button id="plan-export-btn" type="button" class="ic-pill" aria-expanded="false" aria-haspopup="menu" aria-controls="plan-export-popover">Export plan</button>
-          <div id="plan-export-popover" class="ic-popover ic-popover-wide" hidden role="menu" aria-labelledby="export-menu-title">
-            <div class="ic-pop-head" role="presentation"><strong id="export-menu-title" aria-hidden="true">Export the plan on the board</strong></div>
-            <button id="export-json-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Canvas draft (.json)</strong><span class="ic-muted">Keep a copy of the draft. To import it into Canvas later, choose Portable plan instead.</span></button>
-            <button id="export-portable-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Portable plan (.json)</strong><span class="ic-muted">Send someone the steps; they assign their own phones.</span></button>
-            <button id="export-py-btn" type="button" class="ic-menu-item ic-export-choice" role="menuitem" tabindex="-1"><strong>Python source (.py)</strong><span class="ic-muted">Saves the plan and downloads PUMA code. Canvas does not run it.</span></button>
-          </div>
-        </div>
-        <button id="about-btn" type="button" class="ic-pill">Settings</button>
-
-        </div>
         <div class="ic-work-run">
-        <button id="status-pill" type="button" class="ic-pill ic-status-pill" hidden title="View plan and phone checks">Checking…</button>
-        <div class="ic-run-split">
-          <button id="run-btn" type="button" class="ic-pill ic-pill-run ic-run-main" title="Review this plan before starting">Run</button>
-          <button id="run-mode-btn" type="button" class="ic-pill ic-pill-run ic-run-caret" aria-expanded="false" aria-haspopup="dialog" aria-controls="run-mode-popover" title="Choose execution mode">Run options</button>
-          <div id="run-mode-popover" class="ic-popover ic-popover-wide" hidden role="dialog" aria-labelledby="run-mode-title" aria-describedby="run-mode-safety-note">
-            <div class="ic-pop-head"><strong id="run-mode-title">Run options</strong></div>
-            <fieldset class="ic-run-mode-choices">
-              <legend class="ic-sr-only">Execution mode</legend>
-              <label class="ic-menu-item ic-run-mode-choice">
-                <input type="radio" name="run-mode" value="complete" data-run-mode="complete" aria-describedby="run-mode-complete-hint" checked>
-                <span>Run complete scenario</span><span id="run-mode-complete-hint" class="ic-muted" aria-hidden="true">Follows planned dependencies</span>
-              </label>
-              <label class="ic-menu-item ic-run-mode-choice">
-                <input type="radio" name="run-mode" value="step" data-run-mode="step" aria-describedby="run-mode-step-hint">
-                <span>Step through scenario</span><span id="run-mode-step-hint" class="ic-muted" aria-hidden="true">One action at a time</span>
-              </label>
-              <label class="ic-menu-item ic-run-mode-choice">
-                <input type="radio" name="run-mode" value="repeat" data-run-mode="repeat">
-                <span>Repeat scenario</span>
-              </label>
-              <label class="ic-menu-item ic-run-mode-choice">
-                <input type="radio" name="run-mode" value="selected" data-run-mode="selected" aria-describedby="run-selected-count">
-                <span>Run selected actions</span><span id="run-selected-count" class="ic-muted" aria-hidden="true">0 selected</span>
-              </label>
-            </fieldset>
-            <div class="ic-run-options-footer">
-              <label class="ic-repeat-count" for="run-repeat-count">Repeat iterations</label>
-              <input id="run-repeat-count" type="number" min="2" max="50" value="3">
-              <button id="run-mode-close" type="button" class="ic-btn-xs">Close</button>
+          <button id="status-pill" type="button" class="ic-pill ic-status-pill" hidden title="View plan and phone checks">Checking…</button>
+          <div class="ic-run-split">
+            <button id="run-btn" type="button" class="ic-pill ic-pill-run ic-run-main" title="Review this plan before starting">Run</button>
+            <button id="run-mode-btn" type="button" class="ic-pill ic-pill-run ic-run-caret" aria-expanded="false" aria-haspopup="dialog" aria-controls="run-mode-popover" title="Choose execution mode">Run options</button>
+            <div id="run-mode-popover" class="ic-popover ic-popover-wide" hidden role="dialog" aria-labelledby="run-mode-title" aria-describedby="run-mode-safety-note">
+              <div class="ic-pop-head"><strong id="run-mode-title">Run options</strong></div>
+              <fieldset class="ic-run-mode-choices">
+                <legend class="ic-sr-only">Execution mode</legend>
+                <label class="ic-menu-item ic-run-mode-choice">
+                  <input type="radio" name="run-mode" value="complete" data-run-mode="complete" aria-describedby="run-mode-complete-hint" checked>
+                  <span>Run complete scenario</span><span id="run-mode-complete-hint" class="ic-muted" aria-hidden="true">Follows planned dependencies</span>
+                </label>
+                <label class="ic-menu-item ic-run-mode-choice">
+                  <input type="radio" name="run-mode" value="step" data-run-mode="step" aria-describedby="run-mode-step-hint">
+                  <span>Step through scenario</span><span id="run-mode-step-hint" class="ic-muted" aria-hidden="true">One action at a time</span>
+                </label>
+                <label class="ic-menu-item ic-run-mode-choice">
+                  <input type="radio" name="run-mode" value="repeat" data-run-mode="repeat">
+                  <span>Repeat scenario</span>
+                </label>
+                <label class="ic-menu-item ic-run-mode-choice">
+                  <input type="radio" name="run-mode" value="selected" data-run-mode="selected" aria-describedby="run-selected-count">
+                  <span>Run selected actions</span><span id="run-selected-count" class="ic-muted" aria-hidden="true">0 selected</span>
+                </label>
+              </fieldset>
+              <div class="ic-run-options-footer">
+                <label class="ic-repeat-count" for="run-repeat-count">Repeat iterations</label>
+                <input id="run-repeat-count" type="number" min="2" max="50" value="3">
+                <button id="run-mode-close" type="button" class="ic-btn-xs">Close</button>
+              </div>
+              <div id="run-mode-safety-note" class="ic-mode-note">Physical execution — runs real actions on connected handset(s); mixed physical and synthetic workflows are blocked.</div>
             </div>
-            <div id="run-mode-safety-note" class="ic-mode-note">Physical execution — runs real actions on connected handset(s); mixed physical and synthetic workflows are blocked.</div>
           </div>
+          <button id="cancel-btn" type="button" class="ic-pill ic-pill-danger" hidden>Stop</button>
+          <button type="button" id="compat-stop-btn" class="ic-btn-xs" hidden>Stop compatibility test</button>
+          <button type="button" id="build-rec-chip" class="ic-pill ic-build-rec-chip" hidden title="Recording session active — open Journal Sessions">
+            <span class="ic-rec-dot" aria-hidden="true"></span>
+            <span id="build-rec-chip-label">REC</span>
+          </button>
         </div>
-        <button id="cancel-btn" type="button" class="ic-pill ic-pill-danger" hidden>Stop</button>
-      <button type="button" id="compat-stop-btn" class="ic-btn-xs" hidden>Stop compatibility test</button>
-        <button id="logs-btn" type="button" class="ic-pill" hidden>Inspect run</button>
-        <span class="ic-rec-tools" role="group" aria-label="Session recording">
-          <button id="rec-record-btn" type="button" class="ic-pill" disabled aria-expanded="false" aria-haspopup="dialog" aria-controls="rec-start-pop">Record</button>
-          <button id="rec-manual-btn" type="button" class="ic-pill" hidden>Manual entry</button>
-          <div id="rec-start-pop" class="ic-popover ic-rec-start" hidden role="dialog" aria-label="Start recording">
-            <div class="ic-pop-head"><strong>Recording session</strong></div>
-            <p class="ic-muted" id="rec-capture-note">Saves manual notes locally. Supported attached runs can add attempts, times, results and links to evidence such as screenshots or logs. Stop recording ends the log, not a run.</p>
-            <p class="ic-muted" id="rec-demo-note" hidden>Stop recording before rehearsing.</p>
-            <p class="ic-muted" id="rec-normal-note" hidden>Reviewed Normal phone runs need this recorder stopped.</p>
-            <label class="ic-rec-label" for="rec-name-input">Name</label>
-            <input id="rec-name-input" class="ic-rec-input" type="text" maxlength="120" placeholder="Recording session">
-            <button id="rec-start-btn" type="button" class="ic-pill ic-pill-run" aria-describedby="rec-capture-note">Start recording</button>
-            <button id="rec-review-btn" type="button" class="ic-pill" hidden>Review last session</button>
-            <strong class="ic-rec-history-label">Session history</strong>
-            <div id="rec-recent" class="ic-pop-list" tabindex="-1"></div>
-          </div>
-        </span>
+
+        <div class="ic-legacy-shell-hooks" hidden aria-hidden="true">
+          <button id="runs-btn" type="button" class="ic-pill ic-runs-btn" title="Browse previous executions across all scenarios">
+            <svg class="ic-runs-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.65M2.5 2.5v2.75h2.75M8 4.75V8l2.25 1.35" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Run records</span>
+            <span id="runs-review-badge" class="ic-runs-badge" hidden>0</span>
+          </button>
+          <button id="logs-btn" type="button" class="ic-pill" hidden>Inspect run</button>
+          <span class="ic-rec-tools" role="group" aria-label="Session recording">
+            <button id="rec-record-btn" type="button" class="ic-pill" disabled aria-expanded="false" aria-haspopup="dialog" aria-controls="rec-start-pop">Record</button>
+            <button id="rec-manual-btn" type="button" class="ic-pill" hidden>Manual entry</button>
+            <div id="rec-start-pop" class="ic-popover ic-rec-start" hidden role="dialog" aria-label="Start recording">
+              <div class="ic-pop-head"><strong>Recording session</strong></div>
+              <p class="ic-muted" id="rec-capture-note">Saves manual notes locally. Supported attached runs can add attempts, times, results and links to evidence such as screenshots or logs. Stop recording ends the log, not a run.</p>
+              <p class="ic-muted" id="rec-demo-note" hidden>Stop recording before rehearsing.</p>
+              <p class="ic-muted" id="rec-normal-note" hidden>Reviewed Normal phone runs need this recorder stopped.</p>
+              <label class="ic-rec-label" for="rec-name-input">Name</label>
+              <input id="rec-name-input" class="ic-rec-input" type="text" maxlength="120" placeholder="Recording session">
+              <button id="rec-start-btn" type="button" class="ic-pill ic-pill-run" aria-describedby="rec-capture-note">Start recording</button>
+              <button id="rec-review-btn" type="button" class="ic-pill" hidden>Review last session</button>
+              <strong class="ic-rec-history-label">Session history</strong>
+              <div id="rec-recent" class="ic-pop-list" tabindex="-1"></div>
+            </div>
+          </span>
         </div>
       </div>
 
@@ -507,7 +473,8 @@
 
     </aside>
     </div>
-    <footer class="ic-board-tools" aria-label="Board controls">
+    <section id="journal-workspace" class="ic-journal-workspace" hidden aria-label="PUMA Journal"></section>
+    <footer id="board-tools" class="ic-board-tools" aria-label="Board controls">
       <!-- Minimal Bottom-Left Canvas Utilities -->
       <div class="ic-bottom-controls">
         <button id="zoom-out-btn" type="button" class="ic-mini-btn" title="Zoom out" aria-label="Zoom out">-</button>

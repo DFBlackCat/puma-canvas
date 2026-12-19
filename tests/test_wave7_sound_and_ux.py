@@ -18,6 +18,7 @@ BOARD_JS = UI_DIR / "modules" / "board-interactions.js"
 PLAN_AUTHORING_JS = UI_DIR / "modules" / "plan-authoring.js"
 TOOLBAR_JS = UI_DIR / "modules" / "toolbar-interactions.js"
 RUN_HISTORY_JS = UI_DIR / "modules" / "run-history.js"
+WORKBENCH_SETTINGS_JS = UI_DIR / "modules" / "workbench-settings.js"
 
 EXPECTED_CC0_MP3S = (
     "blocked.mp3",
@@ -64,7 +65,11 @@ class _CanvasHTMLInspector(HTMLParser):
         self.run_btn_text: list[str] = []
         self._run_btn_depth = 0
         self._sound_pop_depth = 0
+        self._sound_pop_done = False
         self.sound_pop_focusables: list[dict[str, str | None]] = []
+        self.sound_pop_ids: set[str] = set()
+        self.sound_pop_presets: set[str] = set()
+        self.sound_pop_previews: set[str] = set()
         self.ids: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -84,12 +89,18 @@ class _CanvasHTMLInspector(HTMLParser):
             self._run_btn_depth = 1
 
         if self._sound_pop_depth > 0:
+            if el_id:
+                self.sound_pop_ids.add(el_id)
+            if attr_map.get("data-sound-preset"):
+                self.sound_pop_presets.add(attr_map["data-sound-preset"])
+            if attr_map.get("data-sound-preview"):
+                self.sound_pop_previews.add(attr_map["data-sound-preview"])
             if tag_l in FOCUSABLE_TAGS and "disabled" not in attr_map:
                 if tag_l != "input" or (attr_map.get("type") or "").lower() != "hidden":
                     self.sound_pop_focusables.append(attr_map)
             if tag_l not in VOID_TAGS:
                 self._sound_pop_depth += 1
-        elif el_id == "sound-popover":
+        elif not self._sound_pop_done and el_id == "sound-popover":
             self._sound_pop_depth = 1
 
     def handle_endtag(self, tag: str) -> None:
@@ -100,6 +111,8 @@ class _CanvasHTMLInspector(HTMLParser):
             self._run_btn_depth -= 1
         if self._sound_pop_depth > 0:
             self._sound_pop_depth -= 1
+            if self._sound_pop_depth == 0:
+                self._sound_pop_done = True
 
     def handle_data(self, data: str) -> None:
         if self._run_btn_depth > 0:
@@ -225,12 +238,31 @@ class TestWave7CanvasHtmlAndCss(unittest.TestCase):
         self.assertEqual(self.inspector.toast_attrs.get("popover"), "manual")
 
     def test_sound_popover_defaults_and_controls(self) -> None:
-        self.assertTrue(self.inspector.sound_pop_focusables, "No focusables in #sound-popover")
-        first = self.inspector.sound_pop_focusables[0]
+        settings_src = WORKBENCH_SETTINGS_JS.read_text(encoding="utf-8")
+        # Sound controls moved from ui/canvas.html masthead into Settings -> Audio & Sound.
+        self.assertNotIn('id="sound-popover"', self.html)
+        self.assertNotIn('id="sound-btn"', self.html)
+        match = re.search(r"<[a-zA-Z][a-zA-Z0-9-]*\b[^>]*\bid=[\"']settings-sound-panel[\"'][^>]*>", settings_src)
+        self.assertIsNotNone(match, "#settings-sound-panel missing from ui/modules/workbench-settings.js")
+        # Parse from the opening tag through the end of the containing template literal.
+        pop_end = settings_src.find("`", match.start())
+        pop_fragment = settings_src[match.start():pop_end if pop_end != -1 else len(settings_src)]
+        # Reuse inspector logic targeting settings-sound-panel as the sound container.
+        pop_fragment = pop_fragment.replace('id="sound-popover"', 'id="settings-sound-panel"').replace('id="settings-sound-panel"', 'id="sound-popover"', 1)
+        settings_inspector = _CanvasHTMLInspector()
+        settings_inspector.feed(pop_fragment)
+
+        self.assertTrue(settings_inspector.sound_pop_focusables, "No focusables in #settings-sound-panel")
+        first = settings_inspector.sound_pop_focusables[0]
         self.assertEqual(first.get("id"), "sound-master-mute")
         self.assertNotIn("checked", first)
+        self.assertIn("sound-master-volume", settings_inspector.sound_pop_ids)
         for cat in ("ui", "flow", "devices", "execution"):
-            self.assertIn(f"sound-{cat}-enabled", self.inspector.ids)
+            self.assertIn(f"sound-{cat}-enabled", settings_inspector.sound_pop_ids)
+            self.assertIn(f"sound-{cat}-volume", settings_inspector.sound_pop_ids)
+            self.assertIn(cat, settings_inspector.sound_pop_previews)
+        for preset in ("studio", "execution", "mute"):
+            self.assertIn(preset, settings_inspector.sound_pop_presets)
 
     def test_run_button_label(self) -> None:
         text = "".join(self.inspector.run_btn_text).strip()

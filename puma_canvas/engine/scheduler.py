@@ -291,6 +291,45 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 exit_code=None, run_id="", scenario_run_id=srun_id, node_id=nid,
                 attempted=False, dispatch_id=dispatch_id,
             )
+        try:
+            import journal_store
+            dev_obj = (devs or {}).get(did, {})
+            app_id = n.get("app_id", "")
+            app_meta = defs.get(app_id) if isinstance(defs, dict) else None
+            app_meta = app_meta if isinstance(app_meta, dict) else {}
+            act_label = n.get("label") or n.get("action_id") or "Action"
+            rec_details = f"[Synthetic simulation] {reason}".strip() if execution_channel == "synthetic" else reason
+            journal_store.record_automated_action(
+                scenario_run_id=srun_id,
+                run_id="",
+                node_id=nid,
+                attempt_index=0,
+                source_key=f"snode:{srun_id}:{nid}:i{it_idx}:unatt:{seq}",
+                device_id=did,
+                device_label=dev_obj.get("alias", ""),
+                target_device_id=n.get("target_device_id", ""),
+                scenario_id=scn.get("id", ""),
+                scenario_name=scn.get("name", ""),
+                scenario_revision=int(scn.get("revision") or 0),
+                session_id=recording_session_id,
+                app_id=app_id,
+                app_name=app_meta.get("name") or n.get("label", ""),
+                app_package=app_meta.get("package", ""),
+                app_version="",
+                action_id=n.get("action_id", ""),
+                action_label=act_label,
+                intended_activity=act_label,
+                parameters=n.get("inputs") if isinstance(n.get("inputs"), dict) else {},
+                started_at=now_ts,
+                finished_at=now_ts,
+                state=state,
+                execution_outcome=out_st,
+                exit_code=None,
+                evidence_refs=[],
+                error=rec_details,
+            )
+        except Exception:
+            pass
 
     def _settle_unstarted(it_idx: int, seq: int, nid: str, state: str, reason: str,
                           *, stage: str, termination_reason: str) -> None:
@@ -645,6 +684,46 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             verification_subject_sha256=result.verification_subject_sha256,
                             dispatch_id=dispatch_id,
                         )
+                        try:
+                            import journal_store
+                            _act_label = node.get("label") or node.get("action_id") or "Action"
+                            _ia = prov.get("intended_activity")
+                            _intended = (
+                                str(_ia.get("summary") or _ia.get("compact") or "")
+                                if isinstance(_ia, dict)
+                                else str(_ia or "")
+                            ) or _act_label
+                            journal_store.record_automated_action(
+                                scenario_run_id=srun_id,
+                                run_id=run_id,
+                                node_id=nid,
+                                attempt_index=attempt,
+                                source_key=f"snode:{srun_id}:{nid}:i{it_idx}:r{action_iter}:a{attempt}",
+                                device_id=did,
+                                device_label=dev.get("alias", ""),
+                                target_device_id=node.get("target_device_id", ""),
+                                scenario_id=scn.get("id", ""),
+                                scenario_name=scn.get("name", ""),
+                                scenario_revision=int(scn.get("revision") or 0),
+                                session_id=capture_session,
+                                app_id=node.get("app_id", ""),
+                                app_name=cfg.get("name") or node.get("label", ""),
+                                app_package=cfg.get("package", ""),
+                                app_version=app_version,
+                                action_id=node.get("action_id", ""),
+                                action_label=_act_label,
+                                intended_activity=_intended,
+                                parameters=diag.get("parameters") if isinstance(diag.get("parameters"), dict) else {},
+                                started_at=started_at,
+                                finished_at=ended_at,
+                                state=final_state,
+                                execution_outcome=out_st or outcome_msg or final_state,
+                                exit_code=rc,
+                                evidence_refs=evidence_refs,
+                                error=err_msg,
+                            )
+                        except Exception:
+                            pass
                         if final_state != "failed" or out_st != "pre_activity_not_started" or not diag.get("retry_eligible"):
                             break
                         if attempt < max_att and pol["backoff_ms"] > 0:
@@ -765,6 +844,51 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             verification_subject_sha256=partial_subj,
                             dispatch_id=dispatch_id,
                         )
+                        try:
+                            import journal_store
+                            _act_label = node.get("label") or node.get("action_id") or "Action"
+                            _ia = prov.get("intended_activity")
+                            _intended = (
+                                str(_ia.get("summary") or _ia.get("compact") or "")
+                                if isinstance(_ia, dict)
+                                else str(_ia or "")
+                            ) or _act_label
+                            _params = (
+                                partial_diag.get("parameters")
+                                if isinstance(partial_diag.get("parameters"), dict)
+                                else (node.get("inputs") if isinstance(node.get("inputs"), dict) else {})
+                            )
+                            journal_store.record_automated_action(
+                                scenario_run_id=srun_id,
+                                run_id=partial_run_id,
+                                node_id=nid,
+                                attempt_index=attempt,
+                                source_key=f"snode:{srun_id}:{nid}:i{it_idx}:r{action_iter}:a{attempt}:err",
+                                device_id=did,
+                                device_label=dev.get("alias", ""),
+                                target_device_id=node.get("target_device_id", ""),
+                                scenario_id=scn.get("id", ""),
+                                scenario_name=scn.get("name", ""),
+                                scenario_revision=int(scn.get("revision") or 0),
+                                session_id=capture_session,
+                                app_id=node.get("app_id", ""),
+                                app_name=(cfg or {}).get("name") or node.get("label", ""),
+                                app_package=(cfg or {}).get("package", ""),
+                                app_version=app_version,
+                                action_id=node.get("action_id", ""),
+                                action_label=_act_label,
+                                intended_activity=_intended,
+                                parameters=_params,
+                                started_at=started_at,
+                                finished_at=ended_at,
+                                state=final_state,
+                                execution_outcome=outcome_status,
+                                exit_code=None,
+                                evidence_refs=evidence_refs,
+                                error=err_msg,
+                            )
+                        except Exception:
+                            pass
                         break
                 with state_lock:
                     res_snap = dict(node_results[nid])
