@@ -1111,6 +1111,31 @@ class TestLoopbackEndpointAndUnprofiledDispatch(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 normal_admission.describe_request({"confirmed_physical_artifacts": True})
 
+    def test_resolve_execution_channel_accepts_normal_plan_digest(self):
+        did = _sha_text("SER-DIGEST-1")
+        dev = {
+            "id": did, "alias": "Phone D", "serial": "SER-DIGEST-1", "state": "device",
+            "device_origin": "physical", "is_synthetic": False, "origin_provenance": "adb_physical",
+            "active_epoch_id": "ep-d", "packages": [], "pending_reconciliation_count": 0,
+        }
+        nodes = [{"id": "n1", "kind": "action", "app_id": "settings", "action_id": "get_brightness", "device_id": did, "inputs": {}}]
+        fake_bench = {"profile_sha256": "a" * 64}
+        seen: list[str | None] = []
+
+        def fake_check_plan(plan, devs, bench, plan_digest=None):
+            seen.append(plan_digest)
+
+        with mock.patch.object(normal_bench, "load_profile", return_value=fake_bench), \
+             mock.patch.object(normal_bench, "check_plan", side_effect=fake_check_plan):
+            se._resolve_execution_channel_and_executor(
+                nodes, {did: dev}, normal_bench_sha256="a" * 64, plan_edges=[],
+            )
+            se._resolve_execution_channel_and_executor(
+                nodes, {did: dev}, normal_bench_sha256="a" * 64, plan_edges=[],
+                normal_plan_digest="d" * 64,
+            )
+        self.assertEqual(seen, [None, "d" * 64])
+
 
 class TestUncertainOutcomeAndDeviceTransportIsolation(unittest.TestCase):
     def setUp(self):

@@ -259,6 +259,7 @@ def _resolve_execution_channel_and_executor(
     for_step_start: bool = False,
     normal_bench_sha256: str = "",
     plan_edges: list[dict] | None = None,
+    normal_plan_digest: str = "",
 ) -> tuple[dict[str, Any], Any]:
     """Fail-closed selection of execution channel and executor before admission or dispatch."""
     device_ids = [
@@ -1171,6 +1172,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
     exec_cls, _ = _resolve_execution_channel_and_executor(
         active_nodes_pre, devs_now, node_executor=node_executor, skip_live_check=skip_live_check,
         normal_bench_sha256=normal_bench_sha256, plan_edges=exec_scn_pre["edges"],
+        normal_plan_digest=normal_plan_digest,
     )
 
     val, binding, bindings = _validation_for_execution(

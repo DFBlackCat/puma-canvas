@@ -51,7 +51,7 @@ def describe(saved, expanded, devices, fingerprint, bench_profile=None, *, now=N
         cond = e.get("condition", "")
         rule = _RULE.get(cond, "returned_text_condition" if cond.startswith("if_contains:") else "unsupported_condition")
         cond_digest = _sha(cond) if cond else ""
-        deps.append({"from": e["from"], "to": e["to"], "requires": rule, "condition_digest": cond_digest})
+        deps.append({"from": e["from"], "to": e["to"], "requires": rule})
         sealed_rules.append({"from": e["from"], "to": e["to"], "requires": rule, "condition_digest": cond_digest})
         if rule == "unsupported_condition":
             problems.append("unsupported_edge_condition")
