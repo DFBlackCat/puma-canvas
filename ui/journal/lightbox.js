@@ -8,6 +8,8 @@ const TITLE_ID = "ov-lightbox-title";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const TEXT_EXT_RE = /\.(log|txt|xml|json|jsonl|csv|gtl)$/i;
+const JSON_EXT_RE = /\.json$/i;
+const SIDE_LOG_MIN_WIDTH_PX = 900;
 
 const OUTCOME_OPTIONS = Object.freeze([
   Object.freeze({ key: "confirmed", label: "Confirmed", tone: "good", shortcut: "1" }),
@@ -59,8 +61,78 @@ function isAllowedDownloadUrl(url) {
     || /^\/api\/journal\/evidence-file\?path=[^#\s]+(?:&download=1)?$/.test(s);
 }
 
+function stripQueryAndHash(raw) {
+  return String(raw || "").trim().split(/[?#]/)[0];
+}
+
+function getFileExtension(ev) {
+  const candidates = [ev?.filename, ev?.path, ev?.url];
+  for (const raw of candidates) {
+    const clean = stripQueryAndHash(raw);
+    const base = clean.split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    if (dot > 0 && dot < base.length - 1) {
+      return base.slice(dot).toLowerCase();
+    }
+  }
+  return "";
+}
+
+function isJsonArtefact(ev) {
+  return JSON_EXT_RE.test(getFileExtension(ev));
+}
+
+function maybePrettyJson(text, ev) {
+  const raw = String(text ?? "");
+  if (!raw || !isJsonArtefact(ev)) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return raw;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function detectFriendlyType(ev) {
+  const ext = getFileExtension(ev);
+  const k = String(ev?.kind || "").trim().toLowerCase();
+  if (ext === ".png") return "PNG image";
+  if (ext === ".jpg" || ext === ".jpeg") return "JPEG image";
+  if (ext === ".webp") return "WebP image";
+  if (ext === ".gif") return "GIF image";
+  if (ext === ".bmp") return "BMP image";
+  if (ext === ".gtl" || k.includes("gtl")) return "GTL log";
+  if (ext === ".log") return "Log file";
+  if (ext === ".txt") return "Text file";
+  if (ext === ".json") return "JSON document";
+  if (ext === ".jsonl") return "JSON Lines log";
+  if (ext === ".xml") return "XML hierarchy";
+  if (ext === ".csv") return "CSV table";
+  if (ext === ".pdf") return "PDF document";
+  if (ext === ".zip" || ext === ".tar" || ext === ".gz") return "Archive";
+  if (ext === ".db" || ext === ".sqlite" || ext === ".sqlite3") return "SQLite database";
+  if (ev?.isImage) return "Image";
+  if (ev?.isText) return "Text / Log";
+  if (ext) return `${ext.slice(1).toUpperCase()} file`;
+  if (k && k !== "file" && k !== "evidence") return k.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+  return "Binary artefact";
+}
+
+function logPriorityScore(ev) {
+  const ext = getFileExtension(ev);
+  const k = String(ev?.kind || "").trim().toLowerCase();
+  const name = String(ev?.filename || "").toLowerCase();
+  if (name.includes("gtl") || ext === ".gtl" || k.includes("gtl")) return 0;
+  if (ext === ".log" || k.includes("log")) return 1;
+  if (ext === ".xml" || k.includes("xml") || k.includes("hierarchy")) return 2;
+  if (ext === ".json" || ext === ".jsonl" || k.includes("json")) return 3;
+  if (ext === ".txt" || ext === ".csv") return 4;
+  return 5;
+}
+
 function isImagePath(raw) {
-  const clean = String(raw || "").trim().split(/[?#]/)[0];
+  const clean = stripQueryAndHash(raw);
   return Boolean(clean && IMAGE_EXT_RE.test(clean));
 }
 
@@ -117,6 +189,7 @@ function normaliseEvItem(ev) {
       downloadUrl: "",
       text: "",
       sha256: "",
+      byteSize: null,
       isImage: false,
       isText: false,
     };
@@ -129,14 +202,21 @@ function normaliseEvItem(ev) {
   const kind = String(ev.kind || "file").trim().toLowerCase();
   const text = String(ev.text || ev.excerpt || ev.preview || "");
   const sha256 = String(ev.sha256 || "").trim();
-  const probe = `${filename} ${path} ${url}`;
+  const rawSize = ev.byte_size ?? ev.byteSize ?? ev.size_bytes ?? ev.size;
+  const parsedSize = rawSize !== undefined && rawSize !== null && rawSize !== "" ? Number(rawSize) : NaN;
+  const byteSize = Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : null;
+  const cleanFilename = stripQueryAndHash(filename);
+  const cleanPath = stripQueryAndHash(path);
+  const cleanUrl = stripQueryAndHash(url);
+  const hasImageExt = IMAGE_EXT_RE.test(cleanFilename) || IMAGE_EXT_RE.test(cleanPath) || IMAGE_EXT_RE.test(cleanUrl);
+  const hasTextExt = TEXT_EXT_RE.test(cleanFilename) || TEXT_EXT_RE.test(cleanPath) || TEXT_EXT_RE.test(cleanUrl);
   const isImage = typeof ev.isImage === "boolean"
     ? ev.isImage
-    : (kind.includes("screenshot") || kind.includes("image") || kind.includes("photo") || IMAGE_EXT_RE.test(probe));
+    : (kind.includes("screenshot") || kind.includes("image") || kind.includes("photo") || hasImageExt);
   const isText = typeof ev.isText === "boolean"
-    ? ev.isText
-    : (!isImage && (Boolean(text) || kind.includes("gtl") || kind.includes("log") || kind.includes("xml") || kind.includes("text") || kind.includes("json") || TEXT_EXT_RE.test(probe)));
-  return { kind, path, filename, label, url, downloadUrl, text, sha256, isImage, isText };
+    ? (ev.isText || (!isImage && hasTextExt))
+    : (!isImage && (Boolean(text) || kind.includes("gtl") || kind.includes("log") || kind.includes("xml") || kind.includes("text") || kind.includes("json") || hasTextExt));
+  return { kind, path, filename, label, url, downloadUrl, text, sha256, byteSize, isImage, isText };
 }
 
 function defaultGetEvidenceList(entry) {
@@ -251,7 +331,7 @@ function injectLightboxStylesOnce() {
 }
 :where(.ov-lightbox-dialog) {
   pointer-events: auto;
-  width: min(1200px, 100%);
+  width: min(1240px, 100%);
   height: min(92vh, 940px);
   display: flex;
   flex-direction: column;
@@ -261,7 +341,7 @@ function injectLightboxStylesOnce() {
   color: var(--ov-text-primary, #f0f4f8);
   border: 1px solid var(--ov-border-strong, #435066);
   box-shadow: 0 28px 68px rgba(0, 0, 0, 0.48);
-  font: 13px/1.4 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 13px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   box-sizing: border-box;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-dialog) {
@@ -295,10 +375,18 @@ function injectLightboxStylesOnce() {
   border-bottom-color: var(--ov-border, #d0d7de);
   background: var(--ov-bg-elevated, #f8fafc);
 }
+@media (min-width: 1800px) {
+  .ov-lightbox-backdrop.is-split .ov-lightbox-header {
+    flex-wrap: nowrap;
+  }
+  .ov-lightbox-backdrop.is-split .ov-lightbox-id-group {
+    flex: 1 1 0;
+  }
+}
 :where(.ov-lightbox-id-group) {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 0;
   overflow: hidden;
@@ -312,11 +400,21 @@ function injectLightboxStylesOnce() {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+:where(.ov-lightbox-id-counter) {
+  flex: 0 0 auto;
+  font: 600 12px/1.2 var(--ov-font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--ov-text-muted, #9aa8ba);
+  white-space: nowrap;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-id-counter) {
+  color: var(--ov-text-muted, #4f5d70);
+}
 :where(.ov-lightbox-badge) {
   flex: 0 0 auto;
   padding: 2px 8px;
   border-radius: 999px;
-  font: 600 11px/1.3 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 600 11px/1.3 var(--ov-font-mono, monospace);
   white-space: nowrap;
   background: var(--ov-bg-subtle, rgba(121, 184, 255, 0.14));
   color: var(--ov-accent, #79b8ff);
@@ -326,6 +424,81 @@ function injectLightboxStylesOnce() {
   background: rgba(29, 78, 216, 0.08);
   color: var(--ov-accent, #1d4ed8);
   border-color: rgba(29, 78, 216, 0.24);
+}
+:where(.ov-lb-strip) {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--ov-border, #2d3748);
+  background: var(--ov-bg-surface, #151b23);
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-strip) {
+  border-bottom-color: var(--ov-border, #d0d7de);
+  background: var(--ov-bg-subtle, #eef2f6);
+}
+:where(.ov-lb-pill) {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 240px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ov-border, #2d3748);
+  background: var(--ov-bg-elevated, #1c2430);
+  color: var(--ov-text-secondary, #c3cedc);
+  font: 500 11.5px/1 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-pill) {
+  border-color: var(--ov-border, #cbd5e1);
+  background: #ffffff;
+  color: var(--ov-text-secondary, #334155);
+}
+:where(.ov-lb-pill:hover) {
+  background: var(--ov-bg-hover, #232d3b);
+  border-color: var(--ov-border-strong, #435066);
+  color: var(--ov-text-primary, #f0f4f8);
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-pill:hover) {
+  background: var(--ov-bg-hover, #e6ecf3);
+  border-color: var(--ov-border-strong, #9aa5b4);
+  color: var(--ov-text-primary, #17202a);
+}
+:where(.ov-lb-pill.is-active) {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: #60a5fa;
+  color: #dbeafe;
+  font-weight: 700;
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-pill.is-active) {
+  background: #dbeafe;
+  border-color: #2563eb;
+  color: #1e3a8a;
+  font-weight: 700;
+}
+:where(.ov-lb-pill-num) {
+  font-family: var(--ov-font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+  flex: 0 0 auto;
+}
+:where(.ov-lb-pill-name) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 :where(.ov-lightbox-controls) {
   flex: 0 0 auto;
@@ -354,7 +527,7 @@ function injectLightboxStylesOnce() {
   border: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 600 11.5px/1.2 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 600 11.5px/1.2 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
@@ -466,7 +639,7 @@ function injectLightboxStylesOnce() {
   cursor: not-allowed;
 }
 :where(.ov-lightbox-zoom-pct), :where(.ov-lightbox-counter) {
-  font: 600 11.5px/1.2 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 600 11.5px/1.2 var(--ov-font-mono, monospace);
   color: var(--ov-text-secondary, #c3cedc);
   min-width: 40px;
   text-align: center;
@@ -478,7 +651,8 @@ function injectLightboxStylesOnce() {
   flex: 0 0 56px;
   font-variant-numeric: tabular-nums;
 }
-:where(.ov-stage-zoom-bar) {
+.ov-lightbox-backdrop .ov-stage-zoom-bar,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar {
   position: absolute;
   top: 10px;
   left: 12px;
@@ -488,29 +662,41 @@ function injectLightboxStylesOnce() {
   gap: 4px;
   padding: 3px 6px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  background: rgba(13, 17, 23, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.88);
   backdrop-filter: blur(8px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
   box-sizing: border-box;
 }
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar) {
-  border-color: rgba(100, 116, 139, 0.34);
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
-}
-:where(.ov-stage-zoom-bar .ov-lightbox-btn) {
+.ov-lightbox-backdrop .ov-stage-zoom-bar .ov-lightbox-btn,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar .ov-lightbox-btn {
   min-height: 24px;
   height: 24px;
   padding: 2px 8px;
   font-size: 11px;
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(148, 163, 184, 0.32);
+  color: #e2e8f0;
 }
-:where(.ov-stage-zoom-bar .ov-lightbox-zoom-pct) {
+.ov-lightbox-backdrop .ov-stage-zoom-bar .ov-lightbox-btn:hover:not(:disabled),
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar .ov-lightbox-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.55);
+  color: #ffffff;
+}
+.ov-lightbox-backdrop .ov-stage-zoom-bar .ov-lightbox-btn[aria-pressed="true"],
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar .ov-lightbox-btn[aria-pressed="true"] {
+  background: rgba(37, 99, 235, 0.34);
+  border-color: #60a5fa;
+  color: #dbeafe;
+}
+.ov-lightbox-backdrop .ov-stage-zoom-bar .ov-lightbox-zoom-pct,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-stage-zoom-bar .ov-lightbox-zoom-pct {
   min-width: 38px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
 }
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-zoom-pct),
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-counter) {
   color: var(--ov-text-secondary, #334155);
 }
@@ -550,7 +736,7 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-sha-badge[data-tone="warn"]) { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-sha-badge[data-tone="info"]) { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
 :where(.ov-sha-hash) {
-  font: 12px/1.3 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 12px/1.3 var(--ov-font-mono, monospace);
   color: var(--ov-text-secondary, #c3cedc);
   word-break: break-all;
   user-select: all;
@@ -558,24 +744,113 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-sha-hash) {
   color: var(--ov-text-secondary, #334155);
 }
-:where(.ov-lightbox-stage) {
+/* Dark neutral slate media stage in BOTH Light and Dark themes */
+.ov-lightbox-backdrop .ov-lightbox-stage,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-stage {
   position: relative;
   flex: 1 1 auto;
   min-height: 180px;
+  min-width: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--ov-bg-base, #0d1117);
+  padding: 0;
+  background: #0f172a;
+  color: #e2e8f0;
 }
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-stage) {
-  background: var(--ov-bg-subtle, #eef2f6);
+.ov-lightbox-backdrop .ov-lb-split-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr);
+  overflow: hidden;
+}
+.ov-lightbox-backdrop .ov-lb-media-col {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #0f172a;
+}
+.ov-lightbox-backdrop .ov-lb-log-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #111c33;
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+.ov-lightbox-backdrop .ov-lb-log-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #0b1324;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  min-width: 0;
+}
+.ov-lightbox-backdrop .ov-lb-log-title {
+  min-width: 0;
+  font: 600 11.5px/1.25 var(--ov-font-mono, monospace);
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-lightbox-backdrop .ov-lb-log-meta {
+  font: 500 11px/1.2 var(--ov-font-mono, monospace);
+  color: #94a3b8;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.ov-lightbox-backdrop .ov-lb-log-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.ov-lightbox-backdrop .ov-lb-stage-btn,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-stage-btn {
+  min-height: 24px;
+  height: 24px;
+  padding: 2px 9px;
+  font-size: 11px;
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.3);
+  color: #e2e8f0;
+}
+.ov-lightbox-backdrop .ov-lb-stage-btn:hover:not(:disabled),
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-stage-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.96);
+  border-color: rgba(148, 163, 184, 0.55);
+  color: #ffffff;
+}
+.ov-lightbox-backdrop .ov-lb-log-pre {
+  margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  white-space: pre;
+  font: 11.5px/1.5 var(--ov-font-mono, monospace);
+  color: #e2e8f0;
+  background: #111c33;
 }
 :where(.ov-lightbox-img-wrap) {
   position: relative;
   flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 12px;
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -586,10 +861,13 @@ function injectLightboxStylesOnce() {
   display: block;
   transform-origin: center center;
 }
-:where(.ov-lightbox-img.is-fit) {
+.ov-lightbox-backdrop .ov-lightbox-stage .ov-lightbox-img.is-fit {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
 }
 :where(.ov-lightbox-stage-dims) {
   position: absolute;
@@ -598,51 +876,116 @@ function injectLightboxStylesOnce() {
   z-index: 2;
   padding: 2px 8px;
   border-radius: 999px;
-  font: 600 11px/1.3 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-  background: rgba(13, 17, 23, 0.78);
-  color: #f0f4f8;
+  font: 600 11px/1.3 var(--ov-font-mono, monospace);
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
   pointer-events: none;
 }
-:where(.ov-lightbox-code-wrap) {
+.ov-lightbox-backdrop .ov-lightbox-code-wrap,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code-wrap {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: #0f172a;
+  color: #e2e8f0;
 }
-:where(.ov-lightbox-code-bar) {
+.ov-lightbox-backdrop .ov-lightbox-code-bar,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--ov-border, #2d3748);
-  background: var(--ov-bg-elevated, #1c2430);
-  font-size: 12px;
-  color: var(--ov-text-secondary, #c3cedc);
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  background: #0b1324;
+  font: 500 11.5px/1.3 var(--ov-font-mono, monospace);
+  color: #cbd5e1;
 }
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code-bar) {
-  border-bottom-color: var(--ov-border, #d0d7de);
-  background: var(--ov-bg-elevated, #f8fafc);
-  color: var(--ov-text-secondary, #334155);
-}
-:where(.ov-lightbox-code) {
+.ov-lightbox-backdrop .ov-lightbox-code,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code {
   margin: 0;
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   padding: 12px 14px;
   white-space: pre;
-  font: 12px/1.5 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-  color: var(--ov-text-primary, #f0f4f8);
+  font: 12px/1.5 var(--ov-font-mono, monospace);
+  color: #e2e8f0;
+  background: #111c33;
 }
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code) {
-  color: var(--ov-text-primary, #17202a);
+.ov-lightbox-backdrop .ov-lb-meta-card {
+  margin: auto;
+  width: min(560px, calc(100% - 32px));
+  padding: 20px 22px;
+  border-radius: 10px;
+  background: #111c33;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.36);
+  box-sizing: border-box;
+}
+.ov-lightbox-backdrop .ov-lb-meta-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.ov-lightbox-backdrop .ov-lb-meta-title {
+  margin: 0;
+  font: 700 14.5px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  color: #f8fafc;
+  word-break: break-all;
+}
+.ov-lightbox-backdrop .ov-lb-meta-type {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #bfdbfe;
+  font: 600 11px/1.3 var(--ov-font-mono, monospace);
+  white-space: nowrap;
+}
+.ov-lightbox-backdrop .ov-lb-meta-msg {
+  margin: 0;
+  font: 12.5px/1.45 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  color: #cbd5e1;
+}
+.ov-lightbox-backdrop .ov-lb-meta-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+}
+.ov-lightbox-backdrop .ov-lb-meta-grid dt {
+  color: #94a3b8;
+  font-weight: 600;
+}
+.ov-lightbox-backdrop .ov-lb-meta-grid dd {
+  margin: 0;
+  color: #e2e8f0;
+  font-family: var(--ov-font-mono, monospace);
+  word-break: break-all;
+}
+.ov-lightbox-backdrop .ov-lb-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
 }
 :where(.ov-lightbox-empty) {
   margin: auto;
   padding: 24px;
   text-align: center;
-  color: var(--ov-text-muted, #9aa8ba);
+  color: #cbd5e1;
 }
 :where(.ov-lightbox-review) {
   display: flex;
@@ -656,20 +999,29 @@ function injectLightboxStylesOnce() {
   border-top-color: var(--ov-border, #d0d7de);
   background: var(--ov-bg-elevated, #f8fafc);
 }
-:where(.ov-review-top) {
+.ov-lightbox-backdrop .ov-review-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
-:where(.ov-review-heading) {
+.ov-lightbox-backdrop .ov-review-heading {
   font-size: 12px;
   font-weight: 700;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
-:where(.ov-review-meta) {
+.ov-lightbox-backdrop .ov-review-meta {
   font-size: 12px;
   color: var(--ov-text-muted, #9aa8ba);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 55%;
+  flex: 0 1 auto;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-meta) {
   color: var(--ov-text-muted, #4f5d70);
@@ -687,7 +1039,7 @@ function injectLightboxStylesOnce() {
   border: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 600 12px/1.2 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 600 12px/1.2 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -720,7 +1072,7 @@ function injectLightboxStylesOnce() {
   border: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 12.5px/1.35 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 12.5px/1.35 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   box-sizing: border-box;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-note) {
@@ -738,6 +1090,8 @@ function injectLightboxStylesOnce() {
   font-size: 11.5px;
   font-weight: 700;
   color: var(--ov-good, #56d364);
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-saved-badge) {
   color: var(--ov-good, #166534);
@@ -797,6 +1151,8 @@ export function createEvidenceLightbox({
   let lightboxReqSeq = 0;
   let verifyReqSeq = 0;
   let currentSnippetText = "";
+  let currentSideLogText = "";
+  let showSideLog = null; // null = auto (ON in modal >= 900px, OFF in split view)
   let zoomMode = "fit";
   let zoomScale = 1;
   let panX = 0;
@@ -886,6 +1242,105 @@ export function createEvidenceLightbox({
 
   function currentItem() {
     return lightboxItems[activeItemIdx] || null;
+  }
+
+  function getEntryItems(entry) {
+    if (!lightboxItems.length) return [];
+    const hasId = hasValidEntryId(entry);
+    const idStr = hasId ? String(entry.id) : "";
+    const list = [];
+    for (let i = 0; i < lightboxItems.length; i += 1) {
+      const it = lightboxItems[i];
+      const matches = hasId ? (String(it.entry?.id ?? "") === idStr) : (it.entry === entry);
+      if (matches) {
+        list.push({ flatIdx: i, item: it });
+      }
+    }
+    return list;
+  }
+
+  function findPairedLogItem(entryItems, currentFlatIdx) {
+    const candidates = entryItems.filter(
+      (x) => x.flatIdx !== currentFlatIdx && x.item.evidence?.isText && (x.item.evidence.text || x.item.evidence.path)
+    );
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => {
+      const pa = logPriorityScore(a.item.evidence);
+      const pb = logPriorityScore(b.item.evidence);
+      if (pa !== pb) return pa - pb;
+      return a.flatIdx - b.flatIdx;
+    });
+    return candidates[0];
+  }
+
+  function isSideLogEnabled() {
+    if (showSideLog !== null) return Boolean(showSideLog);
+    if (splitMode) return false;
+    const vw = typeof window !== "undefined" ? (window.innerWidth || 1366) : 1366;
+    return vw >= SIDE_LOG_MIN_WIDTH_PX;
+  }
+
+  function formatSnippetMeta(res, fallback) {
+    if (res && typeof res === "object") {
+      const parts = [];
+      if (res.line_count !== undefined) parts.push(`${res.line_count}${res.truncated ? "+" : ""} lines`);
+      if (res.byte_size !== undefined) parts.push(formatByteSize(res.byte_size));
+      if (res.truncated) parts.push("truncated");
+      if (parts.length) return parts.join(" · ");
+    }
+    return fallback;
+  }
+
+  function renderMetadataCardHtml(ev, dlUrl, canVerify, message = "") {
+    const fname = ev.filename || ev.label || "Evidence";
+    const typeLabel = detectFriendlyType(ev);
+    const shaRes = shaCache.get(shaCacheKey(ev));
+    const byteSize = ev.byteSize ?? shaRes?.byte_size ?? shaRes?.size_bytes ?? null;
+    const sizeText = byteSize !== null && byteSize !== undefined ? formatByteSize(byteSize) : "";
+    const shaText = String(shaRes?.sha256_actual || ev.sha256 || "").trim();
+    const pathText = String(ev.path || ev.url || "").trim();
+    const dlHtml = dlUrl
+      ? `<a class="ov-lightbox-btn ov-lb-stage-btn" href="${safeEsc(dlUrl)}" download>Download</a>`
+      : `<button type="button" class="ov-lightbox-btn ov-lb-stage-btn" disabled>Download</button>`;
+    const msg = message || (dlUrl
+      ? "No inline preview available for this artefact type. Use Download to inspect a local copy."
+      : "No inline preview available for this artefact.");
+    return `
+      <div class="ov-lb-meta-card">
+        <div class="ov-lb-meta-head">
+          <h3 class="ov-lb-meta-title">${safeEsc(fname)}</h3>
+          <span class="ov-lb-meta-type">${safeEsc(typeLabel)}</span>
+        </div>
+        <p class="ov-lb-meta-msg">${safeEsc(msg)}</p>
+        <dl class="ov-lb-meta-grid">
+          <dt>Filename</dt>
+          <dd>${safeEsc(fname)}</dd>
+          <dt>Type</dt>
+          <dd>${safeEsc(typeLabel)}</dd>
+          ${pathText ? `<dt>Path</dt><dd>${safeEsc(pathText)}</dd>` : ""}
+          ${sizeText ? `<dt>Size</dt><dd>${safeEsc(sizeText)}</dd>` : ""}
+          ${shaText ? `<dt>SHA-256</dt><dd>${safeEsc(shaText)}</dd>` : ""}
+        </dl>
+        <div class="ov-lb-meta-actions">
+          <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="verify-sha" ${(!canVerify || verifyingSha) ? "disabled" : ""}>${verifyingSha ? "Verifying…" : "Verify SHA-256"}</button>
+          ${dlHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderArtefactStripHtml(entryItems) {
+    if (!entryItems.length) return "";
+    return `
+      <div class="ov-lb-strip" role="tablist" aria-label="Artefacts for current entry">
+        ${entryItems.map((entryItem, idx) => {
+          const evItem = entryItem.item.evidence;
+          const isActive = entryItem.flatIdx === activeItemIdx;
+          const label = evItem.filename || evItem.label || `Artefact ${idx + 1}`;
+          return `<button type="button" class="ov-lb-pill${isActive ? " is-active" : ""}" data-ov-lb-jump="${entryItem.flatIdx}" title="${safeEsc(label)}"${isActive ? ' aria-current="true"' : ""}><span class="ov-lb-pill-num">${idx + 1}.</span><span class="ov-lb-pill-name">${safeEsc(label)}</span></button>`;
+        }).join("")}
+      </div>
+    `;
   }
 
   function resetZoomState() {
@@ -1089,45 +1544,79 @@ export function createEvidenceLightbox({
     const saveDisabled = isSaveDisabled(entry);
     const showHint = hasEntryId && !selectedOutcome && !noteDirty;
     const reqId = ++lightboxReqSeq;
+    const entryItems = getEntryItems(entry);
+    const pairedLog = (ev.isImage && imgUrl) ? findPairedLogItem(entryItems, activeItemIdx) : null;
+    const sideLogVisible = Boolean(pairedLog && isSideLogEnabled());
 
-    let stageHtml = "";
-    let stageDimsHtml = "";
-    if (ev.isImage && imgUrl) {
-      stageHtml = `
-        <div class="ov-lightbox-img-wrap">
-          <img class="ov-lightbox-img is-fit" src="${safeEsc(imgUrl)}" alt="${safeEsc(ev.label || filename)}" draggable="false" />
-        </div>
-      `;
-      stageDimsHtml = `<span class="ov-lightbox-stage-dims" hidden></span>`;
-    } else if (ev.isText) {
-      const initialCode = ev.text || "";
-      currentSnippetText = initialCode;
-      stageHtml = `
-        <div class="ov-lightbox-code-wrap">
-          <div class="ov-lightbox-code-bar">
-            <span class="ov-lightbox-code-meta">${initialCode ? "Inline excerpt" : (ev.path ? "Loading snippet…" : "No text content")}</span>
-            <button type="button" class="ov-lightbox-btn" data-ov-action="copy-code">Copy</button>
-          </div>
-          <pre class="ov-lightbox-code"><code>${safeEsc(initialCode || (ev.path ? "Loading…" : ""))}</code></pre>
-        </div>
-      `;
-    } else {
-      currentSnippetText = "";
-      stageHtml = `<div class="ov-lightbox-empty">No inline preview available for <strong>${safeEsc(filename)}</strong>.${dlUrl ? " Use Download above to save a local copy." : ""}</div>`;
-    }
-
-    const reviewMeta = [deviceAlias, entry?.action_label || entry?.intended_activity, tsLabel]
-      .filter(Boolean)
-      .join(" · ");
-    const zoomBarHtml = ev.isImage ? `
+    const zoomBarHtml = (ev.isImage && imgUrl) ? `
       <div class="ov-stage-zoom-bar" role="group" aria-label="Image zoom controls">
         <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-fit" ${zoomDisabled ? "disabled" : ""}>Fit</button>
         <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-100" ${zoomDisabled ? "disabled" : ""}>100%</button>
         <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-out" aria-label="Zoom out" ${zoomDisabled ? "disabled" : ""}>−</button>
         <span class="ov-lightbox-zoom-pct">Fit</span>
         <button type="button" class="ov-lightbox-btn" data-ov-action="zoom-in" aria-label="Zoom in" ${zoomDisabled ? "disabled" : ""}>+</button>
+        ${pairedLog ? `<button type="button" class="ov-lightbox-btn" data-ov-action="toggle-side-log" aria-pressed="${sideLogVisible ? "true" : "false"}">${sideLogVisible ? "Hide log" : "Show log"}</button>` : ""}
       </div>
     ` : "";
+
+    let stageHtml = "";
+    currentSideLogText = "";
+    if (ev.isImage && imgUrl) {
+      const dimsHtml = `<span class="ov-lightbox-stage-dims" hidden></span>`;
+      const mediaHtml = `
+        <div class="ov-lightbox-img-wrap">
+          <img class="ov-lightbox-img is-fit" src="${safeEsc(imgUrl)}" alt="${safeEsc(ev.label || filename)}" draggable="false" />
+        </div>
+        ${zoomBarHtml}
+        ${dimsHtml}
+      `;
+      if (sideLogVisible && pairedLog) {
+        const logEv = pairedLog.item.evidence;
+        const logName = logEv.filename || logEv.label || "Log";
+        const initialLogText = logEv.text ? maybePrettyJson(logEv.text, logEv) : "";
+        currentSideLogText = initialLogText;
+        stageHtml = `
+          <div class="ov-lb-split-stage">
+            <div class="ov-lb-media-col">${mediaHtml}</div>
+            <aside class="ov-lb-log-col" aria-label="Attached log preview">
+              <div class="ov-lb-log-head">
+                <span class="ov-lb-log-title" title="${safeEsc(logName)}">${safeEsc(logName)}</span>
+                <span class="ov-lb-log-meta">${initialLogText ? "Inline" : (logEv.path ? "Loading…" : "Empty")}</span>
+                <div class="ov-lb-log-actions">
+                  <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-side-log">Copy</button>
+                  <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-lb-jump="${pairedLog.flatIdx}" title="Open full log view">Open</button>
+                </div>
+              </div>
+              <pre class="ov-lb-log-pre"><code>${safeEsc(initialLogText || (logEv.path ? "Loading…" : "No text preview available."))}</code></pre>
+            </aside>
+          </div>
+        `;
+      } else {
+        stageHtml = mediaHtml;
+      }
+    } else if (ev.isText && (ev.text || ev.path)) {
+      const initialCode = ev.text ? maybePrettyJson(ev.text, ev) : "";
+      currentSnippetText = initialCode;
+      stageHtml = `
+        <div class="ov-lightbox-code-wrap">
+          <div class="ov-lightbox-code-bar">
+            <span class="ov-lightbox-code-meta">${initialCode ? (isJsonArtefact(ev) ? "Formatted JSON excerpt" : "Inline excerpt") : "Loading snippet…"}</span>
+            <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-code">Copy</button>
+          </div>
+          <pre class="ov-lightbox-code"><code>${safeEsc(initialCode || "Loading…")}</code></pre>
+        </div>
+      `;
+    } else {
+      currentSnippetText = "";
+      const fallbackMsg = ev.isImage
+        ? "Image preview path is unavailable for this artefact."
+        : (ev.isText ? "No text content or readable file path recorded for this artefact." : "");
+      stageHtml = renderMetadataCardHtml(ev, dlUrl, canVerify, fallbackMsg);
+    }
+
+    const reviewMeta = [deviceAlias, entry?.action_label || entry?.intended_activity, tsLabel]
+      .filter(Boolean)
+      .join(" · ");
     const downloadHtml = dlUrl
       ? `<a class="ov-lightbox-btn ov-lb-download" href="${safeEsc(dlUrl)}" download>Download</a>`
       : `<button type="button" class="ov-lightbox-btn ov-lb-download" disabled>Download</button>`;
@@ -1136,6 +1625,7 @@ export function createEvidenceLightbox({
       <header class="ov-lightbox-header">
         <div class="ov-lightbox-id-group">
           <h2 id="${TITLE_ID}" class="ov-lightbox-filename" title="${safeEsc(filename)}">${safeEsc(filename)}</h2>
+          <span class="ov-lightbox-id-counter">· ${activeItemIdx + 1} / ${total}</span>
           ${badge ? `<span class="ov-lightbox-badge">${safeEsc(badge)}</span>` : ""}
         </div>
         <div class="ov-lightbox-controls">
@@ -1150,12 +1640,13 @@ export function createEvidenceLightbox({
           <button type="button" class="ov-lightbox-btn ov-lb-close${splitMode ? " is-close-split" : ""}" data-ov-action="close" aria-label="${splitMode ? "Close split evidence viewer" : "Close evidence viewer"}">${splitMode ? "Close split ×" : "×"}</button>
         </div>
       </header>
+      ${renderArtefactStripHtml(entryItems)}
       ${shaBannerHtml(ev)}
-      <div class="ov-lightbox-stage">${stageHtml}${zoomBarHtml}${stageDimsHtml}</div>
+      <div class="ov-lightbox-stage">${stageHtml}</div>
       <section class="ov-lightbox-review" aria-label="Review verdict">
         <div class="ov-review-top">
           <span class="ov-review-heading">Review verdict</span>
-          ${reviewMeta ? `<span class="ov-review-meta">${safeEsc(reviewMeta)}</span>` : ""}
+          ${reviewMeta ? `<span class="ov-review-meta" title="${safeEsc(reviewMeta)}">${safeEsc(reviewMeta)}</span>` : ""}
           ${lastSavedFlash ? `<span class="ov-review-saved-badge">${safeEsc(lastSavedFlash)}</span>` : ""}
         </div>
         <div class="ov-review-verdicts" role="group" aria-label="Review verdict">
@@ -1176,11 +1667,11 @@ export function createEvidenceLightbox({
       </section>
     `;
 
-    bindStageInteractions(ev, reqId);
+    bindStageInteractions(ev, reqId, sideLogVisible ? pairedLog : null, dlUrl, canVerify);
     applyImageTransform();
   }
 
-  function bindStageInteractions(ev, reqId) {
+  function bindStageInteractions(ev, reqId, pairedLog = null, dlUrl = "", canVerify = false) {
     if (!dialogEl) return;
 
     if (ev.isImage) {
@@ -1197,7 +1688,9 @@ export function createEvidenceLightbox({
         }, { once: true });
         img.addEventListener("error", () => {
           if (reqId !== lightboxReqSeq || !lightboxOpen) return;
-          if (wrap) wrap.innerHTML = `<div class="ov-lightbox-empty">Image preview unavailable.</div>`;
+          if (wrap) {
+            wrap.innerHTML = renderMetadataCardHtml(ev, dlUrl, canVerify, "Image could not be loaded (file missing or unreadable).");
+          }
         }, { once: true });
         img.addEventListener("dblclick", (e) => {
           e.preventDefault();
@@ -1235,6 +1728,37 @@ export function createEvidenceLightbox({
         wrap.addEventListener("pointerup", endDrag);
         wrap.addEventListener("pointercancel", endDrag);
       }
+
+      if (pairedLog) {
+        const logEv = pairedLog.item.evidence;
+        if (!logEv.text && logEv.path) {
+          loadSnippet(logEv.path, LIGHTBOX_MAX_LINES, LIGHTBOX_MAX_BYTES)
+            .then((res) => {
+              if (reqId !== lightboxReqSeq || !lightboxOpen || !dialogEl) return;
+              const codeEl = dialogEl.querySelector(".ov-lb-log-pre code");
+              const metaEl = dialogEl.querySelector(".ov-lb-log-meta");
+              const rawSnippet = typeof res === "string" ? res : res?.snippet;
+              if (typeof rawSnippet === "string" && rawSnippet.length > 0) {
+                const formatted = maybePrettyJson(rawSnippet, logEv);
+                currentSideLogText = formatted;
+                if (codeEl) codeEl.textContent = formatted;
+                if (metaEl) metaEl.textContent = formatSnippetMeta(res, "Loaded");
+              } else {
+                currentSideLogText = "";
+                if (codeEl) codeEl.textContent = "No text preview available.";
+                if (metaEl) metaEl.textContent = "Empty";
+              }
+            })
+            .catch((err) => {
+              if (reqId !== lightboxReqSeq || !lightboxOpen || !dialogEl) return;
+              const codeEl = dialogEl.querySelector(".ov-lb-log-pre code");
+              const metaEl = dialogEl.querySelector(".ov-lb-log-meta");
+              currentSideLogText = "";
+              if (codeEl) codeEl.textContent = err?.message || "Unable to load log snippet.";
+              if (metaEl) metaEl.textContent = "Unavailable";
+            });
+        }
+      }
       return;
     }
 
@@ -1244,19 +1768,12 @@ export function createEvidenceLightbox({
           if (reqId !== lightboxReqSeq || !lightboxOpen || !dialogEl) return;
           const codeEl = dialogEl.querySelector(".ov-lightbox-code code");
           const metaEl = dialogEl.querySelector(".ov-lightbox-code-meta");
-          const snippet = typeof res === "string" ? res : res?.snippet;
-          if (typeof snippet === "string") {
-            currentSnippetText = snippet;
-            if (codeEl) codeEl.textContent = snippet;
-            if (metaEl) {
-              const parts = [];
-              if (res && typeof res === "object") {
-                if (res.line_count !== undefined) parts.push(`${res.line_count}${res.truncated ? "+" : ""} lines`);
-                if (res.byte_size !== undefined) parts.push(formatByteSize(res.byte_size));
-                if (res.truncated) parts.push("truncated");
-              }
-              metaEl.textContent = parts.join(" · ") || "Snippet loaded";
-            }
+          const rawSnippet = typeof res === "string" ? res : res?.snippet;
+          if (typeof rawSnippet === "string") {
+            const formatted = maybePrettyJson(rawSnippet, ev);
+            currentSnippetText = formatted;
+            if (codeEl) codeEl.textContent = formatted;
+            if (metaEl) metaEl.textContent = formatSnippetMeta(res, "Snippet loaded");
           } else {
             currentSnippetText = "";
             if (codeEl) codeEl.textContent = "No text preview available.";
@@ -1283,10 +1800,10 @@ export function createEvidenceLightbox({
     updateSaveButtonsUi();
   }
 
-  function stepItem(delta) {
+  function jumpToItem(nextIdx) {
     if (!lightboxItems.length) return;
-    const nextIdx = activeItemIdx + delta;
-    if (nextIdx < 0 || nextIdx >= lightboxItems.length) return;
+    if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= lightboxItems.length) return;
+    if (nextIdx === activeItemIdx) return;
     if (!confirmDiscardDirtyNote()) return;
     activeItemIdx = nextIdx;
     verifyReqSeq += 1;
@@ -1294,6 +1811,11 @@ export function createEvidenceLightbox({
     resetZoomState();
     seedReviewDraftFromCurrent();
     renderLightbox();
+  }
+
+  function stepItem(delta) {
+    if (!lightboxItems.length) return;
+    jumpToItem(activeItemIdx + delta);
   }
 
   async function verifyCurrentSha() {
@@ -1422,6 +1944,13 @@ export function createEvidenceLightbox({
   }
 
   function handleDialogClick(e) {
+    const jumpEl = e.target.closest("[data-ov-lb-jump]");
+    if (jumpEl) {
+      const idx = Number(jumpEl.getAttribute("data-ov-lb-jump"));
+      if (Number.isInteger(idx)) jumpToItem(idx);
+      return;
+    }
+
     const outcomeBtn = e.target.closest("[data-ov-outcome]");
     if (outcomeBtn) {
       const val = outcomeBtn.getAttribute("data-ov-outcome") || "";
@@ -1447,7 +1976,10 @@ export function createEvidenceLightbox({
     } else if (action === "zoom-100") setCustomZoom(1);
     else if (action === "zoom-in") setCustomZoom((zoomMode === "fit" ? 1 : zoomScale) * 1.25);
     else if (action === "zoom-out") setCustomZoom((zoomMode === "fit" ? 1 : zoomScale) / 1.25);
-    else if (action === "verify-sha") verifyCurrentSha();
+    else if (action === "toggle-side-log") {
+      showSideLog = !isSideLogEnabled();
+      renderLightbox();
+    } else if (action === "verify-sha") verifyCurrentSha();
     else if (action === "toggle-split") toggleSplit();
     else if (action === "save") saveReview({ advance: false });
     else if (action === "save-next") saveReview({ advance: true });
@@ -1455,6 +1987,10 @@ export function createEvidenceLightbox({
       copyTextSafe(currentSnippetText)
         .then((ok) => toastCb(ok ? "Snippet copied." : "Could not copy snippet.", !ok))
         .catch(() => toastCb("Could not copy snippet.", true));
+    } else if (action === "copy-side-log") {
+      copyTextSafe(currentSideLogText)
+        .then((ok) => toastCb(ok ? "Log copied." : "Could not copy log.", !ok))
+        .catch(() => toastCb("Could not copy log.", true));
     } else if (action === "amend") {
       const entry = currentItem()?.entry;
       if (entry && amendCb) amendCb(entry);
@@ -1624,17 +2160,9 @@ export function createEvidenceLightbox({
     if (backdropEl) backdropEl.classList.toggle("is-split", splitMode);
     if (dialogEl) {
       dialogEl.setAttribute("aria-modal", splitMode ? "false" : "true");
-      const splitBtn = dialogEl.querySelector('[data-ov-action="toggle-split"]');
-      if (splitBtn) {
-        splitBtn.setAttribute("aria-pressed", splitMode ? "true" : "false");
-        splitBtn.textContent = splitMode ? "Full view" : "Split view";
-      }
-      const closeBtn = dialogEl.querySelector('[data-ov-action="close"]');
-      if (closeBtn) {
-        closeBtn.classList.toggle("is-close-split", splitMode);
-        closeBtn.setAttribute("aria-label", splitMode ? "Close split evidence viewer" : "Close evidence viewer");
-        closeBtn.textContent = splitMode ? "Close split ×" : "×";
-      }
+    }
+    if (lightboxOpen) {
+      renderLightbox();
     }
     notifyStateChange();
     return splitMode;

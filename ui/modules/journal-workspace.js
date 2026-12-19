@@ -376,9 +376,9 @@ function normalizePrefTheme(val) {
 }
 
 function normalizePrefDensity(val) {
-  const s = String(val || "detailed").toLowerCase();
-  if (s === "compact" || s === "detailed" || s === "technical") return s;
-  return "detailed";
+  const s = String(val || "clean").toLowerCase();
+  if (s === "clean" || s === "compact" || s === "detailed" || s === "technical") return s;
+  return "clean";
 }
 
 function loadLocalPrefs() {
@@ -435,6 +435,8 @@ export function createJournalWorkspace({
     whereOpen: false,
     gtdOpen: false,
     settingsOpen: false,
+    filtersOpen: false,
+    inspMoreOpen: false,
     splitViewOpen: false,
     deviceFilterOpen: false,
     colFilterOpen: "",
@@ -442,10 +444,10 @@ export function createJournalWorkspace({
     cmdOpen: false,
     cmdQuery: "",
     cmdActiveIdx: 0,
-    treeOpen: true,
+    treeOpen: typeof localPrefs.tree_open === "boolean" ? localPrefs.tree_open : false,
     editingDeviceId: "",
     batchBusy: false,
-    inspectorOpen: typeof localPrefs.inspector_open === "boolean" ? localPrefs.inspector_open : true,
+    inspectorOpen: typeof localPrefs.inspector_open === "boolean" ? localPrefs.inspector_open : false,
     inspectorTab: String(localPrefs.inspector_tab || "record"), // "record" | "evidence" | "values" | "lineage"
     prefs: {
       theme: normalizePrefTheme(localPrefs.theme),
@@ -536,6 +538,7 @@ export function createJournalWorkspace({
     modal: null,
     deviceFilter: null,
     colFilter: null,
+    filtersPop: null,
   };
   const overlayReturnFocus = {
     settings: null,
@@ -590,7 +593,7 @@ export function createJournalWorkspace({
       mount.dataset.journalTheme = effTheme;
       mount.dataset.journalDensity = jState.prefs.density;
     }
-    for (const node of [overlayNodes.settings, overlayNodes.cmd, overlayNodes.modal, overlayNodes.deviceFilter, overlayNodes.colFilter]) {
+    for (const node of [overlayNodes.settings, overlayNodes.cmd, overlayNodes.modal, overlayNodes.deviceFilter, overlayNodes.colFilter, overlayNodes.filtersPop]) {
       if (node) node.dataset.journalTheme = effTheme;
     }
     if (typeof document !== "undefined") {
@@ -686,6 +689,7 @@ export function createJournalWorkspace({
   function schedulePersistPrefs() {
     saveLocalPrefs({
       ...currentPrefsPayload(),
+      tree_open: Boolean(jState.treeOpen),
       show_retracted: Boolean(jState.prefs.show_retracted),
     });
     clearTimeout(prefsTimer);
@@ -1666,7 +1670,7 @@ export function createJournalWorkspace({
     if (exportHub) exportHub.hidden = !jState.exportOpen;
     if (tree) tree.hidden = !jState.treeOpen;
     if (insp) insp.hidden = !jState.inspectorOpen;
-    if (gtdEl) gtdEl.hidden = !jState.gtdOpen || jState.exportOpen;
+    if (gtdEl) gtdEl.hidden = true;
     const whereEl = queryOne("#ov-where-drawer", mount);
     if (whereEl) whereEl.hidden = !jState.whereOpen || jState.exportOpen;
     const clockEl = queryOne("#ov-clock-banner", mount);
@@ -1676,22 +1680,10 @@ export function createJournalWorkspace({
   function renderGtdPanel() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-gtd-overview", mount) : null;
-    if (!el) return;
-    el.hidden = !jState.gtdOpen || jState.exportOpen;
-    if (el.hidden) return;
-    renderGtdOverview({
-      esc,
-      el,
-      devices: mergeDeviceOptions(),
-      apps: mergeAppOptions(),
-      activeSession: resolveActiveSession(),
-      runs: jState.runs,
-      entries: jState.rawEntries,
-      timezone: getDisplayTimezone(),
-      expanded: jState.gtdOpen,
-      purposeMeta,
-      safeAppIcon,
-    });
+    if (el) {
+      el.hidden = true;
+      el.innerHTML = "";
+    }
   }
 
   function renderAll() {
@@ -1727,14 +1719,17 @@ export function createJournalWorkspace({
       el,
       activeSession: live,
       activeRun,
+      sessions: mergeSessionOptions(),
+      runs: jState.runs,
+      filters: jState.filters,
       summary: jState.summary,
-      triage: jState.filters.triage,
-      exportOpen: jState.exportOpen,
-      settingsOpen: jState.settingsOpen,
-      gtdOpen: jState.gtdOpen,
-      splitViewOpen: Boolean(jState.splitViewOpen),
-      purposeMeta,
-      triageItems: TRIAGE_ITEMS,
+      treeOpen: Boolean(jState.treeOpen),
+      inspectorOpen: Boolean(jState.inspectorOpen),
+      exportOpen: Boolean(jState.exportOpen),
+      settingsOpen: Boolean(jState.settingsOpen),
+      filtersOpen: Boolean(jState.filtersOpen),
+      activeFilterCount: countActiveFilters(),
+      searchValue: jState.filters.search || "",
     });
   }
 
@@ -1994,6 +1989,7 @@ export function createJournalWorkspace({
       formatTs: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
       formatDur: formatExecDuration,
       devColorFor,
+      moreOpen: Boolean(jState.inspMoreOpen),
       eff: buildEffHelpers(),
       snippetExts: SNIPPET_EXTS,
       fileBasename,
@@ -2145,6 +2141,41 @@ export function createJournalWorkspace({
           document.querySelector("#about-btn")?.click?.();
           return;
         }
+        const viewBtn = e.target.closest("[data-ov-view]");
+        if (viewBtn) {
+          switchViewMode(viewBtn.dataset.ovView);
+          renderSettingsPopover();
+          return;
+        }
+        const sortBtn = e.target.closest("[data-ov-sort]");
+        if (sortBtn) {
+          jState.prefs.sort_mode = sortBtn.dataset.ovSort === "causal" ? "causal" : "physical";
+          schedulePersistPrefs();
+          void loadJournal();
+          renderSettingsPopover();
+          return;
+        }
+        if (e.target.closest('[data-ov-action="toggle-sort"]')) {
+          toggleSortMode();
+          renderSettingsPopover();
+          return;
+        }
+        if (e.target.closest('[data-ov-action="open-gtd-modal"]')) {
+          closeSettingsPopover();
+          openModal({ type: "dataset-overview" });
+          return;
+        }
+        if (e.target.closest('[data-ov-action="start-session"]')) {
+          closeSettingsPopover();
+          openModal({ type: "session-new" });
+          return;
+        }
+        if (e.target.closest('[data-ov-action="stop-session"]')) {
+          closeSettingsPopover();
+          const live = resolveActiveSession();
+          if (live) void stopRecordingSession(live.id, live.name);
+          return;
+        }
         if (e.target.closest('[data-ov-action="reset-col-order"]')) {
           jState.prefs.column_order = [...DEFAULT_COL_ORDER];
           schedulePersistPrefs();
@@ -2189,6 +2220,9 @@ export function createJournalWorkspace({
       popoverEl: pop,
       prefs: jState.prefs,
       columns: GRID_COLUMNS,
+      viewMode: jState.viewMode,
+      sortMode: jState.prefs.sort_mode,
+      activeSession: resolveActiveSession(),
       tz: curTz,
       timezone: curTz,
       tzLabel,
@@ -2372,33 +2406,24 @@ export function createJournalWorkspace({
     let body = "";
     let submitLabel = "Save";
 
-    if (m.type === "manual") {
-      title = "Add Manual Observation";
-      submitLabel = "Save entry";
+    if (m.type === "dataset-overview") {
+      title = "Dataset overview";
+      submitLabel = "";
+      body = `<div id="ov-gtd-modal-body"></div>`;
+    } else if (m.type === "manual") {
+      title = "Add manual note";
+      submitLabel = "Save note";
       const nowLocal = toLocalDatetimeInput();
       const defApp = jState.filters.app_id ? (mergeAppOptions().find((a) => a.id === jState.filters.app_id)?.name || jState.filters.app_id) : "";
       const defSess = jState.filters.session_id || resolveActiveSession()?.id || "";
       body = `
         <div class="ov-form-grid">
           <div class="ov-form-field is-full">
-            <label for="ov-m-activity">Activity description *</label>
+            <label for="ov-m-activity">What happened? *</label>
             <input class="ov-input" id="ov-m-activity" name="activity" required maxlength="400" placeholder="e.g. Verified inbound WhatsApp voice note received">
           </div>
           <div class="ov-form-field">
-            <label for="ov-m-origin">Origin</label>
-            <select class="ov-select" id="ov-m-origin" name="origin_choice">
-              <option value="manual_observation">Manual Observation</option>
-              <option value="environmental">Environmental</option>
-            </select>
-          </div>
-          <div class="ov-form-field">
-            <label for="ov-m-dir">Data Direction</label>
-            <select class="ov-select" id="ov-m-dir" name="data_direction">
-              ${Object.entries(DIRECTIONS).map(([k, d]) => `<option value="${k}">${esc(d.arrow)} ${esc(d.label)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="ov-form-field">
-            <label for="ov-m-dev">Device</label>
+            <label for="ov-m-dev">Phone</label>
             <select class="ov-select" id="ov-m-dev" name="device_id">
               <option value="">Unassigned</option>
               ${devices.map((d) => `<option value="${esc(d.id)}"${d.id === jState.filters.device_id ? " selected" : ""}>${esc(d.label)}</option>`).join("")}
@@ -2409,25 +2434,30 @@ export function createJournalWorkspace({
             <input class="ov-input" id="ov-m-app" name="app_name" value="${esc(defApp)}" placeholder="WhatsApp, Signal, Chrome…">
           </div>
           <div class="ov-form-field">
-            <label for="ov-m-sess">Session</label>
+            <label for="ov-m-sess">Recording session</label>
             <select class="ov-select" id="ov-m-sess" name="session_id">
               <option value="">None / active session</option>
               ${sessions.map((s) => `<option value="${esc(s.id)}"${s.id === defSess ? " selected" : ""}>${esc(s.name || s.id)}</option>`).join("")}
             </select>
           </div>
           <div class="ov-form-field">
-            <label for="ov-m-out">Outcome</label>
+            <label for="ov-m-out">Verdict</label>
             <select class="ov-select" id="ov-m-out" name="practitioner_outcome">
               ${["unreviewed", "confirmed", "partial", "failed", "unable_to_confirm"].map((k) => `<option value="${k}">${esc(OUTCOME_LABELS[k])}</option>`).join("")}
             </select>
           </div>
           <div class="ov-form-field">
-            <label for="ov-m-art">Expected Artefact</label>
-            <input class="ov-input" id="ov-m-art" name="expected_artifact" placeholder="msgstore.db row, media file, SQLite entry…">
+            <label for="ov-m-origin">Source type</label>
+            <select class="ov-select" id="ov-m-origin" name="origin_choice">
+              <option value="manual_observation">Manual note</option>
+              <option value="environmental">External / environmental</option>
+            </select>
           </div>
           <div class="ov-form-field">
-            <label for="ov-m-media">Media Descriptor</label>
-            <input class="ov-input" id="ov-m-media" name="media_descriptor" placeholder="Voice note 14s opus, JPEG 2.1 MB…">
+            <label for="ov-m-dir">Direction</label>
+            <select class="ov-select" id="ov-m-dir" name="data_direction">
+              ${Object.entries(DIRECTIONS).map(([k, d]) => `<option value="${k}">${esc(d.arrow)} ${esc(d.label)}</option>`).join("")}
+            </select>
           </div>
           <div class="ov-form-field">
             <label for="ov-m-start">Started at (local)</label>
@@ -2437,29 +2467,44 @@ export function createJournalWorkspace({
             <label for="ov-m-end">Finished at (local)</label>
             <input class="ov-input" id="ov-m-end" name="finished_at" type="datetime-local" value="${esc(nowLocal)}">
           </div>
+          <div class="ov-form-field">
+            <label for="ov-m-art">Expected artefact</label>
+            <input class="ov-input" id="ov-m-art" name="expected_artifact" placeholder="Optional database row or file…">
+          </div>
+          <div class="ov-form-field">
+            <label for="ov-m-media">Media description</label>
+            <input class="ov-input" id="ov-m-media" name="media_descriptor" placeholder="Optional: voice note 14s, JPEG…">
+          </div>
           <div class="ov-form-field is-full">
-            <label for="ov-m-note">Notes / observations</label>
-            <textarea class="ov-textarea" id="ov-m-note" name="note" maxlength="4000" placeholder="Record factual observations from the handset(s)…"></textarea>
+            <label for="ov-m-note">Notes</label>
+            <textarea class="ov-textarea" id="ov-m-note" name="note" maxlength="4000" placeholder="Record factual observations from the phone…"></textarea>
+          </div>
+          <div class="ov-form-field is-full">
+            <label for="ov-manual-files">Attach evidence (screenshots, logs, XML, JSON, CSV, PDF)</label>
+            <div class="ov-attach-box">
+              <input class="ov-attach-input" id="ov-manual-files" name="evidence_files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.log,.txt,.xml,.json,.jsonl,.csv,.pdf">
+              <div class="ov-attach-list" id="ov-attach-list"></div>
+            </div>
           </div>
         </div>
       `;
     } else if (m.type === "amend") {
       const entry = findEntryById(m.entryId);
-      title = `Amend ${entry ? displayId(entry) : "Entry"}`;
-      submitLabel = "Append amendment";
+      title = `Edit ${entry ? displayId(entry) : "entry"}`;
+      submitLabel = "Save new version";
       body = `
-        <div class="ov-muted-cell">Originals are never overwritten. Submitting appends revision r${entry ? latestRevisionOf(entry) + 1 : 2}.</div>
+        <div class="ov-muted-cell">The original entry stays untouched. Saving creates version v${entry ? latestRevisionOf(entry) + 1 : 2}.</div>
         <div class="ov-form-grid">
           <div class="ov-form-field is-full">
-            <label for="ov-am-reason">Amendment reason *</label>
-            <input class="ov-input" id="ov-am-reason" name="reason" required placeholder="Why is this revision being appended?">
+            <label for="ov-am-reason">Reason for edit *</label>
+            <input class="ov-input" id="ov-am-reason" name="reason" required placeholder="Why are you saving a new version?">
           </div>
           <div class="ov-form-field is-full">
-            <label for="ov-am-act">Activity label</label>
+            <label for="ov-am-act">Activity description</label>
             <input class="ov-input" id="ov-am-act" name="activity" value="${esc(entry ? effActivity(entry) : "")}">
           </div>
           <div class="ov-form-field">
-            <label for="ov-am-out">Practitioner outcome</label>
+            <label for="ov-am-out">Verdict</label>
             <select class="ov-select" id="ov-am-out" name="practitioner_outcome">
               ${["unreviewed", "confirmed", "partial", "failed", "unable_to_confirm"].map((k) => `<option value="${k}"${entry && effOutcome(entry) === k ? " selected" : ""}>${esc(OUTCOME_LABELS[k])}</option>`).join("")}
             </select>
@@ -2469,26 +2514,37 @@ export function createJournalWorkspace({
             <input class="ov-input" id="ov-am-art" name="expected_artifact" value="${esc(entry ? effExpectedArtifact(entry) : "")}">
           </div>
           <div class="ov-form-field is-full">
-            <label for="ov-am-note">Note</label>
+            <label for="ov-am-media">Media description</label>
+            <input class="ov-input" id="ov-am-media" name="media_descriptor" value="${esc(entry ? effMediaDescriptor(entry) : "")}" placeholder="Optional description of attached media…">
+          </div>
+          <div class="ov-form-field is-full">
+            <label for="ov-am-note">Notes</label>
             <textarea class="ov-textarea" id="ov-am-note" name="note">${esc(entry ? effNote(entry) : "")}</textarea>
           </div>
+          <div class="ov-form-field is-full">
+            <label for="ov-manual-files">Attach additional evidence files</label>
+            <div class="ov-attach-box">
+              <input class="ov-attach-input" id="ov-manual-files" name="evidence_files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.log,.txt,.xml,.json,.jsonl,.csv,.pdf">
+              <div class="ov-attach-list" id="ov-attach-list"></div>
+            </div>
+          </div>
         </div>
-        ${m.conflict ? `<button type="button" class="ov-btn" data-ov-reload-conflict="1">Reload latest revision</button>` : ""}
+        ${m.conflict ? `<button type="button" class="ov-btn" data-ov-reload-conflict="1">Reload latest version</button>` : ""}
       `;
     } else if (m.type === "retract") {
       const entry = findEntryById(m.entryId);
-      title = `Retract ${entry ? displayId(entry) : "Entry"}`;
-      submitLabel = "Append retraction tombstone";
+      title = `Mark ${entry ? displayId(entry) : "entry"} invalid`;
+      submitLabel = "Mark invalid";
       body = `
-        <div class="ov-muted-cell">Soft-tombstones this entry while preserving the original record and SHA-256 chain intact.</div>
+        <div class="ov-muted-cell">Keeps the original entry intact for audit while marking it invalid in the current view.</div>
         <div class="ov-form-field">
-          <label for="ov-ret-reason">Mandatory retraction reason *</label>
-          <textarea class="ov-textarea" id="ov-ret-reason" name="reason" required placeholder="State clearly why this entry is retracted…"></textarea>
+          <label for="ov-ret-reason">Reason *</label>
+          <textarea class="ov-textarea" id="ov-ret-reason" name="reason" required placeholder="State why this entry is being marked invalid…"></textarea>
         </div>
       `;
     } else if (m.type === "bind") {
       const ids = Array.isArray(m.entryIds) ? m.entryIds : [];
-      title = `Bind ${ids.length} ${ids.length === 1 ? "entry" : "entries"} to Session`;
+      title = `Add ${ids.length} ${ids.length === 1 ? "entry" : "entries"} to session`;
       submitLabel = "";
       body = buildBindSessionModalHtml({ esc, sessions, selectedIds: ids });
     } else if (m.type === "session-new") {
@@ -2560,9 +2616,10 @@ export function createJournalWorkspace({
       `;
     }
 
-    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias";
+    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias" || m.type === "dataset-overview";
+    const modalWidthCls = m.type === "dataset-overview" ? "ov-modal ov-modal-wide" : "ov-modal";
     bd.innerHTML = selfContainedForm ? `
-      <div class="ov-modal">
+      <div class="${modalWidthCls}">
         <div class="ov-modal-head">
           <h2>${esc(title)}</h2>
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-modal-close="1" aria-label="Close">×</button>
@@ -2588,14 +2645,64 @@ export function createJournalWorkspace({
         </div>
       </form>
     `;
+    if (m.type === "dataset-overview") {
+      const host = bd.querySelector("#ov-gtd-modal-body");
+      if (host) {
+        renderGtdOverview({
+          esc,
+          el: host,
+          devices: mergeDeviceOptions(),
+          apps: mergeAppOptions(),
+          activeSession: resolveActiveSession(),
+          runs: jState.runs,
+          entries: jState.rawEntries,
+          timezone: getDisplayTimezone(),
+          expanded: true,
+          purposeMeta,
+          safeAppIcon,
+        });
+      }
+    }
+    const fileInput = bd.querySelector("#ov-manual-files");
+    const fileListEl = bd.querySelector("#ov-attach-list");
+    if (fileInput && fileListEl) {
+      fileInput.addEventListener("change", () => {
+        const files = Array.from(fileInput.files || []);
+        fileListEl.innerHTML = files.map((f) => `<span class="ov-attach-chip">${esc(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span>`).join("");
+      });
+    }
     bd.querySelector("#ov-modal-form, #ov-start-session-form, #ov-bind-session-form, #ov-edit-alias-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      void handleModalSubmit(new FormData(e.currentTarget));
+      void handleModalSubmit(new FormData(e.currentTarget), e.currentTarget);
     });
-    requestAnimationFrame(() => bd.querySelector("input:not([readonly]), textarea:not([readonly]), select")?.focus());
+    requestAnimationFrame(() => bd.querySelector("input:not([readonly]):not([type='file']), textarea:not([readonly]), select")?.focus());
   }
 
-  async function handleModalSubmit(fd) {
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function collectModalAttachments(formEl) {
+    const input = formEl?.querySelector?.("#ov-manual-files");
+    const files = input ? Array.from(input.files || []) : [];
+    const out = [];
+    for (const f of files.slice(0, 12)) {
+      const content_base64 = await readFileAsBase64(f);
+      out.push({ filename: f.name, content_base64 });
+    }
+    return out;
+  }
+
+  async function handleModalSubmit(fd, formEl) {
     const m = jState.modal;
     if (!m) return;
     const btn = overlayNodes.modal?.querySelector("#ov-modal-submit");
@@ -2608,6 +2715,7 @@ export function createJournalWorkspace({
         const deviceId = String(fd.get("device_id") || "").trim();
         const dev = mergeDeviceOptions().find((d) => d.id === deviceId);
         const params = originChoice === "environmental" ? { observation_subtype: "environmental" } : {};
+        const attachments = await collectModalAttachments(formEl);
         await api("journal/manual", {
           activity,
           device_id: deviceId,
@@ -2623,24 +2731,28 @@ export function createJournalWorkspace({
           note: String(fd.get("note") || "").trim(),
           origin_class: "manual_observation",
           parameters: params,
+          attachments,
         });
-        notify("Manual observation recorded.");
+        notify(attachments.length ? `Saved note with ${attachments.length} file${attachments.length === 1 ? "" : "s"}.` : "Manual note saved.");
         closeModal();
         await loadJournal();
       } else if (m.type === "amend") {
         const entry = findEntryById(m.entryId);
         if (!entry) throw new Error("Entry not found.");
         const reason = String(fd.get("reason") || "").trim();
-        if (!reason) throw new Error("Provide a reason for this amendment.");
+        if (!reason) throw new Error("Provide a reason for this edit.");
+        const attachments = await collectModalAttachments(formEl);
         await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/amend`, {
           reason,
           activity: String(fd.get("activity") || "").trim(),
           practitioner_outcome: String(fd.get("practitioner_outcome") || "unreviewed"),
           expected_artifact: String(fd.get("expected_artifact") || "").trim(),
+          media_descriptor: String(fd.get("media_descriptor") || "").trim(),
           note: String(fd.get("note") || "").trim(),
           expected_revision: latestRevisionOf(entry),
+          attachments,
         });
-        notify(`Appended amendment to ${displayId(entry)}.`);
+        notify(`Saved new version of ${displayId(entry)}.`);
         closeModal();
         await loadJournal();
       } else if (m.type === "retract") {
@@ -2864,10 +2976,141 @@ export function createJournalWorkspace({
     return true;
   }
 
+  function closeFiltersPopover() {
+    if (!jState.filtersOpen && !overlayNodes.filtersPop) return false;
+    jState.filtersOpen = false;
+    overlayNodes.filtersPop?.remove();
+    overlayNodes.filtersPop = null;
+    const btn = getMount()?.querySelector("#ov-filters-btn");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    return true;
+  }
+
+  function renderFiltersPopover() {
+    if (!jState.filtersOpen) {
+      closeFiltersPopover();
+      return;
+    }
+    closeDeviceFilterPopover();
+    closeColFilterPopover();
+    let pop = overlayNodes.filtersPop;
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.className = "ov-filters-pop";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "Filters");
+      pop.addEventListener("change", (e) => {
+        const t = e.target;
+        if (t.dataset?.ovFpDev) {
+          toggleDeviceIdFilter(t.dataset.ovFpDev);
+          renderFiltersPopover();
+        } else if (t.id === "ov-fp-app") {
+          jState.filters.app_ids.clear();
+          jState.filters.app_id = t.value || "";
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+        } else if (t.id === "ov-fp-outcome") {
+          jState.filters.outcome = t.value || "";
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+        }
+      });
+      pop.addEventListener("click", (e) => {
+        const tr = e.target.closest("[data-ov-fp-triage]");
+        if (tr) {
+          const k = tr.dataset.ovFpTriage;
+          jState.filters.triage = (k === "total" || jState.filters.triage === k) ? "" : k;
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+          return;
+        }
+        if (e.target.closest('[data-ov-fp-act="where"]')) {
+          closeFiltersPopover();
+          toggleWhereDrawer();
+        } else if (e.target.closest('[data-ov-fp-act="reset"]')) {
+          resetAllFilters();
+        } else if (e.target.closest('[data-ov-fp-act="done"]')) {
+          closeFiltersPopover();
+        }
+      });
+      document.body.append(pop);
+      overlayNodes.filtersPop = pop;
+    }
+    pop.dataset.journalTheme = resolveEffectiveTheme();
+    const devs = mergeDeviceOptions();
+    const apps = mergeAppOptions();
+    const tri = jState.filters.triage;
+    const tItems = [
+      { k: "total", l: "All", c: jState.summary.total || 0 },
+      { k: "unreviewed", l: "Unreviewed", c: jState.summary.unreviewed || 0 },
+      { k: "confirmed", l: "Confirmed", c: jState.summary.confirmed || 0 },
+      { k: "partial", l: "Partial", c: jState.summary.partial || 0 },
+      { k: "failed", l: "Failed", c: jState.summary.failed || 0 },
+      { k: "manual", l: "Manual", c: jState.summary.manual || 0 },
+    ];
+    pop.innerHTML = `
+      <div class="ov-multi-pop-head">
+        <strong>Filters</strong>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="done" aria-label="Close filters">×</button>
+      </div>
+      <div class="ov-filters-pop-body">
+        <div class="ov-filters-sec">
+          <div class="ov-settings-title">Status</div>
+          <div class="ov-filters-chips">
+            ${tItems.map((it) => {
+              const active = (it.k === "total" && !tri) || tri === it.k;
+              return `<button type="button" class="ov-btn ov-btn-xs${active ? " is-active" : ""}" data-ov-fp-triage="${it.k}" aria-pressed="${active ? "true" : "false"}">${it.l} (${Number(it.c)})</button>`;
+            }).join("")}
+          </div>
+        </div>
+        <div class="ov-filters-sec">
+          <div class="ov-settings-title">Phones</div>
+          <div class="ov-filters-devlist">
+            ${devs.map((d) => {
+              const id = String(d?.id || "");
+              const lbl = d?.display_label || d?.alias || d?.label || id;
+              const chk = jState.filters.device_ids.has(id);
+              return `<label class="ov-col-filter-opt"><input type="checkbox" data-ov-fp-dev="${esc(id)}"${chk ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(id))};" aria-hidden="true"></span><span>${esc(lbl)}</span></label>`;
+            }).join("") || `<div class="ov-tree-empty">No phones yet.</div>`}
+          </div>
+        </div>
+        <div class="ov-filters-row">
+          <label class="ov-settings-title">App
+            <select class="ov-select ov-select-full" id="ov-fp-app">
+              <option value="">All apps</option>
+              ${apps.map((a) => `<option value="${esc(a.id || a.name)}"${(a.id === jState.filters.app_id || a.name === jState.filters.app_id) ? " selected" : ""}>${esc(a.name || a.id)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="ov-settings-title">Outcome
+            <select class="ov-select ov-select-full" id="ov-fp-outcome">
+              ${FILTER_OUTCOMES.map((o) => `<option value="${esc(o.value)}"${o.value === jState.filters.outcome ? " selected" : ""}>${esc(o.label)}</option>`).join("")}
+            </select>
+          </label>
+        </div>
+        <div class="ov-filters-sec">
+          <button type="button" class="ov-btn ov-btn-xs" data-ov-fp-act="where">Advanced filter query (WHERE)…</button>
+        </div>
+      </div>
+      <div class="ov-col-filter-foot">
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="reset">Reset all</button>
+        <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-fp-act="done">Done</button>
+      </div>
+    `;
+    const anchor = getMount()?.querySelector("#ov-filters-btn");
+    if (anchor) {
+      anchor.setAttribute("aria-expanded", "true");
+      positionFloatingPopover(pop, anchor);
+    }
+  }
+
   function closeFilterPopovers() {
     const a = closeDeviceFilterPopover();
     const b = closeColFilterPopover();
-    return a || b;
+    const c = closeFiltersPopover();
+    return a || b || c;
   }
 
   function resetAllFilters() {
@@ -3246,6 +3489,13 @@ export function createJournalWorkspace({
       if (jState.colFilterOpen && !target.closest('[data-ov-col-filter-btn], .ov-col-filter-pop')) {
         closeColFilterPopover();
       }
+      if (jState.filtersOpen && !target.closest('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], .ov-filters-pop')) {
+        closeFiltersPopover();
+      }
+      if (jState.inspMoreOpen && !target.closest('.ov-insp-more-wrap')) {
+        jState.inspMoreOpen = false;
+        renderInspector();
+      }
 
       const colFltBtn = target.closest("[data-ov-col-filter-btn]");
       if (colFltBtn) {
@@ -3260,7 +3510,30 @@ export function createJournalWorkspace({
       if (actionBtn) {
         const act = actionBtn.dataset.ovAction;
         if (act === "open-manual") openModal({ type: "manual" });
-        else if (act === "toggle-device-filter") {
+        else if (act === "toggle-filters-pop") {
+          jState.filtersOpen = !jState.filtersOpen;
+          renderFiltersPopover();
+          return;
+        } else if (act === "toggle-insp-more") {
+          jState.inspMoreOpen = !jState.inspMoreOpen;
+          renderInspector();
+          return;
+        } else if (act === "insp-save-next") {
+          const form = mount.querySelector("#ov-insp-review-form");
+          if (form) {
+            const fd = new FormData(form);
+            const curId = form.dataset.ovEntry;
+            void (async () => {
+              await handleQuickOutcome(curId, String(fd.get("outcome") || "unreviewed"), String(fd.get("note") || "").trim());
+              moveGridFocus(1);
+            })();
+          }
+          return;
+        } else if (act === "open-gtd-modal") {
+          closeSettingsPopover();
+          openModal({ type: "dataset-overview" });
+          return;
+        } else if (act === "toggle-device-filter") {
           jState.deviceFilterOpen = !jState.deviceFilterOpen;
           renderDeviceFilterPopover();
           return;
@@ -3342,10 +3615,7 @@ export function createJournalWorkspace({
         } else if (act === "refresh") {
           void refresh();
         } else if (act === "toggle-gtd") {
-          jState.gtdOpen = !jState.gtdOpen;
-          renderShellVisibility();
-          renderCtxBar();
-          renderGtdPanel();
+          openModal({ type: "dataset-overview" });
         } else if (act === "batch-confirm") {
           void handleBatchConfirm();
         } else if (act === "clear-selection") {
@@ -3471,7 +3741,7 @@ export function createJournalWorkspace({
       }
       const gtdBtn = target.closest("[data-ov-gtd-session]");
       if (gtdBtn) {
-        openModal({ type: "session-gtd", sessionId: gtdBtn.dataset.ovGtdSession });
+        openModal({ type: "dataset-overview", sessionId: gtdBtn.dataset.ovGtdSession });
         return;
       }
 
@@ -3583,14 +3853,25 @@ export function createJournalWorkspace({
       if (row) {
         const nextId = row.dataset.ovRow;
         jState.focusedEntryId = nextId;
-        if (!jState.inspectorOpen) jState.inspectorOpen = true;
+        jState.inspMoreOpen = false;
         renderGrid();
-        renderInspector();
-        renderShellVisibility();
+        if (jState.inspectorOpen) renderInspector();
         if (nextId) {
           requestAnimationFrame(() => mount.querySelector(`[data-ov-row="${CSS.escape(nextId)}"]`)?.focus?.({ preventScroll: true }));
         }
       }
+    });
+
+    mount.addEventListener("dblclick", (e) => {
+      if (e.target.closest("select, option, input, textarea, button, a, label, [data-j-ev-chip]")) return;
+      const row = e.target.closest("[data-ov-row]");
+      if (!row) return;
+      jState.focusedEntryId = row.dataset.ovRow;
+      jState.inspectorOpen = true;
+      schedulePersistPrefs();
+      renderShellVisibility();
+      renderCtxBar();
+      renderInspector();
     });
 
     mount.addEventListener("change", (e) => {
@@ -3605,7 +3886,7 @@ export function createJournalWorkspace({
         jState.filters.app_id = t.value || "";
         applyClientFilters();
         renderAll();
-      } else if (t.id === "ov-flt-sessrun") {
+      } else if (t.id === "ov-ctx-select" || t.id === "ov-flt-sessrun") {
         const v = t.value || "";
         if (v.startsWith("sess:")) {
           jState.filters.session_id = v.slice(5);
@@ -3847,6 +4128,9 @@ export function createJournalWorkspace({
       if (jState.colFilterOpen && !t.closest?.('[data-ov-col-filter-btn], .ov-col-filter-pop')) {
         closeColFilterPopover();
       }
+      if (jState.filtersOpen && !t.closest?.('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], .ov-filters-pop')) {
+        closeFiltersPopover();
+      }
     });
     unbindShortcuts = bindJournalShortcuts({
       isActive: isVisible,
@@ -3873,6 +4157,15 @@ export function createJournalWorkspace({
       closeWhere: () => { if (jState.whereOpen) toggleWhereDrawer(); },
       isModalOpen: () => Boolean(jState.modal),
       closeModal,
+      isInspectorOpen: () => Boolean(jState.inspectorOpen),
+      closeInspector: () => {
+        if (!jState.inspectorOpen) return;
+        jState.inspectorOpen = false;
+        jState.inspMoreOpen = false;
+        schedulePersistPrefs();
+        renderShellVisibility();
+        renderCtxBar();
+      },
       openPalette: () => {
         jState.cmdOpen = !jState.cmdOpen;
         jState.cmdQuery = "";
@@ -3937,8 +4230,6 @@ export function createJournalWorkspace({
     if (tab === "runs") {
       jState.exportOpen = false;
       jState.viewMode = "runs";
-      jState.treeOpen = true;
-      jState.inspectorOpen = true;
     } else if (tab === "sessions") {
       jState.exportOpen = false;
       jState.treeOpen = true;
@@ -3951,7 +4242,6 @@ export function createJournalWorkspace({
 
     renderAll();
     await loadWorkspacePrefs();
-    if (tab === "runs") jState.inspectorOpen = true;
     await Promise.all([refresh(), loadFilterMetadata()]);
 
     if (tab === "runs" && opts.nodeId) {
@@ -3960,7 +4250,6 @@ export function createJournalWorkspace({
       );
       if (target) {
         jState.focusedEntryId = target.id;
-        jState.inspectorOpen = true;
         renderAll();
         requestAnimationFrame(() => {
           getMount()?.querySelector(`[data-ov-row="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: "center" });

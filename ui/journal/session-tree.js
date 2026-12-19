@@ -17,13 +17,13 @@ function fallbackEsc(value) {
 function defaultPurposeMeta(purpose) {
   const key = String(purpose || "actions_exploratory");
   if (key === "ground_truth_validation") {
-    return { value: key, label: "Validation", desc: "Ground-truth validation set", tone: "good" };
+    return { value: key, label: "Validation", desc: "Reference validation set", tone: "good" };
   }
   if (key === "rehearsal") {
     return { value: key, label: "Rehearsal", desc: "Dry-run rehearsal session", tone: "warn" };
   }
   if (key === "synthetic_demo") {
-    return { value: key, label: "Demo", desc: "Synthetic demonstration dataset", tone: "violet" };
+    return { value: key, label: "Demo", desc: "Example demonstration data", tone: "violet" };
   }
   return { value: key, label: "Actions", desc: "Exploratory actions capture", tone: "accent" };
 }
@@ -270,7 +270,7 @@ export function renderSessionTree({
         const st = String(run?.status || run?.state || "").trim().toLowerCase();
         const stLabel = formatRunStatus(st);
         const liveRunCount = runEntryCounts.get(rid) || 0;
-      const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
+        const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
         return `
           <button type="button" class="ov-tree-node is-nested${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
             <span class="ov-tree-branch" aria-hidden="true">↳</span>
@@ -286,12 +286,12 @@ export function renderSessionTree({
           <button type="button" class="ov-tree-node ov-tree-session-head${isActive ? " is-active" : ""}" data-ov-filter-session="${e(sid)}" aria-pressed="${isActive ? "true" : "false"}">
             <span class="${isRecording ? "ov-live-dot" : "ov-idle-dot"}" role="img" aria-label="${isRecording ? "Recording live" : "Closed session"}" title="${isRecording ? "Recording live" : "Session recorded"}"></span>
             <span class="ov-tree-label" title="${e(name)}">${e(name)}</span>
-            <span class="ov-tree-count" title="${e(entryCount)} entries">${e(entryCount)}</span>
+            <span class="ov-tree-count" title="${e(entryCount)} ${entryCount === 1 ? "entry" : "entries"}">${e(entryCount)}</span>
           </button>
-          <div class="ov-tree-session-meta" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;">
+          <div class="ov-tree-session-meta">
             <span class="ov-pill is-${e(pm.tone || "accent")}" title="${e(pm.desc || pm.label)}">${e(pm.label)}</span>
             ${manualCount > 0 ? `<span class="ov-pill is-violet" title="${e(manualCount)} manual ${manualCount === 1 ? "observation" : "observations"}">${e(manualCount)} manual</span>` : ""}
-            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Recording session details" aria-label="Recording session details for ${e(name)}" style="margin-left:auto;flex:0 0 auto;white-space:nowrap;">Info</button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-gtd-btn" data-ov-gtd-session="${e(sid)}" title="Recording session details" aria-label="Recording session details for ${e(name)}">Info</button>
           </div>
           ${childRunsHtml ? `<div class="ov-tree-session-runs">${childRunsHtml}</div>` : ""}
         </div>
@@ -342,7 +342,7 @@ export function renderSessionTree({
               <span class="ov-tree-device-sub">${e(subtitle || did)}</span>
             </div>
             <form class="ov-alias-inline-form" data-ov-alias-form="${e(did)}">
-              <input type="text" class="ov-input ov-input-xs" name="alias" value="${e(d?.alias || d?.label || "")}" maxlength="80" aria-label="Device alias" title="Press Escape or Cancel to discard" required>
+              <input type="text" class="ov-input ov-input-xs" name="alias" value="${e(d?.alias || d?.label || "")}" maxlength="80" aria-label="Phone alias" title="Press Escape or Cancel to discard" required>
               <div class="ov-alias-inline-actions">
                 <button type="submit" class="ov-btn ov-btn-primary ov-btn-xs">Save</button>
                 <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="cancel-alias-edit">Cancel</button>
@@ -353,17 +353,17 @@ export function renderSessionTree({
       }
 
       return `
-        <div class="ov-tree-device-row${isActive ? " is-active" : ""}" data-ov-device-row="${e(did)}" style="display:flex;align-items:center;gap:4px;">
-          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}" title="Click to toggle filter for ${e(displayName)}" style="flex:1 1 auto;min-width:0;width:auto;">
+        <div class="ov-tree-device-row${isActive ? " is-active" : ""}" data-ov-device-row="${e(did)}">
+          <button type="button" class="ov-tree-node ov-tree-device-btn${isActive ? " is-active" : ""}" data-ov-filter-device="${e(did)}" aria-pressed="${isActive ? "true" : "false"}" title="Click to toggle filter for ${e(displayName)}">
             <span class="ov-tree-chk" aria-hidden="true">${isActive ? "✓" : ""}</span>
             <span class="ov-dev-dot" style="background:${e(dotColor)};" aria-hidden="true"></span>
-            <span class="ov-tree-device-text" style="display:flex;flex-direction:column;flex:1 1 auto;min-width:0;">
+            <span class="ov-tree-device-text">
               <span class="ov-tree-label" title="${e(displayName)}">${e(displayName)}${disambig ? ` <span class="ov-tree-disambig">(${e(disambig)})</span>` : ""}</span>
-              ${subtitle ? `<span class="ov-tree-device-sub" title="${e(subtitle)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e(subtitle)}</span>` : ""}
+              ${subtitle ? `<span class="ov-tree-device-sub" title="${e(subtitle)}">${e(subtitle)}</span>` : ""}
             </span>
             ${devCount > 0 ? `<span class="ov-tree-count">${e(devCount)}</span>` : ""}
           </button>
-          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename phone alias" aria-label="Rename phone alias for ${e(displayName)}" style="flex:0 0 auto;">${EDIT_ICON_SVG}</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-alias-edit-btn" data-ov-edit-alias="${e(did)}" title="Rename phone alias" aria-label="Rename phone alias for ${e(displayName)}">${EDIT_ICON_SVG}</button>
         </div>
       `;
     }).join("")

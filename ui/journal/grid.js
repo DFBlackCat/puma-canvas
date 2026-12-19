@@ -98,12 +98,32 @@ function countEvidence(items) {
   return total;
 }
 
+const CLEAN_COLUMNS = [
+  { id: "chk", label: "" },
+  { id: "timestamp", label: "Time" },
+  { id: "phone_app", label: "Phone & app" },
+  { id: "activity", label: "Activity" },
+  { id: "evidence", label: "Evidence" },
+  { id: "review", label: "Status" },
+  { id: "notes", label: "Notes" },
+];
+
+const CLEAN_DISALLOWED_COL_IDS = new Set([
+  "id",
+  "state",
+  "execution",
+  "relations",
+  "device",
+  "app",
+]);
+
 const PLAIN_COLUMN_LABELS = {
   id: "ID",
   ts: "Time",
   timestamp: "Time",
   device: "Phone",
   app: "App",
+  phone_app: "Phone & app",
   activity: "Activity",
   state: "Execution",
   execution: "Execution",
@@ -114,12 +134,24 @@ const PLAIN_COLUMN_LABELS = {
   notes: "Notes",
 };
 
+const CLEAN_COLUMN_LABELS = {
+  ts: "Time",
+  timestamp: "Time",
+  phone_app: "Phone & app",
+  activity: "Activity",
+  evidence: "Evidence",
+  review: "Status",
+  verdict: "Status",
+  notes: "Notes",
+};
+
 const FILTERABLE_COLUMN_IDS = new Set([
   "id",
   "ts",
   "timestamp",
   "device",
   "app",
+  "phone_app",
   "activity",
   "state",
   "execution",
@@ -129,8 +161,20 @@ const FILTERABLE_COLUMN_IDS = new Set([
   "notes",
 ]);
 
-function resolveColumnLabel(col) {
+function normaliseDensity(density) {
+  const s = String(density || "detailed").toLowerCase();
+  if (s === "clean" || s === "compact" || s === "technical") return s;
+  return "detailed";
+}
+
+function resolveColumnLabel(col, density, hideAppInCombined = false) {
   const id = String(col?.id || "");
+  if (density === "clean") {
+    if (id === "phone_app" && hideAppInCombined) return "Phone";
+    if (Object.prototype.hasOwnProperty.call(CLEAN_COLUMN_LABELS, id)) {
+      return CLEAN_COLUMN_LABELS[id];
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(PLAIN_COLUMN_LABELS, id)) {
     return PLAIN_COLUMN_LABELS[id];
   }
@@ -189,6 +233,7 @@ export function applyColumnOrder(cols, columnOrder) {
 
   const ordered = [];
   const used = new Set();
+  const hasExplicitPhoneApp = columnOrder.some((raw) => String(raw || "").trim() === "phone_app");
   for (const rawId of columnOrder) {
     const id = String(rawId || "").trim();
     if (!id || id === "chk") continue;
@@ -196,6 +241,9 @@ export function applyColumnOrder(cols, columnOrder) {
     if (!matchedId) {
       const alias = columnAliasId(id);
       if (alias && byId.has(alias)) matchedId = alias;
+    }
+    if (!matchedId && !hasExplicitPhoneApp && (id === "device" || id === "app") && byId.has("phone_app") && !used.has("phone_app")) {
+      matchedId = "phone_app";
     }
     if (!matchedId || used.has(matchedId)) continue;
     used.add(matchedId);
@@ -214,6 +262,8 @@ export function applyColumnOrder(cols, columnOrder) {
 function buildTableHead(esc, cols, allChecked, options = {}) {
   const scoped = options && options.scoped ? options.scoped : null;
   const activeColFilters = options ? options.activeColFilters : null;
+  const density = normaliseDensity(options?.density);
+  const hideAppInCombined = Boolean(options?.hideAppInCombined);
   let chkAttr;
   if (scoped) {
     const idsAttr = Array.isArray(scoped.entryIds) ? scoped.entryIds.join(",") : "";
@@ -223,21 +273,28 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
   }
   const dataCols = cols.filter((c) => c && c.id !== "chk");
   const headCells = dataCols.map((c) => {
-    const colLabel = resolveColumnLabel(c);
+    const colLabel = resolveColumnLabel(c, density, hideAppInCombined);
     const isFilterable = FILTERABLE_COLUMN_IDS.has(c.id);
-    const isFiltered = isFilterable && isColumnFiltered(activeColFilters, c.id);
+    const filterKey = c.id === "phone_app" ? "device" : c.id;
+    const isFiltered = isFilterable && (
+      isColumnFiltered(activeColFilters, filterKey)
+      || (c.id === "phone_app" && (
+        isColumnFiltered(activeColFilters, "phone_app")
+        || isColumnFiltered(activeColFilters, "app")
+      ))
+    );
     const filterTitle = isFiltered
       ? `Filtered by ${colLabel} — click to edit`
       : `Filter by ${colLabel}`;
     const filterBtnHtml = isFilterable
-      ? `<button type="button" class="ov-col-filter-btn${isFiltered ? " is-active" : ""}" data-ov-col-filter-btn="${esc(c.id)}" aria-label="Filter ${esc(colLabel)}" aria-haspopup="dialog" aria-expanded="false" title="${esc(filterTitle)}"><svg width="11" height="11" viewBox="0 0 16 16" fill="${isFiltered ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4.5l-3-1.5v-3L2 3z"/></svg></button>`
+      ? `<button type="button" class="ov-col-filter-btn${isFiltered ? " is-active" : ""}" data-ov-col-filter-btn="${esc(filterKey)}" aria-label="Filter ${esc(colLabel)}" aria-haspopup="dialog" aria-expanded="false" title="${esc(filterTitle)}"><svg width="11" height="11" viewBox="0 0 16 16" fill="${isFiltered ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4.5l-3-1.5v-3L2 3z"/></svg></button>`
       : "";
     return `<th role="columnheader" class="is-${esc(c.id)} ov-th-draggable" draggable="true" data-ov-col-drag="${esc(c.id)}" tabindex="0" title="${esc(colLabel)} — drag to reorder, or press Alt+Left / Alt+Right"><div class="ov-th-inner"><span class="ov-th-label">${esc(colLabel)}</span>${filterBtnHtml}</div></th>`;
   }).join("");
   return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${headCells}</tr></thead>`;
 }
 
-function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry, columnOrder) {
+function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry, columnOrder, hideAppInCombined = false) {
   return {
     ...baseCtx,
     esc: typeof baseCtx?.esc === "function" ? baseCtx.esc : fallbackEsc,
@@ -247,13 +304,26 @@ function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry,
     density,
     selected,
     focused,
+    hideAppInCombined: Boolean(hideAppInCombined),
     entriesById: baseCtx?.entriesById,
     deviceLabelById: baseCtx?.deviceLabelById,
     entry,
   };
 }
 
-export function computeVisibleColumns(columns, hiddenSet, entries, _density, columnOrder) {
+export function computeVisibleColumns(columns, hiddenSet, entries, density, columnOrder) {
+  const normDensity = normaliseDensity(density);
+  if (normDensity === "clean") {
+    const filteredClean = CLEAN_COLUMNS.filter((col) => {
+      if (col.id === "chk") return true;
+      if (hasInSet(hiddenSet, col.id)) return false;
+      if (col.id === "timestamp" && hasInSet(hiddenSet, "ts")) return false;
+      if (col.id === "review" && hasInSet(hiddenSet, "verdict")) return false;
+      return true;
+    });
+    return applyColumnOrder(filteredClean, columnOrder);
+  }
+
   const colList = Array.isArray(columns) ? columns : [];
   const rowList = Array.isArray(entries) ? entries : [];
   const anyRelations = rowList.some(
@@ -287,12 +357,17 @@ export function renderGrid({
   if (!el) return;
   const safeEsc = typeof esc === "function" ? esc : fallbackEsc;
   const rows = Array.isArray(entries) ? entries : [];
+  const normDensity = normaliseDensity(density);
+  const isClean = normDensity === "clean";
   const anyRelations = rows.some(
     (e) => (Array.isArray(e?.derived_relations) && e.derived_relations.length > 0) || Boolean(e?.clock_discrepancy),
   );
-  const rawCols = (Array.isArray(cols) ? cols : []).filter(
-    (col) => col && !(col.id === "relations" && !anyRelations),
-  );
+  const inputCols = Array.isArray(cols) ? cols : [];
+  const rawCols = isClean
+    ? (inputCols.some((col) => col && col.id === "phone_app")
+      ? inputCols.filter((col) => col && !CLEAN_DISALLOWED_COL_IDS.has(col.id))
+      : CLEAN_COLUMNS)
+    : inputCols.filter((col) => col && !(col.id === "relations" && !anyRelations));
   const effectiveColumnOrder = Array.isArray(columnOrder)
     ? columnOrder
     : (Array.isArray(ctx?.columnOrder) ? ctx.columnOrder : undefined);
@@ -362,32 +437,37 @@ export function renderGrid({
       ].filter(Boolean);
       const metaHtml = metaSegments.join(' <span class="ov-sep" aria-hidden="true">·</span> ');
 
-      const appCols = visibleCols.filter((c) => c && c.id !== "app");
-      const appColOrder = Array.isArray(effectiveColumnOrder)
-        ? effectiveColumnOrder.filter((id) => id !== "app")
-        : undefined;
+      const appCols = isClean ? visibleCols : visibleCols.filter((c) => c && c.id !== "app");
+      const appColOrder = isClean
+        ? effectiveColumnOrder
+        : (Array.isArray(effectiveColumnOrder)
+          ? effectiveColumnOrder.filter((id) => id !== "app")
+          : undefined);
       const bodyRows = ordered.map((entry, idx) => renderEntryRow(
         entry,
         buildRowCtx(
           baseCtx,
           appCols,
           idx + 2,
-          density,
+          normDensity,
           hasInSet(selectedIds, entry.id),
           focusedEntryId === entry.id,
           entry,
           appColOrder,
+          isClean,
         ),
       )).join("");
 
       const headHtml = buildTableHead(safeEsc, appCols, sectionAllChecked, {
         scoped: { key: name, name, entryIds: groupEntryIds },
         activeColFilters,
+        density: normDensity,
+        hideAppInCombined: isClean,
       });
       const iconHtml = safeAppIcon(sample?.app_id, name);
       const titlesHtml = `<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? ` <span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div>`;
 
-      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
+      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped${isClean ? " is-clean" : ""}" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
     }).join("");
 
     el.innerHTML = `<div class="ov-app-doc">${sectionsHtml}</div>`;
@@ -425,7 +505,7 @@ export function renderGrid({
               baseCtx,
               visibleCols,
               rowIdx++,
-              density,
+              normDensity,
               hasInSet(selectedIds, entry.id),
               focusedEntryId === entry.id,
               entry,
@@ -443,7 +523,7 @@ export function renderGrid({
           baseCtx,
           visibleCols,
           rowIdx++,
-          density,
+          normDensity,
           hasInSet(selectedIds, entry.id),
           focusedEntryId === entry.id,
           entry,
@@ -453,7 +533,10 @@ export function renderGrid({
     }
   }
 
-  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked, { activeColFilters });
+  const headHtml = buildTableHead(safeEsc, visibleCols, allChecked, {
+    activeColFilters,
+    density: normDensity,
+  });
   const totalRowCount = rowIdx - 1;
-  el.innerHTML = `<table class="ov-grid-table" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  el.innerHTML = `<table class="ov-grid-table${isClean ? " is-clean" : ""}" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
 }

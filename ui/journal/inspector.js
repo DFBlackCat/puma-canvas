@@ -82,6 +82,31 @@ function formatTruthDomain(raw) {
   return humaniseEnum(raw, TRUTH_DOMAIN_LABELS, "Recorded by Canvas");
 }
 
+function formatCalmSource(truthDomain, origin, verdictOutcome) {
+  const td = String(truthDomain || "").trim().toLowerCase();
+  const verdict = String(verdictOutcome || "unreviewed").trim().toLowerCase();
+  const orig = String(origin || "").trim().toLowerCase();
+  // Never emit "Reviewed" when the practitioner verdict is still "unreviewed".
+  if (verdict === "unreviewed" && td === "reviewed") {
+    if (orig === "manual_observation") return "Manual note";
+    if (orig === "system_audit") return "System log";
+    if (orig === "imported_artifact") return "Imported artefact";
+    if (orig === "environmental") return "Environmental";
+    return "Canvas";
+  }
+  if (!td || td === "execution_reported") return "Canvas";
+  return formatTruthDomain(td);
+}
+
+function relationDedupKey(rel, entryId) {
+  if (rel?.id) return `id:${String(rel.id).trim()}`;
+  const isIncoming = rel?.direction === "incoming";
+  const fromId = String(rel?.from_entry_id || rel?.source_entry_id || (isIncoming ? rel?.peer_entry_id : entryId) || "").trim();
+  const toId = String(rel?.to_entry_id || rel?.target_entry_id || (isIncoming ? entryId : rel?.peer_entry_id) || "").trim();
+  const type = String(rel?.relation_type || "linked").trim().toLowerCase();
+  return `${fromId}|${toId}|${type}`;
+}
+
 function formatEntryKind(raw) {
   return humaniseEnum(raw, ENTRY_KIND_LABELS, "Entry");
 }
@@ -257,8 +282,12 @@ function collectReverseCitations(entry, entriesById) {
     if (seen.has(key)) return;
     seen.add(key);
     citations.push({
+      id: item?.id && item.id !== peerId ? String(item.id) : "",
+      from_entry_id: String(item?.from_entry_id || item?.source_entry_id || peerId),
+      to_entry_id: String(item?.to_entry_id || item?.target_entry_id || entryId),
       peer_entry_id: peerId,
       relation_type: relType,
+      direction: "incoming",
       note: String(item?.note || ""),
     });
   };
@@ -391,6 +420,7 @@ export function renderInspector(opts = {}) {
     el = null,
     entry = null,
     tab = "record",
+    moreOpen = false,
     entriesById = null,
     verifyCache = null,
     snippetCache = null,
@@ -410,11 +440,9 @@ export function renderInspector(opts = {}) {
 
   if (!entry) {
     const emptyHtml = `
-      <div class="ov-insp-head" style="display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;">
-        <div class="ov-insp-head-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;">
-          <span class="ov-insp-id">Forensic Inspector</span>
-          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
-        </div>
+      <div class="ov-insp-head">
+        <span class="ov-insp-id">Inspector</span>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
       </div>
       <div class="ov-empty-state">Select a journal row to view its summary, evidence, details, and history.</div>
     `;
@@ -434,14 +462,15 @@ export function renderInspector(opts = {}) {
   let bodyHtml = "";
 
   if (activeTab === "record") {
-    const origin = e.originChip || originChipFromKey(e.origin);
     const execBadge = executionOutcomeBadge(entry, retracted);
     const verdictBadge = practitionerVerdictBadge(e.outcome);
+    const sourceText = formatCalmSource(e.truthDomain, e.origin, e.outcome);
     const devId = String(entry.device_id || "");
     const devAlias = resolveDeviceAlias(devId, entry, deviceLabelById);
     const rawDevColor = typeof devColorFor === "function" ? devColorFor(devId) : "";
     const devColor = safeDevColor(rawDevColor);
-    const dir = DIRECTIONS[String(entry.data_direction || "local").toLowerCase()] || DIRECTIONS.local;
+    const dirKey = String(entry.data_direction || "local").toLowerCase();
+    const dir = DIRECTIONS[dirKey] || DIRECTIONS.local;
     const counterpartyAlias = entry.counterparty_device_id
       ? resolveDeviceAlias(entry.counterparty_device_id, {
         device_display_label: entry.counterparty_device_label,
@@ -450,122 +479,141 @@ export function renderInspector(opts = {}) {
     const appIconHtml = (typeof safeAppIcon === "function" && (entry.app_id || entry.app_name))
       ? String(safeAppIcon(entry.app_id, entry.app_name) || "")
       : "";
+    const intendedText = String(e.intended || "").trim();
     const attemptedText = String(
       entry.attempted_action
       || entry.action_label
       || entry.action_id
       || e.activity
       || "",
+    ).trim();
+    const sameAction = Boolean(
+      intendedText
+      && attemptedText
+      && intendedText.toLowerCase() === attemptedText.toLowerCase(),
     );
+    const errorText = String(entry.error_message || "").trim();
     const observedText = String(
       entry.observed
       || entry.actual_result
       || entry.effective_observed
-      || entry.error_message
       || "",
-    );
+    ).trim();
+    const expectedText = String(e.expectedArtifact || "").trim();
+    const mediaText = String(e.mediaDescriptor || "").trim();
+    const hasAnyNoteField = Boolean(observedText || expectedText || mediaText);
     const startRaw = entry.started_at || entry.recorded_at || "";
     const startFormatted = startRaw ? String(formatTs(startRaw) || startRaw) : "";
     const durFormatted = entry.duration_ms > 0 ? String(formatDur(entry.duration_ms) || "") : "";
+    const showDirection = Boolean(counterpartyAlias || (dirKey && dirKey !== "local"));
 
     bodyHtml = `
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Outcome &amp; verdict</span>
-        <div class="ov-stage-val ov-insp-badges" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span class="ov-badge-group">
-            <span class="ov-badge-key">Outcome</span>
-            <span class="ov-pill is-${esc(execBadge.tone)}" data-ov-exec-outcome>${esc(execBadge.label)}</span>
+      <section class="ov-kv-section">
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Outcome</span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline">
+              <span class="ov-pill is-${esc(execBadge.tone)}" data-ov-exec-outcome>${esc(execBadge.label)}</span>
+              ${entry.exit_code !== null && entry.exit_code !== undefined ? `<span class="ov-kv-muted">exit ${esc(entry.exit_code)}</span>` : ""}
+            </span>
+            ${retracted && e.retractionReason ? `<div class="ov-insp-error-text">Reason: ${esc(e.retractionReason)}</div>` : ""}
           </span>
-          <span class="ov-badge-group">
-            <span class="ov-badge-key">Verdict</span>
-            <span class="ov-pill is-${esc(verdictBadge.tone)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
+        </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Verdict</span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline">
+              <span class="ov-pill is-${esc(verdictBadge.tone)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
+              ${sourceText ? `<span class="ov-kv-muted" title="Source">${esc(sourceText)}</span>` : ""}
+            </span>
           </span>
-          <span class="ov-pill is-${esc(origin.tone)}">${esc(origin.label)}</span>
-          <span class="ov-pill" title="How this entry was recorded">${esc(formatTruthDomain(e.truthDomain))}</span>
-          <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
         </div>
-        ${retracted && e.retractionReason ? `<div class="ov-form-error" style="margin-top:4px;">Reason: ${esc(e.retractionReason)}</div>` : ""}
-      </div>
-
-      <div class="ov-stage-card ov-insp-device-card">
-        <span class="ov-stage-label">Phone, app &amp; direction</span>
-        <div class="ov-stage-val">
-          <div class="ov-insp-dev-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="ov-dev-dot" style="display:inline-block;width:9px;height:9px;border-radius:999px;background:${esc(devColor)};flex-shrink:0;" aria-hidden="true"></span>
-            <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
-            ${devId ? `<button type="button" class="ov-btn ov-btn-xs ov-insp-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
-            ${entry.device_epoch_id ? `<span class="ov-pill" title="Phone state before wipe or reset">Phone baseline</span>` : ""}
-          </div>
-          <div class="ov-insp-app-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
-            ${appIconHtml ? `<span class="ov-insp-app-icon" aria-hidden="true">${appIconHtml}</span>` : ""}
-            <span>${entry.app_name || entry.app_id ? `${esc(entry.app_name || entry.app_id)}${entry.app_version ? ` v${esc(entry.app_version)}` : ""}` : renderNull("no app", esc)}</span>
-          </div>
-          <div style="margin-top:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            <span class="ov-pill is-${esc(dir.tone)}">${esc(dir.arrow)} ${esc(dir.label)}</span>
-            ${counterpartyAlias ? `<span class="ov-muted-cell">→ ${esc(counterpartyAlias)}</span>` : ""}
-          </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Phone</span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline ov-insp-dev-row">
+              <span class="ov-dev-dot" style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${esc(devColor)};flex-shrink:0;" aria-hidden="true"></span>
+              <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
+              ${devId ? `<button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
+              ${entry.device_epoch_id ? `<span class="ov-kv-muted" title="Phone state before wipe or reset">Phone baseline</span>` : ""}
+            </span>
+          </span>
         </div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Intended</span>
-        <div class="ov-stage-val">${e.intended ? esc(e.intended) : renderNull("none recorded", esc)}</div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Attempted</span>
-        <div class="ov-stage-val">
-          <div>${attemptedText ? esc(attemptedText) : renderNull("none recorded", esc)}</div>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">
-            ${entry.exit_code !== null && entry.exit_code !== undefined ? `<span class="ov-pill">exit ${esc(entry.exit_code)}</span>` : ""}
-            ${durFormatted ? `<span class="ov-pill">${esc(durFormatted)}</span>` : ""}
-          </div>
-          ${startRaw ? `
-            <div class="ov-hash-mono" style="margin-top:4px;">
-              Start: ${esc(startFormatted)}<br>
-              UTC: ${esc(startRaw)}
-            </div>
-          ` : ""}
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">App</span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline ov-insp-app-row">
+              ${appIconHtml ? `<span class="ov-insp-app-icon" aria-hidden="true">${appIconHtml}</span>` : ""}
+              <span>${entry.app_name || entry.app_id ? `${esc(entry.app_name || entry.app_id)}${entry.app_version ? ` v${esc(entry.app_version)}` : ""}` : renderNull("no app", esc)}</span>
+            </span>
+          </span>
         </div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Observed</span>
-        <div class="ov-stage-val">${observedText ? esc(observedText) : (e.mediaDescriptor ? esc(e.mediaDescriptor) : renderNull("none recorded", esc))}</div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Expected artefact</span>
-        <div class="ov-stage-val">${e.expectedArtifact ? esc(e.expectedArtifact) : renderNull("none specified", esc)}</div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Media description</span>
-        <div class="ov-stage-val">${e.mediaDescriptor ? esc(e.mediaDescriptor) : renderNull("none attached", esc)}</div>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Session &amp; run</span>
-        <div class="ov-stage-val" style="display:flex;gap:5px;flex-wrap:wrap;">
-          ${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : renderNull("no session", esc)}
-          ${entry.scenario_run_id ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>` : ""}
+        ${showDirection ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Direction</span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline">
+              <span class="ov-kv-dir">${esc(dir.arrow)} ${esc(dir.label)}</span>
+              ${counterpartyAlias ? `<span class="ov-kv-muted">→ ${esc(counterpartyAlias)}</span>` : ""}
+            </span>
+          </span>
+        </div>` : ""}
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Timestamp</span>
+          <span class="ov-kv-val is-ts" style="white-space:nowrap;font-variant-numeric:tabular-nums;"${startRaw ? ` title="${esc(startRaw)}"` : ""}>${startFormatted ? `${esc(startFormatted)}${durFormatted ? ` <span class="ov-kv-muted">(${esc(durFormatted)})</span>` : ""}` : renderNull("none recorded", esc)}</span>
         </div>
-      </div>
-
-      <form class="ov-stage-card ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
-        <span class="ov-stage-label">Practitioner review</span>
-        <div class="ov-rev-actions" style="display:flex;flex-wrap:wrap;gap:4px;">
-          ${buttons.map((b) => `<button type="button" class="ov-act-btn" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${e.outcome === b.key ? "true" : "false"}"${retracted ? " disabled" : ""}>${esc(b.label)}</button>`).join("")}
+        ${sameAction || !intendedText || !attemptedText ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Action</span>
+          <span class="ov-kv-val">${(attemptedText || intendedText) ? esc(attemptedText || intendedText) : renderNull("none recorded", esc)}</span>
+        </div>` : `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Intended</span>
+          <span class="ov-kv-val">${esc(intendedText)}</span>
         </div>
-        <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(e.outcome)}">
-        <textarea class="ov-textarea" name="note" rows="3" maxlength="4000" placeholder="Add practitioner review note…"${retracted ? " disabled" : ""}>${esc(e.note)}</textarea>
-        <div style="display:flex;justify-content:flex-end;">
-          <button type="submit" class="ov-btn ov-btn-primary ov-btn-xs"${retracted ? " disabled" : ""}>Save review</button>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Attempted</span>
+          <span class="ov-kv-val">${esc(attemptedText)}</span>
+        </div>`}
+        ${errorText ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Error</span>
+          <span class="ov-kv-val is-error">${esc(errorText)}</span>
+        </div>` : ""}
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Session</span>
+          <span class="ov-kv-val">${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : `<span class="ov-kv-muted">Not in a session</span>`}</span>
         </div>
-      </form>
+        ${entry.scenario_run_id ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Run</span>
+          <span class="ov-kv-val"><button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button></span>
+        </div>` : ""}
+        ${hasAnyNoteField ? `
+          ${observedText ? `
+          <div class="ov-kv-row">
+            <span class="ov-kv-key">Observed</span>
+            <span class="ov-kv-val">${esc(observedText)}</span>
+          </div>` : ""}
+          ${expectedText ? `
+          <div class="ov-kv-row">
+            <span class="ov-kv-key">Expected artefact</span>
+            <span class="ov-kv-val">${esc(expectedText)}</span>
+          </div>` : ""}
+          ${mediaText ? `
+          <div class="ov-kv-row">
+            <span class="ov-kv-key">Media note</span>
+            <span class="ov-kv-val">${esc(mediaText)}</span>
+          </div>` : ""}
+        ` : `
+        <div class="ov-kv-row ov-kv-row-add">
+          <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
+        </div>`}
+      </section>
     `;
   } else if (activeTab === "evidence") {
-    bodyHtml = refs.length ? refs.map((ref, idx) => {
+    const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
+    bodyHtml = refs.length ? `${attachBtnHtml}${refs.map((ref, idx) => {
       const kind = String(ref?.kind || ref?.type || "file").toLowerCase();
       const rPath = String(ref?.path || ref?.file_path || "");
       const expectedSha = String(ref?.sha256 || ref?.expected_sha256 || "");
@@ -614,7 +662,7 @@ export function renderInspector(opts = {}) {
             : `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`) : ""}
         </div>
       `;
-    }).join("") : `<div class="ov-empty-state">No evidence files attached to this entry.</div>`;
+    }).join("")}` : `<div class="ov-empty-state">No evidence files attached to this entry.${retracted ? "" : `<div style="margin-top:8px;"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend">+ Attach file…</button></div>`}</div>`;
   } else if (activeTab === "values") {
     const params = e.params;
     const keys = Object.keys(params);
@@ -630,70 +678,93 @@ export function renderInspector(opts = {}) {
     }, null, 2);
 
     bodyHtml = `
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Current parameters</span>
-        ${keys.length ? `
-          <table class="ov-kv-table">
-            <tbody>
-              ${keys.map((k) => {
-                const v = params[k];
-                const valHtml = (v === null || v === undefined || v === "")
-                  ? renderNull("null", esc)
-                  : esc(typeof v === "object" ? JSON.stringify(v) : String(v));
-                return `<tr><th>${esc(k)}</th><td>${valHtml}</td></tr>`;
-              }).join("")}
-            </tbody>
-          </table>
-        ` : `<div>${renderNull("no parameters", esc)}</div>`}
-      </div>
-      <div class="ov-stage-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-          <span class="ov-stage-label">Read-only JSON data</span>
+      <section class="ov-kv-section">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Current parameters</span>
+        </div>
+        ${keys.length ? keys.map((k) => {
+          const v = params[k];
+          const valHtml = (v === null || v === undefined || v === "")
+            ? renderNull("null", esc)
+            : esc(typeof v === "object" ? JSON.stringify(v) : String(v));
+          return `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
+        }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`}
+      </section>
+      <section class="ov-kv-section">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Read-only JSON data</span>
           <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1">Copy JSON</button>
         </div>
         <pre class="ov-json-pre" id="ov-insp-json">${esc(prettyJson)}</pre>
-      </div>
+      </section>
     `;
   } else if (activeTab === "lineage") {
     const derived = Array.isArray(entry.derived_relations) ? entry.derived_relations : [];
     const amendments = Array.isArray(entry.amendments) ? entry.amendments : [];
-    const sessName = e.sessionName || e.sessionId;
-    const reverseCitations = collectReverseCitations(entry, entriesById);
+    const entryIdStr = String(entry.id || "");
+    const seenRelKeys = new Set();
+    const uniqueDerived = [];
+    for (const rel of derived) {
+      const k = relationDedupKey(rel, entryIdStr);
+      if (seenRelKeys.has(k)) continue;
+      seenRelKeys.add(k);
+      uniqueDerived.push(rel);
+    }
+    const rawReverse = collectReverseCitations(entry, entriesById);
+    const uniqueReverse = [];
+    for (const cit of rawReverse) {
+      const k = relationDedupKey(cit, entryIdStr);
+      if (seenRelKeys.has(k)) continue;
+      seenRelKeys.add(k);
+      uniqueReverse.push(cit);
+    }
+
     const rootEntryId = String(entry.root_entry_id || entry.amends_entry_id || entry.id || "");
     const supersedesId = String(entry.supersedes_entry_id || "");
     const ledgerHash = String(entry.ledger_hash || "");
 
     bodyHtml = `
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Record history &amp; IDs</span>
+      <section class="ov-kv-section">
         <p class="ov-insp-hint">Original entry ID stays fixed. Each edit adds a new version (v2, v3…) without erasing history.</p>
-        <table class="ov-kv-table">
-          <tbody>
-            <tr><th>Original entry</th><td class="ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("none", esc)}</td></tr>
-            <tr><th>Replaces version</th><td class="ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</td></tr>
-            <tr><th>Version</th><td class="ov-hash-mono">v${esc(revN)}</td></tr>
-            <tr><th>Chain hash</th><td class="ov-hash-mono" title="${esc(ledgerHash)}">${ledgerHash ? esc(ledgerHash) : renderNull("none", esc)}</td></tr>
-            ${entry.device_epoch_id ? `<tr><th title="Phone state before wipe or reset">Phone baseline</th><td class="ov-hash-mono">${esc(String(entry.device_epoch_id))}</td></tr>` : ""}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Session &amp; run</span>
-        <div class="ov-stage-val">
-          Session: ${sessName ? esc(sessName) : renderNull("Not in a session", esc)}<br>
-          Run: ${entry.scenario_run_id ? esc(entry.scenario_name || entry.scenario_run_id) : renderNull("standalone", esc)}
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Original entry</span>
+          <span class="ov-kv-val ov-hash-mono">${rootEntryId ? esc(rootEntryId) : renderNull("none", esc)}</span>
         </div>
-      </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Replaces version</span>
+          <span class="ov-kv-val ov-hash-mono">${supersedesId ? `<button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(supersedesId)}">${esc(supersedesId)}</button>` : renderNull("none", esc)}</span>
+        </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Version</span>
+          <span class="ov-kv-val ov-hash-mono">v${esc(revN)}</span>
+        </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Chain hash</span>
+          <span class="ov-kv-val ov-hash-mono"${ledgerHash ? ` title="${esc(ledgerHash)}"` : ""}>${ledgerHash ? esc(ledgerHash) : renderNull("none", esc)}</span>
+        </div>
+        ${entry.device_epoch_id ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key" title="Phone state before wipe or reset">Phone baseline</span>
+          <span class="ov-kv-val ov-hash-mono">${esc(String(entry.device_epoch_id))}</span>
+        </div>` : ""}
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Session</span>
+          <span class="ov-kv-val">${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : `<span class="ov-kv-muted">Not in a session</span>`}</span>
+        </div>
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Run</span>
+          <span class="ov-kv-val">${entry.scenario_run_id ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>` : `<span class="ov-kv-muted">Standalone</span>`}</span>
+        </div>
+      </section>
 
-      <div class="ov-stage-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-          <span class="ov-stage-label">Linked activities</span>
+      <section class="ov-kv-section">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Linked activities</span>
           <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-link">+ Link activity</button>
         </div>
-        ${entry.clock_discrepancy ? `<div class="ov-form-error" style="border-color:var(--ov-warn);color:var(--ov-warn);">Clock mismatch: raw timestamps put this linked activity out of order (${esc(entry.clock_discrepancy.raw_inversion_ms ?? "")} ms). Raw UTC kept.</div>` : ""}
-        ${derived.length
-          ? derived.map((rel) => renderRelationButton({
+        ${entry.clock_discrepancy ? `<div class="ov-insp-error-text" style="color:var(--ov-warn);">Clock mismatch: raw timestamps put this linked activity out of order (${esc(entry.clock_discrepancy.raw_inversion_ms ?? "")} ms). Raw UTC kept.</div>` : ""}
+        ${uniqueDerived.length
+          ? uniqueDerived.map((rel) => renderRelationButton({
             esc,
             rel,
             directionArrow: rel?.direction === "incoming" ? "←" : "→",
@@ -701,27 +772,30 @@ export function renderInspector(opts = {}) {
             deviceLabelById,
             eff,
           })).join("")
-          : `<div>${renderNull("no linked entries", esc)}</div>`}
-      </div>
+          : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no linked entries", esc)}</span></div>`}
+      </section>
 
-      <div class="ov-stage-card ov-reverse-citations" data-ov-reverse-citations="1">
-        <span class="ov-stage-label">Linked from (${reverseCitations.length})</span>
-        ${reverseCitations.length
-          ? reverseCitations.map((cit) => renderRelationButton({
-            esc,
-            rel: cit,
-            directionArrow: "↙",
-            entriesById,
-            deviceLabelById,
-            eff,
-          })).join("")
-          : `<div>${renderNull("no incoming links", esc)}</div>`}
-      </div>
+      ${uniqueReverse.length ? `
+      <section class="ov-kv-section ov-reverse-citations" data-ov-reverse-citations="1">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Linked from (${uniqueReverse.length})</span>
+        </div>
+        ${uniqueReverse.map((cit) => renderRelationButton({
+          esc,
+          rel: cit,
+          directionArrow: "↙",
+          entriesById,
+          deviceLabelById,
+          eff,
+        })).join("")}
+      </section>` : ""}
 
-      <div class="ov-stage-card">
-        <span class="ov-stage-label">Change history</span>
+      <section class="ov-kv-section ov-change-history">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Change history</span>
+        </div>
         <div class="ov-chain-item">
-          <div><strong>v${Number(entry.revision_n || 1)} · Original entry</strong> (${esc(formatEntryKind(entry.entry_kind))})</div>
+          <div><strong>v${Number(entry.revision_n || 1)} · Original entry</strong> <span class="ov-kv-muted">(${esc(formatEntryKind(entry.entry_kind))})</span></div>
           <div class="ov-hash-mono">${esc(entry.recorded_at || "")}</div>
           ${ledgerHash ? `<div class="ov-hash-mono" title="${esc(ledgerHash)}">SHA-256: ${esc(ledgerHash.slice(0, 20))}…</div>` : ""}
         </div>
@@ -731,13 +805,13 @@ export function renderInspector(opts = {}) {
           return `
             <div class="ov-chain-item${isTomb ? " is-tombstone" : ""}">
               <div><strong>v${Number(am?.revision_n || 2)} · ${isTomb ? "Marked invalid (kept for audit)" : "Edited version"}</strong>${am?.practitioner_outcome ? ` · ${esc(practitionerVerdictBadge(am.practitioner_outcome).label)}` : ""}</div>
-              <div>${esc(am?.amendment_reason || am?.retraction_reason || "")}</div>
+              ${(am?.amendment_reason || am?.retraction_reason) ? `<div>${esc(am?.amendment_reason || am?.retraction_reason || "")}</div>` : ""}
               <div class="ov-hash-mono">${esc(am?.recorded_at || "")}</div>
               ${amHash ? `<div class="ov-hash-mono" title="${esc(amHash)}">SHA-256: ${esc(amHash.slice(0, 20))}…</div>` : ""}
             </div>
           `;
         }).join("")}
-      </div>
+      </section>
     `;
   }
 
@@ -748,19 +822,39 @@ export function renderInspector(opts = {}) {
     { id: "lineage", label: "History", title: "Record history, versions, and linked activities" },
   ];
 
+  const footerHtml = retracted ? "" : `
+    <footer class="ov-insp-footer">
+      <form class="ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
+        <div class="ov-insp-footer-label">Practitioner review</div>
+        <div class="ov-rev-actions">
+          ${buttons.map((b) => `<button type="button" class="ov-act-btn" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${e.outcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
+        </div>
+        <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(e.outcome)}">
+        <textarea class="ov-textarea ov-insp-review-note" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(e.note)}</textarea>
+        <div class="ov-insp-footer-btns">
+          <button type="submit" class="ov-btn ov-btn-xs">Save</button>
+          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="insp-save-next">Save &amp; next</button>
+        </div>
+      </form>
+    </footer>
+  `;
+
   const html = `
-    <div class="ov-insp-head" style="display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;">
-      <div class="ov-insp-head-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;">
-        <span class="ov-insp-id" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
-          <span>${esc(e.displayId)}</span>
-          <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
-        </span>
-        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
-      </div>
-      <div class="ov-insp-actions" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;width:100%;min-width:0;">
-        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-amend" title="Save an updated version while keeping the original"${retracted ? " disabled" : ""}>Edit…</button>
-        <button type="button" class="ov-btn ov-btn-danger ov-btn-xs" data-ov-action="open-retract" title="Mark this entry invalid while keeping it for audit"${retracted ? " disabled" : ""}>Mark invalid…</button>
+    <div class="ov-insp-head">
+      <span class="ov-insp-id">
+        <span>${esc(e.displayId)}</span>
+        <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
+      </span>
+      <div class="ov-insp-head-actions">
         <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-bind-single" title="Link this entry to a recording session"${retracted ? " disabled" : ""}>Add to session…</button>
+        <div class="ov-insp-more-wrap" style="position:relative;display:inline-flex;">
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-more-btn" data-ov-action="toggle-insp-more" aria-haspopup="menu" aria-expanded="${moreOpen ? "true" : "false"}" aria-label="More entry actions" title="More entry actions">⋯</button>
+          <div class="ov-insp-more-menu" role="menu"${moreOpen ? "" : " hidden"}>
+            <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-action="open-amend" title="Save an updated version while keeping the original"${retracted ? " disabled" : ""}>Edit…</button>
+            <button type="button" class="ov-insp-more-item is-danger" role="menuitem" data-ov-action="open-retract" title="Mark this entry invalid while keeping it for audit"${retracted ? " disabled" : ""}>Mark invalid…</button>
+          </div>
+        </div>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-inspector" title="Close (\\)" aria-label="Close inspector">×</button>
       </div>
     </div>
     <div class="ov-insp-tabs" role="tablist" aria-label="Inspector sections">
@@ -770,6 +864,7 @@ export function renderInspector(opts = {}) {
       }).join("")}
     </div>
     <div class="ov-insp-body" role="tabpanel" id="ov-insp-panel" aria-labelledby="ov-insp-tab-${activeTab}">${bodyHtml}</div>
+    ${footerHtml}
   `;
 
   if (el) el.innerHTML = html;

@@ -7,9 +7,9 @@ const IP_PORT_RE = /^\d{1,3}(?:\.\d{1,3}){3}:\d+$/;
 
 const DEFAULT_PURPOSE_OPTIONS = [
   { value: "actions_exploratory", label: "Actions", desc: "Exploratory actions capture" },
-  { value: "ground_truth_validation", label: "Validation", desc: "Ground-truth validation set" },
+  { value: "ground_truth_validation", label: "Validation", desc: "Reference validation set" },
   { value: "rehearsal", label: "Rehearsal", desc: "Dry-run rehearsal session" },
-  { value: "synthetic_demo", label: "Demo", desc: "Synthetic demonstration dataset" },
+  { value: "synthetic_demo", label: "Demo", desc: "Example demonstration data" },
 ];
 
 function fallbackEsc(value) {
@@ -43,10 +43,10 @@ export function buildStartSessionModalHtml({ esc, purposeOptions } = {}) {
         <div class="ov-form-field is-full">
           <label for="ov-sn-name">Session name <span class="ov-muted-cell">(optional)</span></label>
           <input class="ov-input" id="ov-sn-name" name="name" type="text" maxlength="160" placeholder="e.g. Case 2026-041 bench run">
-          <span class="ov-field-hint">Leave blank to start capturing immediately and name or refine this session later.</span>
+          <span class="ov-field-hint">Leave blank to start capturing straight away and name this session later.</span>
         </div>
         <div class="ov-form-field is-full">
-          <label for="ov-sn-purpose">Dataset purpose</label>
+          <label for="ov-sn-purpose">Session purpose</label>
           <select class="ov-select" id="ov-sn-purpose" name="dataset_purpose">
             ${opts.map((opt) => {
               const val = String(opt?.value ?? "");
@@ -57,8 +57,8 @@ export function buildStartSessionModalHtml({ esc, purposeOptions } = {}) {
           </select>
         </div>
         <div class="ov-form-field is-full">
-          <label for="ov-sn-notes">Environment / notes <span class="ov-muted-cell">(optional)</span></label>
-          <textarea class="ov-textarea" id="ov-sn-notes" name="environment_notes" maxlength="2000" rows="3" placeholder="Bench setup, cable or wireless notes, network state, phone conditions…"></textarea>
+          <label for="ov-sn-notes">Notes <span class="ov-muted-cell">(optional)</span></label>
+          <textarea class="ov-textarea" id="ov-sn-notes" name="environment_notes" maxlength="2000" rows="3" style="font-family:var(--ov-font-sans);" placeholder="Bench setup, cable or Wi-Fi notes, network state, phone conditions…"></textarea>
         </div>
       </div>
       <div class="ov-modal-foot">
@@ -84,13 +84,13 @@ export function buildBindSessionModalHtml({ esc, sessions = [], selectedIds = []
     <form class="ov-modal-form" id="ov-bind-session-form">
       <div class="ov-amend-notice" role="note">
         <strong>${e(count)} ${noun} selected.</strong>
-        Adding to a recording session saves an edited version — original captured entries and their SHA-256 chain remain untouched.
+        Adding to a recording session saves a new version — the original captured entries remain untouched.
       </div>
       <div class="ov-form-grid">
         <div class="ov-form-field is-full">
           <label for="ov-bind-sess">Recording session</label>
           <select class="ov-select" id="ov-bind-sess" name="session_id">
-            <option value="">(Not in a session — standalone)</option>
+            <option value="">(No session — standalone)</option>
             ${sessionList.map((sess) => {
               const sid = String(sess?.id ?? "");
               const name = String(sess?.name || sid || "Unnamed session");
@@ -101,7 +101,7 @@ export function buildBindSessionModalHtml({ esc, sessions = [], selectedIds = []
         </div>
         <div class="ov-form-field is-full">
           <label for="ov-bind-reason">Reason <span class="ov-muted-cell">(optional)</span></label>
-          <input class="ov-input" id="ov-bind-reason" name="reason" type="text" maxlength="400" placeholder="e.g. Linked to this session after bench capture">
+          <input class="ov-input" id="ov-bind-reason" name="reason" type="text" maxlength="400" placeholder="e.g. Added to this session after bench capture">
         </div>
       </div>
       <div class="ov-modal-foot">
@@ -128,17 +128,17 @@ export function buildEditAliasModalHtml({ esc, device = {} } = {}) {
   if (model) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Model</span><span class="ov-alias-meta-val">${e(model)}</span></div>`);
   if (serial) {
     const serialLabel = IP_PORT_RE.test(serial) ? "Endpoint" : "Serial";
-    metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">${serialLabel}</span><span class="ov-alias-meta-val ov-mono">${e(serial)}</span></div>`);
+    metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">${serialLabel}</span><span class="ov-alias-meta-val ov-mono" style="font-family:var(--ov-font-mono);">${e(serial)}</span></div>`);
   }
-  if (shortId) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Device ID</span><span class="ov-alias-meta-val ov-mono" title="${e(deviceId)}">${e(shortId)}</span></div>`);
+  if (shortId) metaItems.push(`<div class="ov-alias-meta-item"><span class="ov-alias-meta-key">Phone ID</span><span class="ov-alias-meta-val ov-mono" style="font-family:var(--ov-font-mono);" title="${e(deviceId)}">${e(shortId)}</span></div>`);
 
   return `
     <form class="ov-modal-form" id="ov-edit-alias-form" data-device-id="${e(deviceId)}">
       ${metaItems.length ? `<div class="ov-alias-meta-box" aria-label="Phone details">${metaItems.join("")}</div>` : ""}
       <div class="ov-form-grid">
         <div class="ov-form-field is-full">
-          <label for="ov-alias-input">Device alias</label>
-          <input class="ov-input" id="ov-alias-input" name="alias" type="text" maxlength="80" value="${e(currentAlias)}" aria-label="Device alias" placeholder="e.g. Exhibit A — bench phone" required>
+          <label for="ov-alias-input">Phone alias</label>
+          <input class="ov-input" id="ov-alias-input" name="alias" type="text" maxlength="80" value="${e(currentAlias)}" aria-label="Phone alias" placeholder="e.g. Exhibit A — bench phone" required>
           <span class="ov-field-hint">Saved permanently to this phone across Canvas and Journal.</span>
         </div>
       </div>

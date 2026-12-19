@@ -72,6 +72,8 @@ function isFocusedOnRow(target) {
  * @param {({ colId: string, delta: -1|1 }) => void} [handlers.onReorderColumn]
  * @param {() => boolean} [handlers.isAliasEditOpen]
  * @param {() => void} [handlers.closeAliasEdit]
+ * @param {() => boolean} [handlers.isInspectorOpen]
+ * @param {() => void} [handlers.closeInspector]
  * @returns {() => void} unbind cleanup function
  */
 export function bindJournalShortcuts(handlers = {}) {
@@ -99,7 +101,7 @@ export function bindJournalShortcuts(handlers = {}) {
     }
 
     // Strict Escape dismissal stack:
-    // Popovers -> Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal
+    // Popovers -> Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal -> Inspector
     if (key === "Escape") {
       if (handlers.onClosePopovers?.()) {
         e.preventDefault();
@@ -138,6 +140,11 @@ export function bindJournalShortcuts(handlers = {}) {
       if (handlers.isModalOpen?.()) {
         e.preventDefault();
         handlers.closeModal?.();
+        return;
+      }
+      if (handlers.isInspectorOpen?.()) {
+        e.preventDefault();
+        handlers.closeInspector?.();
         return;
       }
       return;

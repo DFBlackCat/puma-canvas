@@ -91,13 +91,17 @@ function normalisePeekItem(raw) {
   const label = String(ev.label || filename || "Evidence").trim();
   const kind = String(ev.kind || "file").trim().toLowerCase();
   const text = String(ev.text || ev.excerpt || ev.preview || "");
-  const probe = `${filename} ${path} ${url}`;
+  const cleanFilename = filename.split(/[?#]/)[0];
+  const cleanPath = path.split(/[?#]/)[0];
+  const cleanUrl = url.split(/[?#]/)[0];
+  const hasImageExt = IMAGE_EXT_RE.test(cleanFilename) || IMAGE_EXT_RE.test(cleanPath) || IMAGE_EXT_RE.test(cleanUrl);
+  const hasTextExt = TEXT_EXT_RE.test(cleanFilename) || TEXT_EXT_RE.test(cleanPath) || TEXT_EXT_RE.test(cleanUrl);
   const isImage = typeof ev.isImage === "boolean"
     ? ev.isImage
-    : (kind.includes("screenshot") || kind.includes("image") || kind.includes("photo") || IMAGE_EXT_RE.test(probe));
+    : (kind.includes("screenshot") || kind.includes("image") || kind.includes("photo") || hasImageExt);
   const isText = typeof ev.isText === "boolean"
-    ? ev.isText
-    : (!isImage && (Boolean(text) || kind.includes("gtl") || kind.includes("log") || kind.includes("xml") || kind.includes("text") || kind.includes("json") || TEXT_EXT_RE.test(probe)));
+    ? (ev.isText || (!isImage && hasTextExt))
+    : (!isImage && (Boolean(text) || kind.includes("gtl") || kind.includes("log") || kind.includes("xml") || kind.includes("text") || kind.includes("json") || hasTextExt));
 
   const entryId = String(
     entry?.display_id || entry?.id || raw.display_id || raw.entry_id || raw.entryId || ""
@@ -172,6 +176,11 @@ function injectPeekStylesOnce() {
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
+.ov-peek-popover {
+  pointer-events: auto;
+  z-index: 9400;
+  font-family: var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+}
 :where(.ov-peek-popover) {
   position: fixed;
   z-index: 9400;
@@ -188,7 +197,7 @@ function injectPeekStylesOnce() {
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
   cursor: pointer;
   overflow: hidden;
-  font: 12px/1.4 "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 12px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   box-sizing: border-box;
 }
 :where(.ov-peek-popover[data-journal-theme="light"]) {
@@ -216,8 +225,7 @@ function injectPeekStylesOnce() {
   flex: 0 0 auto;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
+  font: 600 11px/1.25 var(--ov-font-mono, monospace);
   white-space: nowrap;
   background: var(--ov-bg-subtle, rgba(148, 163, 184, 0.16));
   color: var(--ov-text-secondary, #c3cedc);
@@ -236,7 +244,7 @@ function injectPeekStylesOnce() {
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font: 600 11px/1.3 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 600 11px/1.3 var(--ov-font-mono, monospace);
   white-space: nowrap;
   background: var(--ov-bg-subtle, rgba(121, 184, 255, 0.12));
   color: var(--ov-accent, #79b8ff);
@@ -257,6 +265,19 @@ function injectPeekStylesOnce() {
   background: var(--ov-bg-subtle, #eef2f6);
   border-color: var(--ov-border, #d0d7de);
 }
+.ov-peek-popover .ov-peek-body.is-image,
+.ov-peek-popover[data-journal-theme="light"] .ov-peek-body.is-image {
+  background: #0f172a;
+  border-color: #1e293b;
+  padding: 6px;
+}
+.ov-peek-popover .ov-peek-body.is-image .ov-peek-img {
+  background: #0f172a;
+  border-color: rgba(148, 163, 184, 0.22);
+}
+.ov-peek-popover .ov-peek-body.is-image .ov-peek-status {
+  color: #cbd5e1;
+}
 :where(.ov-peek-img) {
   display: block;
   max-width: 100%;
@@ -272,7 +293,7 @@ function injectPeekStylesOnce() {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  font: 11.5px/1.45 "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 11.5px/1.45 var(--ov-font-mono, monospace);
   color: var(--ov-text-primary, #f0f4f8);
   box-sizing: border-box;
 }
@@ -313,7 +334,7 @@ function injectPeekStylesOnce() {
   border: 1px solid var(--ov-border-strong, #435066);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 600 11px/1 "Inter", "Segoe UI", system-ui, sans-serif;
+  font: 600 11px/1 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   cursor: pointer;
 }
 :where(.ov-peek-vbtn[data-tone="good"]) { border-color: var(--ov-green-border, #2e7d46); color: var(--ov-good, #56d364); background: var(--ov-green-pill-bg, #10261a); }
@@ -519,7 +540,7 @@ export function createHoverPeek({
         <span class="ov-peek-dims"${dimsText ? "" : " hidden"}>${safeEsc(dimsText)}</span>
       </div>
       ${metaParts.length ? `<div class="ov-peek-meta">${metaParts.join("")}</div>` : ""}
-      <div class="ov-peek-body">${bodyHtml}</div>
+      <div class="ov-peek-body${ev.isImage ? " is-image" : ""}">${bodyHtml}</div>
       <div class="ov-peek-foot">
         <span class="ov-peek-hint">Click preview for full viewer</span>
         ${quickBtnsHtml}

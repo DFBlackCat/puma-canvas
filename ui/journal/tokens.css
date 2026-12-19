@@ -4,7 +4,7 @@
    Visual grammar: Airy rounded pills (999px), soft panels (8–10px),
    subtle 1px hairline dividers, zero rigid spreadsheet boxiness.
    WCAG 2.1 AA >= 4.5:1 verified for primary, secondary, muted & pill colours.
-   Chrome budget: #ov-bar-1 (<= 44px) + #ov-bar-2 (<= 42px) <= 86–88px total.
+   Chrome budget: #ov-bar-1 (46px); #ov-bar-2 hidden (0px).
    ========================================================================== */
 
 /* ---- Light Theme Tokens (Default / [data-journal-theme="light"]) ---- */
@@ -29,6 +29,8 @@
 .ov-multi-pop[data-journal-theme="light"],
 .ov-col-filter-pop,
 .ov-col-filter-pop[data-journal-theme="light"],
+.ov-filters-pop,
+.ov-filters-pop[data-journal-theme="light"],
 .ov-modal-backdrop,
 .ov-modal-backdrop[data-journal-theme="light"] {
   color-scheme: light;
@@ -103,7 +105,7 @@
 
   /* Fonts */
   --ov-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --ov-font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  --ov-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Bumped Readable Typography Scale */
   --ov-text-base: 13px;
@@ -125,8 +127,8 @@
   --ov-radius-lg: 12px;
 
   /* Layout Metrics */
-  --ov-bar-1-h: 44px;
-  --ov-bar-2-h: 42px;
+  --ov-bar-1-h: 46px;
+  --ov-bar-2-h: 0px;
   --ov-row-h: 48px;
 }
 
@@ -160,6 +162,7 @@
 .ov-cmd-backdrop[data-journal-theme="dark"],
 .ov-multi-pop[data-journal-theme="dark"],
 .ov-col-filter-pop[data-journal-theme="dark"],
+.ov-filters-pop[data-journal-theme="dark"],
 .ov-modal-backdrop[data-journal-theme="dark"] {
   color-scheme: dark;
 
@@ -232,6 +235,10 @@
 }
 
 /* ---- Row Density Variants ---- */
+#journal-workspace[data-journal-density="clean"],
+.ov-journal-root[data-journal-density="clean"] {
+  --ov-row-h: 44px;
+}
 #journal-workspace[data-journal-density="compact"],
 .ov-journal-root[data-journal-density="compact"] {
   --ov-row-h: 30px;
@@ -272,6 +279,7 @@
 .ov-settings-popover *,
 .ov-multi-pop *,
 .ov-col-filter-pop *,
+.ov-filters-pop *,
 .ov-lightbox-backdrop *,
 .ov-palette-backdrop * {
   box-sizing: border-box;
@@ -584,7 +592,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  flex: 0 1 280px;
+  flex: 1 1 auto;
   overflow: hidden;
 }
 .ov-bar-1-mid {
@@ -727,7 +735,7 @@
   flex: 0 0 auto;
 }
 
-/* Bar 2: Filters, Search, WHERE, View Mode, Density, Order (<= 42px) */
+/* Bar 2: Permanently hidden in single-bar Clean Sheet mode */
 #ov-bar-2,
 .ov-bar-2 {
   width: 100%;
@@ -746,6 +754,10 @@
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+#ov-bar-2[hidden],
+.ov-bar-2[hidden] {
+  display: none !important;
 }
 .ov-bar-2::-webkit-scrollbar {
   display: none;
@@ -2318,8 +2330,8 @@
    Right Collapsible Forensic Inspector Pane
    ========================================================================== */
 .ov-inspector-pane {
-  width: 348px;
-  flex: 0 0 348px;
+  width: 320px;
+  flex: 0 0 320px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2391,10 +2403,11 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 0;
+  background: var(--ov-bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 .ov-stage-card {
   padding: 9px 11px;
@@ -2618,7 +2631,7 @@
    ========================================================================== */
 .ov-settings-popover {
   position: fixed;
-  top: 90px;
+  top: 52px;
   right: 12px;
   width: 320px;
   max-width: calc(100vw - 24px);
@@ -3021,7 +3034,7 @@
     gap: 6px;
   }
   .ov-bar-1-left {
-    flex: 0 1 360px;
+    flex: 1 1 auto;
   }
   .ov-assoc-pill {
     max-width: 255px;
@@ -3132,6 +3145,485 @@
     flex: 0 0 auto;
     border-left: 0;
     border-top: 1px solid var(--ov-border);
+  }
+}
+
+/* ==========================================================================
+   Cycle 7 — "Easier Than Excel" Clean Sheet Overhaul
+   ========================================================================== */
+
+/* Unified Single-Bar Chrome */
+#ov-bar-1,
+.ov-bar-1 {
+  height: 46px;
+  min-height: 46px;
+  max-height: 46px;
+}
+#ov-gtd-overview {
+  display: none !important;
+}
+.ov-icon-btn {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+.ov-ctx-select {
+  max-width: 240px;
+  min-width: 150px;
+  height: 28px;
+  padding: 0 22px 0 10px;
+  font: 600 var(--ov-text-sm)/1.2 var(--ov-font-sans);
+  flex: 0 1 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-bar-1 .ov-search-wrap {
+  flex: 1 1 180px;
+  min-width: 120px;
+  max-width: 300px;
+}
+.ov-bar-1 .ov-search-wrap .ov-input {
+  height: 28px;
+  font-size: var(--ov-text-sm);
+  padding-inline-start: 11px;
+  padding-inline-end: 54px;
+}
+.ov-bar-1-right {
+  gap: 6px;
+}
+
+/* Unified Filters Popover (.ov-filters-pop) */
+.ov-filters-pop {
+  position: fixed;
+  z-index: 9400;
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(76dvh, 620px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--ov-radius-panel);
+  border: 1px solid var(--ov-border-strong);
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-primary);
+  box-shadow: var(--ov-shadow-lg);
+  font-family: var(--ov-font-sans);
+  font-size: var(--ov-text-sm);
+  overflow: hidden;
+  transition: none;
+}
+.ov-filters-pop[hidden] {
+  display: none !important;
+}
+.ov-filters-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+  font: 700 var(--ov-text-sm)/1.2 var(--ov-font-sans);
+  color: var(--ov-text-primary);
+}
+.ov-filters-pop-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ov-filters-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ov-border);
+}
+.ov-filters-sec:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ov-filters-sec-title {
+  font: 700 var(--ov-text-th)/1.2 var(--ov-font-sans);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ov-text-muted);
+}
+.ov-filters-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+.ov-filters-triage-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ov-filters-triage-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+  color: var(--ov-text-secondary);
+  font: 600 var(--ov-text-xs)/1 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: none;
+}
+.ov-filters-triage-pill:hover {
+  background: var(--ov-bg-hover);
+  border-color: var(--ov-border-strong);
+  color: var(--ov-text-primary);
+}
+.ov-filters-triage-pill[aria-pressed="true"],
+.ov-filters-triage-pill.is-active {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+  color: var(--ov-accent);
+}
+.ov-filters-triage-pill:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: 1px;
+}
+.ov-filters-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+}
+
+/* Calm Clean Sheet Grid Styles (Zero vertical lines, zero pill fatigue) */
+.ov-grid-table.is-clean th,
+[data-journal-density="clean"] .ov-grid-table th {
+  padding: 0 12px;
+  background: var(--ov-bg-elevated);
+  border-bottom: 1px solid var(--ov-border);
+  border-right: 0;
+}
+.ov-grid-table.is-clean td,
+[data-journal-density="clean"] .ov-grid-table td {
+  height: auto;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ov-border);
+  border-right: 0;
+  vertical-align: middle;
+}
+.ov-grid-table.is-clean .ov-grid-row:nth-child(even) {
+  background: var(--ov-bg-surface);
+}
+.ov-grid-table.is-clean .ov-grid-row:hover {
+  background: var(--ov-bg-hover);
+}
+.ov-grid-table.is-clean .ov-grid-row.is-selected {
+  background: var(--ov-bg-selected);
+}
+.ov-clean-phone,
+.ov-clean-app {
+  font: 500 var(--ov-text-sm)/1.35 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-clean-sub {
+  font: 400 var(--ov-text-xs)/1.35 var(--ov-font-sans);
+  color: var(--ov-text-muted);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-clean-ev-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 170px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+  color: var(--ov-text-secondary);
+  font: 500 var(--ov-text-badge)/1 var(--ov-font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: none;
+}
+.ov-clean-ev-chip:hover {
+  background: var(--ov-bg-hover);
+  border-color: var(--ov-border-strong);
+  color: var(--ov-text-primary);
+}
+.ov-clean-ev-chip:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: 1px;
+}
+.ov-clean-ev-more {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 4px;
+  font: 600 var(--ov-text-badge)/1 var(--ov-font-sans);
+  color: var(--ov-text-muted);
+  white-space: nowrap;
+}
+.ov-clean-ts {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--ov-font-mono);
+  font-size: var(--ov-text-mono);
+  color: var(--ov-text-secondary);
+}
+
+/* Flat Hairline Inspector Styles */
+#ov-inspector-pane,
+.ov-insp-pane {
+  width: 320px;
+  flex: 0 0 320px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ov-insp-footer {
+  flex: 0 0 auto;
+  position: sticky;
+  bottom: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ov-kv-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ov-border);
+}
+.ov-kv-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 0;
+  align-items: baseline;
+  border-bottom: 1px solid color-mix(in srgb, var(--ov-border) 55%, transparent);
+}
+.ov-kv-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ov-kv-key {
+  font: 600 11px/1.35 var(--ov-font-sans);
+  color: var(--ov-text-muted);
+}
+.ov-kv-val {
+  font: 500 12.5px/1.35 var(--ov-font-sans);
+  color: var(--ov-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ov-kv-val.is-ts {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--ov-font-mono);
+  font-size: 12px;
+}
+.ov-insp-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.ov-insp-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 170px;
+  z-index: 40;
+  background: var(--ov-bg-surface);
+  border: 1px solid var(--ov-border-strong);
+  border-radius: 8px;
+  box-shadow: var(--ov-shadow-md);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ov-insp-more-menu[hidden] {
+  display: none !important;
+}
+.ov-insp-more-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--ov-radius-xs);
+  background: transparent;
+  color: var(--ov-text-primary);
+  font: 500 var(--ov-text-sm)/1.25 var(--ov-font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: none;
+}
+.ov-insp-more-item:hover {
+  background: var(--ov-bg-hover);
+}
+.ov-insp-more-item.is-danger {
+  color: var(--ov-bad);
+}
+.ov-insp-more-item.is-danger:hover {
+  background: var(--ov-red-pill-bg);
+}
+.ov-insp-more-item:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: 1px;
+}
+.ov-insp-inline-add {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ov-accent);
+  font: 600 var(--ov-text-xs)/1.3 var(--ov-font-sans);
+  cursor: pointer;
+  transition: none;
+}
+.ov-insp-inline-add:hover {
+  text-decoration: underline;
+}
+.ov-insp-inline-add:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: 2px;
+}
+
+/* View & Layout Tools Section */
+.ov-settings-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-settings-tools .ov-btn {
+  justify-content: flex-start;
+  border-radius: var(--ov-radius-card);
+}
+
+/* Manual Evidence Attachment Styles */
+.ov-attach-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--ov-radius-card);
+  border: 1px dashed var(--ov-border-control);
+  background: var(--ov-bg-subtle);
+}
+.ov-attach-input {
+  width: 100%;
+  font: 500 var(--ov-text-xs)/1.35 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+}
+.ov-attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ov-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 6px 0 9px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-primary);
+  font: 500 var(--ov-text-badge)/1 var(--ov-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-attach-rm {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ov-text-muted);
+  font: 700 12px/1 var(--ov-font-sans);
+  cursor: pointer;
+  transition: none;
+}
+.ov-attach-rm:hover {
+  background: var(--ov-red-pill-bg);
+  color: var(--ov-bad);
+}
+.ov-attach-rm:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Wide Modal & Dataset Overview Dialog */
+.ov-modal-wide {
+  width: min(920px, 94vw);
+  max-height: min(86dvh, 760px);
+  border-radius: var(--ov-radius-lg);
+  border: 1px solid var(--ov-border-strong);
+  background: var(--ov-bg-surface);
+  box-shadow: var(--ov-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#ov-gtd-modal-body {
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#ov-gtd-modal-body .ov-gtd-overview {
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+@media (max-width: 1440px) {
+  .ov-ctx-select {
+    max-width: 196px;
+    min-width: 132px;
+  }
+  .ov-bar-1 .ov-search-wrap {
+    flex: 1 1 140px;
+    min-width: 108px;
+    max-width: 240px;
+  }
+  #ov-inspector-pane,
+  .ov-insp-pane {
+    width: 288px;
+    flex: 0 0 288px;
   }
 }
 

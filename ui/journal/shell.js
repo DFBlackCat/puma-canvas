@@ -86,16 +86,16 @@ function isHiddenColumn(hiddenColumns, colId) {
 }
 
 /**
- * Mount the 2-bar OpenVAL journal skeleton into the workspace container.
+ * Mount the single-bar OpenVAL journal skeleton into the workspace container.
+ * #ov-bar-2 and inline #ov-gtd-overview remain hidden so maximum vertical space goes to the grid.
  */
 export function renderShellSkeleton(mount) {
   if (!mount) return null;
   mount.classList.add("ov-journal-root");
   mount.innerHTML = `
-    <div class="ov-bar-1" id="ov-bar-1" role="region" aria-label="Session context and triage"></div>
-    <div class="ov-bar-2" id="ov-bar-2" role="region" aria-label="Journal filters and views"></div>
-    <div class="ov-gtd-overview" id="ov-gtd-overview" hidden role="region" aria-label="Dataset overview">
-    </div>
+    <div class="ov-bar-1" id="ov-bar-1" role="region" aria-label="Journal toolbar"></div>
+    <div class="ov-bar-2" id="ov-bar-2" hidden role="region" aria-label="Journal filters and views"></div>
+    <div class="ov-gtd-overview" id="ov-gtd-overview" hidden aria-hidden="true" role="region" aria-label="Dataset overview"></div>
     <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor"></div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
@@ -416,7 +416,8 @@ export function renderGtdOverview({
 }
 
 /**
- * Render the View options popover contents.
+ * Render the View & layout popover contents.
+ * Houses power options cleanly so the main toolbar stays ultra-calm.
  */
 export function renderSettingsPopover({
   esc = defaultEsc,
@@ -428,11 +429,17 @@ export function renderSettingsPopover({
   tzLabel = "",
   timezones = [],
   tzList = [],
+  viewMode = "ledger",
+  sortMode = "physical",
+  activeSession = null,
 } = {}) {
   if (!popoverEl) return;
 
   const theme = prefs?.theme || "auto";
-  const density = prefs?.density || "detailed";
+  const rawDensity = String(prefs?.density || "clean").toLowerCase();
+  const density = rawDensity === "compact" ? "clean" : rawDensity;
+  const activeView = viewMode || "ledger";
+  const isCausal = String(sortMode || "").toLowerCase() === "causal";
   const hoverPreview = Boolean(prefs?.hover_preview);
   const showAudit = Boolean(prefs?.show_system_audit);
   const showRetracted = Boolean(prefs?.show_retracted);
@@ -444,8 +451,42 @@ export function renderSettingsPopover({
 
   popoverEl.innerHTML = `
     <div class="ov-settings-head">
-      <strong>View options</strong>
-      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-close-settings="1" aria-label="Close view options">×</button>
+      <strong>View &amp; layout</strong>
+      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-close-settings="1" aria-label="Close view and layout menu">×</button>
+    </div>
+
+    <div class="ov-settings-sec">
+      <div class="ov-settings-title">Sheet mode</div>
+      <div class="ov-seg ov-seg-full" role="group" aria-label="Sheet mode">
+        ${[
+          { id: "clean", label: "Clean" },
+          { id: "detailed", label: "Detailed" },
+          { id: "technical", label: "Technical" },
+        ].map((d) => `
+          <button type="button" class="ov-seg-btn" data-ov-set-density="${d.id}" aria-pressed="${density === d.id ? "true" : "false"}">${d.label}</button>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="ov-settings-sec">
+      <div class="ov-settings-title">Layout</div>
+      <div class="ov-seg ov-seg-full" role="group" aria-label="Layout">
+        ${[
+          { id: "ledger", label: "Ledger" },
+          { id: "runs", label: "Run-Step" },
+          { id: "apps", label: "App-Grouped" },
+        ].map((v) => `
+          <button type="button" class="ov-seg-btn" data-ov-view="${v.id}" aria-pressed="${activeView === v.id ? "true" : "false"}">${v.label}</button>
+        `).join("")}
+      </div>
+    </div>
+
+    <div class="ov-settings-sec">
+      <div class="ov-settings-title">Order</div>
+      <div class="ov-seg ov-seg-full" role="group" aria-label="Entry order">
+        <button type="button" class="ov-seg-btn" data-ov-action="toggle-sort" data-ov-sort="physical" aria-pressed="${isCausal ? "false" : "true"}">Time order</button>
+        <button type="button" class="ov-seg-btn" data-ov-action="toggle-sort" data-ov-sort="causal" aria-pressed="${isCausal ? "true" : "false"}">Linked order</button>
+      </div>
     </div>
 
     <div class="ov-settings-sec">
@@ -458,25 +499,22 @@ export function renderSettingsPopover({
     </div>
 
     <div class="ov-settings-sec">
-      <div class="ov-settings-title">Row density</div>
-      <div class="ov-seg ov-seg-full" role="group" aria-label="Row density">
-        ${[
-          { id: "compact", label: "Compact" },
-          { id: "detailed", label: "Detailed" },
-          { id: "technical", label: "Technical" },
-        ].map((d) => `
-          <button type="button" class="ov-seg-btn" data-ov-set-density="${d.id}" aria-pressed="${density === d.id ? "true" : "false"}">${d.label}</button>
-        `).join("")}
-      </div>
-    </div>
-
-    <div class="ov-settings-sec">
       <div class="ov-settings-title">Time zone</div>
       <div class="ov-settings-tz-row">
         <span class="ov-settings-tz-val" id="ov-settings-tz-label">${esc(tzDisplay)}</span>
         <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-global-settings">Change in Settings…</button>
       </div>
       <div class="ov-settings-hint">Applies across Build, Journal, and exports.</div>
+    </div>
+
+    <div class="ov-settings-sec">
+      <div class="ov-settings-title">Tools</div>
+      <div class="ov-settings-tools">
+        <button type="button" class="ov-btn ov-btn-sm" data-ov-action="open-gtd-modal">Dataset overview…</button>
+        ${activeSession
+          ? `<button type="button" class="ov-btn ov-btn-sm ov-btn-live" data-ov-action="stop-session">Stop recording</button>`
+          : `<button type="button" class="ov-btn ov-btn-sm" data-ov-action="start-session">Start session…</button>`}
+      </div>
     </div>
 
     <div class="ov-settings-sec">
@@ -513,8 +551,8 @@ export function renderStatusBar({
   total = 0,
   filteredTotal,
   selectedCount = 0,
-  sortMode = "utc",
-  recordScope = "practitioner",
+  sortMode = "physical",
+  recordScope = "effective_only",
   tz = "Europe/London",
   clockCount = 0,
   showAudit = false,

@@ -10,8 +10,10 @@ revision rows via ``amends_entry_id`` / ``supersedes_entry_id``.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -217,7 +219,7 @@ CREATE TABLE IF NOT EXISTS journal_workspace_state (
   sort_spec_json TEXT NOT NULL DEFAULT '[{"col":"started_at","dir":"desc"}]',
   hidden_columns_json TEXT NOT NULL DEFAULT '[]',
   column_order_json TEXT NOT NULL DEFAULT '[]',
-  density TEXT NOT NULL DEFAULT 'compact',
+  density TEXT NOT NULL DEFAULT 'clean',
   theme TEXT NOT NULL DEFAULT 'auto',
   hover_preview INTEGER NOT NULL DEFAULT 1,
   show_system_audit INTEGER NOT NULL DEFAULT 0,
@@ -917,6 +919,85 @@ def record_automated_action(
         })
 
 
+_ALLOWED_ATTACHMENT_SUFFIXES = _ALLOWED_SNIPPET_SUFFIXES | frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"})
+_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+_MAX_TOTAL_ATTACHMENTS_BYTES = 20 * 1024 * 1024
+
+
+def _save_manual_attachments(attachments: Any) -> list[dict[str, Any]]:
+    """Persist base64-encoded user evidence attachments strictly inside DATA/journal_attachments/."""
+    if not isinstance(attachments, list) or not attachments:
+        return []
+    if len(attachments) > 12:
+        raise ValueError("Attach at most 12 files per save.")
+    dest_dir = (wb.DATA / "journal_attachments").resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    saved_refs: list[dict[str, Any]] = []
+    total_bytes = 0
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        raw_name = str(item.get("filename") or item.get("name") or "").strip()
+        base_name = Path(raw_name.replace("\\", "/")).name
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(base_name).stem).strip("._-") or "evidence"
+        suffix = Path(base_name).suffix.lower()
+        if suffix not in _ALLOWED_ATTACHMENT_SUFFIXES:
+            raise ValueError(
+                f"Unsupported attachment type '{suffix or '<none>'}'. "
+                f"Allowed: {', '.join(sorted(_ALLOWED_ATTACHMENT_SUFFIXES))}"
+            )
+        b64 = str(item.get("content_base64") or item.get("data_base64") or "").strip()
+        if "," in b64 and b64.lower().startswith("data:"):
+            b64 = b64.split(",", 1)[1].strip()
+        if not b64:
+            raise ValueError(f"Attachment '{base_name}' is empty.")
+        try:
+            blob = base64.b64decode(b64, validate=True)
+        except Exception as exc:
+            raise ValueError(f"Attachment '{base_name}' is not valid base64 data.") from exc
+        if not blob:
+            raise ValueError(f"Attachment '{base_name}' is empty.")
+        if len(blob) > _MAX_ATTACHMENT_BYTES:
+            raise ValueError(f"Attachment '{base_name}' exceeds the 15 MB limit.")
+        total_bytes += len(blob)
+        if total_bytes > _MAX_TOTAL_ATTACHMENTS_BYTES:
+            raise ValueError("Combined attachment size exceeds the 20 MB limit.")
+        safe_filename = f"{safe_stem[:64]}{suffix}"
+        stored_name = f"{uuid.uuid4().hex[:12]}_{safe_filename}"
+        out_path = (dest_dir / stored_name).resolve()
+        if not out_path.is_relative_to(dest_dir):
+            raise PermissionError("Attachment path escaped storage directory.")
+        out_path.write_bytes(blob)
+        sha256 = hashlib.sha256(blob).hexdigest()
+        explicit_kind = str(item.get("kind") or "").strip().lower()
+        if explicit_kind in {"screenshot", "log", "xml", "json", "csv", "pdf", "attachment"}:
+            kind = explicit_kind
+        elif suffix in _IMAGE_MIME_TYPES:
+            kind = "screenshot"
+        elif suffix in {".log", ".txt"}:
+            kind = "log"
+        elif suffix == ".xml":
+            kind = "xml"
+        elif suffix in {".json", ".jsonl"}:
+            kind = "json"
+        elif suffix == ".csv":
+            kind = "csv"
+        elif suffix == ".pdf":
+            kind = "pdf"
+        else:
+            kind = "attachment"
+        saved_refs.append({
+            "kind": kind,
+            "filename": safe_filename,
+            "label": safe_filename,
+            "path": str(out_path),
+            "sha256": sha256,
+            "byte_size": len(blob),
+            "source": "practitioner_upload",
+        })
+    return saved_refs
+
+
 def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str, Any]:
     """Append a manual practitioner activity entry (standalone or linked to a named session)."""
     if not isinstance(body, dict):
@@ -967,6 +1048,9 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         truth_domain = str(body.get("truth_domain") or "observed").strip().lower()
         if truth_domain not in VALID_TRUTH_DOMAINS:
             truth_domain = "observed"
+        uploaded_refs = _save_manual_attachments(body.get("attachments"))
+        base_refs = body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else []
+        merged_refs = [*base_refs, *uploaded_refs]
         return _insert_entry_row(db, {
             "entry_kind": "manual_activity",
             "device_id": device_id,
@@ -993,7 +1077,7 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "practitioner_outcome": outcome,
             "practitioner_note": note,
             "practitioner_reviewed_at": _now() if outcome != "unreviewed" else "",
-            "evidence_refs": body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else [],
+            "evidence_refs": merged_refs,
             "source_key": source_key,
             "origin_class": origin_class,
             "truth_domain": truth_domain,
@@ -1069,6 +1153,9 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             if (outcome != "unreviewed" or "practitioner_outcome" in body or "practitioner_note" in body)
             else latest_dict["practitioner_reviewed_at"]
         )
+        uploaded_refs = _save_manual_attachments(body.get("attachments"))
+        existing_refs = body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else latest_dict["evidence_refs"]
+        merged_refs = [*existing_refs, *uploaded_refs]
         return _insert_entry_row(db, {
             "entry_kind": "amendment",
             "device_id": str(body.get("device_id") or latest_dict["device_id"]),
@@ -1101,7 +1188,7 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             "practitioner_outcome": outcome,
             "practitioner_note": note,
             "practitioner_reviewed_at": reviewed_at,
-            "evidence_refs": body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else latest_dict["evidence_refs"],
+            "evidence_refs": merged_refs,
             "amends_entry_id": root_id,
             "root_entry_id": root_id,
             "supersedes_entry_id": latest_dict["id"],
@@ -1588,9 +1675,9 @@ def update_workspace_state(patch: dict[str, Any]) -> dict[str, Any]:
         sets.append("column_order_json = ?")
         vals.append(json.dumps(cleaned_order))
     if "density" in patch:
-        dens = str(patch["density"] or "detailed").strip().lower()
-        if dens not in {"compact", "detailed", "technical", "comfortable", "spacious"}:
-            dens = "detailed"
+        dens = str(patch["density"] or "clean").strip().lower()
+        if dens not in {"clean", "compact", "detailed", "technical", "comfortable", "spacious"}:
+            dens = "clean"
         sets.append("density = ?")
         vals.append(dens)
     if "theme" in patch:

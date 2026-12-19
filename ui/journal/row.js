@@ -238,6 +238,7 @@ function orderRowCols(cols, columnOrder) {
 
   const ordered = [];
   const used = new Set();
+  const hasExplicitPhoneApp = columnOrder.some((raw) => String(raw || "").trim() === "phone_app");
   for (const rawId of columnOrder) {
     const id = String(rawId || "").trim();
     if (!id || id === "chk") continue;
@@ -245,6 +246,9 @@ function orderRowCols(cols, columnOrder) {
     if (!matchedId) {
       const alias = columnAliasId(id);
       if (alias && byId.has(alias)) matchedId = alias;
+    }
+    if (!matchedId && !hasExplicitPhoneApp && (id === "device" || id === "app") && byId.has("phone_app") && !used.has("phone_app")) {
+      matchedId = "phone_app";
     }
     if (!matchedId || used.has(matchedId)) continue;
     used.add(matchedId);
@@ -313,8 +317,97 @@ function fallbackStatePill(entry, retracted, outcome) {
 
 function normaliseDensity(density) {
   const s = String(density || "detailed").toLowerCase();
-  if (s === "compact" || s === "technical") return s;
+  if (s === "clean" || s === "compact" || s === "technical") return s;
   return "detailed";
+}
+
+function extractCleanTime(rawTs, formattedFull, tz) {
+  const full = String(formattedFull || "").trim();
+  const match = full.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
+  if (match) {
+    return match[1].padStart(8, "0");
+  }
+  if (rawTs) {
+    const date = new Date(rawTs);
+    if (!Number.isNaN(date.getTime())) {
+      try {
+        const opts = {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        };
+        if (tz && typeof tz === "string" && tz !== "local") {
+          opts.timeZone = tz;
+        }
+        return new Intl.DateTimeFormat("en-GB", opts).format(date).replace(/^24:/, "00:");
+      } catch {
+        const h = String(date.getHours()).padStart(2, "0");
+        const m = String(date.getMinutes()).padStart(2, "0");
+        const s = String(date.getSeconds()).padStart(2, "0");
+        return `${h}:${m}:${s}`;
+      }
+    }
+  }
+  return full || String(rawTs || "—");
+}
+
+function resolveCleanOriginText(entry) {
+  const orig = String(
+    entry?.effective_origin_class
+    || entry?.origin_class
+    || (entry?.entry_kind === "manual_activity"
+      ? "manual_observation"
+      : entry?.entry_kind === "lifecycle_event"
+        ? "system_audit"
+        : "automated_synthesis"),
+  );
+  if (orig === "manual_observation") return "Manual note";
+  if (orig === "system_audit") return "System event";
+  if (orig === "environmental") return "Environmental";
+  if (orig === "imported_artifact") return "Imported";
+  return "Auto-recorded";
+}
+
+function extractPrimaryParamDetail(params) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return "";
+  const preferredKeys = ["url", "uri", "target", "recipient", "query", "text", "screen", "package", "package_name"];
+  for (const key of preferredKeys) {
+    const val = params[key];
+    if (val === null || val === undefined || val === "" || typeof val === "object") continue;
+    return truncateText(String(val), 56);
+  }
+  for (const [rawKey, rawVal] of Object.entries(params)) {
+    if (IGNORED_PARAM_KEYS.has(String(rawKey).toLowerCase())) continue;
+    if (rawVal === null || rawVal === undefined || rawVal === "" || typeof rawVal === "object") continue;
+    return truncateText(String(rawVal), 56);
+  }
+  return "";
+}
+
+export function renderCleanEvidenceChip(entry, { esc = fallbackEsc } = {}) {
+  const refs = Array.isArray(entry?.evidence_refs) ? entry.evidence_refs : [];
+  if (!refs.length) return '<span class="ov-muted-cell">—</span>';
+
+  let primaryIdx = refs.findIndex((ref) => classifyEvidenceKind(ref) === "image");
+  if (primaryIdx < 0) primaryIdx = 0;
+
+  const primaryRef = refs[primaryIdx];
+  const primaryKind = classifyEvidenceKind(primaryRef);
+  const meta = EVIDENCE_GROUPS.find((g) => g.key === primaryKind) || EVIDENCE_GROUPS[3];
+  const rawName = primaryRef?.path || primaryRef?.filename || primaryRef?.name || primaryRef?.run_id || primaryRef?.kind || meta.singular;
+  const filename = fileBasename(rawName);
+  const extraCount = refs.length - 1;
+  const allNames = refs.map((r) => fileBasename(r?.path || r?.filename || r?.name || r?.run_id || r?.kind || "artefact")).filter(Boolean);
+  const ariaLabel = extraCount > 0
+    ? `Inspect ${filename} and ${extraCount} more ${extraCount === 1 ? "artefact" : "artefacts"}`
+    : `Inspect ${filename}`;
+  const titleText = allNames.length ? allNames.join(", ") : ariaLabel;
+  const moreHtml = extraCount > 0
+    ? `<span class="ov-ev-more" aria-hidden="true">+${extraCount}</span>`
+    : "";
+
+  return `<button type="button" class="ov-ev-icon-chip ov-ev-file-chip is-${meta.key}" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${primaryIdx}" aria-label="${esc(ariaLabel)}" title="${esc(titleText)}">${meta.svg}<span class="ov-ev-filename">${esc(filename)}</span>${moreHtml}</button>`;
 }
 
 function normalizeVerdictKey(value) {
@@ -442,6 +535,23 @@ function buildActivityCellHtml(entry, {
   retracted,
   retractionReason,
 }) {
+  if (density === "clean") {
+    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span></div>`;
+    if (errMsg) {
+      return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(errMsg)}">Error: ${esc(truncateText(errMsg, 84))}</span></div>`;
+    }
+    if (retracted) {
+      const removedText = retractionReason
+        ? `Removed: ${truncateText(retractionReason, 72)}`
+        : "Removed";
+      return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(retractionReason || removedText)}">${esc(removedText)}</span></div>`;
+    }
+    const originText = resolveCleanOriginText(entry);
+    const primaryDetail = extractPrimaryParamDetail(params);
+    const subText = primaryDetail ? `${originText} · ${primaryDetail}` : originText;
+    return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-meta" title="${esc(subText)}">${esc(subText)}</span></div>`;
+  }
+
   const sessionPill = sessId
     ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(sessId)}" title="Filter to session">${esc(plainLabel(sessName || sessId))}</button>`
     : "";
@@ -548,6 +658,7 @@ export function renderEntryRow(entry, ctx = {}) {
   const devLabel = String(entry?.device_display_label || entry?.device_label || devId);
   const appLabel = String(entry?.app_name || entry?.app_id || "");
   const appSvg = safeAppIcon(entry?.app_id, entry?.app_name);
+  const hideAppInCombined = Boolean(ctx.hideAppInCombined);
 
   const origin = typeof ctx.originChipInfo === "function"
     ? ctx.originChipInfo(entry)
@@ -562,8 +673,16 @@ export function renderEntryRow(entry, ctx = {}) {
         return `<td role="gridcell" class="is-${esc(col.id)} is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
 
       case "ts":
-      case "timestamp":
+      case "timestamp": {
+        if (density === "clean") {
+          const rawTs = entry?.started_at || entry?.recorded_at;
+          const cleanTime = extractCleanTime(rawTs, tsStr, tz);
+          const timeTitle = tsStr || String(rawTs || "");
+          const durHtml = durStr ? `<span class="ov-ts-sub">${esc(durStr)}</span>` : "";
+          return `<td role="gridcell" class="is-${esc(col.id)} is-ts" title="${esc(timeTitle)}"><div class="ov-ts-stack"><span class="ov-ts-clean" style="font-variant-numeric: tabular-nums; white-space: nowrap;">${esc(cleanTime)}</span>${durHtml}</div></td>`;
+        }
         return `<td role="gridcell" class="is-${esc(col.id)} is-ts"><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span></div></td>`;
+      }
 
       case "device":
         if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
@@ -571,6 +690,17 @@ export function renderEntryRow(entry, ctx = {}) {
 
       case "app":
         return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-app-cell" title="${esc(appLabel)}">${appSvg}${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
+
+      case "phone_app": {
+        const phoneLine = devLabel
+          ? `<span class="ov-clean-phone"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span>${esc(devLabel)}<button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span>`
+          : '<span class="ov-muted-cell">—</span>';
+        const appLine = !hideAppInCombined && appLabel
+          ? `<span class="ov-clean-app">${appSvg}<span>${esc(appLabel)}</span></span>`
+          : "";
+        const combinedTitle = [devLabel, hideAppInCombined ? "" : appLabel].filter(Boolean).join(" · ");
+        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(combinedTitle)}"><div class="ov-clean-phone-app">${phoneLine}${appLine}</div></td>`;
+      }
 
       case "activity":
         return `<td role="gridcell" class="is-${esc(col.id)}">${buildActivityCellHtml(entry, {
@@ -602,7 +732,7 @@ export function renderEntryRow(entry, ctx = {}) {
         })}</td>`;
 
       case "evidence":
-        return `<td role="gridcell" class="is-${esc(col.id)}">${renderEvidenceIcons(entry, { esc })}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}">${density === "clean" ? renderCleanEvidenceChip(entry, { esc }) : renderEvidenceIcons(entry, { esc })}</td>`;
 
       case "review":
       case "verdict": {
@@ -613,7 +743,18 @@ export function renderEntryRow(entry, ctx = {}) {
           const isSelected = po === optKey;
           return `<option value="${esc(optKey)}"${isSelected ? " selected" : ""}>${esc(optLabel)}</option>`;
         }).join("");
-        return `<td role="gridcell" class="${reviewCls}"><span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select="1" data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Review verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span></td>`;
+        const wrapHtml = `<span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select="1" data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Review verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span>`;
+        if (density === "clean") {
+          const ro = String(entry?.run_outcome || "").toLowerCase();
+          const hasNonZeroExit = entry?.exit_code !== null && entry?.exit_code !== undefined && entry?.exit_code !== "" && Number.isFinite(Number(entry.exit_code)) && Number(entry.exit_code) !== 0;
+          const execFailed = !retracted
+            && po === "unreviewed"
+            && (ro === "failed" || ro === "error" || hasNonZeroExit || (st && st.tone === "bad" && String(st.label || "").toLowerCase() === "failed"));
+          if (execFailed) {
+            return `<td role="gridcell" class="${reviewCls}"><div class="ov-verdict-stack">${wrapHtml}<span class="ov-exec-failed-note" title="Execution failed while status is still unreviewed">Exec failed</span></div></td>`;
+          }
+        }
+        return `<td role="gridcell" class="${reviewCls}">${wrapHtml}</td>`;
       }
 
       case "notes":

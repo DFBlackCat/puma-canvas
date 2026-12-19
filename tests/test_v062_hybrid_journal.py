@@ -1148,6 +1148,51 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             finally:
                 wb.DATA = old_data
 
+    def test_manual_entry_and_amend_file_attachments(self) -> None:
+        import base64
+        with tempfile.TemporaryDirectory() as td:
+            old_data = wb.DATA
+            wb.DATA = Path(td)
+            try:
+                wb.setup()
+                png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+                log_bytes = b"13:01:13 INFO manual note check\n"
+                with self.assertRaises(ValueError):
+                    journal_store.add_manual_entry({
+                        "activity": "Bad upload",
+                        "attachments": [{"filename": "bad.exe", "content_base64": base64.b64encode(b"MZ").decode()}],
+                    })
+                entry = journal_store.add_manual_entry({
+                    "activity": "Manual photo capture",
+                    "app_name": "Camera",
+                    "attachments": [
+                        {"filename": "photo check.png", "content_base64": base64.b64encode(png_bytes).decode()},
+                        {"filename": "capture.log", "content_base64": base64.b64encode(log_bytes).decode()},
+                    ],
+                })
+                refs = entry["evidence_refs"]
+                self.assertEqual(len(refs), 2)
+                self.assertEqual(refs[0]["kind"], "screenshot")
+                self.assertEqual(refs[1]["kind"], "log")
+                self.assertTrue(Path(refs[0]["path"]).resolve().is_relative_to((wb.DATA / "journal_attachments").resolve()))
+                ver = journal_store.verify_evidence_file(refs[0]["path"], refs[0]["sha256"])
+                self.assertTrue(ver["hash_match"])
+                img_bytes, media, _ = journal_store.read_evidence_image(refs[0]["path"])
+                self.assertEqual(img_bytes, png_bytes)
+                self.assertEqual(media, "image/png")
+                snip = journal_store.read_evidence_snippet(refs[1]["path"])
+                self.assertIn("manual note check", snip["snippet"])
+
+                amended = journal_store.amend_entry(entry["id"], {
+                    "reason": "Added extra log",
+                    "expected_revision": 1,
+                    "attachments": [{"filename": "extra.xml", "content_base64": base64.b64encode(b"<ui/>").decode()}],
+                })
+                self.assertEqual(len(amended["evidence_refs"]), 3)
+                self.assertEqual(amended["evidence_refs"][2]["kind"], "xml")
+            finally:
+                wb.DATA = old_data
+
 
 if __name__ == "__main__":
     unittest.main()
