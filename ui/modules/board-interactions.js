@@ -11,9 +11,24 @@ export function bindBoardInteractions({
   const vp = $("#canvas-viewport");
   vp.addEventListener("click", event => {
     const button = event.target.closest("[data-assign-blueprint-role]");
-    if (!button || guardMatchingRunOverlayEdit("assign a blueprint role")) return;
-    const nodeId = button.closest("[data-node-id]")?.dataset.nodeId;
-    if (nodeId) void openNodeConfig(nodeId, {focusField:"bp_role:"+button.dataset.assignBlueprintRole});
+    if (button) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (guardMatchingRunOverlayEdit("assign a blueprint role")) return;
+      const nodeId = button.dataset.bpNodeId || button.closest("[data-node-id]")?.dataset.nodeId;
+      if (nodeId) openQuickDevicePicker(nodeId, button, { bpRoleId: button.dataset.assignBlueprintRole });
+      return;
+    }
+    const quickBtn = event.target.closest("button[data-quick-device]");
+    if (quickBtn) {
+      event.stopPropagation();
+      event.preventDefault();
+      // Pointer single-clicks open on pointerup (so dragging from the pill still works);
+      // detail === 0 handles keyboard Enter/Space and programmatic clicks.
+      if (event.detail !== 0) return;
+      if (guardMatchingRunOverlayEdit("change device assignment")) return;
+      if (quickBtn.dataset.quickDevice) openQuickDevicePicker(quickBtn.dataset.quickDevice, quickBtn);
+    }
   });
   const dropLane = event => event.target.closest("[data-phone-lane]");
   const clearLaneHighlights = () => $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
@@ -415,7 +430,10 @@ export function bindBoardInteractions({
 
   // Double-click box -> contextual configuration card; double-click empty canvas -> quick action search
   vp.addEventListener("dblclick", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role]")) return;
+    if (e.target.closest("[data-assign-blueprint-role], .ic-node-phone-picker")) {
+      e.stopPropagation();
+      return;
+    }
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, [data-inspect-exec-node], .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) return;
     const bpToggle = e.target.closest("[data-bp-toggle]");
     if (bpToggle) {
@@ -484,19 +502,72 @@ export function bindBoardInteractions({
     spawnActionNode(btn.dataset.qsApp, btn.dataset.qsAction, pt.x - 75, pt.y - 20);
   });
   $("#quick-device-pop")?.addEventListener("click", (e) => {
+    const openPhonesBtn = e.target.closest("[data-qd-open-phones]");
+    if (openPhonesBtn) {
+      $("#quick-device-pop").hidden = true;
+      pointerState.quickDeviceNodeId = "";
+      pointerState.quickDeviceBpRoleId = "";
+      $("#device-pill")?.click();
+      return;
+    }
+    const clearBtn = e.target.closest("[data-qd-clear]");
     const btn = e.target.closest("[data-qd-pick]");
-    if (!btn || !pointerState.quickDeviceNodeId) return;
+    if ((!clearBtn && !btn) || !pointerState.quickDeviceNodeId) return;
     if (guardMatchingRunOverlayEdit("change device assignment")) return;
-    const node = state.scenario.nodes.find((n) => n.id === pointerState.quickDeviceNodeId);
+    const nodeId = pointerState.quickDeviceNodeId;
+    const bpRoleId = pointerState.quickDeviceBpRoleId || "";
+    const node = state.scenario.nodes.find((n) => n.id === nodeId);
     if (node) {
       snapshotHistory();
-      const roleId = btn.dataset.qdRole;
-      if (roleId) node.device_role_id = roleId; else delete node.device_role_id;
-      node.device_id = roleId ? (state.scenario.phone_roles || []).find(r => r.role_id===roleId)?.device_id || "" : btn.dataset.qdPick;
+      if (bpRoleId) {
+        node.blueprint = node.blueprint || {};
+        node.blueprint.role_bindings = node.blueprint.role_bindings || {};
+        const firstRoleId = node.blueprint.pinned_snapshot?.roles?.[0]?.id || "";
+        if (clearBtn) {
+          node.blueprint.role_bindings[bpRoleId] = "";
+          if (node.blueprint.scenario_role_ids) {
+            delete node.blueprint.scenario_role_ids[bpRoleId];
+          }
+        } else {
+          const roleId = btn.dataset.qdRole || "";
+          if (roleId) {
+            node.blueprint.scenario_role_ids = node.blueprint.scenario_role_ids || {};
+            node.blueprint.scenario_role_ids[bpRoleId] = roleId;
+            const planRole = (state.scenario.phone_roles || []).find((r) => r.role_id === roleId);
+            node.blueprint.role_bindings[bpRoleId] = planRole?.device_id || "";
+          } else {
+            if (node.blueprint.scenario_role_ids) {
+              delete node.blueprint.scenario_role_ids[bpRoleId];
+            }
+            node.blueprint.role_bindings[bpRoleId] = btn.dataset.qdPick || "";
+          }
+        }
+        if (firstRoleId && bpRoleId === firstRoleId) {
+          node.device_id = node.blueprint.role_bindings[bpRoleId] || "";
+        }
+      } else if (clearBtn) {
+        node.device_id = "";
+        delete node.device_role_id;
+      } else {
+        const roleId = btn.dataset.qdRole || "";
+        if (roleId) {
+          node.device_role_id = roleId;
+          const planRole = (state.scenario.phone_roles || []).find((r) => r.role_id === roleId);
+          node.device_id = planRole?.device_id || "";
+        } else {
+          delete node.device_role_id;
+          node.device_id = btn.dataset.qdPick || "";
+        }
+      }
     }
     $("#quick-device-pop").hidden = true;
     pointerState.quickDeviceNodeId = "";
+    pointerState.quickDeviceBpRoleId = "";
     renderCanvas();
+    const restoreTarget = bpRoleId
+      ? ($(`.ic-node[data-node-id="${CSS.escape(nodeId)}"] button[data-assign-blueprint-role="${CSS.escape(bpRoleId)}"]`) || $(`.ic-node[data-node-id="${CSS.escape(nodeId)}"]`))
+      : ($(`button[data-quick-device="${CSS.escape(nodeId)}"]`) || $(`.ic-node[data-node-id="${CSS.escape(nodeId)}"]`));
+    restoreTarget?.focus?.({ preventScroll: true });
     void validateCurrentScenario(true);
     void refreshNextCompat();
   });

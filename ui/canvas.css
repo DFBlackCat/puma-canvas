@@ -1377,6 +1377,73 @@ body {
   color: var(--ic-text);
 }
 
+.ic-node-phone-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px 6px;
+  font: inherit;
+  line-height: 1.25;
+  text-align: left;
+  border-radius: 999px;
+  border: 1px solid var(--ic-border);
+  background: var(--ic-surface-subtle);
+  color: var(--ic-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ic-node-phone.ic-node-phone-picker {
+  max-width: 128px;
+  margin: 0;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.ic-bp-pill.ic-node-phone-picker {
+  max-width: 190px;
+  border-radius: 5px;
+  background: var(--ic-surface-muted);
+  color: var(--ic-pressed);
+  font-size: var(--ic-fs-xs);
+  padding: 2px 7px;
+}
+
+.ic-node-phone-picker:hover {
+  background: var(--ic-info-wash);
+  border-color: var(--ic-info-border);
+  color: var(--ic-accent-ink);
+}
+
+.ic-node-phone-picker:focus-visible {
+  outline: 2px solid var(--ic-accent);
+  outline-offset: 1px;
+  border-color: var(--ic-accent);
+}
+
+.ic-node-phone-picker .ic-dot {
+  flex: 0 0 auto;
+}
+
+.ic-node-phone-label,
+.ic-bp-pill.ic-node-phone-picker > span:not(.ic-dot):not(.ic-node-phone-caret) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ic-node-phone-caret {
+  flex: 0 0 auto;
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.72;
+}
+
 .ic-node.ic-node-incomplete {
   border-top: 2px solid var(--ic-warn);
 }

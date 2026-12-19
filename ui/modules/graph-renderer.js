@@ -245,10 +245,8 @@ export function createGraphRenderer({
       const handset = dev ? phoneDisplayName(dev,state.devices) : "No assigned phone";
       const lbl = planRole ? `${planRole.label} · ${handset}` : dev ? handset : `Map ${r.label}`;
       const text=esc(roles.length > 1 ? `${r.label}: ${lbl}` : lbl);
-      const dot=`<span class="ic-dot" style="background-color:${esc(col)}"></span> `;
-      return did
-        ? `<span class="ic-bp-pill" title="${esc(lbl)}">${dot}${text}</span>`
-        : `<button type="button" class="ic-bp-pill" data-assign-blueprint-role="${esc(r.id)}" aria-label="${esc("Assign phone: "+(planRole?.label || r.label || r.id))}" title="${esc(lbl)}">${dot}${text}</button>`;
+      const dot=`<span class="ic-dot" style="background-color:${esc(col)}"></span>`;
+      return `<button type="button" class="ic-bp-pill ic-node-phone-picker" data-assign-blueprint-role="${esc(r.id)}" data-bp-node-id="${esc(n.id)}" aria-haspopup="menu" aria-label="${esc("Select phone for " + (planRole?.label || r.label || r.id))}" title="${esc(lbl)} · Click to select phone">${dot}<span>${text}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button>`;
     });
     const paramValues = bp.param_values || {};
     const paramPills = (snap.exposed_params || []).slice(0, density === "technical" ? 4 : 2).map((p) => {
@@ -1053,8 +1051,7 @@ export function createGraphRenderer({
           data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
           `<div class="ic-node-head"><div class="ic-node-title">${esc(n.label)}</div></div>` +
-          `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><span class="ic-node-phone" data-quick-device="${esc(n.id)}"
-          title="${esc(phoneLabel)} · Choose phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span>${esc(phoneLabel)}</span></div>` +
+          `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
           `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div></div>`;
       }
@@ -1173,7 +1170,7 @@ export function createGraphRenderer({
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
         `<div class="ic-node-head">${compactHeadIcon}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
         `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
-        `<span class="ic-node-phone" data-quick-device="${esc(n.id)}" title="${esc(phoneLabel)} · Click to choose a role or phone">${`<span class="ic-dot" style="background-color:${esc(devColor)}"></span>`}${esc(phoneLabel)}</span></div>` +
+        `<button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
         summaryHtml +
         versionHtml +
         techHtml +

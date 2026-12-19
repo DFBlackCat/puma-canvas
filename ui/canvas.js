@@ -127,7 +127,7 @@ const state = {
 const pointerState = {
   dragMode: null, wireTemp: null, draggingInventory: null, snapTarget: null, inventoryGestureActive: false,
   inventoryPressId: null, inventoryRenderDeferred: false,
-  quickSearchAnchor: null, quickDeviceNodeId: "",
+  quickSearchAnchor: null, quickDeviceNodeId: "", quickDeviceBpRoleId: "",
 };
 let toastTimer = null;
 let pollTimer = null;
@@ -1466,30 +1466,57 @@ function openQuickSearch(clientX, clientY) {
   $("#quick-search-input").focus();
 }
 
-function openQuickDevicePicker(nodeId, anchorEl) {
+function openQuickDevicePicker(nodeId, anchorEl, opts = {}) {
   closePopovers("quick-device-pop");
-  pointerState.quickDeviceNodeId = nodeId;
   const node = state.scenario.nodes.find((n) => n.id === nodeId);
   if (!node) return;
+  const bpRoleId = opts.bpRoleId || "";
+  pointerState.quickDeviceNodeId = nodeId;
+  pointerState.quickDeviceBpRoleId = bpRoleId;
+  const bpRoles = node.blueprint?.pinned_snapshot?.roles || [];
+  const bpRole = bpRoleId ? bpRoles.find((role) => role.id === bpRoleId) : null;
+  const currentDeviceId = bpRoleId
+    ? (node.blueprint?.role_bindings?.[bpRoleId] || "")
+    : (node.device_id || "");
+  const currentRoleId = bpRoleId
+    ? (node.blueprint?.scenario_role_ids?.[bpRoleId] || "")
+    : (node.device_role_id || "");
   const vpRect = $("#canvas-viewport").getBoundingClientRect();
   const r = anchorEl.getBoundingClientRect();
   const pop = $("#quick-device-pop");
   pop._returnFocusEl = anchorEl || null;
-  pop.innerHTML = `<div class="ic-pop-head"><strong>Choose a role or phone</strong></div>` +
-    (state.scenario.phone_roles || []).map(r => `<button type="button" class="ic-menu-item" data-qd-pick="" data-qd-role="${esc(r.role_id)}"><span>${esc(r.label)} · ${esc(r.device_id && deviceById(r.device_id) ? phoneDisplayName(deviceById(r.device_id),state.devices) : "No assigned phone")}</span></button>`).join("") +
-    (state.devices.length
-      ? state.devices.map((d) =>
-          `<button type="button" class="ic-menu-item" data-qd-pick="${esc(d.id)}">` +
-          `<span><span class="ic-dot" style="background-color:${esc(d.color)}"></span> ${esc(phoneDisplayName(d, state.devices))}</span>` +
-          `<span class="ic-muted">${d.id === node.device_id ? "active" : (d.state === "device" ? "online" : "offline")}</span></button>`
-        ).join("")
-      : `<div class="ic-muted">No phones registered.</div>`);
+  const headerTitle = bpRole ? `Choose phone · ${bpRole.label || bpRole.id}` : "Choose phone";
+  const rolesHtml = (state.scenario.phone_roles || []).map((role) => {
+    const roleDev = role.device_id && deviceById(role.device_id);
+    const roleDesc = roleDev ? phoneDisplayName(roleDev, state.devices) : "No assigned phone";
+    const isRoleActive = currentRoleId && role.role_id === currentRoleId;
+    return `<button type="button" class="ic-menu-item" data-qd-pick="" data-qd-role="${esc(role.role_id)}">` +
+      `<span>${esc(role.label)} · ${esc(roleDesc)}</span>` +
+      (isRoleActive ? `<span class="ic-muted">active</span>` : "") +
+      `</button>`;
+  }).join("");
+  const devicesHtml = state.devices.length
+    ? state.devices.map((d) =>
+        `<button type="button" class="ic-menu-item" data-qd-pick="${esc(d.id)}">` +
+        `<span><span class="ic-dot" style="background-color:${esc(d.color)}"></span> ${esc(phoneDisplayName(d, state.devices))}</span>` +
+        `<span class="ic-muted">${d.id === currentDeviceId && !currentRoleId ? "active" : (d.state === "device" ? "online" : "offline")}</span></button>`
+      ).join("")
+    : `<div class="ic-muted">No phones registered.</div>` +
+      `<button type="button" class="ic-menu-item" data-qd-open-phones="1"><span>Find or register phones…</span></button>`;
+  const clearHtml = (currentDeviceId || currentRoleId)
+    ? `<button type="button" class="ic-menu-item" data-qd-clear="1"><span>Unassign phone</span></button>`
+    : "";
+  pop.innerHTML = `<div class="ic-pop-head"><strong>${esc(headerTitle)}</strong></div>` +
+    rolesHtml +
+    devicesHtml +
+    clearHtml;
   const topBar = $(".ic-top-controls");
   const minTop = topBar ? Math.max(58, Math.round(topBar.getBoundingClientRect().bottom - vpRect.top + 8)) : 58;
   pop.style.left = `${Math.max(12, Math.min(vpRect.width - 230, r.left - vpRect.left))}px`;
   pop.style.top = `${Math.max(minTop, Math.min(vpRect.height - 190, r.bottom - vpRect.top + 6))}px`;
   pop.style.right = "auto";
   pop.hidden = false;
+  pop.querySelector("button")?.focus({ preventScroll: true });
 }
 
 function renderLoadChoices() {
@@ -1613,6 +1640,7 @@ function setupEvents() {
         "quick-device-pop": () => {
           const ret = $("#quick-device-pop")?._returnFocusEl;
           pointerState.quickDeviceNodeId = "";
+          pointerState.quickDeviceBpRoleId = "";
           return ret && ret.isConnected ? ret : null;
         },
         "quick-search-pop": () => null,
