@@ -1603,6 +1603,9 @@ export function createJournalWorkspace({
             items: buildFlatEvidenceItems(),
           });
         },
+        onQuickOutcome: (entryId, verdict) => {
+          if (entryId && verdict) void handleQuickOutcome(entryId, verdict);
+        },
       });
     } catch {
       hoverPeek = null;
@@ -3578,11 +3581,15 @@ export function createJournalWorkspace({
 
       const row = target.closest("[data-ov-row]");
       if (row) {
-        jState.focusedEntryId = row.dataset.ovRow;
+        const nextId = row.dataset.ovRow;
+        jState.focusedEntryId = nextId;
         if (!jState.inspectorOpen) jState.inspectorOpen = true;
         renderGrid();
         renderInspector();
         renderShellVisibility();
+        if (nextId) {
+          requestAnimationFrame(() => mount.querySelector(`[data-ov-row="${CSS.escape(nextId)}"]`)?.focus?.({ preventScroll: true }));
+        }
       }
     });
 

@@ -109,17 +109,24 @@ export function renderBarOne({
     `;
   }).join("");
 
+  const assocTooltip = live
+    ? `Active session: ${sessionTitle}${runTitle ? ` · Run: ${runTitle}` : ""}`
+    : (runTitle ? `Filtered run: ${runTitle}` : "No recording session active");
+  const assocMainHtml = !live && runTitle
+    ? `<span class="ov-assoc-name ov-assoc-run-only" title="${esc(runTitle)}">Run: ${esc(runTitle)}</span>`
+    : `<span class="ov-assoc-name">${esc(sessionTitle)}</span>${pMeta ? `<span class="ov-pill is-${esc(pMeta.tone)}">${esc(pMeta.label)}</span>` : ""}${runTitle ? `<span class="ov-assoc-sep" aria-hidden="true">·</span><span class="ov-assoc-run" title="${esc(runTitle)}">${esc(runTitle)}</span>` : ""}`;
+  const viewIconSvg = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4h8M13 4h1M2 8h2M7 8h7M2 12h6M11 12h3"/><circle cx="11.5" cy="4" r="1.5"/><circle cx="5.5" cy="8" r="1.5"/><circle cx="9.5" cy="12" r="1.5"/></svg>`;
+
   el.innerHTML = `
     <div class="ov-bar-1-left">
-      <div class="ov-assoc-pill${live ? " is-recording" : ""}" title="${esc(live ? `Active session: ${sessionTitle}${runTitle ? ` · Run: ${runTitle}` : ""}` : "No recording session active")}">
+      <div class="ov-assoc-pill${live ? " is-recording" : ""}" title="${esc(assocTooltip)}">
         <span class="${live ? "ov-live-dot" : "ov-idle-dot"}" aria-hidden="true"></span>
-        <span class="ov-assoc-name">${esc(sessionTitle)}</span>
-        ${pMeta ? `<span class="ov-pill is-${esc(pMeta.tone)}">${esc(pMeta.label)}</span>` : ""}
-        ${runTitle ? `<span class="ov-assoc-sep" aria-hidden="true">·</span><span class="ov-assoc-run" title="${esc(runTitle)}">${esc(runTitle)}</span>` : ""}
+        ${assocMainHtml}
       </div>
       ${live
         ? `<button type="button" class="ov-btn ov-btn-live" data-ov-action="stop-session">Stop</button>`
         : `<button type="button" class="ov-btn" data-ov-action="start-session">Start</button>`}
+      ${splitViewOpen ? `<button type="button" class="ov-btn ov-btn-split-close" data-ov-action="close-split-view" title="Close split evidence viewer">Split view · Close ×</button>` : ""}
     </div>
 
     <div class="ov-bar-1-mid" role="group" aria-label="Triage filters">
@@ -127,11 +134,10 @@ export function renderBarOne({
     </div>
 
     <div class="ov-bar-1-right">
-      ${splitViewOpen ? `<button type="button" class="ov-btn ov-btn-split-close" data-ov-action="close-split-view" title="Close split evidence viewer">Split view · Close ×</button>` : ""}
       <button type="button" class="ov-btn${gtdOpen ? " is-active" : ""}" data-ov-action="toggle-gtd" aria-expanded="${gtdOpen ? "true" : "false"}" title="Dataset overview and phone details">Overview</button>
       <button type="button" class="ov-btn ov-btn-primary" data-ov-action="open-manual">+ Manual</button>
       <button type="button" class="ov-btn${exportOpen ? " is-active" : ""}" data-ov-action="toggle-export" aria-pressed="${exportOpen ? "true" : "false"}">Export</button>
-      <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}">View options</button>
+      <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}" title="View options: theme, density, columns">${viewIconSvg}<span>View</span></button>
     </div>
   `;
 }

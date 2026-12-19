@@ -200,7 +200,12 @@ export function bindJournalShortcuts(handlers = {}) {
 
     if (!e.shiftKey && Object.prototype.hasOwnProperty.call(QUICK_VERDICTS, key)) {
       if (isInteractiveControl(e.target)) return;
-      if (!isFocusedOnRow(e.target)) return;
+      const inGridOrBody = isFocusedOnRow(e.target)
+        || e.target === document
+        || e.target === document.body
+        || e.target === document.documentElement
+        || Boolean(e.target?.closest?.("#ov-grid-scroll"));
+      if (!inGridOrBody) return;
       e.preventDefault();
       handlers.setFocusedVerdict?.(QUICK_VERDICTS[key]);
     }

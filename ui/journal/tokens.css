@@ -614,7 +614,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 240px;
+  max-width: 340px;
   height: 28px;
   padding: 0 10px;
   border-radius: var(--ov-radius-pill);
@@ -3009,7 +3009,7 @@
   .ov-grid-table th.is-notes,
   .ov-grid td.is-notes,
   .ov-grid th.is-notes {
-    max-width: 100px;
+    max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -3021,10 +3021,10 @@
     gap: 6px;
   }
   .ov-bar-1-left {
-    flex: 0 1 220px;
+    flex: 0 1 360px;
   }
   .ov-assoc-pill {
-    max-width: 170px;
+    max-width: 255px;
     padding: 0 8px;
     font-size: var(--ov-text-xs);
   }

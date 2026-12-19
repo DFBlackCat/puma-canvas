@@ -269,7 +269,8 @@ export function renderSessionTree({
         const rActive = String(f.scenario_run_id || "") === rid;
         const st = String(run?.status || run?.state || "").trim().toLowerCase();
         const stLabel = formatRunStatus(st);
-        const rCount = run?.node_count ?? run?.step_count ?? run?.entry_count ?? (runEntryCounts.get(rid) || "");
+        const liveRunCount = runEntryCounts.get(rid) || 0;
+      const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
         return `
           <button type="button" class="ov-tree-node is-nested${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
             <span class="ov-tree-branch" aria-hidden="true">↳</span>
@@ -305,7 +306,8 @@ export function renderSessionTree({
       const rActive = String(f.scenario_run_id || "") === rid;
       const st = String(run?.status || run?.state || "").trim().toLowerCase();
       const stLabel = formatRunStatus(st);
-      const rCount = run?.node_count ?? run?.step_count ?? run?.entry_count ?? (runEntryCounts.get(rid) || "");
+      const liveRunCount = runEntryCounts.get(rid) || 0;
+      const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
       return `
         <button type="button" class="ov-tree-node${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
           <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>

@@ -362,21 +362,25 @@ export function renderGrid({
       ].filter(Boolean);
       const metaHtml = metaSegments.join(' <span class="ov-sep" aria-hidden="true">·</span> ');
 
+      const appCols = visibleCols.filter((c) => c && c.id !== "app");
+      const appColOrder = Array.isArray(effectiveColumnOrder)
+        ? effectiveColumnOrder.filter((id) => id !== "app")
+        : undefined;
       const bodyRows = ordered.map((entry, idx) => renderEntryRow(
         entry,
         buildRowCtx(
           baseCtx,
-          visibleCols,
+          appCols,
           idx + 2,
           density,
           hasInSet(selectedIds, entry.id),
           focusedEntryId === entry.id,
           entry,
-          effectiveColumnOrder,
+          appColOrder,
         ),
       )).join("");
 
-      const headHtml = buildTableHead(safeEsc, visibleCols, sectionAllChecked, {
+      const headHtml = buildTableHead(safeEsc, appCols, sectionAllChecked, {
         scoped: { key: name, name, entryIds: groupEntryIds },
         activeColFilters,
       });

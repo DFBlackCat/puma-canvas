@@ -299,6 +299,34 @@ function injectPeekStylesOnce() {
   color: var(--ov-text-muted, #4f5d70);
   border-top-color: var(--ov-border, #d0d7de);
 }
+:where(.ov-peek-verdicts) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+:where(.ov-peek-vbtn) {
+  appearance: none;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ov-border-strong, #435066);
+  background: var(--ov-bg-surface, #151b23);
+  color: var(--ov-text-primary, #f0f4f8);
+  font: 600 11px/1 "Inter", "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+:where(.ov-peek-vbtn[data-tone="good"]) { border-color: var(--ov-green-border, #2e7d46); color: var(--ov-good, #56d364); background: var(--ov-green-pill-bg, #10261a); }
+:where(.ov-peek-vbtn[data-tone="warn"]) { border-color: var(--ov-amber-border, #8c6d23); color: var(--ov-warn, #e3b341); background: var(--ov-amber-pill-bg, #281f0e); }
+:where(.ov-peek-vbtn[data-tone="bad"]) { border-color: var(--ov-red-border, #9e3f3b); color: var(--ov-bad, #ff7b72); background: var(--ov-red-pill-bg, #2c1518); }
+:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="good"]) { background: #dcfce7; border-color: #16a34a; color: #166534; }
+:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="warn"]) { background: #fef3c7; border-color: #d97706; color: #92400e; }
+:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="bad"]) { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
+:where(.ov-peek-hint) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 `;
   document.head.appendChild(style);
 }
@@ -310,6 +338,7 @@ export function createHoverPeek({
   formatTimestamp,
   getHoverEnabled,
   onPromoteToLightbox,
+  onQuickOutcome,
 } = {}) {
   const safeEsc = typeof esc === "function" ? esc : fallbackEsc;
   const imgResolver = typeof resolveImageUrl === "function" ? resolveImageUrl : defaultResolveImageUrl;
@@ -317,6 +346,7 @@ export function createHoverPeek({
   const tsFormatter = typeof formatTimestamp === "function" ? formatTimestamp : ((v) => String(v || ""));
   const hoverEnabledFn = typeof getHoverEnabled === "function" ? getHoverEnabled : (() => true);
   const promoteFn = typeof onPromoteToLightbox === "function" ? onPromoteToLightbox : null;
+  const quickOutcomeFn = typeof onQuickOutcome === "function" ? onQuickOutcome : null;
 
   const snippetCache = new Map();
 
@@ -398,6 +428,16 @@ export function createHoverPeek({
     });
 
     peekEl.addEventListener("click", (e) => {
+      const verdictBtn = e.target.closest?.("[data-ov-peek-verdict]");
+      if (verdictBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const eid = verdictBtn.dataset.ovPeekEntry || activeItem?.entry?.id || "";
+        const verdict = verdictBtn.dataset.ovPeekVerdict || "";
+        hide();
+        if (eid && verdict && quickOutcomeFn) quickOutcomeFn(eid, verdict);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (!activeItem) return;
@@ -463,6 +503,16 @@ export function createHoverPeek({
       metaParts.push(`<span>${safeEsc(formattedTs)}</span>`);
     }
 
+    const rawEntryId = String(activeItem?.entry?.id || activeItem?.entry_id || norm.entryId || "").trim();
+    const isRetracted = Boolean(activeItem?.entry?.effective_retracted || activeItem?.entry?.retracted);
+    const quickBtnsHtml = (quickOutcomeFn && rawEntryId && !isRetracted)
+      ? `<div class="ov-peek-verdicts" role="group" aria-label="Quick verdict">
+          <button type="button" class="ov-peek-vbtn" data-tone="good" data-ov-peek-verdict="confirmed" data-ov-peek-entry="${safeEsc(rawEntryId)}" title="Mark Confirmed">Confirm</button>
+          <button type="button" class="ov-peek-vbtn" data-tone="warn" data-ov-peek-verdict="partial" data-ov-peek-entry="${safeEsc(rawEntryId)}" title="Mark Partial">Partial</button>
+          <button type="button" class="ov-peek-vbtn" data-tone="bad" data-ov-peek-verdict="failed" data-ov-peek-entry="${safeEsc(rawEntryId)}" title="Mark Failed">Fail</button>
+        </div>`
+      : `<span>${safeEsc(formatKindLabel(ev.kind))}</span>`;
+
     el.innerHTML = `
       <div class="ov-peek-head">
         <span class="ov-peek-title" title="${safeEsc(title)}">${safeEsc(title)}</span>
@@ -471,8 +521,8 @@ export function createHoverPeek({
       ${metaParts.length ? `<div class="ov-peek-meta">${metaParts.join("")}</div>` : ""}
       <div class="ov-peek-body">${bodyHtml}</div>
       <div class="ov-peek-foot">
-        <span>Click to open full viewer</span>
-        <span>${safeEsc(formatKindLabel(ev.kind))}</span>
+        <span class="ov-peek-hint">Click preview for full viewer</span>
+        ${quickBtnsHtml}
       </div>
     `;
   }
