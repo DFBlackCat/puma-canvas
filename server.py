@@ -2023,6 +2023,8 @@ def _prepare_native_startup(parser, args):
         if args.native_only:
             parser.error("Generate the verified public PUMA catalogue before starting the native installation.")
         return False
+    if not args.native_only and not (wb.RESEARCH / "puma" / ".git").exists():
+        return False
     from native_catalogue import build_register
     try:
         expected = build_register(wb.RESEARCH)

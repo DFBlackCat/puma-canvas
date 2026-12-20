@@ -267,5 +267,26 @@ class TestStagingProfileDisposableMigrations(unittest.TestCase):
                 self.assertEqual(after_hash, before_hash, f"Original staging DB changed: {src_db}")
 
 
+class TestStandaloneNativeStartupGuard(unittest.TestCase):
+    def test_bundled_register_starts_without_puma_git_unless_native_only(self) -> None:
+        import argparse
+        import server
+
+        self.assertFalse((REPO_ROOT / "puma" / ".git").exists())
+        parser = argparse.ArgumentParser(prog="server.py")
+        with tempfile.TemporaryDirectory(prefix="puma-w2-startup-") as tmp:
+            orig_research = wb.RESEARCH
+            try:
+                wb.RESEARCH = REPO_ROOT
+                args = argparse.Namespace(native_only=False, data_dir=Path(tmp), preview=False)
+                self.assertFalse(server._prepare_native_startup(parser, args))
+                strict_args = argparse.Namespace(native_only=True, data_dir=Path(tmp), preview=False)
+                with self.assertRaises(SystemExit) as ctx:
+                    server._prepare_native_startup(parser, strict_args)
+                self.assertEqual(ctx.exception.code, 2)
+            finally:
+                wb.RESEARCH = orig_research
+
+
 if __name__ == "__main__":
     unittest.main()
