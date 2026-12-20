@@ -250,7 +250,7 @@ export function createGraphRenderer({
         bpExecAccentCls = " ic-exec-red";
         headBadgeKey = "failed";
       } else if (reviewCnt > 0) {
-        lbl = `Review here or in Journal (${reviewCnt}/${total})`;
+        lbl = `Awaiting review (${reviewCnt}/${total})`;
         pillCls = "ic-st-needs-review";
         bpExecAccentCls = " ic-exec-amber";
         headBadgeKey = "needs_review";
@@ -319,7 +319,7 @@ export function createGraphRenderer({
         ? `<span class="ic-bp-iter-pill" title="Active blueprint repetition ${activeRep} of ${reps}">Iter ${activeRep}/${reps}</span>`
         : "";
       const bpReviewBadge = awaitingReviewCnt > 0
-        ? `<button type="button" class="ic-bp-review-chip" data-inspect-exec-node="${esc(firstUnreviewedChildId)}" title="Review here or in Journal">${awaitingReviewCnt} review</button>`
+        ? `<button type="button" class="ic-bp-review-chip" data-inspect-exec-node="${esc(firstUnreviewedChildId)}" title="Check result here or in Journal.">${awaitingReviewCnt} review</button>`
         : "";
 
       statusHtml = bpTrackHtml +
@@ -336,7 +336,7 @@ export function createGraphRenderer({
       const lbl = firstFailEntry
         ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
         : hasInconc
-          ? `Review here or in Journal (${testEntries.length}/${stepCount})`
+          ? `Awaiting review (${testEntries.length}/${stepCount})`
           : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
       const tip = firstFailEntry
         ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
@@ -359,7 +359,7 @@ export function createGraphRenderer({
       if (verSt === "stale_test") statusHtml = `<div class="ic-node-status ic-st-stale" title="Material change since last run">Stale</div>`;
       else if (verSt === "rejected" || verSt === "contradicted") statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
       else if (verSt === "failed") statusHtml = `<div class="ic-node-status ic-st-failed" title="Last run reported a failure — inspect step results or logs">Run failed</div>`;
-      else if (verSt === "needs_review") statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run requires manual review or had uncertain verification — review here or in Journal">Review here or in Journal</div>`;
+      else if (verSt === "needs_review") statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run needs review. Check result here or in Journal.">Awaiting review</div>`;
       else if (verSt === "verified_passed") statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;
       else if (verSt === "confirmed_passed") statusHtml = `<div class="ic-node-status ic-st-confirmed" title="Practitioner confirmed">Confirmed</div>`;
       else if (verSt === "returned_unconfirmed") statusHtml = `<div class="ic-node-status ic-st-returned" title="Runner returned; practitioner confirmation pending">Last run: returned</div>`;
@@ -830,7 +830,7 @@ export function createGraphRenderer({
           accentCls = "ic-exec-red";
           headBadgeKey = "failed";
         } else if (reviewCnt > 0) {
-          lbl = `Review here or in Journal (${reviewCnt}/${total})`;
+          lbl = `Awaiting review (${reviewCnt}/${total})`;
           pillCls = "ic-st-needs-review";
           accentCls = "ic-exec-amber";
           headBadgeKey = "needs_review";
@@ -884,7 +884,7 @@ export function createGraphRenderer({
           : "";
         const bpReviewHtml = awaitingReviewCnt > 0
           ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>` +
-            `<span class="ic-bp-review-chip" title="${awaitingReviewCnt} child action${awaitingReviewCnt === 1 ? "" : "s"} awaiting review — review here or in Journal">${awaitingReviewCnt} review</span>`
+            `<span class="ic-bp-review-chip" title="${awaitingReviewCnt} child action${awaitingReviewCnt === 1 ? "" : "s"} awaiting review. Check results here or in Journal.">${awaitingReviewCnt} review</span>`
           : "";
         const rightInner = `${bpIterBadge}${bpActionRepBadge}${bpReviewHtml}${durHtml}`;
         return {
@@ -913,7 +913,7 @@ export function createGraphRenderer({
         const lbl = firstFailEntry
           ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
           : hasInconc
-            ? `Review here or in Journal (${testEntries.length}/${stepCount})`
+            ? `Awaiting review (${testEntries.length}/${stepCount})`
             : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
         const tip = firstFailEntry
           ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
@@ -972,12 +972,12 @@ export function createGraphRenderer({
     }
     if (testStepRes) {
       const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
-      const lbl = testStepRes.status === "inconclusive" ? "Review here or in Journal" : `test: ${testStepRes.status}`;
+      const lbl = testStepRes.status === "inconclusive" ? "Awaiting review" : `test: ${testStepRes.status}`;
       const accentCls = testStepRes.status === "passed" ? "ic-exec-passed" : (testStepRes.status === "inconclusive" ? "ic-exec-inconclusive" : "ic-exec-failed");
       return {
         accentCls,
         rowHtml: `<span class="ic-projection-exec-row">` +
-          `<span class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Review here or in Journal")}">${esc(lbl)}</span>` +
+          `<span class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Check result here or in Journal.")}">${esc(lbl)}</span>` +
           (repBadge ? `<span class="ic-node-exec-right">${repBadge}</span>` : "") +
           `</span>`,
         isRunning: false,
@@ -1534,8 +1534,8 @@ export function createGraphRenderer({
           longRunFloatHtml;
       } else if (testStepRes) {
         const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
-        const lbl = testStepRes.status === "inconclusive" ? "Review here or in Journal" : `test: ${testStepRes.status}`;
-        statusHtml = `<div class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Review here or in Journal")}">${esc(lbl)}</div>`;
+        const lbl = testStepRes.status === "inconclusive" ? "Awaiting review" : `test: ${testStepRes.status}`;
+        statusHtml = `<div class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Check result here or in Journal.")}">${esc(lbl)}</div>`;
       } else if (issues.length) {
         const isStateErr = stInfo && ["incompatible", "prerequisite"].includes(stInfo.state_status);
         const fix = state.nodeFixes?.[n.id];
@@ -1576,13 +1576,13 @@ export function createGraphRenderer({
           if (nodeLastSt === "passed") {
             statusHtml = `<div class="ic-node-status ic-st-returned" title="This activity returned in the latest run (another step or review requires attention)">Last run: returned</div>`;
           } else if (nodeLastSt === "inconclusive") {
-            statusHtml = `<div class="ic-node-status ic-st-needs-review" title="Last run requires practitioner review for this step — review here or in Journal">Review here or in Journal</div>`;
+            statusHtml = `<div class="ic-node-status ic-st-needs-review" title="Last run needs review. Check result here or in Journal.">Awaiting review</div>`;
           } else if (nodeLastSt === "skipped" || nodeLastSt === "cancelled") {
             statusHtml = `<div class="ic-node-status ic-st-skipped" title="This activity was not executed in the latest run">Last run: ${esc(nodeLastSt)}</div>`;
           } else if (execNode === "rejected" || execNode === "contradicted") {
             statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
           } else {
-            statusHtml = `<div class="ic-node-status ic-st-stale" title="Execution requires review or had uncertain verification — review here or in Journal">Review here or in Journal</div>`;
+            statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run needs review. Check result here or in Journal.">Awaiting review</div>`;
           }
         } else if (execNode === "verified_passed") {
           statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;

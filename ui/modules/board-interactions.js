@@ -8,7 +8,9 @@ export function bindBoardInteractions({
   openExecNodePopover, openNodeConfig, openQuickDevicePicker, openQuickSearch, playSound,
   positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
   renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
-  screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport, snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
+  screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem,
+  resolveSmartSnapPlacement = (_item, pt) => ({ x: pt.x, y: pt.y, connectFromId: "", snapped: false, anchor: null, incompatibleReason: "" }),
+  showPortableImport, snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
   toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
   dismissLongRunPrompt = () => {}, reopenLongRunPrompt = () => {},
   getTrackControl = () => ({ locked: false, muted: false }),
@@ -1255,8 +1257,11 @@ export function bindBoardInteractions({
     if (!btn) return;
     if (guardMatchingRunOverlayEdit("add action")) return;
     const pt = pointerState.quickSearchAnchor || { x: 200, y: 200 };
+    const dropPt = { x: pt.x - 75, y: pt.y - 20 };
+    const place = resolveSmartSnapPlacement({ kind: "action", appId: btn.dataset.qsApp, actionId: btn.dataset.qsAction }, dropPt);
     $("#quick-search-pop").hidden = true;
-    spawnActionNode(btn.dataset.qsApp, btn.dataset.qsAction, pt.x - 75, pt.y - 20);
+    spawnActionNode(btn.dataset.qsApp, btn.dataset.qsAction, dropPt.x, dropPt.y, place.connectFromId);
+    if (place.incompatibleReason) toast("Placed unconnected: " + place.incompatibleReason);
   });
   $("#quick-device-pop")?.addEventListener("click", (e) => {
     const openPhonesBtn = e.target.closest("[data-qd-open-phones]");
@@ -1353,7 +1358,7 @@ export function bindBoardInteractions({
   // Wheel Zoom
   vp.addEventListener("wheel", (e) => {
     closeContextMenu();
-    if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover")) return;
+    if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover, .ic-plan-projection")) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
     const nextZoom = Math.min(2.0, Math.max(0.1, state.zoom * factor));

@@ -256,8 +256,8 @@ export function createRunStatus({
       pill.title = "Authoring valid; runner returned cleanly without error — awaiting practitioner review & confirmation";
       pill.className = "ic-pill ic-status-pill ic-st-returned";
     } else if (v.verification_status === "needs_review" || v.execution_status === "completed_with_review") {
-      pill.textContent = "Review here or in Journal";
-      pill.title = "Execution finished with items to check — review here or in Journal.";
+      pill.textContent = "Awaiting review";
+      pill.title = "Run finished with items to check. Check results here or in Journal.";
       pill.className = "ic-pill ic-status-pill ic-st-stale";
     } else if (v.layers?.semantic?.status === "unverified") {
       pill.textContent = "Unverified state";
@@ -339,7 +339,7 @@ export function createRunStatus({
     const stateLabel = t.status === "cancelling" ? "Stopping after active step" :
       t.status === "in_progress" ? `Executing step ${stepNum}/${total}` :
       t.status === "passed" ? `Step run finished (${results.length}/${total})` :
-      t.status === "needs_review" ? `Review here or in Journal (${results.length}/${total})` :
+      t.status === "needs_review" ? `Awaiting review (${results.length}/${total})` :
       t.status === "failed" ? `Step ${Math.min(results.length || idx, total)}/${total} failed` :
       `Step ${Math.min(idx + 1, total)}/${total}`;
 

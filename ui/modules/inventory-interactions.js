@@ -4,8 +4,30 @@ export function bindInventoryInteractions({
   openInspectBlueprintModal, openIntegrationsModal, openNodeConfig, openSaveBlueprintModal, pointerState,
   readInventoryPref, refreshBlueprintLibrary, refreshNextCompat, renderBlueprintInventory, renderInventory,
   renderQuickSearchList, resolveAppSelection, saveInventoryPref, screenToCanvas, setInventoryOpen, lanePlacementView, placePhoneLaneItem,
+  findSmartSnapAnchor = () => null,
+  resolveSmartSnapPlacement = (_item, pt) => ({ x: pt.x, y: pt.y, connectFromId: "", snapped: false, anchor: null, incompatibleReason: "" }),
+  revealEditedNode = () => {},
   spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast
 }) {
+  function resolveLaneSnapArgs() {
+    if (!state.smartSnapEnabled) {
+      return { phoneId: state.phoneLanePlacement, connectFromId: "" };
+    }
+    const anchor = findSmartSnapAnchor();
+    let laneId = state.phoneLanePlacement || "";
+    const laneExists = (id) => Boolean(id && $(`[data-phone-lane="${CSS.escape(id)}"]`));
+    if (!laneExists(laneId)) {
+      const anchorPhone = anchor
+        ? (anchor.kind === "blueprint"
+          ? Object.values(anchor.blueprint?.role_bindings || {}).find(Boolean)
+          : anchor.device_id)
+        : "";
+      if (laneExists(anchorPhone)) laneId = anchorPhone;
+      else if (laneExists(state.defaultDeviceId)) laneId = state.defaultDeviceId;
+    }
+    const connectFromId = state.phoneLaneChainFrom || (anchor ? anchor.id : "");
+    return { phoneId: laneId, connectFromId };
+  }
   // Inventory Search & Selection
   $("#inv-search").addEventListener("input", (e) => {
     const val = e.target.value;
@@ -216,13 +238,17 @@ export function bindInventoryInteractions({
       const bp = (state.blueprints || []).find((b) => b.id === addBpBtn.dataset.addBp);
       if (!bp) return;
       if (lanePlacementView()) {
-        placePhoneLaneItem(state.phoneLanePlacement, { kind: "blueprint", bpId: bp.id }, { keyboard: true });
+        const { phoneId, connectFromId } = resolveLaneSnapArgs();
+        placePhoneLaneItem(phoneId, { kind: "blueprint", bpId: bp.id }, { keyboard: true, connectFromId });
         return;
       }
       const rect = $("#canvas-viewport").getBoundingClientRect();
       const offset = (state.scenario.nodes.length % 5) * 28;
       const pt = screenToCanvas(rect.left + rect.width * 0.40 + offset, rect.top + rect.height * 0.38 + offset);
-      spawnBlueprintNode(bp, pt.x, pt.y);
+      const place = resolveSmartSnapPlacement({ kind: "blueprint", bpId: bp.id }, pt);
+      const spawned = spawnBlueprintNode(bp, place.x, place.y, place.connectFromId);
+      if (place.snapped && spawned) revealEditedNode(spawned.id);
+      if (place.incompatibleReason) toast("Placed unconnected: " + place.incompatibleReason);
       return;
     }
     const openBookEl = e.target.closest("[data-open-book]");
@@ -237,13 +263,17 @@ export function bindInventoryInteractions({
     const bp = (state.blueprints || []).find((b) => b.id === item.dataset.dragBp);
     if (!bp) return;
     if (lanePlacementView()) {
-      placePhoneLaneItem(state.phoneLanePlacement, { kind: "blueprint", bpId: bp.id }, { keyboard: true });
+      const { phoneId, connectFromId } = resolveLaneSnapArgs();
+      placePhoneLaneItem(phoneId, { kind: "blueprint", bpId: bp.id }, { keyboard: true, connectFromId });
       return;
     }
     const rect = $("#canvas-viewport").getBoundingClientRect();
     const offset = (state.scenario.nodes.length % 5) * 28;
     const pt = screenToCanvas(rect.left + rect.width * 0.40 + offset, rect.top + rect.height * 0.38 + offset);
-    spawnBlueprintNode(bp, pt.x, pt.y);
+    const place = resolveSmartSnapPlacement({ kind: "blueprint", bpId: bp.id }, pt);
+    const spawned = spawnBlueprintNode(bp, place.x, place.y, place.connectFromId);
+    if (place.snapped && spawned) revealEditedNode(spawned.id);
+    if (place.incompatibleReason) toast("Placed unconnected: " + place.incompatibleReason);
   });
 
   // Drag / Click from Inventory onto Canvas
@@ -269,14 +299,19 @@ export function bindInventoryInteractions({
     const chip = e.target.closest("[data-drag-action]");
     if (!chip) return;
     if (guardMatchingRunOverlayEdit("add actions")) return;
+    const item = { kind: "action", appId: chip.dataset.dragApp, actionId: chip.dataset.dragAction };
     if (lanePlacementView()) {
-      placePhoneLaneItem(state.phoneLanePlacement, { kind: "action", appId: chip.dataset.dragApp, actionId: chip.dataset.dragAction }, { keyboard: true });
+      const { phoneId, connectFromId } = resolveLaneSnapArgs();
+      placePhoneLaneItem(phoneId, item, { keyboard: true, connectFromId });
       return;
     }
     const rect = $("#canvas-viewport").getBoundingClientRect();
     const offset = (state.scenario.nodes.length % 5) * 28;
     const pt = screenToCanvas(rect.left + rect.width * 0.42 + offset, rect.top + rect.height * 0.42 + offset);
-    spawnActionNode(chip.dataset.dragApp, chip.dataset.dragAction, pt.x, pt.y);
+    const place = resolveSmartSnapPlacement(item, pt);
+    const spawned = spawnActionNode(chip.dataset.dragApp, chip.dataset.dragAction, place.x, place.y, place.connectFromId);
+    if (place.snapped && spawned) revealEditedNode(spawned.id);
+    if (place.incompatibleReason) toast("Placed unconnected: " + place.incompatibleReason);
   });
   actionPane.addEventListener("keydown", (e) => {
     const chip = e.target.closest("[data-drag-action]");

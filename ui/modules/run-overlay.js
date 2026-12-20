@@ -213,12 +213,12 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     if (hasEarlierIssue) {
       return {
         key: "needs_review",
-        label: "Review here or in Journal",
+        label: "Awaiting review",
         pillCls: "ic-st-needs-review",
         accentCls: "ic-exec-amber",
         tooltip: repSum.has_earlier_failure
-          ? "An earlier repetition failed — review here or in Journal"
-          : "An earlier repetition requires review — review here or in Journal",
+          ? "An earlier attempt failed. Check result here or in Journal."
+          : "An earlier attempt needs review. Check result here or in Journal.",
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -251,12 +251,12 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     if (revOutcome === "inconclusive" || st === "inconclusive") {
       return {
         key: "needs_review",
-        label: "Review here or in Journal",
+        label: "Awaiting review",
         pillCls: "ic-st-needs-review",
         accentCls: "ic-exec-amber",
         tooltip: isUncertain
-          ? "Physical outcome uncertain — inspect captured evidence here or in Journal before retrying"
-          : (runNode?.diagnostic_summary?.headline || "Requires practitioner review — review here or in Journal"),
+          ? "Outcome uncertain. Check captured evidence here or in Journal before retrying."
+          : (runNode?.diagnostic_summary?.headline || "Check result here or in Journal."),
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -554,13 +554,13 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       if (returnedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-returned" title="Runner returned without error; awaiting practitioner confirmation">${returnedCnt} returned</span>`);
       if (verifiedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-verified" title="Independently verified">${verifiedCnt} verified</span>`);
       if (confirmedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-confirmed" title="Practitioner confirmed">${confirmedCnt} confirmed</span>`);
-      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Review here or in Journal">${reviewCnt} review</span>`);
+      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Check result here or in Journal.">${reviewCnt} review</span>`);
       if (failedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-failed">${failedCnt} failed</span>`);
     } else {
       if (verifiedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-verified" title="Independently verified against artefact digest">${verifiedCnt} verified</span>`);
       if (confirmedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-confirmed" title="Practitioner confirmed observed activity (not independent verification)">${confirmedCnt} confirmed</span>`);
       if (returnedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-returned" title="Runner returned without error; practitioner confirmation &amp; independent verification separate">${returnedCnt} returned</span>`);
-      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Review here or in Journal">${reviewCnt} review</span>`);
+      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Check result here or in Journal.">${reviewCnt} review</span>`);
       if (rejectedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-rejected">${rejectedCnt} rejected</span>`);
       if (failedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-failed">${failedCnt} failed</span>`);
       if (skippedCnt && cancelledCnt) {

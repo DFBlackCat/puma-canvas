@@ -144,8 +144,8 @@ export function createRunInspector({
     dlg?.classList.add("ic-dialog-wide-exec");
     const status = {
       pending: "Planned", running: "In progress", passed: "Returned", completed: "Run finished",
-      completed_with_review: "Run finished · review here or in Journal", paused: "Paused", cancelling: "Stopping", aborted: "Stopped",
-      failed: "Failed", inconclusive: "Review here or in Journal", skipped: "Skipped", cancelled: "Cancelled",
+      completed_with_review: "Finished · awaiting review", paused: "Paused", cancelling: "Stopping", aborted: "Stopped",
+      failed: "Failed", inconclusive: "Awaiting review", skipped: "Skipped", cancelled: "Cancelled",
     };
     if (!run) {
       delete body.dataset.inspFingerprint;
@@ -222,7 +222,7 @@ export function createRunInspector({
       : (run.summary || status[run.state] || "Run state not established");
     if (run.fitness?.rehearsal_fixture && !isRunning && !interrupted) {
       if (run.state === "failed") mainTitle.textContent = "Rehearsal failed";
-      else if (run.state === "completed_with_review") mainTitle.textContent = "Rehearsal · review here or in Journal";
+      else if (run.state === "completed_with_review") mainTitle.textContent = "Rehearsal · awaiting review";
     }
     titleRow.append(mainTitle);
     if (run.execution_channel === "synthetic" || run.execution_channel === "unknown") {

@@ -57,10 +57,10 @@ export function renderRunCheckDetails(val, phoneFor) {
   ];
   const execution = {
     not_run:"Not started", running:"Running", completed:"Runner finished",
-    completed_with_review:"Review here or in Journal", failed:"Run failed", stale:"From another plan revision"
+    completed_with_review:"Awaiting review", failed:"Run failed", stale:"From another plan revision"
   }[val.execution_status] || "Not established";
   const verification = {
-    untested:"Not checked", needs_review:"Review here or in Journal", returned_unconfirmed:"Returned; not confirmed",
+    untested:"Not checked", needs_review:"Awaiting review", returned_unconfirmed:"Returned; not confirmed",
     verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed", stale_test:"From another plan revision"
   }[val.verification_status] || "Not established";
   const list = (items) => items.map(i => {
@@ -190,8 +190,8 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       : !op.devices?.length ? "Assign a registered test phone to each action that needs one."
       : !operationalReady ? "Review the assigned phone and the readiness details below before running."
       : "Review the proposed action and named phones before you confirm a run.";
-    const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Review here or in Journal", failed:"Run failed"};
-    const outcomeLabel = {untested:"Not checked", needs_review:"Review here or in Journal", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
+    const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Awaiting review", failed:"Run failed"};
+    const outcomeLabel = {untested:"Not checked", needs_review:"Awaiting review", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
     const teardownWarnings = Array.isArray(val.normal_run_readiness?.teardown_warnings) ? val.normal_run_readiness.teardown_warnings : [];
     const teardownHtml = teardownWarnings.length ? `<section class="ic-quick-run-teardown-notice" role="status" aria-label="Previous session notice" style="background:var(--ic-warn-wash);border:1px solid var(--ic-warn-border);color:var(--ic-warn-ink);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12.5px;">
       ${teardownWarnings.map((item) => {

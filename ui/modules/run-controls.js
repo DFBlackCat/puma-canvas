@@ -128,7 +128,7 @@ export function createRunControls({
       const stepIcon = (r?.app_id || pm.app_id) ? appLogo(r?.app_id || pm.app_id, 14) : "";
       if (r) {
         const actCls = idx === selIdx ? "font-weight:700;" : "";
-        const stTxt = r.status === "inconclusive" ? "review here or in Journal" : r.status;
+        const stTxt = r.status === "inconclusive" ? "awaiting review" : r.status;
         return `<div class="ic-issue-row" style="${actCls}">` +
           `<span class="ic-with-logo">${stepIcon}<span><strong>${idx + 1}. ${esc(pm.label)}</strong> · <code>${esc(stTxt)}</code>` +
           `${r.observation ? ` — <span class="ic-muted">${esc(r.observation.slice(0, 90))}</span>` : ""}</span></span>` +

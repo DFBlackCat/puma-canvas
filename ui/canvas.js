@@ -70,6 +70,7 @@ const state = {
   defaultDeviceId: "",
   workspaceMode: "build",
   nodeDensity: "detailed",
+  smartSnapEnabled: true,
   savedScenarios: [],
   nodeConfigRequest: 0,
   savedTemplates: [],
@@ -425,7 +426,10 @@ function isMatchingRunOverlayActive() {
 
 function guardMatchingRunOverlayEdit(actionName = "edit the scenario") {
   if (!isMatchingRunOverlayActive()) return false;
-  toast(`Viewing execution results — click 'Edit canvas' to ${actionName}.`);
+  const live = state.activeRun?.state === "running" || state.activeRun?.state === "cancelling";
+  toast(live
+    ? `Run in progress. You can scroll between stages, or wait for it to finish to ${actionName}.`
+    : `Viewing run results. Select Edit canvas to ${actionName}.`);
   return true;
 }
 
@@ -778,6 +782,44 @@ function placePhoneLaneItem(phoneId, item, { point, keyboard = false, connectFro
   };
   dlg.showModal();
   $("#lane-blueprint-cancel").focus();
+}
+
+function findSmartSnapAnchor() {
+  const nodes = state.scenario.nodes || [];
+  if (!nodes.length) return null;
+  if (state.selectedNodes.size === 1) {
+    const selId = Array.from(state.selectedNodes)[0];
+    const sel = nodes.find((n) => n.id === selId);
+    if (sel) return sel;
+  }
+  const outgoing = new Set((state.scenario.edges || []).map((e) => e?.from).filter(Boolean));
+  const leaves = nodes.filter((n) => !outgoing.has(n.id));
+  return leaves.length ? leaves[leaves.length - 1] : nodes[nodes.length - 1];
+}
+
+function resolveSmartSnapPlacement(item, fallbackPt) {
+  const base = { x: fallbackPt.x, y: fallbackPt.y, connectFromId: "", snapped: false, anchor: null, incompatibleReason: "" };
+  if (!state.smartSnapEnabled) return base;
+  const anchor = findSmartSnapAnchor();
+  if (!anchor) return base;
+  const xOffset = anchor.kind === "blueprint" ? 280 : 240;
+  const x = anchor.x + xOffset;
+  let y = anchor.y;
+  const nodes = state.scenario.nodes || [];
+  for (let i = 0; i < 12; i++) {
+    const collides = nodes.some((n) => n.id !== anchor.id && Math.abs(n.x - x) < 140 && Math.abs(n.y - y) < 70);
+    if (!collides) break;
+    y += 110;
+  }
+  if (state.nextCompat?.selected_node_id === anchor.id && state.nextCompat?.planKey === scenarioDirtyFingerprint()) {
+    const compat = item?.kind === "blueprint"
+      ? state.bpNextCompat?.blueprints?.[item.bpId]
+      : state.nextCompat?.apps?.[item?.appId]?.[item?.actionId];
+    if (compat?.status === "incompatible") {
+      return { x, y, connectFromId: "", snapped: false, anchor, incompatibleReason: compat.reason || "Incompatible direct successor." };
+    }
+  }
+  return { x, y, connectFromId: anchor.id, snapped: true, anchor, incompatibleReason: "" };
 }
 
 function screenToCanvas(clientX, clientY) {
@@ -1751,7 +1793,7 @@ async function openCurrentPlanCheck() {
   await validateCurrentScenario(false);
 }
 
-const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, openAboutModal, openHistoricalCleanup,
+const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmartSnap, openAboutModal, openHistoricalCleanup,
     showValidationDialog, openTestDevicePledge, openRegisterDeviceModal, applyFix, refreshBootstrapCatalog, openIntegrationsModal } = createWorkbenchSettings({
   $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
   onStackLinksChanged: renderSuiteSwitcherLinks,
@@ -2127,6 +2169,7 @@ function setupEvents() {
     openInspectBlueprintModal, openIntegrationsModal, openNodeConfig, openSaveBlueprintModal, pointerState,
     readInventoryPref, refreshBlueprintLibrary, refreshNextCompat, renderBlueprintInventory, renderInventory,
     renderQuickSearchList, resolveAppSelection, saveInventoryPref, screenToCanvas, setInventoryOpen, lanePlacementView, placePhoneLaneItem,
+    findSmartSnapAnchor, resolveSmartSnapPlacement, revealEditedNode,
     spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast,
   });
 
@@ -2137,7 +2180,7 @@ function setupEvents() {
     openExecNodePopover, openNodeConfig, openQuickDevicePicker, openQuickSearch, playSound,
     positionExecNodePopover, positionRunOverlayPill, refreshNextCompat, renderCanvas, renderInventory,
     renderQuickSearchList, renderRunModeControl, requestCloseNodeCard, scenarioDirtyFingerprint,
-    screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, showPortableImport: (...args) => showPortableImport(...args), snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
+    screenToCanvas, settlePointerDrop, lanePlacementView, placePhoneLaneItem, resolveSmartSnapPlacement, showPortableImport: (...args) => showPortableImport(...args), snapshotHistory, spawnActionNode, spawnBlueprintNode, toast,
     toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
     dismissLongRunPrompt, reopenLongRunPrompt,
     getTrackControl, toggleTrackControl, retimeTimelineNode, adjustNodeWaitMs, rippleDeleteNodes, toggleTimelineRippleMode,
@@ -2568,6 +2611,7 @@ async function boot() {
     ]);
     installCatalog(config);
     restoreBoardSkin();
+    restoreSmartSnap();
     showStartupRuntimeReview(config.runtime_preflight);
     window.PumaUpstreamUpdates?.bind(api, config.action_apps);
     state.recording = config.recording_session || null;

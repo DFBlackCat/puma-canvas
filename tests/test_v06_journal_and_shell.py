@@ -768,6 +768,19 @@ class TestV06ShellInvariants(unittest.TestCase):
             anc_classes = set().union(*(cls for _tag, _el_id, cls in anc))
             self.assertNotIn("ic-masthead", anc_classes, "#sound-btn must not sit inside .ic-masthead")
 
+    def test_smart_snap_setting_and_wiring_present(self) -> None:
+        settings_js = (REPO_ROOT / "ui" / "modules" / "workbench-settings.js").read_text(encoding="utf-8")
+        canvas_js = (REPO_ROOT / "ui" / "canvas.js").read_text(encoding="utf-8")
+        inv_js = (REPO_ROOT / "ui" / "modules" / "inventory-interactions.js").read_text(encoding="utf-8")
+        board_js = (REPO_ROOT / "ui" / "modules" / "board-interactions.js").read_text(encoding="utf-8")
+        self.assertIn("settings-smart-snap", settings_js)
+        self.assertIn("canvas-smart-snap", settings_js)
+        self.assertIn("restoreSmartSnap", settings_js)
+        self.assertIn("resolveSmartSnapPlacement", canvas_js)
+        self.assertIn("restoreSmartSnap()", canvas_js)
+        self.assertIn("resolveSmartSnapPlacement", inv_js)
+        self.assertIn("resolveSmartSnapPlacement", board_js)
+
 
 if __name__ == "__main__":
     unittest.main()

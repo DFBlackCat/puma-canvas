@@ -38,7 +38,7 @@ REPORTED_OBSERVATIONS = {
     "The action raised an error.",
 }
 OUTCOME_LABELS = {"PASS": "Passed", "FAIL": "Failed", "BLOCKED": "Blocked", "SKIPPED": "Skipped",
-                  "INCONCLUSIVE": "Review here or in Journal", "UNKNOWN": "Unreported", "RUNNING": "Started", "PENDING": "Pending"}
+                  "INCONCLUSIVE": "Awaiting review", "UNKNOWN": "Unreported", "RUNNING": "Started", "PENDING": "Pending"}
 VERIF_LABELS = {
     "confirmed": "Confirmed", "contradicted": "Contradicted", "not_checked": "Not checked",
     "inconclusive": "Inconclusive", "not_applicable": "Not applicable",
@@ -196,7 +196,7 @@ def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
         obs_st = str(run.get("observation_state") or "not_checked").lower()
         status = (
             "Failed checks" if counts["FAIL"]
-            else "Review here or in Journal" if other or not run["cases"]
+            else "Awaiting review" if other or not run["cases"]
             else "All checks confirmed" if obs_st == "confirmed"
             else "Returned (unconfirmed)"
         )
@@ -1376,7 +1376,7 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 "screenshot_captured_utc": "", "screenshot_timestamp_provenance": "",
                 "timestamp_source": "Host admission and report receipt (UTC); not device action time",
                 "native_puma_utc": "", "elapsed_ms": None, "runner_duration_ms": item["runner_duration_ms"],
-                "practitioner_review": "Review here or in Journal" if unknown else "Not reviewed",
+                "practitioner_review": "Awaiting review" if unknown else "Not reviewed",
                 "reviewed_by": "", "reviewed_utc": "", "review_note": "",
                 "independent_verification": "Not independently verified",
                 "partial_exception": unknown and bool(rid),

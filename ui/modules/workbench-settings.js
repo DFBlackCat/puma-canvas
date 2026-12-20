@@ -327,6 +327,7 @@ export function createWorkbenchSettings({
   }
 
   const BOARD_SKIN_KEY = "canvas-clear-board-skin";
+  const SMART_SNAP_KEY = "canvas-smart-snap";
   function applyBoardSkin(value, save = false) {
     const skin = value === "blueprint" ? value : "standard";
     $("#app").dataset.boardSkin = skin;
@@ -335,6 +336,14 @@ export function createWorkbenchSettings({
   function restoreBoardSkin() {
     try { applyBoardSkin(localStorage.getItem(BOARD_SKIN_KEY)); }
     catch { applyBoardSkin("standard"); }
+  }
+  function applySmartSnap(enabled, save = false) {
+    state.smartSnapEnabled = Boolean(enabled);
+    if (save) try { localStorage.setItem(SMART_SNAP_KEY, state.smartSnapEnabled ? "1" : "0"); } catch {}
+  }
+  function restoreSmartSnap() {
+    try { applySmartSnap(localStorage.getItem(SMART_SNAP_KEY) !== "0"); }
+    catch { applySmartSnap(true); }
   }
 
   let settingsDock = null;
@@ -736,6 +745,15 @@ export function createWorkbenchSettings({
             <small class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</small>
           </div>
         </div>
+        <div class="ic-layer-card" data-settings-card="authoring">
+          <h3 id="settings-section-authoring" tabindex="-1">Canvas authoring</h3>
+          <label class="ic-switch" for="settings-smart-snap">
+            <span>Smart snap on click</span>
+            <input id="settings-smart-snap" type="checkbox">
+            <span class="ic-switch-ui" aria-hidden="true"></span>
+          </label>
+          <small class="ic-muted">Single-clicking an action or blueprint automatically places and connects it after the selected (or latest) step. Turn off to drop steps unconnected.</small>
+        </div>
         <div class="ic-layer-card" data-settings-card="timezone">
           <h3 id="settings-section-timezone" tabindex="-1">Display &amp; export timezone</h3>
           <div class="ic-field">
@@ -884,6 +902,14 @@ export function createWorkbenchSettings({
     const skin = $("#settings-board-skin");
     skin.value = $("#app").dataset.boardSkin || "standard";
     skin.onchange = () => applyBoardSkin(skin.value, true);
+    const smartSnapEl = $("#settings-smart-snap");
+    if (smartSnapEl) {
+      smartSnapEl.checked = Boolean(state.smartSnapEnabled);
+      smartSnapEl.onchange = () => {
+        applySmartSnap(smartSnapEl.checked, true);
+        toast(smartSnapEl.checked ? "Smart snap on click enabled." : "Smart snap on click disabled.");
+      };
+    }
     const tzFilter = $("#settings-tz-filter");
     const tzSelect = $("#settings-tz-select");
     const tzPreview = $("#settings-tz-preview");
@@ -1410,7 +1436,7 @@ export function createWorkbenchSettings({
     bindOtherPackages();
   }
 
-  return { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, openAboutModal, openHistoricalCleanup,
+  return { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmartSnap, openAboutModal, openHistoricalCleanup,
     showValidationDialog, openTestDevicePledge, openRegisterDeviceModal, applyFix, refreshBootstrapCatalog, openIntegrationsModal };
 }
 
