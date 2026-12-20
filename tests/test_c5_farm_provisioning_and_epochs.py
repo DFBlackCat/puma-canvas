@@ -65,6 +65,9 @@ class _Android15MockAdb:
         media_is_pending: str = "0",
         media_owner: str = "com.android.shell",
         leave_orphan_on_delete: bool = False,
+        canonicalise_mediastore: bool = False,
+        tombstone_without_syncadapter: bool = False,
+        reject_syncadapter_delete: bool = False,
     ) -> None:
         self.commands: list[list[str]] = []
         self.dirs: set[str] = set()
@@ -80,6 +83,14 @@ class _Android15MockAdb:
         self.media_is_pending = media_is_pending
         self.media_owner = media_owner
         self.leave_orphan_on_delete = leave_orphan_on_delete
+        self.canonicalise_mediastore = canonicalise_mediastore
+        self.tombstone_without_syncadapter = tombstone_without_syncadapter
+        self.reject_syncadapter_delete = reject_syncadapter_delete
+
+    def _mediastore_key(self, path: str) -> str:
+        if self.canonicalise_mediastore and path.startswith("/sdcard/"):
+            return "/storage/emulated/0/" + path[len("/sdcard/") :]
+        return path
 
     def __call__(self, args: list[str]) -> tuple[int, str, str]:
         self.commands.append(list(args))
@@ -115,22 +126,24 @@ class _Android15MockAdb:
                     return 1, "", "Unsupported operation: scan_file"
                 arg_idx = cmd.index("--arg") + 1
                 path = cmd[arg_idx]
+                ms_key = self._mediastore_key(path)
                 if path in self.files:
-                    if path not in self.mediastore:
-                        self.mediastore[path] = {
+                    if ms_key not in self.mediastore:
+                        self.mediastore[ms_key] = {
                             "row_id": str(self._next_media_id),
                             "is_pending": self.media_is_pending,
                             "owner_package_name": self.media_owner,
                         }
                         self._next_media_id += 1
                 elif not self.leave_orphan_on_delete:
-                    self.mediastore.pop(path, None)
+                    self.mediastore.pop(ms_key, None)
                 return 0, "Result: Bundle[{...}]\n", ""
             if cmd[:2] == ["am", "broadcast"] and "android.intent.action.MEDIA_SCANNER_SCAN_FILE" in cmd:
                 d_idx = cmd.index("-d") + 1
                 path = cmd[d_idx].removeprefix("file://")
-                if path in self.files and path not in self.mediastore:
-                    self.mediastore[path] = {
+                ms_key = self._mediastore_key(path)
+                if path in self.files and ms_key not in self.mediastore:
+                    self.mediastore[ms_key] = {
                         "row_id": str(self._next_media_id),
                         "is_pending": self.media_is_pending,
                         "owner_package_name": self.media_owner,
@@ -144,7 +157,7 @@ class _Android15MockAdb:
                         return 0, "", ""
                     rid = str(self._next_raw_id)
                     self._next_raw_id += 1
-                    self.raw_contacts.append({"_id": rid, "account_name": "PUMA_SYNTHETIC_S42"})
+                    self.raw_contacts.append({"_id": rid, "account_name": "PUMA_SYNTHETIC_S42", "deleted": "0"})
                     if self.empty_contact_stdout:
                         return 0, "", ""
                     return 0, f"Row: 0 content://com.android.contacts/raw_contacts/{rid}\n", ""
@@ -161,7 +174,17 @@ class _Android15MockAdb:
             if cmd[:2] == ["content", "query"]:
                 uri = cmd[cmd.index("--uri") + 1]
                 if uri == "content://com.android.contacts/raw_contacts":
-                    lines = [f"Row: {i} _id={c['_id']}, account_name={c['account_name']}" for i, c in enumerate(self.raw_contacts)]
+                    where = cmd[cmd.index("--where") + 1] if "--where" in cmd else ""
+                    where_text = shlex.split(where)[0] if where else ""
+                    filter_deleted_zero = "deleted=0" in where_text
+                    rows = [
+                        c for c in self.raw_contacts
+                        if not filter_deleted_zero or c.get("deleted", "0") == "0"
+                    ]
+                    lines = [
+                        f"Row: {i} _id={c['_id']}, account_name={c['account_name']}, deleted={c.get('deleted', '0')}"
+                        for i, c in enumerate(rows)
+                    ]
                     return 0, "\n".join(lines) + ("\n" if lines else ""), ""
                 if uri == "content://media/external/file":
                     where = cmd[cmd.index("--where") + 1] if "--where" in cmd else ""
@@ -177,9 +200,16 @@ class _Android15MockAdb:
                     return 0, "No result found.\n", ""
             if cmd[:2] == ["content", "delete"]:
                 uri = cmd[cmd.index("--uri") + 1]
-                if uri == "content://com.android.contacts/raw_contacts":
-                    self.raw_contacts.clear()
-                    self.contact_data.clear()
+                if uri.startswith("content://com.android.contacts/raw_contacts"):
+                    is_syncadapter = "caller_is_syncadapter=true" in uri
+                    if is_syncadapter and self.reject_syncadapter_delete:
+                        return 1, "", "Unsupported query param caller_is_syncadapter"
+                    if is_syncadapter or not self.tombstone_without_syncadapter:
+                        self.raw_contacts.clear()
+                        self.contact_data.clear()
+                    else:
+                        for c in self.raw_contacts:
+                            c["deleted"] = "1"
                     return 0, "", ""
                 if uri == "content://media/external/file":
                     if not self.leave_orphan_on_delete:
@@ -511,6 +541,276 @@ class ProvisionerCycle5Tests(unittest.TestCase):
             self.assertEqual(preview["transfer_mode"], "adb_tar_stream_with_push_fallback")
             self.assertGreater(preview["file_count"], 0)
             self.assertIn("PUMA_Lab_35", preview["practitioner_summary"])
+
+    def test_mediastore_canonical_storage_emulated_path_matching(self) -> None:
+        self.assertEqual(
+            prov._mediastore_data_candidates("/sdcard/Pictures/PUMA_SYNTHETIC/c5_diag2.png"),
+            (
+                "/sdcard/Pictures/PUMA_SYNTHETIC/c5_diag2.png",
+                "/storage/emulated/0/Pictures/PUMA_SYNTHETIC/c5_diag2.png",
+            ),
+        )
+        self.assertEqual(
+            prov._mediastore_data_candidates("/storage/emulated/0/Pictures/PUMA_SYNTHETIC/c5_diag2.png"),
+            (
+                "/storage/emulated/0/Pictures/PUMA_SYNTHETIC/c5_diag2.png",
+                "/sdcard/Pictures/PUMA_SYNTHETIC/c5_diag2.png",
+            ),
+        )
+        self.assertEqual(
+            prov._mediastore_data_candidates("/sdcard2/other.png"),
+            ("/sdcard2/other.png",),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = self._make_bundle(Path(tmp))
+            target = {"serial": "emulator-5556", "disposable": True, "avd_name": "PUMA_Lab_35", "environment_kind": "virtual"}
+            fake_adb = _Android15MockAdb(canonicalise_mediastore=True, media_is_pending="0")
+            # Seed an unrelated sibling file to confirm exact-match queries never match it.
+            unrelated = "/storage/emulated/0/Pictures/PUMA_SYNTHETIC/unrelated_user.png"
+            fake_adb.mediastore[unrelated] = {
+                "row_id": "999",
+                "is_pending": "0",
+                "owner_package_name": "com.android.camera",
+            }
+
+            manifest = prov.provision_studio_bundle(
+                bdir,
+                target,
+                adb_runner=fake_adb,
+                include_videos=True,
+                include_vcf=False,
+                api_level=35,
+            )
+            media_items = [r for r in manifest["resources"] if r["resource_type"] in {"photo", "video"}]
+            self.assertTrue(media_items)
+            self.assertTrue(all(r["media_index_status"] == "indexed_verified" for r in media_items))
+            self.assertTrue(all(r["destination"].startswith("/sdcard/") for r in media_items))
+            self.assertTrue(any(k.startswith("/storage/emulated/0/") for k in fake_adb.mediastore))
+            # Never emit LIKE in MediaStore queries or deletes.
+            ms_cmds = [c for c in fake_adb.commands if "content://media/external/file" in c]
+            self.assertTrue(ms_cmds)
+            self.assertTrue(all("LIKE" not in " ".join(c).upper() for c in ms_cmds))
+
+            vt = prov.verify_transfer(manifest, adb_runner=fake_adb, api_level=35)
+            self.assertTrue(vt["transfer_verified"])
+            self.assertEqual(vt["media_index_summary"]["indexed_verified"], len(media_items))
+
+            vis = prov.verify_app_visibility(manifest, app_package="com.example.gallery", adb_runner=fake_adb)
+            self.assertEqual(vis["mediastore_status"], "indexed_verified")
+
+            removed = prov.remove_provisioned_resources(manifest, adb_runner=fake_adb, api_level=35)
+            self.assertTrue(removed["removal_verified"])
+            self.assertEqual(removed["orphan_mediastore_rows"], 0)
+            self.assertEqual(removed["orphan_mediastore_file_rows"], 0)
+            self.assertEqual(removed["orphan_mediastore_dir_rows"], 0)
+            # Unrelated row untouched.
+            self.assertIn(unrelated, fake_adb.mediastore)
+
+            # Orphan row stored under /storage/emulated/0/... MUST be detected and flagged honestly.
+            adb_orph = _Android15MockAdb(canonicalise_mediastore=True, leave_orphan_on_delete=True)
+            m_orph = prov.provision_studio_bundle(bdir, target, adb_runner=adb_orph, include_videos=False, include_vcf=False, api_level=35)
+            rm_orph = prov.remove_provisioned_resources(m_orph, adb_runner=adb_orph, api_level=35)
+            self.assertGreater(rm_orph["orphan_mediastore_file_rows"], 0)
+            self.assertEqual(rm_orph["orphan_mediastore_rows"], rm_orph["orphan_mediastore_file_rows"])
+            self.assertFalse(rm_orph["removal_verified"])
+            self.assertTrue(
+                any(
+                    row["data"].startswith("/storage/emulated/0/")
+                    for d in rm_orph["orphan_mediastore_details"]
+                    for row in d["rows"]
+                )
+            )
+            # Confirm delete attempt targeted the canonical /storage/emulated/0/... exact path.
+            del_cmds = [c for c in adb_orph.commands if c[3:5] == ["content", "delete"] and "content://media/external/file" in c]
+            self.assertTrue(any("/storage/emulated/0/" in " ".join(c) for c in del_cmds))
+
+    def test_provision_studio_bundle_tar_stream_default_vs_mock_adb_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = self._make_bundle(Path(tmp))
+            target = {"serial": "emulator-5556", "disposable": True, "avd_name": "PUMA_Lab_35", "environment_kind": "virtual"}
+
+            # 1. adb_runner=None + tar_stream_runner=None -> uses _default_tar_stream_runner (adb_tar_stream).
+            default_adb = _Android15MockAdb(canonicalise_mediastore=True)
+            tar_calls: list[list[str]] = []
+
+            def _default_tar_ok(args: list[str], payload: bytes) -> tuple[int, str, str]:
+                tar_calls.append(list(args))
+                dest_root = args[args.index("-C") + 1]
+                with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as tf:
+                    for member in tf.getmembers():
+                        data = tf.extractfile(member).read()
+                        default_adb.files[f"{dest_root}/{member.name}"] = data
+                return 0, "", ""
+
+            with mock.patch.object(prov, "_default_adb_runner", return_value=default_adb):
+                with mock.patch.object(prov, "_default_tar_stream_runner", return_value=_default_tar_ok) as mock_tar_factory:
+                    manifest = prov.provision_studio_bundle(
+                        bdir,
+                        target,
+                        use_tar_stream=True,
+                        include_videos=True,
+                        include_vcf=True,
+                        api_level=35,
+                    )
+            mock_tar_factory.assert_called_once()
+            self.assertTrue(tar_calls)
+            push_items = [r for r in manifest["resources"] if r["method"] == "adb_push"]
+            self.assertTrue(push_items)
+            self.assertTrue(all(r["transfer_method"] == "adb_tar_stream" for r in push_items))
+            self.assertTrue(all(r["result"] == "verified" for r in push_items))
+
+            # 2. If default tar stream genuinely fails, falls back cleanly to per-file adb push.
+            fb_adb = _Android15MockAdb(canonicalise_mediastore=True)
+            with mock.patch.object(prov, "_default_adb_runner", return_value=fb_adb):
+                with mock.patch.object(
+                    prov,
+                    "_default_tar_stream_runner",
+                    return_value=lambda _a, _b: (1, "", "exec-in unsupported"),
+                ):
+                    manifest_fb = prov.provision_studio_bundle(
+                        bdir,
+                        target,
+                        use_tar_stream=True,
+                        include_videos=False,
+                        include_vcf=False,
+                        api_level=35,
+                    )
+            fb_push_items = [r for r in manifest_fb["resources"] if r["method"] == "adb_push"]
+            self.assertTrue(fb_push_items)
+            self.assertTrue(all(r["transfer_method"] == "adb_push_fallback" for r in fb_push_items))
+            self.assertTrue(all(r["result"] == "verified" for r in fb_push_items))
+
+            # 3. Custom/mock adb_runner with tar_stream_runner=None skips _default_tar_stream_runner completely.
+            custom_adb = _Android15MockAdb(canonicalise_mediastore=True)
+            with mock.patch.object(prov, "_default_tar_stream_runner") as mock_tar_unused:
+                manifest_mock = prov.provision_studio_bundle(
+                    bdir,
+                    target,
+                    adb_runner=custom_adb,
+                    use_tar_stream=True,
+                    include_videos=False,
+                    include_vcf=False,
+                    api_level=35,
+                )
+            mock_tar_unused.assert_not_called()
+            mock_push_items = [r for r in manifest_mock["resources"] if r["method"] == "adb_push"]
+            self.assertTrue(mock_push_items)
+            self.assertTrue(all(r["transfer_method"] == "adb_push_fallback" for r in mock_push_items))
+            self.assertTrue(all(r["result"] == "verified" for r in mock_push_items))
+
+    def test_contact_sync_tombstones_and_managed_dir_mediastore_orphans(self) -> None:
+        # Parser excludes deleted=1 tombstones while retaining deleted=0 and rows omitting deleted=.
+        parsed = prov._parse_raw_contact_ids(
+            "Row: 0 _id=10, account_name=PUMA_SYNTHETIC_S42, deleted=1\n"
+            "Row: 1 _id=11, account_name=PUMA_SYNTHETIC_S42, deleted=0\n"
+            "Row: 2 _id=12, account_name=PUMA_SYNTHETIC_S42\n"
+            "No result found.\n"
+        )
+        self.assertEqual(parsed, {"11", "12"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = self._make_bundle(Path(tmp))
+            target = {"serial": "emulator-5556", "disposable": True, "avd_name": "PUMA_Lab_35", "environment_kind": "virtual"}
+
+            # 1. Existing deleted=1 tombstone is ignored by _query_raw_contact_ids; removal uses caller_is_syncadapter=true.
+            adb_sync = _Android15MockAdb(
+                empty_contact_stdout=True,
+                canonicalise_mediastore=True,
+                tombstone_without_syncadapter=True,
+            )
+            adb_sync.raw_contacts.append({"_id": "99", "account_name": "PUMA_SYNTHETIC_S42", "deleted": "1"})
+            manifest = prov.provision_studio_bundle(
+                bdir,
+                target,
+                adb_runner=adb_sync,
+                include_videos=False,
+                include_vcf=False,
+                include_content_provider_contacts=True,
+                api_level=35,
+            )
+            q_cmds = [c for c in adb_sync.commands if c[3:5] == ["content", "query"] and "content://com.android.contacts/raw_contacts" in c]
+            self.assertTrue(q_cmds)
+            self.assertTrue(all("deleted=0" in " ".join(c) for c in q_cmds))
+            self.assertTrue(all("_id:account_name:deleted" in c for c in q_cmds))
+            contacts = [r for r in manifest["resources"] if r["method"] == "adb_content_insert"]
+            self.assertTrue(all(r["result"] == "verified" for r in contacts))
+            self.assertNotIn("99", [r["raw_contact_id"] for r in contacts])
+
+            # Add stale managed directory row + unrelated parent directory row in canonical MediaStore form.
+            managed_subdir_canonical = "/storage/emulated/0/Documents/PUMA_SYNTHETIC/briefs"
+            parent_dir_canonical = "/storage/emulated/0/Pictures"
+            adb_sync.mediastore[managed_subdir_canonical] = {"row_id": "501", "is_pending": "0", "owner_package_name": "com.android.shell"}
+            adb_sync.mediastore[parent_dir_canonical] = {"row_id": "502", "is_pending": "0", "owner_package_name": "android"}
+
+            removed = prov.remove_provisioned_resources(manifest, adb_runner=adb_sync, api_level=35)
+            self.assertTrue(removed["removal_verified"])
+            self.assertEqual(removed["orphan_mediastore_dir_rows"], 0)
+            self.assertEqual(removed["orphan_mediastore_rows"], 0)
+            self.assertNotIn(managed_subdir_canonical, adb_sync.mediastore)
+            self.assertIn(parent_dir_canonical, adb_sync.mediastore)
+            parent_cmds = [c for c in adb_sync.commands if "content://media/external/file" in c and "_data='/storage/emulated/0/Pictures'" in " ".join(c)]
+            self.assertEqual(parent_cmds, [])
+            parent_cmds_sd = [c for c in adb_sync.commands if "content://media/external/file" in c and "_data='/sdcard/Pictures'" in " ".join(c)]
+            self.assertEqual(parent_cmds_sd, [])
+
+            # Syncadapter delete hard-deleted all contacts (no tombstones left).
+            del_contact_cmds = [c for c in adb_sync.commands if c[3:5] == ["content", "delete"] and any("raw_contacts" in part for part in c)]
+            self.assertEqual(len(del_contact_cmds), 1)
+            self.assertIn("content://com.android.contacts/raw_contacts?caller_is_syncadapter=true", del_contact_cmds[0])
+            self.assertEqual(adb_sync.raw_contacts, [])
+            rm_contacts = [r for r in removed["resources"] if r["method"] == "adb_content_insert"]
+            self.assertTrue(all(r["contact_delete_method"] == "content_delete_syncadapter" for r in rm_contacts))
+
+            # 2. If device rejects ?caller_is_syncadapter=true, fall back cleanly to standard delete URI.
+            adb_fb = _Android15MockAdb(
+                empty_contact_stdout=True,
+                canonicalise_mediastore=True,
+                tombstone_without_syncadapter=True,
+                reject_syncadapter_delete=True,
+            )
+            m_fb = prov.provision_studio_bundle(
+                bdir,
+                target,
+                adb_runner=adb_fb,
+                include_videos=False,
+                include_vcf=False,
+                include_content_provider_contacts=True,
+                api_level=35,
+            )
+            rm_fb = prov.remove_provisioned_resources(m_fb, adb_runner=adb_fb, api_level=35)
+            self.assertTrue(rm_fb["removal_verified"])
+            fb_del_cmds = [c for c in adb_fb.commands if c[3:5] == ["content", "delete"] and any("raw_contacts" in part for part in c)]
+            self.assertEqual(len(fb_del_cmds), 2)
+            self.assertIn("caller_is_syncadapter=true", " ".join(fb_del_cmds[0]))
+            self.assertNotIn("caller_is_syncadapter=true", " ".join(fb_del_cmds[1]))
+            self.assertTrue(
+                all(
+                    r["contact_delete_method"] == "content_delete_fallback"
+                    for r in rm_fb["resources"]
+                    if r["method"] == "adb_content_insert"
+                )
+            )
+            # Tombstones left by fallback are still ignored on subsequent query.
+            ok, ids, _, _ = prov._query_raw_contact_ids("emulator-5556", "PUMA_SYNTHETIC_S42", adb_fb)
+            self.assertTrue(ok)
+            self.assertEqual(ids, set())
+
+            # 3. Stuck managed directory orphan row is counted honestly alongside file orphans.
+            adb_dir_orph = _Android15MockAdb(canonicalise_mediastore=True, leave_orphan_on_delete=True)
+            m_do = prov.provision_studio_bundle(bdir, target, adb_runner=adb_dir_orph, include_videos=False, include_vcf=False, api_level=35)
+            adb_dir_orph.mediastore[managed_subdir_canonical] = {"row_id": "601", "is_pending": "0", "owner_package_name": "com.android.shell"}
+            adb_dir_orph.mediastore[parent_dir_canonical] = {"row_id": "602", "is_pending": "0", "owner_package_name": "android"}
+            rm_do = prov.remove_provisioned_resources(m_do, adb_runner=adb_dir_orph, api_level=35)
+            self.assertGreater(rm_do["orphan_mediastore_file_rows"], 0)
+            self.assertEqual(rm_do["orphan_mediastore_dir_rows"], 1)
+            self.assertEqual(
+                rm_do["orphan_mediastore_rows"],
+                rm_do["orphan_mediastore_file_rows"] + rm_do["orphan_mediastore_dir_rows"],
+            )
+            self.assertFalse(rm_do["removal_verified"])
+            self.assertTrue(any(d["kind"] == "directory" and d["destination"] == "/sdcard/Documents/PUMA_SYNTHETIC/briefs" for d in rm_do["orphan_mediastore_details"]))
+            self.assertIn(parent_dir_canonical, adb_dir_orph.mediastore)
 
 
 class AvdDisposableGuardsTests(unittest.TestCase):

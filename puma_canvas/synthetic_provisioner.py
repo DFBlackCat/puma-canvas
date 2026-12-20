@@ -69,6 +69,7 @@ SHELL_UNSAFE_RE = re.compile(r"[;&|`$()<>\n\r\"'\\]")
 DRAMA_PHONE_RE = re.compile(r"^07700 900\d{3}$")
 EXAMPLE_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.example$")
 RAW_CONTACT_ID_RE = re.compile(r"(?:^|[\s,])_id=(\d+)\b")
+RAW_CONTACT_DELETED_RE = re.compile(r"(?:^|[\s,])deleted=(\d+)\b")
 MEDIA_ROW_PENDING_RE = re.compile(r"(?:^|[\s,])is_pending=(\d+)\b")
 MEDIA_ROW_OWNER_RE = re.compile(r"(?:^|[\s,])owner_package_name=([^\s,]+)")
 
@@ -236,8 +237,35 @@ def _default_tar_stream_runner(adb_path: str, timeout_s: int) -> TarStreamRunner
     return _run
 
 
+def _mediastore_data_candidates(remote_path: str) -> tuple[str, ...]:
+    """Return deduplicated exact MediaStore ``_data`` variants for ``/sdcard`` and ``/storage/emulated/0``."""
+    raw = str(remote_path or "").strip()
+    if not raw:
+        return ()
+    candidates: list[str] = [raw]
+    if raw == "/sdcard":
+        candidates.append("/storage/emulated/0")
+    elif raw.startswith("/sdcard/"):
+        candidates.append("/storage/emulated/0/" + raw[len("/sdcard/") :])
+    elif raw == "/storage/emulated/0":
+        candidates.append("/sdcard")
+    elif raw.startswith("/storage/emulated/0/"):
+        candidates.append("/sdcard/" + raw[len("/storage/emulated/0/") :])
+    return tuple(dict.fromkeys(candidates))
+
+
 def _parse_raw_contact_ids(stdout: str) -> set[str]:
-    return set(RAW_CONTACT_ID_RE.findall(stdout or ""))
+    """Parse ``_id`` values from ``raw_contacts`` query output, excluding ``deleted != 0`` tombstones."""
+    ids: set[str] = set()
+    for line in (stdout or "").splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith("No result found"):
+            continue
+        del_match = RAW_CONTACT_DELETED_RE.search(clean)
+        if del_match and del_match.group(1) != "0":
+            continue
+        ids.update(RAW_CONTACT_ID_RE.findall(clean))
+    return ids
 
 
 def _query_raw_contact_ids(
@@ -249,9 +277,9 @@ def _query_raw_contact_ids(
         [
             "-s", serial, "shell", "content", "query",
             "--uri", "content://com.android.contacts/raw_contacts",
-            "--projection", "_id:account_name",
+            "--projection", "_id:account_name:deleted",
             "--where", shlex.quote(
-                f"account_type='{SYNTHETIC_ACCOUNT_TYPE}' AND account_name='{account_name}'"
+                f"account_type='{SYNTHETIC_ACCOUNT_TYPE}' AND account_name='{account_name}' AND deleted=0"
             ),
         ]
     )
@@ -295,19 +323,56 @@ def _query_mediastore_rows(
     remote_path: str,
     *,
     runner: AdbRunner,
+    allow_root: bool = False,
 ) -> tuple[bool, list[dict[str, str]], str]:
-    safe_path = _validate_safe_remote_path(remote_path, allow_root=False)
-    rc, out, err = runner(
-        [
-            "-s", serial, "shell", "content", "query",
-            "--uri", "content://media/external/file",
-            "--projection", "_id:_data:is_pending:owner_package_name",
-            "--where", shlex.quote(f"_data='{safe_path}'"),
-        ]
-    )
-    if rc != 0:
-        return False, [], (err or out or f"MediaStore query failed with rc={rc}").strip()
-    return True, _parse_mediastore_rows(out, safe_path), ""
+    safe_path = _validate_safe_remote_path(remote_path, allow_root=allow_root)
+    candidates = _mediastore_data_candidates(safe_path)
+    rows: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    errors: list[str] = []
+    for cand in candidates:
+        rc, out, err = runner(
+            [
+                "-s", serial, "shell", "content", "query",
+                "--uri", "content://media/external/file",
+                "--projection", "_id:_data:is_pending:owner_package_name",
+                "--where", shlex.quote(f"_data='{cand}'"),
+            ]
+        )
+        if rc != 0:
+            errors.append((err or out or f"MediaStore query failed for {cand} with rc={rc}").strip())
+            continue
+        for row in _parse_mediastore_rows(out, cand):
+            key = (row["row_id"], row["data"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            rows.append(row)
+    if errors:
+        return False, rows, "; ".join(errors)
+    return True, rows, ""
+
+
+def _delete_mediastore_rows(
+    serial: str,
+    remote_path: str,
+    rows: list[dict[str, str]],
+    *,
+    runner: AdbRunner,
+    allow_root: bool = False,
+) -> None:
+    """Delete only exact MediaStore candidate ``_data`` rows matching ``remote_path``."""
+    safe_path = _validate_safe_remote_path(remote_path, allow_root=allow_root)
+    allowed_candidates = set(_mediastore_data_candidates(safe_path))
+    targets = sorted({str(row.get("data") or "") for row in rows if str(row.get("data") or "") in allowed_candidates})
+    for target in targets:
+        runner(
+            [
+                "-s", serial, "shell", "content", "delete",
+                "--uri", "content://media/external/file",
+                "--where", shlex.quote(f"_data='{target}'"),
+            ]
+        )
 
 
 def scan_mediastore_file(
@@ -1045,6 +1110,7 @@ def provision_studio_bundle(
             dry_run=True,
         )
     else:
+        caller_supplied_adb_runner = adb_runner is not None
         runner = adb_runner or _default_adb_runner(adb_path, timeout_s)
         serial = target_info["serial"]
 
@@ -1102,12 +1168,15 @@ def provision_studio_bundle(
                     pairs.append((local_path, _validate_safe_remote_path(item["destination"])))
                     pair_items.append(item)
                 if pairs:
+                    resolved_tar_runner = tar_stream_runner
+                    if resolved_tar_runner is None and not caller_supplied_adb_runner:
+                        resolved_tar_runner = _default_tar_stream_runner(adb_path, max(timeout_s, 120))
                     batch = push_batch_tar(
                         pairs,
                         target_info,
                         adb_runner=runner,
                         adb_path=adb_path,
-                        tar_stream_runner=tar_stream_runner,
+                        tar_stream_runner=resolved_tar_runner,
                         allow_disposable_only=allow_disposable_only,
                         timeout_s=max(timeout_s, 120),
                     )
@@ -1529,6 +1598,8 @@ def remove_provisioned_resources(
         updated["removed_count"] = 0
         updated["removal_failed_count"] = 0
         updated["orphan_mediastore_rows"] = 0
+        updated["orphan_mediastore_file_rows"] = 0
+        updated["orphan_mediastore_dir_rows"] = 0
         updated["orphan_mediastore_details"] = []
         updated["removal_verified"] = False
         return updated
@@ -1538,6 +1609,8 @@ def remove_provisioned_resources(
     removed_count = 0
     removal_failed_count = 0
     orphan_mediastore_rows = 0
+    orphan_mediastore_file_rows = 0
+    orphan_mediastore_dir_rows = 0
     orphan_mediastore_details: list[dict[str, Any]] = []
 
     # 1. Remove files first and reconcile MediaStore rows for media resources.
@@ -1563,23 +1636,19 @@ def remove_provisioned_resources(
                     api_level=api_level,
                 )
                 q_ok, remaining_rows, _ = _query_mediastore_rows(serial, safe_dest, runner=runner)
-                if q_ok and remaining_rows:
-                    runner(
-                        [
-                            "-s", serial, "shell", "content", "delete",
-                            "--uri", "content://media/external/file",
-                            "--where", shlex.quote(f"_data='{safe_dest}'"),
-                        ]
-                    )
+                if remaining_rows:
+                    _delete_mediastore_rows(serial, safe_dest, remaining_rows, runner=runner)
                     q_ok, remaining_rows, _ = _query_mediastore_rows(serial, safe_dest, runner=runner)
-                orphan_count = len(remaining_rows) if q_ok else 0
+                orphan_count = len(remaining_rows) if (q_ok or remaining_rows) else 0
                 item["orphan_mediastore_rows"] = orphan_count
                 item["media_index_status"] = "unverified" if orphan_count else "not_applicable"
                 item["media_scan_method"] = scan_info["media_scan_method"]
                 if orphan_count > 0:
+                    orphan_mediastore_file_rows += orphan_count
                     orphan_mediastore_rows += orphan_count
                     orphan_mediastore_details.append(
                         {
+                            "kind": "file",
                             "resource_id": item.get("resource_id", ""),
                             "destination": safe_dest,
                             "orphan_rows": orphan_count,
@@ -1596,17 +1665,45 @@ def remove_provisioned_resources(
     if contact_items:
         seed = int(updated["seed"])
         account_name = f"PUMA_SYNTHETIC_S{abs(seed)}"
-        rc, _, err = runner(
+        where_clause = shlex.quote(
+            f"account_type='{SYNTHETIC_ACCOUNT_TYPE}' AND account_name='{account_name}'"
+        )
+
+        def _content_delete_failed(d_rc: int, d_out: str, d_err: str) -> bool:
+            text = f"{d_out}\n{d_err}".strip().lower()
+            return d_rc != 0 or "exception" in text or "error while accessing provider" in text
+
+        syncadapter_uri = "content://com.android.contacts/raw_contacts?caller_is_syncadapter=true"
+        fallback_uri = "content://com.android.contacts/raw_contacts"
+        rc, out, err = runner(
             [
                 "-s", serial, "shell", "content", "delete",
-                "--uri", "content://com.android.contacts/raw_contacts",
-                "--where", shlex.quote(
-                    f"account_type='{SYNTHETIC_ACCOUNT_TYPE}' AND account_name='{account_name}'"
-                ),
+                "--uri", syncadapter_uri,
+                "--where", where_clause,
             ]
         )
+        contact_delete_method = "content_delete_syncadapter"
+        if _content_delete_failed(rc, out, err):
+            fb_rc, fb_out, fb_err = runner(
+                [
+                    "-s", serial, "shell", "content", "delete",
+                    "--uri", fallback_uri,
+                    "--where", where_clause,
+                ]
+            )
+            if not _content_delete_failed(fb_rc, fb_out, fb_err):
+                rc, out, err = 0, fb_out, fb_err
+                contact_delete_method = "content_delete_fallback"
+            else:
+                rc = fb_rc or rc or 1
+                err = "; ".join(
+                    part for part in ((err or out).strip(), (fb_err or fb_out).strip()) if part
+                )
+        else:
+            rc = 0
         contact_removed_at = _utc_now_iso()
         for item in contact_items:
+            item["contact_delete_method"] = contact_delete_method
             if rc == 0:
                 item["removal_status"] = "removed"
                 item["removed_at"] = contact_removed_at
@@ -1617,7 +1714,7 @@ def remove_provisioned_resources(
                 item["error"] = (err or f"content delete failed with rc={rc}").strip()
                 removal_failed_count += 1
 
-    # 3. Remove empty PUMA_SYNTHETIC directories deepest-first.
+    # 3. Remove empty PUMA_SYNTHETIC directories deepest-first and reconcile MediaStore directory rows.
     dir_items = sorted(
         [r for r in resources if r.get("method") == "adb_mkdir"],
         key=lambda r: len(str(r["destination"])),
@@ -1631,6 +1728,40 @@ def remove_provisioned_resources(
             item["removed_at"] = _utc_now_iso()
             item["error"] = ""
             removed_count += 1
+            dir_q_ok, remaining_dir_rows, _ = _query_mediastore_rows(
+                serial,
+                safe_dir,
+                runner=runner,
+                allow_root=True,
+            )
+            if remaining_dir_rows:
+                _delete_mediastore_rows(
+                    serial,
+                    safe_dir,
+                    remaining_dir_rows,
+                    runner=runner,
+                    allow_root=True,
+                )
+                dir_q_ok, remaining_dir_rows, _ = _query_mediastore_rows(
+                    serial,
+                    safe_dir,
+                    runner=runner,
+                    allow_root=True,
+                )
+            dir_orphan_count = len(remaining_dir_rows) if (dir_q_ok or remaining_dir_rows) else 0
+            item["orphan_mediastore_rows"] = dir_orphan_count
+            if dir_orphan_count > 0:
+                orphan_mediastore_dir_rows += dir_orphan_count
+                orphan_mediastore_rows += dir_orphan_count
+                orphan_mediastore_details.append(
+                    {
+                        "kind": "directory",
+                        "resource_id": item.get("resource_id", ""),
+                        "destination": safe_dir,
+                        "orphan_rows": dir_orphan_count,
+                        "rows": remaining_dir_rows,
+                    }
+                )
         else:
             item["removal_status"] = "removal_failed"
             item["error"] = (err or f"rmdir failed with rc={rc}").strip()
@@ -1640,6 +1771,8 @@ def remove_provisioned_resources(
     updated["removal_failed_count"] = removal_failed_count
     updated["removed_at"] = _utc_now_iso()
     updated["orphan_mediastore_rows"] = orphan_mediastore_rows
+    updated["orphan_mediastore_file_rows"] = orphan_mediastore_file_rows
+    updated["orphan_mediastore_dir_rows"] = orphan_mediastore_dir_rows
     updated["orphan_mediastore_details"] = orphan_mediastore_details
     updated["removal_verified"] = bool(removal_failed_count == 0 and orphan_mediastore_rows == 0)
     updated["summary_counts"] = _summarise_resources(resources)

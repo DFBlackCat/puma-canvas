@@ -546,10 +546,176 @@ class VirtualRegressionLabVerificationTests(Cycle5IntegrationBase):
         epochs = {it["details"]["restore_baseline"]["environment_epoch_id"] for it in report["iterations"]}
         self.assertEqual(len(epochs), 2)
         self.assertTrue(report["iterations"][0]["details"]["verify_journal"]["ok"])
-        self.assertIn("has_synthetic_entries", report["iterations"][0]["details"]["export_dataset"])
+        exp_ds = report["iterations"][0]["details"]["export_dataset"]
+        self.assertTrue(exp_ds["has_synthetic_entries"])
+        self.assertEqual(exp_ds["synthetic_entry_count"], 1)
+        self.assertEqual(exp_ds["manifest"]["content_origin_counts"], {"generated": 1})
+        self.assertTrue(exp_ds["manifest"]["provenance_summary"]["has_synthetic_entries"])
+        self.assertEqual(exp_ds["manifest"]["provenance_summary"]["synthetic_entry_count"], 1)
 
         with self.assertRaises(PermissionError):
             rvrl._refuse_protected_avd("Medium_Phone_API_35")
+
+    def test_live_lab_settings_node_compiles_cleanly_without_keyerror_assertions(self) -> None:
+        from puma_canvas.engine import compiler
+
+        dev = {"id": "virt-live-emulator-5556", "serial": "emulator-5556", "alias": "Disposable API35"}
+        node = rvrl._build_live_settings_node(dev["id"])
+        self.assertIn("assertions", node)
+        self.assertIn(node["assertions"]["check"], {"manual", "true", "false", "contains", "equals"})
+        scn = {
+            "id": "vlab-live-disposable",
+            "name": "Virtual Regression Lab Live Check",
+            "seed": 1,
+            "nodes": [node],
+            "edges": [],
+            "allow_disposable_emulator": True,
+            "disposable_emulator_authorised": True,
+            "execution_route": "disposable_emulator",
+            "avd_name": "PUMA_Farm_Disposable_API35",
+            "disposable_avd_name": "PUMA_Farm_Disposable_API35",
+        }
+        base_cfg = compiler.compile_node_config(node, scn, {dev["id"]: dev}, seq=1)
+        self.assertEqual(base_cfg["steps"][0]["action"], "get_brightness")
+        self.assertFalse(base_cfg["policies"]["require_app_version"])
+
+        routed_cfg = se.compile_node_config(
+            node,
+            scn,
+            {dev["id"]: dev},
+            seq=1,
+            allow_disposable_emulator=True,
+            disposable_emulator_authorised=True,
+            avd_name="PUMA_Farm_Disposable_API35",
+            disposable_avd_name="PUMA_Farm_Disposable_API35",
+        )
+        self.assertEqual(routed_cfg["steps"][0]["action"], "get_brightness")
+        self.assertFalse(routed_cfg["policies"]["require_app_version"])
+        self.assertEqual(routed_cfg["execution_route"], "disposable_emulator")
+        self.assertEqual(routed_cfg["device_environment"], "virtual")
+
+        iter_dir = Path(self._tmpdir.name) / "iter_nested"
+        wb_dir = iter_dir / "WB-deadbeef1234"
+        wb_dir.mkdir(parents=True, exist_ok=True)
+        nested_report = wb_dir / "results.json"
+        nested_report.write_text("{}", encoding="utf-8")
+        self.assertEqual(rvrl._find_runner_results_file(iter_dir), nested_report)
+
+    def test_live_lab_records_transition_and_clock_after_wait_ready(self) -> None:
+        import argparse
+        import action_runner
+        from puma_canvas import avd_manager as am
+
+        call_order: list[str] = []
+        poll_counts = {"n": 0}
+        transition_seq = {"n": 0}
+        orig_record_transition = fs.record_environment_transition
+
+        def _fake_load_snapshot(snap: str, port: int = 5556, **_kwargs):
+            call_order.append("load_snapshot")
+            return {"action": "load", "name": snap, "port": port, "restore_ms": 5, "environment_kind": "virtual"}
+
+        def _fake_run_subprocess(cmd, timeout: float = 5.0, **_kwargs):
+            poll_counts["n"] += 1
+            # First poll after each restore returns "0", second returns "1".
+            if poll_counts["n"] % 2 == 1:
+                call_order.append("boot_poll_0")
+                return subprocess.CompletedProcess(cmd, 0, stdout="0\n", stderr="")
+            call_order.append("boot_poll_1")
+            return subprocess.CompletedProcess(cmd, 0, stdout="1\n", stderr="")
+
+        def _fake_record_transition(device_id: str, event_type: str, **kwargs):
+            call_order.append("record_transition")
+            transition_seq["n"] += 1
+            idx = transition_seq["n"]
+            return orig_record_transition(
+                device_id,
+                event_type,
+                snapshot_name=kwargs.get("snapshot_name", ""),
+                details=kwargs.get("details"),
+                measure_clock_fn=lambda: {
+                    "device_time_utc": f"2026-12-20T18:00:0{idx}.050+00:00",
+                    "host_time_utc": f"2026-12-20T18:00:0{idx}.000+00:00",
+                    "clock_offset_ms": 50 + idx,
+                    "clock_source": "adb_date_epoch_ms",
+                    "clock_measurement_error": "",
+                },
+            )
+
+        def _fake_action_runner_main(cfg: dict) -> int:
+            call_order.append("action_runner")
+            self.assertEqual(cfg.get("environment_kind"), "virtual")
+            self.assertFalse(cfg["policies"]["require_app_version"])
+            self.assertEqual(cfg["steps"][0]["action"], "get_brightness")
+            out_idx = sys.argv.index("--output") + 1
+            out_dir = Path(sys.argv[out_idx]) / "WB-0123456789ab"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "results.json").write_text(
+                json.dumps({
+                    "metadata": {
+                        "compatibility_adapters_applied": [
+                            "android15_settings_search_bar_title",
+                            "android15_settings_display_label",
+                        ]
+                    },
+                    "scenarios": {
+                        "get_brightness": {
+                            "timing": {
+                                "session_reused": False,
+                                "new_session_ms": 120.0,
+                                "action_dispatch_ms": 45.0,
+                                "total_step_ms": 165.0,
+                            }
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            return 0
+
+        out_file = Path(self._tmpdir.name) / "live_report.json"
+        args = argparse.Namespace(
+            avd_name="PUMA_Farm_Disposable_API35",
+            port=5556,
+            appium_port=4723,
+            snapshot="clean_baseline",
+            iterations=2,
+            runs=2,
+            persistent_appium=False,
+        )
+        with (
+            mock.patch.object(am, "load_snapshot", side_effect=_fake_load_snapshot),
+            mock.patch.object(am, "discover_sdk", return_value={"adb_path": "adb"}),
+            mock.patch.object(am, "_run_subprocess", side_effect=_fake_run_subprocess),
+            mock.patch.object(fs, "record_environment_transition", side_effect=_fake_record_transition),
+            mock.patch.object(rvrl, "_probe_appium", return_value={"ok": True, "url": "http://127.0.0.1:4723/status", "value": {"ready": True}}),
+            mock.patch.object(action_runner, "main", side_effect=_fake_action_runner_main),
+        ):
+            report = rvrl.run_live(args, out_file)
+
+        self.assertEqual(report["iterations_completed"], 2)
+        self.assertEqual(report["failed_count"], 0, msg=report["iterations"])
+        self.assertEqual(transition_seq["n"], 2)
+        # Every restore cycle must record the clock AFTER boot_poll_1 and NOT during post-restore cleanup.
+        expected_seq = [
+            "load_snapshot", "boot_poll_0", "boot_poll_1", "record_transition", "action_runner", "load_snapshot",
+            "load_snapshot", "boot_poll_0", "boot_poll_1", "record_transition", "action_runner", "load_snapshot",
+        ]
+        self.assertEqual(call_order, expected_seq)
+        epochs = set()
+        for it in report["iterations"]:
+            self.assertNotIn("environment_epoch_id", it["details"]["restore_baseline"])
+            ready = it["details"]["wait_boot_readiness"]
+            self.assertIsNotNone(ready["clock_offset_ms"])
+            self.assertEqual(ready["clock_source"], "adb_date_epoch_ms")
+            epochs.add(ready["environment_epoch_id"])
+            sc_det = it["details"]["execute_scenario"]
+            self.assertEqual(sc_det["environment_epoch_id"], ready["environment_epoch_id"])
+            self.assertEqual(sc_det["new_session_ms"], 120.0)
+            self.assertEqual(sc_det["action_dispatch_ms"], 45.0)
+            self.assertIn("android15_settings_search_bar_title", sc_det["compatibility_adapters_applied"])
+            self.assertTrue(it["details"]["verify_journal"]["ok"])
+        self.assertEqual(len(epochs), 2)
 
 
 class PackagingAndCliTests(unittest.TestCase):

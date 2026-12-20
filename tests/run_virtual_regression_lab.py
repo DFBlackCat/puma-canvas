@@ -100,6 +100,42 @@ def _export_and_inspect_zip(
     }
 
 
+def _build_live_settings_node(device_id: str) -> dict[str, Any]:
+    """Build a compiler-valid Android Settings action node for live regression runs."""
+    return {
+        "id": "step-brightness",
+        "kind": "action",
+        "device_id": device_id,
+        "app_id": "settings",
+        "action_id": "get_brightness",
+        "label": "Read Settings brightness via PUMA",
+        "inputs": {},
+        "assertions": {
+            "check": "manual",
+            "target": "",
+            "expected": "Brightness percentage returned",
+        },
+        "preconditions": {
+            "require_app_version": False,
+            "require_logged_in": False,
+        },
+        "overrides": ["require_app_version"],
+    }
+
+
+def _find_runner_results_file(iter_dir: Path) -> Path:
+    """Locate results.json written by action_runner inside iter_dir or WB-*/."""
+    direct = iter_dir / "results.json"
+    if direct.is_file():
+        return direct
+    nested = sorted(
+        iter_dir.glob("WB-*/results.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return nested[0] if nested else direct
+
+
 def _extract_timing_metrics(report_obj: dict[str, Any]) -> dict[str, Any]:
     timing: dict[str, Any] = {}
     scenarios = report_obj.get("scenarios") if isinstance(report_obj.get("scenarios"), dict) else {}
@@ -229,6 +265,15 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
                     details={"fresh_clock_measurement": True},
                 )
                 t0 = time.perf_counter()
+                syn_prov = {
+                    "is_synthetic": True,
+                    "generator": "puma-virtual-regression-lab",
+                    "version": "1.0",
+                    "seed": int(ctx["iteration"]),
+                    "manifest_sha256": manifest.manifest_sha256,
+                    "provenance_stage": "generated",
+                    "description": "Synthetic virtual regression lab pipeline entry",
+                }
                 entry = js.record_automated_action(
                     scenario_run_id=run_id,
                     node_id="step-brightness",
@@ -243,6 +288,11 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
                     action_label="Read brightness",
                     state="passed",
                     execution_outcome="succeeded",
+                    synthetic_provenance=syn_prov,
+                    provenance_dimensions={
+                        "content_origin": "generated",
+                        "device_environment": "virtual",
+                    },
                     parameters={
                         "environment_kind": "virtual",
                         "iteration": ctx["iteration"],
@@ -350,6 +400,28 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
 
     def restore_baseline(ctx: dict[str, Any]) -> dict[str, Any]:
         res = am.load_snapshot(ctx["baseline_snapshot"], port=port)
+        return {
+            "ok": True,
+            **res,
+        }
+
+    def wait_ready(ctx: dict[str, Any]) -> dict[str, Any]:
+        sdk = am.discover_sdk(probe_tools=False)
+        adb_path = sdk.get("adb_path") or "adb"
+        deadline = time.monotonic() + 30.0
+        booted = False
+        while time.monotonic() < deadline:
+            proc = am._run_subprocess(
+                am.build_adb_command(["shell", "getprop", "sys.boot_completed"], port=port, adb_path=adb_path),
+                timeout=5.0,
+            )
+            if proc.returncode == 0 and proc.stdout.strip() == "1":
+                booted = True
+                break
+            time.sleep(1.0)
+        if not booted:
+            raise RuntimeError(f"Emulator {serial} sys.boot_completed did not return 1 within 30s.")
+        # Measure clock and mint epoch strictly after sys.boot_completed == 1 so ADB shell responds.
         tr = fs.record_environment_transition(
             dev["id"],
             "snapshot_restored",
@@ -358,27 +430,15 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         )
         return {
             "ok": True,
-            **res,
+            "sys_boot_completed": "1",
             "environment_epoch_id": tr["environment_epoch_id"],
             "previous_epoch_id": tr["previous_epoch_id"],
             "clock_offset_ms": tr["clock_offset_ms"],
+            "clock_source": tr["clock_source"],
+            "clock_measurement_error": tr["clock_measurement_error"],
             "device_time_utc": tr["device_time_utc"],
             "host_time_utc": tr["host_time_utc"],
         }
-
-    def wait_ready(_ctx: dict[str, Any]) -> dict[str, Any]:
-        sdk = am.discover_sdk(probe_tools=False)
-        adb_path = sdk.get("adb_path") or "adb"
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
-            proc = am._run_subprocess(
-                am.build_adb_command(["shell", "getprop", "sys.boot_completed"], port=port, adb_path=adb_path),
-                timeout=5.0,
-            )
-            if proc.returncode == 0 and proc.stdout.strip() == "1":
-                return {"ok": True, "sys_boot_completed": "1"}
-            time.sleep(1.0)
-        raise RuntimeError(f"Emulator {serial} sys.boot_completed did not return 1 within 30s.")
 
     def verify_appium(ctx: dict[str, Any]) -> dict[str, Any]:
         return _probe_appium(int(ctx["appium_port"] or args.appium_port))
@@ -391,18 +451,10 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         run_id = f"srun-vlab-live-{ctx['iteration']:03d}"
         iter_dir = run_root / run_id
         iter_dir.mkdir(parents=True, exist_ok=True)
-        restore = ctx["artifacts"]["restore_baseline"]
-        ep_id = restore["environment_epoch_id"]
+        ready = ctx["artifacts"]["wait_boot_readiness"]
+        ep_id = ready["environment_epoch_id"]
 
-        node = {
-            "id": "step-brightness",
-            "kind": "action",
-            "device_id": dev["id"],
-            "app_id": "settings",
-            "action_id": "get_brightness",
-            "label": "Read Settings brightness via PUMA",
-            "inputs": {},
-        }
+        node = _build_live_settings_node(dev["id"])
         scn = {
             "id": "vlab-live-disposable",
             "name": "Virtual Regression Lab Live Check",
@@ -439,6 +491,7 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         runner_cfg["appium"] = appium_url
         runner_cfg.setdefault("research", str(wb.RESEARCH))
         runner_cfg["environment_epoch_id"] = ep_id
+        runner_cfg["environment_kind"] = "virtual"
         runner_cfg["workbench_dir"] = str(REPO_ROOT)
 
         route_info = action_runner.validate_disposable_emulator_route(runner_cfg, serial)
@@ -474,13 +527,13 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
             device_id=dev["id"],
             device_serial=serial,
             device_environment="virtual",
-            previous_epoch_id=restore["previous_epoch_id"],
+            previous_epoch_id=ready["previous_epoch_id"],
             environment_epoch_id=ep_id,
-            clock_offset_ms=restore["clock_offset_ms"],
-            device_time_utc=restore["device_time_utc"],
-            host_time_utc=restore["host_time_utc"],
+            clock_offset_ms=ready["clock_offset_ms"],
+            device_time_utc=ready["device_time_utc"],
+            host_time_utc=ready["host_time_utc"],
             snapshot_name=ctx["baseline_snapshot"],
-            details={"fresh_clock_measurement": restore["clock_offset_ms"] is not None},
+            details={"fresh_clock_measurement": ready["clock_offset_ms"] is not None},
         )
 
         t0 = time.perf_counter()
@@ -496,9 +549,12 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         finally:
             sys.argv = orig_argv
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        report_file = iter_dir / "results.json"
+        report_file = _find_runner_results_file(iter_dir)
         runner_report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.is_file() else {}
         timing = _extract_timing_metrics(runner_report)
+        adapters_applied = list(
+            ((runner_report.get("metadata") or {}).get("compatibility_adapters_applied") or [])
+        )
         passed = (rc == 0)
         entry = js.record_automated_action(
             scenario_run_id=run_id,
@@ -534,6 +590,7 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
             "new_session_ms": timing.get("new_session_ms"),
             "action_dispatch_ms": timing.get("action_dispatch_ms"),
             "total_step_ms": timing.get("total_step_ms") if timing.get("total_step_ms") is not None else wall_ms,
+            "compatibility_adapters_applied": adapters_applied,
         }
 
     def verify_journal(ctx: dict[str, Any]) -> dict[str, Any]:

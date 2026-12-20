@@ -644,6 +644,89 @@ class TestJournalProvenanceLifecycleAndExports(unittest.TestCase):
         self.assertEqual(pd["observed_evidence"], {"count": 0, "types": [], "status": "none"})
         self.assertEqual(pd["practitioner_verdict"], "unreviewed")
 
+    def test_synthetic_attribution_consistency_and_no_false_positive_on_automated(self) -> None:
+        from tests import run_virtual_regression_lab as rvrl
+
+        # Non-synthetic automated entry (no synthetic_provenance, valid automated_synthesis origin)
+        # must NOT be inflated as synthetic in manifest or JSON-LD counts.
+        real_auto = {
+            "id": "je-auto-real-01",
+            "seq": 1,
+            "entry_kind": "automated_action",
+            "origin_class": "automated_synthesis",
+            "truth_domain": "execution_reported",
+            "run_outcome": "returned",
+            "synthetic_provenance": None,
+        }
+        counts_real = export._compute_journal_manifest_counts([real_auto], [])
+        self.assertFalse(counts_real["has_synthetic_entries"])
+        self.assertEqual(counts_real["synthetic_entry_count"], 0)
+
+        ld_real = json.loads(
+            export._journal_case_uco_jsonld_bytes_from_ctx(
+                {"stem": "real-only", "entries": [real_auto], "amendment_rows": [], "phones": []},
+                [],
+            ).decode("utf-8")
+        )
+        ds_real = next(n for n in ld_real["@graph"] if n.get("@type") == "dcat:Dataset")
+        self.assertFalse(ds_real["puma:hasSyntheticEntries"])
+        self.assertEqual(ds_real["puma:syntheticEntryCount"], 0)
+
+        # Explicit synthetic flags via synthetic_provenance, origin_class, or truth_domain MUST count.
+        mixed = [
+            real_auto,
+            {
+                "id": "je-syn-sp",
+                "seq": 2,
+                "entry_kind": "automated_action",
+                "origin_class": "automated_synthesis",
+                "truth_domain": "execution_reported",
+                "run_outcome": "returned",
+                "synthetic_provenance": {"is_synthetic": True, "generator": "unit-test", "provenance_stage": "generated"},
+            },
+            {
+                "id": "je-syn-origin",
+                "seq": 3,
+                "entry_kind": "automated_action",
+                "origin_class": "synthetic",
+                "truth_domain": "execution_reported",
+                "run_outcome": "returned",
+            },
+            {
+                "id": "je-syn-truth",
+                "seq": 4,
+                "entry_kind": "automated_action",
+                "effective_origin_class": "automated_synthesis",
+                "effective_truth_domain": "synthetic",
+                "run_outcome": "returned",
+            },
+        ]
+        counts_mix = export._compute_journal_manifest_counts(mixed, [])
+        self.assertTrue(counts_mix["has_synthetic_entries"])
+        self.assertEqual(counts_mix["synthetic_entry_count"], 3)
+        self.assertEqual(counts_mix["provenance_summary"]["synthetic_entry_count"], 3)
+
+        ld_mix = json.loads(
+            export._journal_case_uco_jsonld_bytes_from_ctx(
+                {"stem": "mix-syn", "entries": mixed, "amendment_rows": [], "phones": []},
+                [],
+            ).decode("utf-8")
+        )
+        ds_mix = next(n for n in ld_mix["@graph"] if n.get("@type") == "dcat:Dataset")
+        self.assertTrue(ds_mix["puma:hasSyntheticEntries"])
+        self.assertEqual(ds_mix["puma:syntheticEntryCount"], 3)
+
+        # End-to-end synthetic regression lab export emits consistent synthetic counts.
+        with tempfile.TemporaryDirectory(prefix="puma-c5-syn-d3-") as tmp:
+            rep = rvrl.run_synthetic(1, Path(tmp) / "rep.json")
+            self.assertEqual(rep["failed_count"], 0, msg=rep["iterations"])
+            exp_ds = rep["iterations"][0]["details"]["export_dataset"]
+            self.assertTrue(exp_ds["has_synthetic_entries"])
+            self.assertEqual(exp_ds["synthetic_entry_count"], 1)
+            self.assertEqual(exp_ds["manifest"]["content_origin_counts"], {"generated": 1})
+            self.assertTrue(exp_ds["manifest"]["provenance_summary"]["has_synthetic_entries"])
+            self.assertEqual(exp_ds["manifest"]["provenance_summary"]["synthetic_entry_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

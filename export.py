@@ -2558,6 +2558,18 @@ def _resolve_entry_provenance_dimensions(entry: dict) -> dict:
     return journal_store.normalise_provenance_dimensions(entry)
 
 
+def _is_synthetic_journal_entry(entry: dict) -> bool:
+    """Return True when a journal entry carries explicit synthetic attribution."""
+    if not isinstance(entry, dict):
+        return False
+    sp = entry.get("synthetic_provenance")
+    if isinstance(sp, dict) and sp.get("is_synthetic") is True:
+        return True
+    origin = str(entry.get("effective_origin_class") or entry.get("origin_class") or "").strip().lower()
+    truth = str(entry.get("effective_truth_domain") or entry.get("truth_domain") or "").strip().lower()
+    return origin == "synthetic" or truth == "synthetic"
+
+
 def _compute_journal_manifest_counts(entries, amendment_rows) -> dict:
     """Compute manifest summary counts in a single streaming pass with O(1) memory."""
     entry_count = 0
@@ -2576,8 +2588,7 @@ def _compute_journal_manifest_counts(entries, amendment_rows) -> dict:
         if not isinstance(entry, dict):
             continue
         entry_count += 1
-        sp = entry.get("synthetic_provenance")
-        if isinstance(sp, dict) and sp.get("is_synthetic") is True:
+        if _is_synthetic_journal_entry(entry):
             synthetic_count += 1
         dims = _resolve_entry_provenance_dimensions(entry)
         co = dims["content_origin"]
@@ -3719,10 +3730,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             ("Manual", int(summary.get("manual") or 0), "int"),
             ("Amendments", int(summary.get("amendments") or 0), "int"),
         ]
-        syn_entries_ov = [
-            e for e in entries
-            if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-        ]
+        syn_entries_ov = [e for e in entries if _is_synthetic_journal_entry(e)]
         if syn_entries_ov:
             ov_rows.append(("Synthetic entries", len(syn_entries_ov), "int"))
             syn_summaries = list(dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_entries_ov))
@@ -4031,10 +4039,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
             "</tr>"
         )
     entry_rows_html = "".join(entry_row_parts) or '<tr><td colspan="9" class="muted">No journal entries match this scope.</td></tr>'
-    syn_entries_html = [
-        e for e in (ctx.get("entries") or [])
-        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-    ]
+    syn_entries_html = [e for e in (ctx.get("entries") or []) if _is_synthetic_journal_entry(e)]
     syn_banner_html = ""
     if syn_entries_html:
         syn_items_html = "".join(
@@ -4179,10 +4184,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         in _ANOMALOUS_PRACTITIONER_OUTCOMES
     ]
     chain = _ledger_chain_summary(entries, amendment_rows)
-    syn_dossier_entries = [
-        e for e in entries
-        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-    ]
+    syn_dossier_entries = [e for e in entries if _is_synthetic_journal_entry(e)]
     syn_dossier_banner_html = ""
     if syn_dossier_entries:
         syn_dossier_items = "".join(
@@ -4980,10 +4982,7 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
     purpose_key = _resolve_dataset_purpose(ctx)
     tz_name = str(ctx.get("tz_name") or "Europe/London")
 
-    syn_jsonld_count = sum(
-        1 for e in entries
-        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-    )
+    syn_jsonld_count = sum(1 for e in entries if _is_synthetic_journal_entry(e))
     counts_ld = _compute_journal_manifest_counts(entries, amendment_rows)
     dataset_node: dict = {
         "@id": dataset_uri,
