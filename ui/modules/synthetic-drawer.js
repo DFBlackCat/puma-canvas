@@ -505,7 +505,8 @@ export function createSyntheticDrawer(deps = {}) {
       <div class="syn-card" style="background:var(--ic-bg,#ffffff)">
         <strong>${esc(p.display_name)}</strong> <span class="syn-muted">${esc(p.persona_id)}</span>
         <div class="syn-muted">${esc(p.handle)} · ${esc(p.role_label)}</div>
-        <div class="syn-mono">${esc(p.phone_number)} · ${esc(p.email)}</div>
+        <div class="syn-mono">${esc(p.phone_number)}</div>
+        <div class="syn-mono">${esc(p.email)}</div>
       </div>`).join("");
 
     const thumbs = (prev.images || []).map((img) => {

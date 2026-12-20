@@ -1687,7 +1687,7 @@ def _build_canvas_scenario(
         extra = set(inputs) - set(spec["allowed"])
         if missing or extra:
             raise ValueError(f"Action {app_id}.{action_id} param mismatch: missing={sorted(missing)}, extra={sorted(extra)}")
-        x_pos = len(nodes) * 360
+        x_pos = 160 + len(nodes) * 360
         if nodes:
             prev_id = nodes[-1]["id"]
             edges.append(
@@ -1707,7 +1707,7 @@ def _build_canvas_scenario(
                 "action_id": action_id,
                 "label": label,
                 "x": x_pos,
-                "y": 0,
+                "y": 140,
                 "inputs": inputs,
                 "timing": {"delay_before_ms": 0 if not nodes else delay_ms, "timeout_s": timeout_s},
                 "assertions": {"check": check, "target": target, "expected": expected},

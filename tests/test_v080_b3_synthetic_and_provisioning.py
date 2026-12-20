@@ -251,6 +251,10 @@ class SyntheticStudioTests(unittest.TestCase):
             self.assertEqual(saved["synthetic_provenance"]["provenance_stage"], "generated")
             self.assertEqual(imported["manifest_sha256"], import_payload["manifest_sha256"])
             self.assertEqual(len(saved["nodes"]), 3)
+            xs = [n["x"] for n in saved["nodes"]]
+            ys = [n["y"] for n in saved["nodes"]]
+            self.assertEqual(ys, [140, 140, 140])
+            self.assertTrue(all(xs[i + 1] - xs[i] >= 320 for i in range(len(xs) - 1)), f"Node spacing too narrow: {xs}")
             self.assertEqual(saved["nodes"][0]["inputs"], {"percentage": 55})
             self.assertEqual(saved["nodes"][2]["inputs"]["tab_index"], 1)
 
