@@ -1,13 +1,13 @@
 import { esc as defaultEsc } from "/modules/text.js";
 
 const INSPECTOR_TABS = [
-  { id: "readiness", label: "Readiness & Profile" },
-  { id: "apps", label: "Apps & Compatibility" },
-  { id: "accounts", label: "Accounts & Prep" },
+  { id: "readiness", label: "Readiness" },
+  { id: "apps", label: "Apps" },
+  { id: "accounts", label: "Accounts" },
   { id: "snapshots", label: "Snapshots" },
   { id: "history", label: "History" },
-  { id: "appium", label: "Appium & Leases" },
-  { id: "avds", label: "Virtual Devices (AVDs)" },
+  { id: "appium", label: "Appium" },
+  { id: "avds", label: "AVDs" },
 ];
 
 const KIND_FILTERS = [
@@ -783,7 +783,7 @@ export function createFarmWorkspace({
         </div>
         <p class="fm-muted">Managed servers allocate strictly from ports ${esc(managedRange.start)}–${esc(managedRange.end)}. External Appium processes (such as port 4723) are protected and never stopped by PUMA Farm.</p>
         <form id="fm-appium-start-form" class="fm-inline-row">
-          <input name="port" type="number" min="${esc(managedRange.start)}" max="${esc(managedRange.end)}" class="fm-input" style="width:120px;" placeholder="Auto (${esc(managedRange.start)}–${esc(managedRange.end)})" aria-label="Managed Appium port">
+          <input name="port" type="number" min="${esc(managedRange.start)}" max="${esc(managedRange.end)}" class="fm-input" style="width:158px;" placeholder="Auto (${esc(managedRange.start)}–${esc(managedRange.end)})" aria-label="Managed Appium port">
           <button type="submit" class="fm-btn fm-btn-primary fm-btn-xs"${state.config?.preview ? " disabled" : ""}>Start managed Appium</button>
         </form>
         <table class="fm-table">

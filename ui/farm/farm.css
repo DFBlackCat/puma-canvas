@@ -614,13 +614,13 @@
 .fm-tabs {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 6px 10px 0;
   background: var(--fm-bg-surface);
   border-bottom: 1px solid var(--fm-border);
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow-x: visible;
 }
 
 .fm-tabs::-webkit-scrollbar {
@@ -632,8 +632,8 @@
   border: 1px solid transparent;
   border-bottom: 2px solid transparent;
   background: transparent;
-  padding: 7px 10px 8px;
-  font: 600 12px/1.2 var(--fm-font-sans);
+  padding: 6px 8px 7px;
+  font: 600 11.5px/1.2 var(--fm-font-sans);
   color: var(--fm-text-muted);
   cursor: pointer;
   white-space: nowrap;

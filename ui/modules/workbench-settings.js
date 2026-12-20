@@ -746,7 +746,7 @@ export function createWorkbenchSettings({
               <option value="light">Light</option>
               <option value="dark">Dark</option>
             </select>
-            <small class="ic-muted">Applies across Build and Journal. Saves locally and syncs with Journal view options.</small>
+            <small class="ic-muted">Applies across Build, Journal, and Farm. Saves locally and syncs with Journal view options.</small>
           </div>
           <div class="ic-field">
             <label for="settings-board-skin">Board colours</label>
