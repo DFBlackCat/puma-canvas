@@ -359,6 +359,15 @@ export function bindBoardInteractions({
       renderCanvas();
       return;
     }
+    const bpExpandToggle = event.target.closest("#toggle-proj-bp-expand");
+    if (bpExpandToggle) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.expandBlueprintsInProjection = state.expandBlueprintsInProjection === false;
+      renderCanvas();
+      $("#toggle-proj-bp-expand")?.focus?.({ preventScroll: true });
+      return;
+    }
     const lockBtn = event.target.closest("[data-lane-lock]");
     if (lockBtn) {
       event.preventDefault();

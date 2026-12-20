@@ -479,9 +479,9 @@ export async function showRunModal(runId) {
     <h3>Step review: Expected vs Observed vs Verification</h3>
     ${dataTable(["Action / Expected", "Execution", "Recorded observation", "Verification", "Record verification"], caseRows, "No step outcomes recorded.")}
     <details><summary>Evidence manifest (${num((run.artifacts || []).length)} files)</summary>
-      ${dataTable(["File / SHA-256", "Type", "Size", "Integrity", ""], evRows, "No evidence artifacts indexed.")}
+      ${dataTable(["File / SHA-256", "Type", "Size", "Integrity", ""], evRows, "No evidence artefacts indexed.")}
     </details>
-    <details><summary>Normalized timeline (${num((run.events || []).length)} events, showing up to 120)</summary>
+    <details><summary>Normalised timeline (${num((run.events || []).length)} events, showing up to 120)</summary>
       ${dataTable(["Time", "Kind", "Stage", "Outcome", "Source"], timelineRows, "No timeline events.")}
     </details>
   `;

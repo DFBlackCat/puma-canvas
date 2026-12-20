@@ -153,26 +153,45 @@ def expand_scenario_blueprints(raw_or_scn: dict, *, _visited: frozenset[str] = f
                 st_pre = copy.deepcopy(st.get("preconditions") or dict(node.get("preconditions") or {}))
                 st_fail = st.get("on_failure") or node.get("on_failure") or "stop"
 
-                # Cascade blueprint-node overrides where step didn't already override
+                # Preserve explicit non-default step-level policies unless the parent blueprint node overrides them
+                # (normalize_blueprint fills defaults: on_failure="stop", timeout_s=120, delay_before_ms=0, capture_screenshot=True, record_gtl=True)
+                raw_st_fail = st.get("on_failure")
+                if isinstance(raw_st_fail, str) and raw_st_fail.strip() and raw_st_fail.strip() != "stop":
+                    if "on_failure" not in bp_ovr and "on_failure" not in st_ovr:
+                        st_ovr.append("on_failure")
+                raw_st_timing = st.get("timing")
+                if isinstance(raw_st_timing, dict):
+                    if raw_st_timing.get("timeout_s") is not None and int(raw_st_timing["timeout_s"]) != 120 and "timeout_s" not in bp_ovr and "timeout_s" not in st_ovr:
+                        st_ovr.append("timeout_s")
+                    if raw_st_timing.get("delay_before_ms") is not None and int(raw_st_timing["delay_before_ms"]) != 0 and "delay_before_ms" not in bp_ovr and "delay_before_ms" not in st_ovr:
+                        st_ovr.append("delay_before_ms")
+                raw_st_gt = st.get("ground_truth")
+                if isinstance(raw_st_gt, dict):
+                    if raw_st_gt.get("capture_screenshot") is False and "capture_screenshot" not in bp_ovr and "capture_screenshot" not in st_ovr:
+                        st_ovr.append("capture_screenshot")
+                    if raw_st_gt.get("record_gtl") is False and "record_gtl" not in bp_ovr and "record_gtl" not in st_ovr:
+                        st_ovr.append("record_gtl")
+
+                # Parent blueprint-node overrides always win when explicitly set in bp_ovr
                 for ok in bp_ovr:
                     if ok not in st_ovr:
                         st_ovr.append(ok)
-                        if ok == "timeout_s":
-                            st_timing["timeout_s"] = node["timing"]["timeout_s"]
-                        elif ok == "delay_before_ms":
-                            st_timing["delay_before_ms"] = node["timing"]["delay_before_ms"]
-                        elif ok == "max_attempts":
-                            st_retry["max_attempts"] = node["retry"]["max_attempts"]
-                        elif ok == "backoff_ms":
-                            st_retry["backoff_ms"] = node["retry"]["backoff_ms"]
-                        elif ok == "on_failure":
-                            st_fail = node["on_failure"]
-                        elif ok == "capture_screenshot":
-                            st_gt["capture_screenshot"] = node["ground_truth"]["capture_screenshot"]
-                        elif ok == "record_gtl":
-                            st_gt["record_gtl"] = node["ground_truth"]["record_gtl"]
-                        elif ok == "require_app_version":
-                            st_pre["require_app_version"] = node["preconditions"].get("require_app_version", True)
+                    if ok == "timeout_s":
+                        st_timing["timeout_s"] = node["timing"]["timeout_s"]
+                    elif ok == "delay_before_ms":
+                        st_timing["delay_before_ms"] = node["timing"]["delay_before_ms"]
+                    elif ok == "max_attempts":
+                        st_retry["max_attempts"] = node["retry"]["max_attempts"]
+                    elif ok == "backoff_ms":
+                        st_retry["backoff_ms"] = node["retry"]["backoff_ms"]
+                    elif ok == "on_failure":
+                        st_fail = node["on_failure"]
+                    elif ok == "capture_screenshot":
+                        st_gt["capture_screenshot"] = node["ground_truth"]["capture_screenshot"]
+                    elif ok == "record_gtl":
+                        st_gt["record_gtl"] = node["ground_truth"]["record_gtl"]
+                    elif ok == "require_app_version":
+                        st_pre["require_app_version"] = node["preconditions"].get("require_app_version", True)
 
                 if rep > 1 and delay_between > 0 and st["id"] in bp_entries:
                     st_timing["delay_before_ms"] = int(st_timing.get("delay_before_ms") or 0) + delay_between

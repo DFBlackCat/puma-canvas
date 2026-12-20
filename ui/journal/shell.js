@@ -445,6 +445,7 @@ export function renderSettingsPopover({
   const showAudit = Boolean(prefs?.show_system_audit);
   const showRetracted = Boolean(prefs?.show_retracted);
   const hideArchivedEpochs = Boolean(prefs?.hide_archived_epochs);
+  const hideSkipped = Boolean(prefs?.hide_skipped);
   const hiddenCols = prefs?.hidden_columns;
 
   const tzDisplay = tzLabel || tz || timezone || "Europe/London";
@@ -525,6 +526,7 @@ export function renderSettingsPopover({
       <label class="ov-check-row"><input type="checkbox" id="ov-set-audit"${showAudit ? " checked" : ""}> Show system events</label>
       <label class="ov-check-row"><input type="checkbox" id="ov-set-retracted"${showRetracted ? " checked" : ""}> Show removed entries</label>
       <label class="ov-check-row"><input type="checkbox" id="ov-set-hide-archived"${hideArchivedEpochs ? " checked" : ""}> Hide archived phone lifecycles</label>
+      <label class="ov-check-row"><input type="checkbox" id="ov-set-hide-skipped"${hideSkipped ? " checked" : ""}> Hide not-run (skipped) entries</label>
     </div>
 
     <div class="ov-settings-sec">

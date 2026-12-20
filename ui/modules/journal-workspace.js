@@ -70,18 +70,22 @@ const OUTCOME_LABELS = {
   failed: "Failed",
   unable_to_confirm: "Unable",
   unreviewed: "Unreviewed",
-  returned: "Returned",
-  manual: "Manual",
-  uncertain: "Uncertain",
-  cancelled: "Cancelled",
-  skipped: "Skipped",
+  returned: "Ran · awaiting review",
+  manual: "Manual entry",
+  uncertain: "Ran · awaiting review",
+  inconclusive: "Ran · awaiting review",
+  cancelled: "Not run (skipped)",
+  skipped: "Not run (skipped)",
+  not_executed: "Not run (skipped)",
+  "not executed": "Not run (skipped)",
+  passed: "Ran · passed",
   running: "Running",
   pending: "Pending",
 };
 
 const FILTER_OUTCOMES = [
   { value: "", label: "Outcome: All" },
-  { value: "returned", label: "Passed" },
+  { value: "returned", label: "Ran · awaiting review" },
   { value: "confirmed", label: "Confirmed" },
   { value: "partial", label: "Partial" },
   { value: "failed", label: "Failed" },
@@ -307,18 +311,27 @@ function originChipInfo(entry) {
 }
 
 function statePillInfo(entry) {
-  if (effRetracted(entry)) return { label: "Retracted", tone: "bad" };
-  const ro = String(entry?.run_outcome || "").toLowerCase();
-  if (ro === "failed") return { label: "Failed", tone: "bad" };
-  if (ro === "partial") return { label: "Partial", tone: "warn" };
-  if (ro === "uncertain" || ro === "inconclusive") return { label: "Inconclusive", tone: "warn" };
-  if (ro === "skipped" || ro === "cancelled") return { label: OUTCOME_LABELS[ro] || ro, tone: "slate" };
-  if (entry?.entry_kind === "manual_activity" && (!ro || ro === "manual")) {
-    return { label: "Manual", tone: "violet" };
+  if (effRetracted(entry)) return { label: "Removed", tone: "bad", title: "Entry removed (original preserved in ledger)" };
+  const ro = String(entry?.run_outcome || "").trim().toLowerCase();
+  if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
+    return { label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" };
   }
-  if (ro === "passed" || ro === "returned" || ro === "completed") return { label: "Passed", tone: "good" };
-  if (ro === "running") return { label: "Running", tone: "accent" };
-  return { label: OUTCOME_LABELS[ro] || ro || "Recorded", tone: "slate" };
+  if (ro === "failed" || ro === "error") {
+    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+  }
+  if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed" || ro === "partial") {
+    return { label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" };
+  }
+  if (ro === "running" || ro === "pending") {
+    return { label: "Running", tone: "accent", title: "Currently executing on the phone" };
+  }
+  if (entry?.entry_kind === "manual_activity" && (!ro || ro === "manual")) {
+    return { label: "Manual entry", tone: "violet", title: "Recorded manually by practitioner" };
+  }
+  if (ro === "passed" || ro === "ok" || ro === "success" || ro === "completed") {
+    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
+  }
+  return { label: OUTCOME_LABELS[ro] || ro || "Recorded", tone: "slate", title: "Recorded execution state" };
 }
 
 function purposeMeta(purpose) {
@@ -458,6 +471,7 @@ export function createJournalWorkspace({
       show_system_audit: Boolean(localPrefs.show_system_audit),
       show_retracted: localPrefs.show_retracted !== false,
       hide_archived_epochs: Boolean(localPrefs.hide_archived_epochs),
+      hide_skipped: Boolean(localPrefs.hide_skipped),
       hidden_columns: new Set(hiddenColsInitial),
       column_order: colOrderInitial,
       column_widths_by_density: (localPrefs.column_widths_by_density && typeof localPrefs.column_widths_by_density === "object") ? localPrefs.column_widths_by_density : { clean: {}, detailed: {}, technical: {} },
@@ -838,6 +852,7 @@ export function createJournalWorkspace({
       tree_open: Boolean(jState.treeOpen),
       show_retracted: Boolean(jState.prefs.show_retracted),
       hide_archived_epochs: Boolean(jState.prefs.hide_archived_epochs),
+      hide_skipped: Boolean(jState.prefs.hide_skipped),
       column_widths_by_density: jState.prefs.column_widths_by_density,
     });
     clearTimeout(prefsTimer);
@@ -863,6 +878,7 @@ export function createJournalWorkspace({
       jState.prefs.theme = normalizePrefTheme(remote.theme);
       if (typeof remote.hover_preview === "boolean") jState.prefs.hover_preview = remote.hover_preview;
       if (typeof remote.show_system_audit === "boolean") jState.prefs.show_system_audit = remote.show_system_audit;
+      if (typeof remote.hide_skipped === "boolean") jState.prefs.hide_skipped = remote.hide_skipped;
       if (remote.sort_mode === "causal" || remote.sort_mode === "physical") jState.prefs.sort_mode = remote.sort_mode;
       if (typeof remote.inspector_open === "boolean") jState.inspectorOpen = remote.inspector_open;
       if (["record", "evidence", "values", "lineage"].includes(remote.inspector_tab)) {
@@ -1014,10 +1030,11 @@ export function createJournalWorkspace({
     if (effRetracted(entry)) return "retracted";
     if (entry.entry_kind === "manual_activity") return "manual";
     const ro = String(entry.run_outcome || "").trim().toLowerCase();
-    if (ro === "returned" || ro === "passed" || ro === "ok" || ro === "success") return "passed";
+    if (ro === "returned" || ro === "returned, unconfirmed" || ro === "uncertain" || ro === "inconclusive") return "uncertain";
+    if (ro === "passed" || ro === "completed" || ro === "ok" || ro === "success") return "passed";
     if (ro === "failed" || ro === "error") return "failed";
     if (ro === "partial") return "partial";
-    if (ro === "skipped" || ro === "cancelled") return "skipped";
+    if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") return "skipped";
     if (ro === "running" || ro === "pending") return "running";
     if (ro) return ro;
     return "inconclusive";
@@ -1079,6 +1096,12 @@ export function createJournalWorkspace({
     }
     if (!jState.prefs.show_retracted && jState.prefs.record_scope !== "all_including_tombstones" && effRetracted(entry)) {
       return false;
+    }
+    if (jState.prefs.hide_skipped) {
+      const roNorm = String(entry.run_outcome || "").trim().toLowerCase();
+      if (roNorm === "skipped" || roNorm === "not executed" || roNorm === "not_executed" || roNorm === "cancelled") {
+        return false;
+      }
     }
     if (f.clockSkewOnly && !entry.clock_discrepancy?.detected && !entry.clock_discrepancy) {
       return false;
@@ -1201,7 +1224,11 @@ export function createJournalWorkspace({
 
   function applyClientFilters() {
     jState.entries = jState.rawEntries.filter(entryMatchesClientFilters);
-    if (jState.focusedEntryId && !jState.entries.some((e) => e.id === jState.focusedEntryId)) {
+    const visibleIds = new Set(jState.entries.map((e) => e.id));
+    for (const sid of Array.from(jState.selectedIds)) {
+      if (!visibleIds.has(sid)) jState.selectedIds.delete(sid);
+    }
+    if (jState.focusedEntryId && !visibleIds.has(jState.focusedEntryId)) {
       jState.focusedEntryId = jState.entries[0]?.id || "";
     } else if (!jState.focusedEntryId && jState.entries.length) {
       jState.focusedEntryId = jState.entries[0].id;
@@ -2425,6 +2452,14 @@ export function createJournalWorkspace({
           jState.prefs.hide_archived_epochs = Boolean(t.checked);
           schedulePersistPrefs();
           void loadJournal();
+        } else if (t.id === "ov-set-hide-skipped") {
+          jState.prefs.hide_skipped = Boolean(t.checked);
+          schedulePersistPrefs();
+          applyClientFilters();
+          renderGrid();
+          renderTree();
+          renderCtxBar();
+          renderStatusBar();
         } else if (t.dataset?.ovColToggle) {
           const cid = t.dataset.ovColToggle;
           if (t.checked) jState.prefs.hidden_columns.delete(cid);

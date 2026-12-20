@@ -1614,6 +1614,8 @@ def confirm_account_login(account_id: str, body: dict) -> dict:
         acct = db.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
         if not acct:
             raise LookupError("Account not found.")
+        if str(acct["status"] or "").lower() in {"retired", "locked"}:
+            raise ValueError(f"Cannot confirm login on a {acct['status']} account. Reactivate or choose an active account first.")
         db.execute(
             "UPDATE accounts SET status = 'login_confirmed', last_confirmed_at = ?, updated_at = ?, version = version + 1 WHERE id = ?",
             (ts, ts, account_id),

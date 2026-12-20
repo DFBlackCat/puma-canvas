@@ -2,12 +2,133 @@ import {phoneChoices,readChoice,setNodeChoice} from "/modules/phone-roles.js";
 import { blueprintActionCount, esc, phoneDisplayName } from "/modules/text.js";
 import { appLogo } from "/icons.js";
 
+// Lightweight module-level account cache shared across blueprint node card renders.
+const _bpAccountsCache = { accounts: null, promise: null, fetchedAt: 0 };
+
+async function ensureBpAccountsLoaded(api, force = false) {
+  if (!force && Array.isArray(_bpAccountsCache.accounts)) return _bpAccountsCache.accounts;
+  if (!force && _bpAccountsCache.promise) return _bpAccountsCache.promise;
+  _bpAccountsCache.promise = (async () => {
+    try {
+      const list = await api("accounts");
+      _bpAccountsCache.accounts = Array.isArray(list) ? list : [];
+      _bpAccountsCache.fetchedAt = Date.now();
+      return _bpAccountsCache.accounts;
+    } catch {
+      return Array.isArray(_bpAccountsCache.accounts) ? _bpAccountsCache.accounts : [];
+    } finally {
+      _bpAccountsCache.promise = null;
+    }
+  })();
+  return _bpAccountsCache.promise;
+}
+
+function isSyntheticDevice(d) {
+  return Boolean(d?.is_synthetic || d?.device_origin === "synthetic" || d?.transport === "Simulated fixture");
+}
+
+function bpStepAppPackages(snap, apps) {
+  const pkgs = new Set();
+  for (const st of snap?.steps || []) {
+    const pkg = apps?.[st.app_id]?.package;
+    if (pkg) pkgs.add(String(pkg));
+  }
+  return pkgs;
+}
+
+function findUnconfirmedBpAccounts(accounts, roleBindings, snap, apps) {
+  if (!Array.isArray(accounts) || !accounts.length) return [];
+  const boundIds = new Set(Object.values(roleBindings || {}).filter(Boolean));
+  if (!boundIds.size) return [];
+  const stepPkgs = bpStepAppPackages(snap, apps);
+  const seen = new Set();
+  const out = [];
+  for (const a of accounts) {
+    if (!a?.id || seen.has(a.id)) continue;
+    if (!boundIds.has(a.device_id)) continue;
+    if (stepPkgs.size > 0 && (!a.app_package || !stepPkgs.has(String(a.app_package)))) continue;
+    const stLow = String(a.status || "").trim().toLowerCase();
+    if (stLow === "retired" || stLow === "locked" || stLow === "disabled" || stLow === "inactive") continue;
+    if (stLow !== "login_confirmed") {
+      seen.add(a.id);
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+function isContactOrRecipientParam(p, recipientFields) {
+  const name = String(p?.name || "");
+  if (/(contact|recipient)/i.test(name)) return true;
+  if (recipientFields?.has(name)) return true;
+  for (const b of p?.bindings || []) {
+    const fld = String(b?.field || "");
+    if (/(conversation|recipient)/i.test(fld) || recipientFields?.has(fld)) return true;
+  }
+  return false;
+}
+
+function matchRolesToPhones(roles, devices, accounts) {
+  const all = Array.isArray(devices) ? devices : [];
+  const onlinePhysical = all.filter((d) => d?.state === "device" && !isSyntheticDevice(d));
+  const fallbackPool = all.filter((d) => !isSyntheticDevice(d));
+  const pool = onlinePhysical.length ? onlinePhysical : (fallbackPool.length ? fallbackPool : all);
+  if (!pool.length || !roles.length) return {};
+
+  const acctsByDev = new Map();
+  for (const a of Array.isArray(accounts) ? accounts : []) {
+    if (!a?.device_id || !a.display_name) continue;
+    if (!acctsByDev.has(a.device_id)) acctsByDev.set(a.device_id, []);
+    acctsByDev.get(a.device_id).push(String(a.display_name));
+  }
+
+  const devLabels = (d) => [
+    d?.alias,
+    d?.persona_name,
+    d?.persona?.name,
+    ...(acctsByDev.get(d?.id) || []),
+  ].map((s) => String(s || "").trim().toLowerCase()).filter((s) => s.length >= 2);
+
+  const roleTokens = (r) => [r?.id, r?.label]
+    .map((s) => String(s || "").trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+
+  const used = new Set();
+  const bindings = {};
+  for (const r of roles) {
+    const tokens = roleTokens(r);
+    let match = null;
+    if (tokens.length) {
+      match = pool.find((d) => {
+        if (used.has(d.id)) return false;
+        const labels = devLabels(d);
+        return tokens.some((tok) => labels.some((lbl) => lbl.includes(tok) || tok.includes(lbl)));
+      }) || null;
+    }
+    if (match) {
+      bindings[r.id] = match.id;
+      used.add(match.id);
+    }
+  }
+  for (const r of roles) {
+    if (bindings[r.id]) continue;
+    const nextFree = pool.find((d) => !used.has(d.id));
+    if (nextFree) {
+      bindings[r.id] = nextFree.id;
+      used.add(nextFree.id);
+    } else if (pool.length) {
+      bindings[r.id] = pool[0].id;
+    }
+  }
+  return bindings;
+}
+
 export function createNodeEditor({
   $, $$, state, api, IDENTITY_SESSION_FIELDS, RECIPIENT_FIELDS, actionOrigin, autosizeTokenInput,
   captureNodeCardCleanSnapshot, closeNodeCard, closePopovers, deleteSelected, describeFieldSource,
   deviceById, formatMagicVarInfo, openManualActivity, inventoryAppName, isNodeCardDirty, openDefaultsModal,
-  openExportBlueprintModal, originBadge, positionInspectorPopover, requestCloseNodeCard,
-  revealEditedNode, syncMagicVarDisplay, syncNodeCardDirtyIndicator
+  openExportBlueprintModal, originBadge, positionInspectorPopover, renderCanvas, requestCloseNodeCard,
+  revealEditedNode, scheduleValidation, syncMagicVarDisplay, syncNodeCardDirtyIndicator
 }) {
   function showAuxDialog() {
     const dlg = $("#aux-dialog");
@@ -228,6 +349,107 @@ export function createNodeEditor({
     }
   }
 
+  function autoFillBlueprintContactParams(node, snap, accounts) {
+    if (!Array.isArray(accounts) || !accounts.length) return false;
+    const bp = node.blueprint || {};
+    const roles = snap.roles || [];
+    const roleBindings = bp.role_bindings || {};
+    const steps = snap.steps || [];
+    const exposedParams = snap.exposed_params || [];
+    const pvals = { ...(bp.param_values || {}) };
+    const stepPkgs = bpStepAppPackages(snap, state.apps);
+    let changed = false;
+
+    const acctsById = new Map(accounts.map((a) => [a.id, a]));
+    const findContactForRole = (senderDid, peerDids, pkgs) => {
+      const ownerAccts = accounts.filter((a) =>
+        a?.device_id === senderDid && (!pkgs.size || (a.app_package && pkgs.has(String(a.app_package))))
+      );
+      const peerSet = new Set(peerDids.filter(Boolean));
+      const peerAccts = accounts.filter((a) =>
+        peerSet.has(a?.device_id) && (!pkgs.size || (a.app_package && pkgs.has(String(a.app_package))))
+      );
+      const peerNames = new Set(peerAccts.map((a) => String(a.display_name || "").trim().toLowerCase()).filter(Boolean));
+
+      for (const owner of ownerAccts) {
+        const contacts = Array.isArray(owner.contacts) ? owner.contacts : [];
+        const linkedPeer = contacts.find((c) => {
+          const nm = String(c?.exact_display_name || "").trim();
+          if (!nm) return false;
+          const target = c.target_account_id ? acctsById.get(c.target_account_id) : null;
+          if (target && peerSet.has(target.device_id)) return true;
+          return peerNames.has(nm.toLowerCase());
+        });
+        if (linkedPeer?.exact_display_name) return String(linkedPeer.exact_display_name).trim();
+      }
+      for (const owner of ownerAccts) {
+        const contacts = Array.isArray(owner.contacts) ? owner.contacts : [];
+        const firstNamed = contacts.find((c) => String(c?.exact_display_name || "").trim());
+        if (firstNamed?.exact_display_name) return String(firstNamed.exact_display_name).trim();
+      }
+      const peerWithName = peerAccts.find((a) => String(a?.display_name || a?.login_identifier || "").trim());
+      return peerWithName ? String(peerWithName.display_name || peerWithName.login_identifier).trim() : "";
+    };
+
+    for (const p of exposedParams) {
+      if (!isContactOrRecipientParam(p, RECIPIENT_FIELDS)) continue;
+      const bindings = Array.isArray(p.bindings) ? p.bindings : [];
+      const paramPkgs = new Set();
+      let senderRoleId = "";
+      for (const b of bindings) {
+        const st = steps.find((s) => s.id === b.step_id);
+        if (!st) continue;
+        if (st.role_id && !senderRoleId) senderRoleId = st.role_id;
+        const pkg = state.apps[st.app_id]?.package;
+        if (pkg) paramPkgs.add(String(pkg));
+      }
+      if (!senderRoleId) senderRoleId = roles[0]?.id || "";
+      const senderDid = roleBindings[senderRoleId] || Object.values(roleBindings).find(Boolean) || "";
+      const peerDids = roles.filter((r) => r.id !== senderRoleId).map((r) => roleBindings[r.id]).filter((id) => id && id !== senderDid);
+      if (!senderDid) continue;
+      const resolvedName = findContactForRole(senderDid, peerDids, paramPkgs.size ? paramPkgs : stepPkgs);
+      if (!resolvedName) continue;
+      const isList = isJsonListField(p, p.name, pvals[p.name] ?? p.default);
+      const nextVal = isList ? JSON.stringify([resolvedName]) : resolvedName;
+      if (pvals[p.name] !== nextVal) {
+        pvals[p.name] = nextVal;
+        changed = true;
+      }
+    }
+    if (changed) {
+      bp.param_values = pvals;
+      node.blueprint = bp;
+    }
+    return changed;
+  }
+
+  async function refreshBpValidationAndCard(node, resolved, opts) {
+    if (typeof scheduleValidation === "function") {
+      scheduleValidation(20);
+      return;
+    }
+    try {
+      const val = await api("scenarios/validate", { ...state.scenario, require_live_devices: false });
+      state.lastValidation = val;
+      state.nodeIssues = val?.node_issues || {};
+      state.nodeFixes = val?.node_fixes || {};
+      const card = $("#node-card");
+      const form = $("#node-config-form");
+      if (card && !card.hidden && form?.dataset.nodeId === node.id) {
+        renderBlueprintNodeConfigCard(node, resolved, opts);
+      }
+    } catch { /* leave current state intact if validation endpoint unavailable */ }
+  }
+
+  function renderUnconfirmedAccountsStripHtml(accounts, roleBindings, snap) {
+    const unconfirmed = findUnconfirmedBpAccounts(accounts, roleBindings, snap, state.apps);
+    if (!unconfirmed.length) return "";
+    return `<div id="bp-unconfirmed-acct-strip" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding:7px 10px;border-radius:7px;background:var(--ic-warn-wash);border:1px solid var(--ic-warn-border);color:var(--ic-warn-ink);font-size:12px;">` +
+      `<span>Login not yet confirmed on ${unconfirmed.length} account${unconfirmed.length === 1 ? "" : "s"} for this blueprint.</span>` +
+      `<button type="button" id="bp-confirm-accounts-btn" class="ic-btn-xs">Confirm login now</button>` +
+      `</div>`;
+  }
+
   function renderBlueprintNodeConfigCard(node, resolved, opts = {}) {
     const bp = node.blueprint || {};
     const snap = bp.pinned_snapshot || {};
@@ -297,7 +519,11 @@ export function createNodeEditor({
 
     const bpSuggestions = resolved?.recipient_suggestions || [];
     const bpAppPackageDatalist = renderAppPackageDatalistHtml();
-    const paramsHtml = exposedParams.map((p, index) => {
+    const useProgressiveDisclosure = exposedParams.length > 4;
+    const primaryParamRows = [];
+    const optionalParamRows = [];
+    for (let index = 0; index < exposedParams.length; index++) {
+      const p = exposedParams[index];
       const rawCurVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? (pvals[p.name] ?? "") : (p.default ?? "");
       const fkind = p.kind || "text";
       const isListJson = isJsonListField(p, p.name, rawCurVal);
@@ -306,6 +532,7 @@ export function createNodeEditor({
       const { choices } = getBlueprintParamMeta(p, snap);
       const scopeInfo = deriveParamScopeLabel(p);
       const scopeHtml = scopeInfo.short ? `<span class="ic-bp-param-scope" title="${esc(scopeInfo.full)}">${esc(scopeInfo.short)}</span>` : "";
+      let rowHtml = "";
       if (fkind === "choice" || choices.length > 0) {
         const cleanDef = String(p.default ?? "").replace(/^['"]|['"]$/g, "");
         const defChoice = choices.find((c) => String(c.value) === cleanDef || String(c.label) === cleanDef);
@@ -314,40 +541,53 @@ export function createNodeEditor({
         const optsHtml = `<option value="">${esc(unsetLabel)}</option>` +
           choices.map((c) => `<option value="${esc(c.value)}"${String(curVal) === String(c.value) ? " selected" : ""}>${esc(c.label)}</option>`).join("") +
           (hasCustomCur ? `<option value="${esc(curVal)}" selected>${esc(curVal)}</option>` : "");
-        return `<div class="ic-sc-token-row">` +
+        rowHtml = `<div class="ic-sc-token-row">` +
           `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
           `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
           `<select class="ic-sc-token-select" name="bp_param:${esc(p.name)}" aria-label="${esc(p.label || p.name)}">${optsHtml}</select>` +
           `</span></div>`;
+      } else {
+        const mode = fkind === "url" ? "url" : fkind === "integer" ? "numeric" : fkind === "number" ? "decimal" : "text";
+        const requiredUrl = fkind === "url" && p.required;
+        const missingUrl = requiredUrl && !curVal.trim();
+        const urlErrorId = `bp-required-url-${index}`;
+        const urlAttrs = requiredUrl ? ` data-bp-url-error="${urlErrorId}" aria-required="true" aria-invalid="${missingUrl}"${missingUrl ? ' aria-describedby="' + urlErrorId + '"' : ""}` : "";
+        const ph = requiredUrl
+          ? "Enter a URL"
+          : isListJson
+            ? "e.g. Wade Wilson, Tony Stark"
+            : isPkgField
+              ? (p.placeholder || "Search app name or package ID…")
+              : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
+        const listAttr = isPkgField && bpAppPackageDatalist
+          ? ` list="ic-app-package-suggestions"`
+          : (bpSuggestions.length && (RECIPIENT_FIELDS.has(p.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
+        const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
+        const chipsHtml = isListJson && bpSuggestions.length && RECIPIENT_FIELDS.has(p.name)
+          ? renderSuggestionChipsHtml(`bp_param:${p.name}`, bpSuggestions)
+          : "";
+        rowHtml = `<div class="ic-sc-token-row">` +
+          `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
+          `<div style="flex:1;min-width:0;">` +
+          `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
+          `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${jsonListAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
+          `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="bp_param:${esc(p.name)}" title="Remove variable">×</button></span>` +
+          `<button type="button" class="ic-sc-var-btn" data-open-var="bp_param:${esc(p.name)}" data-var-kind="${esc(fkind)}" title="Insert Magic Variable">{x}</button>` +
+          `</span>${chipsHtml}${requiredUrl ? `<span id="${urlErrorId}" class="ic-bp-param-error"${missingUrl ? "" : " hidden"}>Enter a URL before running.</span>` : ""}</div></div>`;
       }
-      const mode = fkind === "url" ? "url" : fkind === "integer" ? "numeric" : fkind === "number" ? "decimal" : "text";
-      const requiredUrl = fkind === "url" && p.required;
-      const missingUrl = requiredUrl && !curVal.trim();
-      const urlErrorId = `bp-required-url-${index}`;
-      const urlAttrs = requiredUrl ? ` data-bp-url-error="${urlErrorId}" aria-required="true" aria-invalid="${missingUrl}"${missingUrl ? ' aria-describedby="' + urlErrorId + '"' : ""}` : "";
-      const ph = requiredUrl
-        ? "Enter a URL"
-        : isListJson
-          ? "e.g. Wade Wilson, Tony Stark"
-          : isPkgField
-            ? (p.placeholder || "Search app name or package ID…")
-            : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
-      const listAttr = isPkgField && bpAppPackageDatalist
-        ? ` list="ic-app-package-suggestions"`
-        : (bpSuggestions.length && (RECIPIENT_FIELDS.has(p.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
-      const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
-      const chipsHtml = isListJson && bpSuggestions.length && RECIPIENT_FIELDS.has(p.name)
-        ? renderSuggestionChipsHtml(`bp_param:${p.name}`, bpSuggestions)
-        : "";
-      return `<div class="ic-sc-token-row">` +
-        `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
-        `<div style="flex:1;min-width:0;">` +
-        `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
-        `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${jsonListAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
-        `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="bp_param:${esc(p.name)}" title="Remove variable">×</button></span>` +
-        `<button type="button" class="ic-sc-var-btn" data-open-var="bp_param:${esc(p.name)}" data-var-kind="${esc(fkind)}" title="Insert Magic Variable">{x}</button>` +
-        `</span>${chipsHtml}${requiredUrl ? `<span id="${urlErrorId}" class="ic-bp-param-error"${missingUrl ? "" : " hidden"}>Enter a URL before running.</span>` : ""}</div></div>`;
-    }).join("");
+      const isPrimary = !useProgressiveDisclosure
+        || isContactOrRecipientParam(p, RECIPIENT_FIELDS)
+        || (Boolean(p.required) && !curVal.trim());
+      if (isPrimary) primaryParamRows.push(rowHtml);
+      else optionalParamRows.push(rowHtml);
+    }
+    const paramsSectionInnerHtml = optionalParamRows.length
+      ? `${primaryParamRows.length ? `<div class="ic-sc-token-rows">${primaryParamRows.join("")}</div>` : ""}` +
+        `<details class="ic-bp-optional-params"${opts.optionalParamsOpen ? " open" : ""} style="margin-top:${primaryParamRows.length ? "8" : "2"}px;">` +
+        `<summary style="cursor:pointer;font-size:12px;color:var(--ic-text-muted);user-select:none;padding:4px 0;">Customise messages, URLs &amp; defaults (${optionalParamRows.length})</summary>` +
+        `<div class="ic-sc-token-rows" style="margin-top:6px;">${optionalParamRows.join("")}</div>` +
+        `</details>`
+      : `<div class="ic-sc-token-rows">${primaryParamRows.join("")}</div>`;
 
     const needsWriteAuth = (snap.steps || []).some((st) => {
       const appDef = state.apps[st.app_id];
@@ -362,19 +602,62 @@ export function createNodeEditor({
     // Do not wait on a background check or mistake its unavailability for readiness.
     const missingRoles = roles.filter(r => r.required !== false && !deviceById(roleBindings[r.id]))
       .map(r => `Select a connected phone for '${r.label || r.id}'.`);
-    const bpIssues = [...new Set([...missingRoles, ...(state.nodeIssues?.[node.id] || [])])];
-    const bpStepStates = state.lastValidation?.blueprint_step_states?.[node.id] || [];
-    const affectedStepNotes = bpStepStates
-      .filter((s) => (s.issues || []).length || (s.operational_status && s.operational_status !== "ready"))
-      .map((s, idx) => `• ${s.label}: ${s.short_badge || (s.issues || [])[0] || (s.operational_issues || [])[0] || "needs attention"}`);
     const forBlueprintMode = message => {
       const normalized = String(message).replace(/^Assign a physical device to role /, "Select a connected phone for ");
       return state.config?.rehearsal_available
         ? normalized.replace(/^Select a connected phone for /, "Choose a demo fixture for ")
         : normalized;
     };
-    const bpIssueBanner = bpIssues.length
-      ? `<div class="ic-bp-card-issues"><strong>${bpIssues.length} validation issue${bpIssues.length === 1 ? "" : "s"}:</strong>${bpIssues.map((m) => `<div>• ${esc(forBlueprintMode(m))}</div>`).join("")}${affectedStepNotes.length ? `<div class="ic-muted" style="margin-top:2px;">Affected steps: ${esc(affectedStepNotes.join(" · "))}</div>` : ""}</div>`
+    const rawBpIssues = [...missingRoles, ...(state.nodeIssues?.[node.id] || [])];
+    const bpIssueCounts = new Map();
+    for (const rawMsg of rawBpIssues) {
+      const text = forBlueprintMode(rawMsg).trim();
+      if (!text) continue;
+      bpIssueCounts.set(text, (bpIssueCounts.get(text) || 0) + 1);
+    }
+    const bpIssueEntries = Array.from(bpIssueCounts.entries());
+    const bpStepStates = state.lastValidation?.blueprint_step_states?.[node.id] || [];
+    const driftStepNotes = [];
+    const otherStepGroups = new Map();
+    for (const s of bpStepStates) {
+      const hasIssue = (s.issues || []).length || (s.operational_status && s.operational_status !== "ready");
+      if (!hasIssue) continue;
+      const note = String(s.short_badge || (s.issues || [])[0] || (s.operational_issues || [])[0] || "needs attention").trim();
+      if (/version[_\s]drift/i.test(note)) {
+        driftStepNotes.push({ label: s.label || "Step", note });
+      } else {
+        if (!otherStepGroups.has(note)) otherStepGroups.set(note, []);
+        otherStepGroups.get(note).push(s.label || "Step");
+      }
+    }
+    const groupedStepNotesHtml = Array.from(otherStepGroups.entries()).map(([note, labels]) =>
+      labels.length > 1
+        ? `<div>• ${esc(note)} <span class="ic-muted">(${labels.length} steps)</span></div>`
+        : `<div>• ${esc(labels[0])}: ${esc(note)}</div>`
+    ).join("");
+    const driftCollapseHtml = driftStepNotes.length
+      ? `<details style="margin-top:4px;font-size:12px;">` +
+        `<summary style="cursor:pointer;color:var(--ic-text-muted);user-select:none;">• Version drift notices: ${driftStepNotes.length} step${driftStepNotes.length === 1 ? "" : "s"} (non-blocking)</summary>` +
+        `<div style="margin:4px 0 0 12px;color:var(--ic-text-muted);">${driftStepNotes.map((d) => `<div>• ${esc(d.label)}: ${esc(d.note)}</div>`).join("")}</div>` +
+        `</details>`
+      : "";
+    const bpIssueBanner = bpIssueEntries.length
+      ? `<div class="ic-bp-card-issues"><strong>${bpIssueEntries.length} validation issue${bpIssueEntries.length === 1 ? "" : "s"}:</strong>` +
+        bpIssueEntries.map(([m, count]) => `<div>• ${esc(m)}${count > 1 ? ` <span class="ic-muted">(${count} steps)</span>` : ""}</div>`).join("") +
+        (groupedStepNotesHtml ? `<div class="ic-muted" style="margin-top:3px;">${groupedStepNotesHtml}</div>` : "") +
+        driftCollapseHtml +
+        `</div>`
+      : (driftCollapseHtml ? `<div style="margin-bottom:8px;padding:6px 10px;border-radius:7px;background:var(--ic-surface-subtle);border:1px solid var(--ic-border);color:var(--ic-text-muted);">${driftCollapseHtml}</div>` : "");
+
+    const showSwapPhones = roles.length === 2 && Boolean(roleBindings[roles[0].id] || roleBindings[roles[1].id]);
+    const quickSetupBarHtml = roles.length
+      ? `<div class="ic-bp-quick-setup" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">` +
+        `<button type="button" id="bp-auto-assign-phones" class="ic-btn-xs">Auto-assign connected phones</button>` +
+        (showSwapPhones ? `<button type="button" id="bp-swap-phones" class="ic-btn-xs">Swap phones</button>` : "") +
+        `</div>`
+      : "";
+    const unconfirmedInitialHtml = Array.isArray(_bpAccountsCache.accounts)
+      ? renderUnconfirmedAccountsStripHtml(_bpAccountsCache.accounts, roleBindings, snap)
       : "";
 
     const bpSuggestionList = bpSuggestions.length
@@ -395,9 +678,11 @@ export function createNodeEditor({
         ${needsWriteAuth ? `<div class="ic-sc-safety-bar"><span>Some actions inside this blueprint change data or send messages.</span><button type="button" id="bp-card-auth-writes-btn" class="ic-btn-xs">Allow for this plan</button></div>` : ""}
         <div class="ic-bp-card-section">
           <div class="ic-bp-card-section-title">Phones for this group</div>
+          ${quickSetupBarHtml}
           <div class="ic-sc-token-rows">${rolesHtml || `<div class="ic-muted">No external roles declared.</div>`}</div>
+          <div id="bp-unconfirmed-acct-wrap">${unconfirmedInitialHtml}</div>
         </div>
-        ${exposedParams.length ? `<div class="ic-bp-card-section"><div class="ic-bp-card-section-title">Inputs for this copy</div><div class="ic-sc-token-rows">${paramsHtml}</div></div>` : ""}
+        ${exposedParams.length ? `<div class="ic-bp-card-section"><div class="ic-bp-card-section-title">Inputs for this copy</div>${paramsSectionInnerHtml}</div>` : ""}
         ${bpUnavailableHtml}
         <div class="ic-sc-sentence"><div class="ic-sc-row">
           <span class="ic-sc-word">Repeat</span>
@@ -485,6 +770,109 @@ export function createNodeEditor({
         sel.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", sel.value === "");
       });
     }
+    const preserveUiAndRerender = (focusId = "") => {
+      const optOpen = Boolean(form.querySelector(".ic-bp-optional-params")?.open);
+      renderBlueprintNodeConfigCard(node, resolved, { ...opts, optionalParamsOpen: optOpen });
+      if (focusId) $(`#${focusId}`, $("#node-config-form"))?.focus?.({ preventScroll: true });
+    };
+    const wireConfirmAccountsBtn = () => {
+      const confirmBtn = $("#bp-confirm-accounts-btn", form);
+      if (!confirmBtn) return;
+      confirmBtn.addEventListener("click", async () => {
+        const unconfirmed = findUnconfirmedBpAccounts(_bpAccountsCache.accounts, node.blueprint?.role_bindings || {}, snap, state.apps);
+        if (!unconfirmed.length) return;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = "Confirming…";
+        try {
+          for (const acct of unconfirmed) {
+            await api(`accounts/${encodeURIComponent(acct.id)}/confirm`, { actor: "practitioner" });
+          }
+          await ensureBpAccountsLoaded(api, true);
+          preserveUiAndRerender("bp-auto-assign-phones");
+          void refreshBpValidationAndCard(node, resolved, opts);
+        } catch (err) {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "Confirm login now";
+          const errEl = $("#node-form-error", form);
+          if (errEl) {
+            errEl.textContent = err?.message || "Could not confirm account login.";
+            errEl.hidden = false;
+          }
+        }
+      });
+    };
+    wireConfirmAccountsBtn();
+
+    const boundPhoneIds = Object.values(roleBindings).filter(Boolean);
+    if (boundPhoneIds.length && _bpAccountsCache.accounts === null) {
+      void ensureBpAccountsLoaded(api).then((accts) => {
+        const activeCard = $("#node-card");
+        const activeForm = $("#node-config-form");
+        if (!activeCard || activeCard.hidden || activeForm?.dataset.nodeId !== node.id) return;
+        const wrap = $("#bp-unconfirmed-acct-wrap", activeForm);
+        if (wrap) {
+          wrap.innerHTML = renderUnconfirmedAccountsStripHtml(accts, node.blueprint?.role_bindings || {}, snap);
+          wireConfirmAccountsBtn();
+        }
+      });
+    }
+
+    $("#bp-auto-assign-phones", form)?.addEventListener("click", async () => {
+      const autoBtn = $("#bp-auto-assign-phones", form);
+      if (autoBtn) {
+        autoBtn.disabled = true;
+        autoBtn.textContent = "Assigning…";
+      }
+      const accts = await ensureBpAccountsLoaded(api);
+      const activeCard = $("#node-card");
+      const activeForm = $("#node-config-form");
+      if (!activeCard || activeCard.hidden || activeForm?.dataset.nodeId !== node.id) return;
+      const nextBindings = { ...(node.blueprint?.role_bindings || {}) };
+      const matched = matchRolesToPhones(roles, state.devices, accts);
+      const nextRoleRefs = { ...(node.blueprint?.scenario_role_ids || {}) };
+      for (const r of roles) {
+        if (matched[r.id]) {
+          if (nextBindings[r.id] !== matched[r.id]) {
+            delete nextRoleRefs[r.id];
+          }
+          nextBindings[r.id] = matched[r.id];
+        }
+      }
+      const bpCfg = { ...(node.blueprint || {}), role_bindings: nextBindings };
+      if (Object.keys(nextRoleRefs).length) bpCfg.scenario_role_ids = nextRoleRefs;
+      else delete bpCfg.scenario_role_ids;
+      node.blueprint = bpCfg;
+      node.device_id = Object.values(nextBindings).find(Boolean) || "";
+      autoFillBlueprintContactParams(node, snap, accts);
+      preserveUiAndRerender("bp-auto-assign-phones");
+      renderCanvas?.();
+      void refreshBpValidationAndCard(node, resolved, opts);
+    });
+
+    $("#bp-swap-phones", form)?.addEventListener("click", () => {
+      if (roles.length !== 2) return;
+      const r0 = roles[0].id;
+      const r1 = roles[1].id;
+      const nextBindings = { ...(node.blueprint?.role_bindings || {}) };
+      const tmp = nextBindings[r0] || "";
+      nextBindings[r0] = nextBindings[r1] || "";
+      nextBindings[r1] = tmp;
+      const nextRoleRefs = { ...(node.blueprint?.scenario_role_ids || {}) };
+      const tmpRef = nextRoleRefs[r0];
+      if (nextRoleRefs[r1]) nextRoleRefs[r0] = nextRoleRefs[r1]; else delete nextRoleRefs[r0];
+      if (tmpRef) nextRoleRefs[r1] = tmpRef; else delete nextRoleRefs[r1];
+      const bpCfg = { ...(node.blueprint || {}), role_bindings: nextBindings };
+      if (Object.keys(nextRoleRefs).length) bpCfg.scenario_role_ids = nextRoleRefs;
+      else delete bpCfg.scenario_role_ids;
+      node.blueprint = bpCfg;
+      node.device_id = nextBindings[r0] || Object.values(nextBindings).find(Boolean) || "";
+      if (Array.isArray(_bpAccountsCache.accounts)) {
+        autoFillBlueprintContactParams(node, snap, _bpAccountsCache.accounts);
+      }
+      preserveUiAndRerender("bp-swap-phones");
+      renderCanvas?.();
+      void refreshBpValidationAndCard(node, resolved, opts);
+    });
     const card = $("#node-card");
     if (card) card.hidden = false;
     state.activeConfigNodeId = node.id;

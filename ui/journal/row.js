@@ -445,24 +445,34 @@ function fallbackOriginChip(entry) {
 }
 
 function fallbackStatePill(entry, retracted, outcome) {
-  if (retracted) return { label: "Removed", tone: "bad" };
-  const ro = String(entry?.run_outcome || "").toLowerCase();
-  const po = String(outcome || "unreviewed").toLowerCase();
-  if (ro === "failed") return { label: "Failed", tone: "bad" };
-  if (ro === "partial") return { label: "Inconclusive", tone: "warn" };
-  if (ro === "uncertain") return { label: "Inconclusive", tone: "warn" };
-  if (ro === "skipped") return { label: "Skipped", tone: "slate" };
-  if (ro === "cancelled") return { label: "Cancelled", tone: "slate" };
-  if (ro === "running") return { label: "Running", tone: "accent" };
+  if (retracted) return { label: "Removed", tone: "bad", title: "Entry removed (original preserved in ledger)" };
+  const ro = String(entry?.run_outcome || "").trim().toLowerCase();
+  const po = String(outcome || "unreviewed").trim().toLowerCase();
+  if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
+    return { label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" };
+  }
+  if (ro === "failed" || ro === "error") {
+    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+  }
+  if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed" || ro === "partial") {
+    return { label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" };
+  }
+  if (ro === "running" || ro === "pending") {
+    return { label: "Running", tone: "accent", title: "Currently executing on the phone" };
+  }
   if (entry?.entry_kind === "manual_activity" && (!ro || ro === "manual")) {
-    return { label: "Manual", tone: "violet" };
+    return { label: "Manual entry", tone: "violet", title: "Recorded manually by practitioner" };
   }
-  if (ro === "returned" || ro === "passed" || ro === "ok" || ro === "success") {
-    return { label: "Passed", tone: "good" };
+  if (ro === "passed" || ro === "completed" || ro === "ok" || ro === "success") {
+    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
   }
-  if (po === "failed") return { label: "Failed", tone: "bad" };
-  if (po === "confirmed") return { label: "Passed", tone: "good" };
-  return { label: ro ? ro.charAt(0).toUpperCase() + ro.slice(1) : "Recorded", tone: "slate" };
+  if (po === "failed") {
+    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+  }
+  if (po === "confirmed") {
+    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
+  }
+  return { label: ro ? ro.charAt(0).toUpperCase() + ro.slice(1) : "Recorded", tone: "slate", title: "Recorded execution state" };
 }
 
 function normaliseDensity(density) {
@@ -897,7 +907,8 @@ export function renderEntryRow(entry, ctx = {}) {
       case "state":
       case "execution": {
         const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
-        return `<td role="gridcell" class="${stateCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-pill is-${esc(st.tone)}">${esc(plainLabel(st.label))}</span></td>`;
+        const stTitle = st?.title ? ` title="${esc(st.title)}"` : "";
+        return `<td role="gridcell" class="${stateCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-pill is-${esc(st.tone)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
       }
 
       case "relations":
@@ -921,14 +932,13 @@ export function renderEntryRow(entry, ctx = {}) {
         }).join("");
         const wrapHtml = `<span class="ov-verdict-wrap" data-verdict="${esc(po)}"><span class="ov-verdict-dot" aria-hidden="true"></span><select class="ov-verdict-select" data-ov-verdict-select="1" data-ov-entry="${esc(entry.id)}" data-verdict="${esc(po)}" aria-label="Review verdict for ${esc(dispId)}"${retracted ? " disabled" : ""}>${optsHtml}</select></span>`;
         if (density === "clean") {
-          const ro = String(entry?.run_outcome || "").toLowerCase();
           const hasNonZeroExit = entry?.exit_code !== null && entry?.exit_code !== undefined && entry?.exit_code !== "" && Number.isFinite(Number(entry.exit_code)) && Number(entry.exit_code) !== 0;
-          const execFailed = !retracted
-            && po === "unreviewed"
-            && (ro === "failed" || ro === "error" || hasNonZeroExit || (st && st.tone === "bad" && String(st.label || "").toLowerCase() === "failed"));
-          if (execFailed) {
-            return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-verdict-stack">${wrapHtml}<span class="ov-exec-failed-note" title="Execution failed while status is still unreviewed">Exec failed</span></div></td>`;
-          }
+          const cleanExecPill = !retracted && hasNonZeroExit && st?.tone !== "bad"
+            ? { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" }
+            : st;
+          const execTitle = cleanExecPill?.title ? ` title="${esc(cleanExecPill.title)}"` : "";
+          const execChipHtml = `<span class="ov-pill ov-clean-exec-pill is-${esc(cleanExecPill.tone)}"${execTitle}>${esc(plainLabel(cleanExecPill.label))}</span>`;
+          return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}</div></td>`;
         }
         return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${wrapHtml}</td>`;
       }

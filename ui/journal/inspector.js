@@ -283,27 +283,27 @@ function defaultFormatDur(ms) {
 }
 
 function executionOutcomeBadge(entry, retracted) {
-  if (retracted) return { label: "Marked invalid", tone: "bad" };
+  if (retracted) return { label: "Removed", tone: "bad" };
   const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
-  if (ro === "passed" || ro === "returned" || ro === "succeeded" || ro === "success" || ro === "ok") {
-    return { label: "Passed", tone: "good" };
+  if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
+    return { label: "Not run (skipped)", tone: "slate" };
   }
   if (ro === "failed" || ro === "error" || ro === "timeout") {
-    return { label: "Failed", tone: "bad" };
+    return { label: "Attempted · failed", tone: "bad" };
   }
-  if (ro === "inconclusive" || ro === "partial" || ro === "uncertain") {
-    return { label: "Inconclusive", tone: "warn" };
+  if (ro === "inconclusive" || ro === "partial" || ro === "uncertain" || ro === "returned" || ro === "returned, unconfirmed") {
+    return { label: "Ran · awaiting review", tone: "warn" };
+  }
+  if (ro === "passed" || ro === "completed" || ro === "succeeded" || ro === "success" || ro === "ok") {
+    return { label: "Ran · passed", tone: "good" };
   }
   if (ro === "manual" || entry?.entry_kind === "manual_activity") {
-    return { label: "Manual", tone: "violet" };
+    return { label: "Manual entry", tone: "violet" };
   }
-  if (ro === "running") {
+  if (ro === "running" || ro === "pending") {
     return { label: "Running", tone: "accent" };
   }
-  if (ro === "skipped" || ro === "cancelled") {
-    return { label: ro.charAt(0).toUpperCase() + ro.slice(1), tone: "slate" };
-  }
-  return { label: "Inconclusive", tone: "slate" };
+  return { label: "Ran · awaiting review", tone: "warn" };
 }
 
 function practitionerVerdictBadge(outcomeKey) {

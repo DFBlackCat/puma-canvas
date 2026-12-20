@@ -129,14 +129,32 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       return exact ? phoneDisplayName(exact, state.devices) : "Phone identity not established";
     };
 
-    const renderRows = (items, kindLabel, tone) => items.map((it) => {
-      const fix = it.fix;
-      const fIdx = fix ? state.activeFixList.push(fix) - 1 : -1;
-      const btn = fix ? `<button type="button" class="ic-btn-xs" data-fix-idx="${fIdx}">${esc(fix.label || "Resolve")}</button>` : "";
-      const detail = it.code === "version_drift" ? "App version differs from pin. See app versions on file." : (it.display_message || it.message || "Details not available");
-      return `<div class="ic-check-row"><span class="ic-issue-mark ${tone === "warn" ? "ic-mark-warn" : "ic-mark-bad"}" aria-hidden="true"></span>` +
-        `<span class="ic-check-copy"><strong>${esc((it.device_id ? reviewedPhone(it.device_id) + ": " : "") + detail)}</strong><span class="ic-muted">${esc(kindLabel)}</span></span>${btn}</div>`;
-    }).join("");
+    const renderRows = (items, kindLabel, tone) => {
+      const grouped = new Map();
+      for (const it of items) {
+        const detail = it.code === "version_drift"
+          ? "App version differs from pin. See app versions on file."
+          : (it.display_message || it.message || "Details not available");
+        const fixKey = it.fix ? `${it.fix.kind || ""}:${it.fix.node_id || ""}:${it.fix.field || ""}:${it.fix.role_id || ""}` : "";
+        const key = `${it.device_id || ""}|${it.code === "version_drift" ? "version_drift" : (it.display_message || it.message || "Details not available")}|${fixKey}`;
+        if (!grouped.has(key)) {
+          grouped.set(key, { first: it, detail, count: 1, fix: it.fix || null });
+        } else {
+          const g = grouped.get(key);
+          g.count += 1;
+          if (!g.fix && it.fix) g.fix = it.fix;
+        }
+      }
+      return Array.from(grouped.values()).map(({ first, detail, count, fix }) => {
+        const fIdx = fix ? state.activeFixList.push(fix) - 1 : -1;
+        const btn = fix ? `<button type="button" class="ic-btn-xs" data-fix-idx="${fIdx}">${esc(fix.label || "Resolve")}</button>` : "";
+        const countPill = count > 1
+          ? ` <span class="ic-muted" style="display:inline-block;padding:1px 6px;border-radius:999px;background:var(--ic-surface-muted);border:1px solid var(--ic-border);font-size:11px;margin-left:4px;">${count} steps</span>`
+          : "";
+        return `<div class="ic-check-row"><span class="ic-issue-mark ${tone === "warn" ? "ic-mark-warn" : "ic-mark-bad"}" aria-hidden="true"></span>` +
+          `<span class="ic-check-copy"><strong>${esc((first.device_id ? reviewedPhone(first.device_id) + ": " : "") + detail)}</strong><span class="ic-muted">${esc(kindLabel)}</span>${countPill}</span>${btn}</div>`;
+      }).join("");
+    };
 
     const renderLayer = (title, layerObj, empty = "No issues found.") => {
       const errs = layerObj.errors || [];

@@ -1050,7 +1050,7 @@ export function createGraphRenderer({
     svg.setAttribute("height", String(h));
     const cardEls = new Map();
     for (const el of $$(".ic-projection-card[data-projection-node]", board)) {
-      const nid = el.dataset?.projectionNode;
+      const nid = el.dataset?.projStepId || el.dataset?.projectionNode;
       if (nid && !cardEls.has(nid)) cardEls.set(nid, el);
     }
     const paths = [];
@@ -1072,10 +1072,203 @@ export function createGraphRenderer({
     svg.innerHTML = paths.join("");
   }
 
+  function expandBlueprintsForProjection(nodes, edges) {
+    const srcNodes = Array.isArray(nodes) ? nodes : [];
+    const srcEdges = Array.isArray(edges) ? edges : [];
+    const hasBlueprints = srcNodes.some((n) => n?.kind === "blueprint");
+    const hasExpandable = srcNodes.some(
+      (n) => n?.kind === "blueprint" && Array.isArray(n.blueprint?.pinned_snapshot?.steps) && n.blueprint.pinned_snapshot.steps.length > 0
+    );
+    if (state.expandBlueprintsInProjection === false) {
+      return { nodes: srcNodes, edges: srcEdges, expandedCount: 0, hasBlueprints, hasExpandable };
+    }
+
+    const outNodes = [];
+    const outEdges = [];
+    const entryMap = new Map();
+    const exitMap = new Map();
+    let expandedCount = 0;
+
+    for (const n of srcNodes) {
+      const bp = n?.blueprint || {};
+      const snap = bp.pinned_snapshot || {};
+      const steps = Array.isArray(snap.steps) ? snap.steps : [];
+      if (n?.kind !== "blueprint" || !steps.length) {
+        outNodes.push(n);
+        if (n?.id) {
+          entryMap.set(n.id, [n.id]);
+          exitMap.set(n.id, [n.id]);
+        }
+        continue;
+      }
+
+      expandedCount += 1;
+      const reps = Math.max(1, Math.min(50, Math.trunc(Number(bp.repetitions || 1)) || 1));
+      const roleBindings = bp.role_bindings || {};
+      const exposedParams = Array.isArray(snap.exposed_params) ? snap.exposed_params : [];
+      const paramMap = {};
+      for (const p of exposedParams) {
+        if (p?.name && p.default !== undefined && p.default !== null) {
+          paramMap[p.name] = p.default;
+        }
+      }
+      const paramOverrides = bp.param_values || {};
+      for (const [k, v] of Object.entries(paramOverrides)) {
+        if (v !== undefined && v !== null && String(v) !== "") {
+          paramMap[k] = v;
+        }
+      }
+
+      const bindingsByStep = new Map();
+      for (const p of exposedParams) {
+        if (!p?.name || !Array.isArray(p.bindings)) continue;
+        for (const b of p.bindings) {
+          if (!b?.step_id || b.target !== "inputs" || !b.field) continue;
+          if (!bindingsByStep.has(b.step_id)) bindingsByStep.set(b.step_id, []);
+          bindingsByStep.get(b.step_id).push({ name: p.name, field: b.field });
+        }
+      }
+
+      const substBpTokens = (val) => {
+        if (typeof val !== "string") return val;
+        return val.replace(/\{\{bp_in\.([a-zA-Z0-9_.-]+)\}\}/g, (match, name) =>
+          Object.prototype.hasOwnProperty.call(paramMap, name) ? String(paramMap[name]) : match
+        );
+      };
+
+      const stepIdSet = new Set(steps.map((st) => st?.id).filter(Boolean));
+      const rawSnapEdges = Array.isArray(snap.edges)
+        ? snap.edges.filter((se) => se?.from && se?.to && stepIdSet.has(se.from) && stepIdSet.has(se.to))
+        : [];
+      const parentName = n.label || snap.name || "Blueprint";
+      let prevRepExits = [];
+
+      for (let rep = 1; rep <= reps; rep++) {
+        const virtIdOf = (stepId) => (reps === 1 ? `${n.id}__${stepId}` : `${n.id}__r${rep}__${stepId}`);
+
+        for (const st of steps) {
+          if (!st?.id) continue;
+          const vid = virtIdOf(st.id);
+          const rawInputs = st.inputs && typeof st.inputs === "object" ? st.inputs : {};
+          const resolvedInputs = {};
+          for (const [ik, iv] of Object.entries(rawInputs)) {
+            resolvedInputs[ik] = substBpTokens(iv);
+          }
+          for (const b of (bindingsByStep.get(st.id) || [])) {
+            if (!Object.prototype.hasOwnProperty.call(paramMap, b.name)) continue;
+            resolvedInputs[b.field] = String(paramMap[b.name]);
+          }
+          const devId = st.role_id ? (roleBindings[st.role_id] || "") : (st.device_id || "");
+          const tgtDevId = st.target_role_id ? (roleBindings[st.target_role_id] || "") : (st.target_device_id || "");
+          const child = {
+            ...st,
+            id: vid,
+            kind: st.kind || "action",
+            device_id: devId,
+            target_device_id: tgtDevId,
+            inputs: resolvedInputs,
+            label: reps > 1 ? `${st.label || st.action_id || st.id} (r${rep})` : (st.label || st.action_id || st.id),
+            x: Number(n.x || 0) + Number(st.x || 0) + (rep - 1) * 10000,
+            y: Number(n.y || 0) + Number(st.y || 0),
+            _bpParentId: n.id,
+            _bpParentName: parentName,
+            _bpStepId: st.id,
+            _bpRep: rep,
+            _bpReps: reps,
+            _isBlueprintStep: true,
+            _bpRoleId: st.role_id || "",
+          };
+          delete child.blueprint;
+          outNodes.push(child);
+        }
+
+        const hasIn = new Set();
+        const hasOut = new Set();
+        if (rawSnapEdges.length > 0) {
+          for (const se of rawSnapEdges) {
+            outEdges.push({
+              id: `${n.id}__r${rep}__${se.id || `${se.from}_${se.to}`}`,
+              from: virtIdOf(se.from),
+              to: virtIdOf(se.to),
+              condition: se.condition || "always",
+              _isBlueprintEdge: true,
+            });
+            hasOut.add(se.from);
+            hasIn.add(se.to);
+          }
+        } else if (steps.length > 1) {
+          for (let i = 0; i < steps.length - 1; i++) {
+            const fromStep = steps[i];
+            const toStep = steps[i + 1];
+            if (!fromStep?.id || !toStep?.id) continue;
+            outEdges.push({
+              id: `${n.id}__r${rep}__seq_${i}`,
+              from: virtIdOf(fromStep.id),
+              to: virtIdOf(toStep.id),
+              condition: "always",
+              _isBlueprintEdge: true,
+            });
+            hasOut.add(fromStep.id);
+            hasIn.add(toStep.id);
+          }
+        }
+
+        let repEntries = steps.filter((st) => st?.id && !hasIn.has(st.id)).map((st) => virtIdOf(st.id));
+        let repExits = steps.filter((st) => st?.id && !hasOut.has(st.id)).map((st) => virtIdOf(st.id));
+        if (!repEntries.length && steps[0]?.id) repEntries = [virtIdOf(steps[0].id)];
+        if (!repExits.length && steps[steps.length - 1]?.id) repExits = [virtIdOf(steps[steps.length - 1].id)];
+
+        if (rep === 1) {
+          entryMap.set(n.id, repEntries);
+        } else {
+          for (const pf of prevRepExits) {
+            for (const nt of repEntries) {
+              if (pf === nt) continue;
+              outEdges.push({
+                id: `${n.id}__r${rep - 1}_to_r${rep}__${pf}__${nt}`,
+                from: pf,
+                to: nt,
+                condition: "always",
+                _isBlueprintEdge: true,
+              });
+            }
+          }
+        }
+        prevRepExits = repExits;
+        if (rep === reps) {
+          exitMap.set(n.id, repExits);
+        }
+      }
+    }
+
+    for (const e of srcEdges) {
+      if (!e?.from || !e?.to) continue;
+      const fromTargets = exitMap.get(e.from) || [e.from];
+      const toTargets = entryMap.get(e.to) || [e.to];
+      for (const f of fromTargets) {
+        for (const t of toTargets) {
+          if (f === t) continue;
+          outEdges.push({
+            ...e,
+            id: fromTargets.length === 1 && toTargets.length === 1 ? e.id : `${e.id || "e"}__${f}__${t}`,
+            from: f,
+            to: t,
+          });
+        }
+      }
+    }
+
+    return { nodes: outNodes, edges: outEdges, expandedCount, hasBlueprints, hasExpandable };
+  }
+
   function renderPlanProjection() {
     const panel = $("#plan-projection");
     const nodes = state.scenario.nodes || [];
     const edges = state.scenario.edges || [];
+    const proj = expandBlueprintsForProjection(nodes, edges);
+    const projNodes = proj.nodes;
+    const projEdges = proj.edges;
+    const bpExpanded = state.expandBlueprintsInProjection !== false;
     const roster = state.devices || [];
     const devices = new Map(roster.map(phone => [phone.id, phone]));
     const labels = new Map(roster.map(phone => {
@@ -1087,7 +1280,7 @@ export function createGraphRenderer({
       const full = phoneDisplayName(phone, roster);
       return [phone.id, role ? role.label : (full.length > 22 ? full.slice(0, 21) + "…" : full)];
     }));
-    const ids = [...new Set(nodes.flatMap(projectionPhones))];
+    const ids = [...new Set(projNodes.flatMap(projectionPhones))];
     const spectrumIds = orderedSpectrumDeviceIds(ids);
     const colorOfPhone = (id) => resolvePhoneColor(id, spectrumIds, "#64748b");
     if (planProjection === "lanes" && ids.length < 2) planProjection = "";
@@ -1112,7 +1305,7 @@ export function createGraphRenderer({
     }
     const chainNode = state.phoneLaneChainFrom ? nodes.find((n) => n.id === state.phoneLaneChainFrom) : null;
     const showExecOnProjection = Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
-    const seq = computePlanSequence(nodes, edges, showExecOnProjection ? state.activeRun : null, projectionPhones);
+    const seq = computePlanSequence(projNodes, projEdges, showExecOnProjection ? state.activeRun : null, projectionPhones);
     const orderedIds = [];
     for (const n of seq.orderedNodes) {
       for (const pid of projectionPhones(n)) {
@@ -1158,7 +1351,7 @@ export function createGraphRenderer({
       state.activeRun?.state || "",
       state.activeTest?.id || "",
       state.activeTest?.status || "",
-      nodes.map(n => [n.id, n.label, n.kind, n.app_id || "", n.inputs?.application || "", n.inputs?.url || "", n.inputs?.message || "", n.timing?.delay_before_ms || 0, n.repeat?.count || 1, n.repeat?.delay_ms || 0, n.x, n.y, projectionPhones(n)]),
+      nodes.map(n => [n.id, n.label, n.kind, n.app_id || "", n.inputs?.application || "", n.inputs?.url || "", n.inputs?.message || "", n.timing?.delay_before_ms || 0, n.repeat?.count || 1, n.repeat?.delay_ms || 0, n.x, n.y, projectionPhones(n), n.kind === "blueprint" ? [n.blueprint?.repetitions || 1, n.blueprint?.param_values || {}, n.blueprint?.pinned_snapshot?.content_hash || n.blueprint?.pinned_snapshot?.steps?.length || 0] : null]),
       nodeExecSig,
       edges,
       [...labels],
@@ -1168,6 +1361,7 @@ export function createGraphRenderer({
       state.phoneLaneChainFrom,
       Boolean(state.timelineRippleMode),
       state.scenario.track_controls || {},
+      bpExpanded,
     ]);
     if (signature === projectionSignature) return;
     projectionSignature = signature;
@@ -1208,15 +1402,23 @@ export function createGraphRenderer({
       const trackCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
       const delayHtml = isTimeline ? "" : delayPillHtml(n);
       const phoneStepNum = primaryPhoneId && meta.perPhoneStep?.[primaryPhoneId];
+      const isBpStep = Boolean(n._isBlueprintStep);
+      const shortBpName = isBpStep
+        ? (n._bpParentName.length > 18 ? `${n._bpParentName.slice(0, 17)}…` : n._bpParentName)
+        : "";
+      const bpStepPillHtml = isBpStep
+        ? `<span class="ic-bp-step-pill" title="Step inside blueprint '${esc(n._bpParentName)}'" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.01em;background:var(--ic-surface-subtle, var(--ic-surface-muted));color:var(--ic-text-secondary, var(--ic-text));border:1px solid var(--ic-border);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">BP · ${esc(shortBpName)}</span>`
+        : "";
       const badgesHtml = `<span class="ic-projection-badges">` +
         `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
         (phoneStepNum ? `<span class="ic-phone-step-num" title="Step ${phoneStepNum} on this phone">#${phoneStepNum}</span>` : "") +
+        bpStepPillHtml +
         delayHtml +
         trackBadgesHtml(tc) +
         `</span>`;
       const styleParts = [`--card-phone-color:${phoneColor}`];
       if (appColor) styleParts.push(`--app-color:${esc(appColor)}`);
-      if (isUnassigned) styleParts.push(`cursor:${tc.locked ? "not-allowed" : "grab"}`);
+      if (isUnassigned && !isBpStep) styleParts.push(`cursor:${tc.locked ? "not-allowed" : "grab"}`);
       const cardStyle = ` style="${styleParts.join(";")}"`;
       const exec = renderProjectionExec(n, showExecOnProjection);
       const accentCls = exec.accentCls ? ` ${exec.accentCls}` : "";
@@ -1224,25 +1426,27 @@ export function createGraphRenderer({
         ? `<span class="ic-node-run-sliver" aria-hidden="true"><span class="ic-node-run-sliver-bar"></span></span>`
         : "";
       const predText = predSummaryText(n, laneId);
-      const dragAttrs = isTimeline
-        ? ` draggable="${tc.locked ? "false" : "true"}" data-timeline-node-id="${esc(n.id)}"`
-        : (isUnassigned
-          ? ` draggable="${tc.locked ? "false" : "true"}" data-unassigned-drag-id="${esc(n.id)}"`
-          : "");
+      const dragAttrs = isBpStep
+        ? ` draggable="false"`
+        : (isTimeline
+          ? ` draggable="${tc.locked ? "false" : "true"}" data-timeline-node-id="${esc(n.id)}"`
+          : (isUnassigned
+            ? ` draggable="${tc.locked ? "false" : "true"}" data-unassigned-drag-id="${esc(n.id)}"`
+            : ""));
       const waitMs = Math.max(0, Number(n?.timing?.delay_before_ms || 0) || 0);
-      const waitBtnHtml = isTimeline
+      const waitBtnHtml = isTimeline && !isBpStep
         ? `<button type="button" class="ic-delay-pill ic-delay-pill-btn${waitMs > 0 ? "" : " is-zero"}" data-edit-wait="${esc(n.id)}" title="${tc.locked ? "Unlock track to edit wait delay" : "Click to edit wait delay before starting"}">${waitMs > 0 ? `+${esc(formatWaitShort(waitMs))} wait` : "+ wait"}</button>`
         : "";
-      const rippleBtnHtml = isTimeline && !tc.locked && !showExecOnProjection
+      const rippleBtnHtml = isTimeline && !isBpStep && !tc.locked && !showExecOnProjection
         ? `<button type="button" class="ic-ripple-del-btn" data-ripple-delete="${esc(n.id)}" title="Ripple delete (stitch prev → next)">Ripple ×</button>`
         : "";
       const cardToolsHtml = (waitBtnHtml || rippleBtnHtml)
         ? `<div class="ic-tl-card-tools">${waitBtnHtml}${rippleBtnHtml}</div>`
         : "";
-      const trimHandleHtml = isTimeline
+      const trimHandleHtml = isTimeline && !isBpStep
         ? `<span class="ic-tl-trim-handle" data-retime-wait="${esc(n.id)}" title="${tc.locked ? "Unlock track to adjust wait delay" : "Drag left/right to adjust wait delay before step"}"></span>`
         : "";
-      const chainBtns = showChainBar && !showExecOnProjection && primaryPhoneId && !tc.locked
+      const chainBtns = showChainBar && !isBpStep && !showExecOnProjection && primaryPhoneId && !tc.locked
         ? orderedIds.filter((pid) => devices.has(pid)).slice(0, 3).map((pid) => {
             const isSame = pid === primaryPhoneId;
             const targetLabel = isSame ? "this phone" : (shortLabels.get(pid) || "phone");
@@ -1252,7 +1456,8 @@ export function createGraphRenderer({
           }).join("")
         : "";
       const chainBarHtml = chainBtns ? `<div class="ic-chain-bar">${chainBtns}</div>` : "";
-      const cardBtnHtml = `<button class="ic-projection-card${accentCls}${trackCls}" data-projection-node="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${dragAttrs}${cardStyle}>` +
+      const clickNodeId = isBpStep ? n._bpParentId : n.id;
+      const cardBtnHtml = `<button class="ic-projection-card${accentCls}${trackCls}${isBpStep ? " is-bp-step-card" : ""}" data-projection-node="${esc(clickNodeId)}" data-proj-step-id="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${dragAttrs}${cardStyle}>` +
         `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
           ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
@@ -1271,15 +1476,24 @@ export function createGraphRenderer({
         `</li>`;
     };
 
-    if (!nodes.length) {
+    if (!projNodes.length) {
       $("#plan-projection-content").innerHTML = "<p>No cards on this plan yet.</p>";
       return;
     }
 
+    const bpToggleBarHtml = proj.hasBlueprints && proj.hasExpandable
+      ? `<div class="ic-proj-bp-bar" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px;padding:6px 10px;border:1px solid var(--ic-border,#e2e8f0);border-radius:8px;background:rgba(99,102,241,0.05);font-size:12px;">` +
+        `<span style="color:var(--ic-text-secondary,#475569);">${bpExpanded
+          ? `Showing <strong>${proj.expandedCount}</strong> expanded blueprint${proj.expandedCount === 1 ? "" : "s"} across ${seq.stages.length} execution stage${seq.stages.length === 1 ? "" : "s"}. Click any step to configure its blueprint.`
+          : `Blueprints are collapsed as single blocks.`}</span>` +
+        `<button type="button" id="toggle-proj-bp-expand" class="ic-btn-xs" aria-pressed="${bpExpanded}" style="white-space:nowrap;">${bpExpanded ? "Collapse blueprint steps" : "Expand blueprint steps"}</button>` +
+        `</div>`
+      : "";
+
     if (lanes) {
       const stageCount = Math.max(1, seq.stages.length);
       const colTemplate = `minmax(188px, 212px) repeat(${stageCount + 1}, minmax(220px, 1fr))`;
-      const edgeLinks = edges.map((e) => {
+      const edgeLinks = projEdges.map((e) => {
         const fromInfo = seq.byNode[e.from];
         const toInfo = seq.byNode[e.to];
         if (!fromInfo || !toInfo) return null;
@@ -1351,12 +1565,13 @@ export function createGraphRenderer({
         `</section>`;
       }).join("");
 
-      const unassigned = nodes.filter((n) => !projectionPhones(n).length);
+      const unassigned = projNodes.filter((n) => !projectionPhones(n).length);
       const unassignedHtml = unassigned.length
         ? `<section class="ic-stage-group ic-unassigned-lane" data-unassigned-lane="1"><h3>Not assigned</h3><ol>${unassigned.map((n) => renderCardHtml(n, "", { showChainBar: false, isUnassigned: true })).join("")}</ol></section>`
         : "";
 
       $("#plan-projection-content").innerHTML =
+        bpToggleBarHtml +
         `<div class="ic-timeline-scroll"><div class="ic-timeline-board">` +
           `<svg class="ic-timeline-links" aria-hidden="true" data-edges="${esc(JSON.stringify(edgeLinks))}"></svg>` +
           rulerHtml +
@@ -1372,7 +1587,7 @@ export function createGraphRenderer({
     }
 
     // Step Stack: grouped cleanly by inherited execution stage.
-    $("#plan-projection-content").innerHTML = seq.stages.map((st) => {
+    $("#plan-projection-content").innerHTML = bpToggleBarHtml + seq.stages.map((st) => {
       const playhead = st.index === seq.activeStageIndex;
       const metaLabel = st.inCycle
         ? "Dependency loop"

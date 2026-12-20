@@ -22,7 +22,7 @@ export function overviewView() {
     kpiTile("Active / queued runs", c.active_or_queued_jobs, "jobs", "go-runs", "") +
     kpiTile("Runs needing review", c.runs_needing_review, "runs", "go-runs-review", "") +
     kpiTile("App version changes", c.version_changes, "packages", "go-devices-filter", "all") +
-    kpiTile("Evidence issues", c.evidence_issues, "artifacts", "go-devices-filter", "all") +
+    kpiTile("Evidence issues", c.evidence_issues, "artefacts", "go-devices-filter", "all") +
     `</div>`;
 
   const alertsHtml = ov.alerts.length
@@ -464,7 +464,7 @@ function renderDeviceEvidenceTab(ws) {
 
   return windowPanel("Device & run evidence manifest",
     `<div id="evd-preview-box" hidden class="pf-capture-preview"></div>` +
-    dataTable(["Filename / Path", "Type", "Size", "SHA-256", "Integrity", ""], rows, "No evidence artifacts linked to this device yet."),
+    dataTable(["Filename / Path", "Type", "Size", "SHA-256", "Integrity", ""], rows, "No evidence artefacts linked to this device yet."),
     actionBtn("Verify all hashes", "verify-device-evidence", dev.id, "pf-btn-sm pf-btn-primary") +
     actionBtn("Attach evidence", "open-attach-evidence", dev.id, "pf-btn-sm")
   );

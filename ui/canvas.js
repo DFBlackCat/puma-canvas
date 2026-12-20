@@ -1608,7 +1608,7 @@ const { getBlueprintParamMeta, _clonePreservedValue, openNodeConfig, openOverrid
   captureNodeCardCleanSnapshot, closeNodeCard, closePopovers, deleteSelected, describeFieldSource,
   deviceById, formatMagicVarInfo, inventoryAppName, isNodeCardDirty, openDefaultsModal: (...args) => openDefaultsModal(...args),
   openExportBlueprintModal, openManualActivity, originBadge, positionInspectorPopover, requestCloseNodeCard,
-  revealEditedNode, syncMagicVarDisplay, syncNodeCardDirtyIndicator,
+  renderCanvas, revealEditedNode, scheduleValidation, syncMagicVarDisplay, syncNodeCardDirtyIndicator,
 });
 
 function autoArrange() {
