@@ -1377,6 +1377,28 @@ export function bindBoardInteractions({
     zoomAround(nextZoom, cx, cy);
   }, { passive: false });
 
+  // Horizontal wheel scrolling for Phone Lanes timeline during active runs and authoring
+  $("#plan-projection")?.addEventListener("wheel", (e) => {
+    const tlScroll = e.target.closest(".ic-timeline-scroll");
+    if (!tlScroll || tlScroll.scrollWidth <= tlScroll.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+      const panel = $("#plan-projection");
+      const noVertOverflow = !panel || panel.scrollHeight <= panel.clientHeight + 2;
+      const atVertEdge = panel && (
+        (e.deltaY > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2) ||
+        (e.deltaY < 0 && panel.scrollTop <= 0)
+      );
+      if (e.shiftKey || noVertOverflow || atVertEdge) {
+        const canScrollHoriz = (e.deltaY > 0 && tlScroll.scrollLeft + tlScroll.clientWidth < tlScroll.scrollWidth - 1) ||
+          (e.deltaY < 0 && tlScroll.scrollLeft > 0);
+        if (canScrollHoriz) {
+          tlScroll.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }
+    }
+  }, { passive: false });
+
   window.addEventListener("pointercancel", () => {
     if (!trimDrag) return;
     trimDrag.handleEl?.classList.remove("is-trimming");

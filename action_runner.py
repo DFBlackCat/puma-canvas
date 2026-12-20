@@ -1023,13 +1023,27 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
 
                     # Phase 1: Navigation before intended activity begins
                     if state_req is not None and callable(raw_fn) and hasattr(app, "go_to_state"):
-                        app.try_restart = not owned_dispatch
+                        app.try_restart = not bench_supervised
                         if ledger:
                             ledger.append("navigation_started", {"step": name, "target_state": str(getattr(state_req, "id", state_req))})
                         navigation_arguments = step["arguments"]
                         if config["id"] == "google_chrome" and step["action"] == "visit_url":
                             navigation_arguments = {"tab_index": None, **navigation_arguments}
                         nav_t0 = time.monotonic()
+                        _driver = getattr(app, "driver", None)
+                        _orig_restart_app = getattr(_driver, "restart_app", None) if app.try_restart else None
+                        if callable(_orig_restart_app):
+                            def _logged_pre_activity_restart(*r_args, **r_kwargs):
+                                _orig_restart_app(*r_args, **r_kwargs)
+                                row["pre_activity_restarts"] = int(row.get("pre_activity_restarts") or 0) + 1
+                                if ledger:
+                                    ledger.append("app_restarted_pre_activity", {
+                                        "step": name,
+                                        "action": step["action"],
+                                        "app_package": config["package"],
+                                        "reason": "unknown_ui_state_before_activity",
+                                    })
+                            _driver.restart_app = _logged_pre_activity_restart
                         try:
                             if owned_dispatch:
                                 recheck_opened('before_navigation')
@@ -1037,6 +1051,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                             _check_cancelled(output)
                             controller.inspect_and_handle(app, stage="pre_activity_navigation")
                         finally:
+                            if callable(_orig_restart_app):
+                                _driver.restart_app = _orig_restart_app
                             nav_ms = int((time.monotonic() - nav_t0) * 1000)
 
                         # Pre-consume verification for exact device-produced file bindings (fail-closed)
@@ -1072,7 +1088,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                                         consumer_field=_dfb["field"],
                                         live_probe=_adb_file_probe,
                                     )
-                        # Phase 2: Intended activity execution WITHOUT blind @action re-invocation
+                        # Phase 2: Intended activity execution WITHOUT blind @action re-invocation or restarts
+                        app.try_restart = not owned_dispatch
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()
                         try:

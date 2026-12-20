@@ -1571,6 +1571,10 @@ export function createGraphRenderer({
         ? `<section class="ic-stage-group ic-unassigned-lane" data-unassigned-lane="1"><h3>Not assigned</h3><ol>${unassigned.map((n) => renderCardHtml(n, "", { showChainBar: false, isUnassigned: true })).join("")}</ol></section>`
         : "";
 
+      const prevPanelScrollTop = panel.scrollTop;
+      const prevTimelineScroll = panel.querySelector(".ic-timeline-scroll");
+      const prevTimelineScrollLeft = prevTimelineScroll ? prevTimelineScroll.scrollLeft : 0;
+
       $("#plan-projection-content").innerHTML =
         bpToggleBarHtml +
         `<div class="ic-timeline-scroll"><div class="ic-timeline-board">` +
@@ -1579,8 +1583,21 @@ export function createGraphRenderer({
           tracksHtml +
         `</div></div>` +
         unassignedHtml;
+      const restoreScroll = () => {
+        const nextScroll = panel.querySelector(".ic-timeline-scroll");
+        if (nextScroll && prevTimelineScrollLeft > 0) {
+          nextScroll.scrollLeft = prevTimelineScrollLeft;
+        }
+        if (prevPanelScrollTop > 0) {
+          panel.scrollTop = prevPanelScrollTop;
+        }
+      };
+      restoreScroll();
       if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => drawTimelineConnectors());
+        requestAnimationFrame(() => {
+          restoreScroll();
+          drawTimelineConnectors();
+        });
       } else {
         drawTimelineConnectors();
       }
@@ -1588,6 +1605,7 @@ export function createGraphRenderer({
     }
 
     // Step Stack: grouped cleanly by inherited execution stage.
+    const prevPanelScrollTop = panel.scrollTop;
     $("#plan-projection-content").innerHTML = bpToggleBarHtml + seq.stages.map((st) => {
       const playhead = st.index === seq.activeStageIndex;
       const metaLabel = st.inCycle
@@ -1600,6 +1618,9 @@ export function createGraphRenderer({
         `<ol>${st.nodes.map((n) => renderCardHtml(n, "", { showChainBar: false })).join("")}</ol>` +
         `</section>`;
     }).join("");
+    if (prevPanelScrollTop > 0) {
+      panel.scrollTop = prevPanelScrollTop;
+    }
   }
 
   function renderCanvas() {

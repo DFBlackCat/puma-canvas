@@ -548,6 +548,34 @@ class Cycle9ExtinguishAuditTests(unittest.TestCase):
             manifest_names = [n for n in names if n.endswith("manifest.json")]
             self.assertTrue(manifest_names, names)
 
+    def test_cycle9c_projection_scroll_preservation_and_wheel_pan(self) -> None:
+        graph_js = (REPO_ROOT / "ui" / "modules" / "graph-renderer.js").read_text(encoding="utf-8")
+        self.assertIn("const prevPanelScrollTop = panel.scrollTop;", graph_js)
+        self.assertIn("const prevTimelineScrollLeft = prevTimelineScroll ? prevTimelineScroll.scrollLeft : 0;", graph_js)
+        self.assertIn("nextScroll.scrollLeft = prevTimelineScrollLeft;", graph_js)
+        self.assertIn("panel.scrollTop = prevPanelScrollTop;", graph_js)
+        self.assertIn("restoreScroll();", graph_js)
+
+        bi_js = (REPO_ROOT / "ui" / "modules" / "board-interactions.js").read_text(encoding="utf-8")
+        self.assertIn('$("#plan-projection")?.addEventListener("wheel"', bi_js)
+        self.assertIn('e.target.closest(".ic-timeline-scroll")', bi_js)
+        self.assertIn("tlScroll.scrollLeft += e.deltaY;", bi_js)
+        self.assertIn("e.shiftKey || noVertOverflow || atVertEdge", bi_js)
+
+    def test_cycle9c_phase1_logged_pre_activity_restart_only_in_quick_run(self) -> None:
+        runner_src = (REPO_ROOT / "action_runner.py").read_text(encoding="utf-8")
+        p1_idx = runner_src.index("# Phase 1: Navigation before intended activity begins")
+        p2_idx = runner_src.index("# Phase 2: Intended activity execution")
+        admit_idx = runner_src.index("_admit_activity(output, note_activity_admitted)", p2_idx)
+        p1_block = runner_src[p1_idx:p2_idx]
+        p2_head = runner_src[p2_idx:admit_idx]
+
+        self.assertIn("app.try_restart = not bench_supervised", p1_block)
+        self.assertIn('ledger.append("app_restarted_pre_activity"', p1_block)
+        self.assertIn("row[\"pre_activity_restarts\"]", p1_block)
+        self.assertIn("_driver.restart_app = _orig_restart_app", p1_block)
+        self.assertIn("app.try_restart = not owned_dispatch", p2_head)
+
 
 if __name__ == "__main__":
     unittest.main()
