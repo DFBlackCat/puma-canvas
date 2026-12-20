@@ -75,14 +75,72 @@ function checkStatusPillHtml(status, esc) {
   return `<span class="fm-pill ${cls}">${esc(label)}</span>`;
 }
 
-function compatPillHtml(status, esc) {
+const COMPAT_CLASSIFICATIONS = [
+  { id: "demonstrated_compatible", label: "Demonstrated compatible", cls: "is-good" },
+  { id: "partially_compatible", label: "Partially compatible", cls: "is-accent" },
+  { id: "version_difference", label: "Version difference", cls: "is-warn" },
+  { id: "preparation_required", label: "Preparation required", cls: "is-warn" },
+  { id: "known_incompatible", label: "Known incompatible", cls: "is-bad" },
+  { id: "untested", label: "Untested", cls: "" },
+  { id: "unavailable", label: "Unavailable", cls: "is-muted" },
+];
+
+const COMPAT_META = Object.fromEntries(COMPAT_CLASSIFICATIONS.map((c) => [c.id, c]));
+
+function compatClassPillHtml(classification, esc) {
+  const raw = String(classification || "untested").toLowerCase();
+  const meta = COMPAT_META[raw] || { label: raw.replaceAll("_", " "), cls: "" };
+  return `<span class="fm-pill ${meta.cls}">${esc(meta.label)}</span>`;
+}
+
+function legacyStatusToClassification(status) {
   const map = {
-    Installed: "is-good",
-    "Version difference": "is-warn",
-    Untested: "",
-    Unavailable: "",
+    Installed: "untested",
+    "Version difference": "version_difference",
+    Untested: "untested",
+    Unavailable: "unavailable",
   };
-  return `<span class="fm-pill ${map[status] || ""}">${esc(status || "Unknown")}</span>`;
+  return map[status] || "untested";
+}
+
+function normalizeAppsCompatibility(raw, dev) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.classifications && raw.summary && typeof raw.summary.demonstrated_compatible === "number") {
+    return raw;
+  }
+  const apps = (raw.apps || []).map((a) => {
+    const cls = a.classification || legacyStatusToClassification(a.status);
+    return {
+      ...a,
+      package_name: a.package_name || a.package || "",
+      reference_version: a.reference_version || (a.pins || [])[0] || "",
+      supported_actions: Array.isArray(a.supported_actions) ? a.supported_actions : [],
+      tested_actions: a.tested_actions && typeof a.tested_actions === "object" ? a.tested_actions : {},
+      supported_action_count: Number(a.supported_action_count ?? a.action_count ?? 0),
+      tested_action_count: Number(a.tested_action_count ?? 0),
+      passed_action_count: Number(a.passed_action_count ?? 0),
+      prep_requirements: Array.isArray(a.prep_requirements) ? a.prep_requirements : [],
+      limitations: a.limitations || "",
+      classification: cls,
+      last_diagnostic_summary: a.last_diagnostic_summary || a.detail || "",
+      last_diagnostic_technical: a.last_diagnostic_technical || "",
+    };
+  });
+  const summary = Object.fromEntries(COMPAT_CLASSIFICATIONS.map((c) => [c.id, 0]));
+  for (const row of apps) {
+    if (summary[row.classification] !== undefined) summary[row.classification] += 1;
+    else summary.untested += 1;
+  }
+  return {
+    device_id: raw.device_id || dev?.id || "",
+    device_name: raw.device_name || dev?.friendly_name || "",
+    environment_kind: dev?.environment_kind || "unknown",
+    classifications: COMPAT_CLASSIFICATIONS,
+    summary,
+    total_apps: apps.length,
+    apps,
+    other_installed: raw.other_installed || [],
+  };
 }
 
 function accountStatusPillHtml(status, esc) {
@@ -100,12 +158,22 @@ function accountStatusPillHtml(status, esc) {
 function eventTypePillHtml(eventType, esc) {
   const val = String(eventType || "updated").toLowerCase();
   let cls = "";
-  if (val === "registered" || val === "discovered" || val === "lease_acquired" || val === "avd_started" || val === "appium_started") {
+  if (
+    val === "registered" || val === "discovered" || val === "lease_acquired" ||
+    val === "avd_started" || val === "appium_started" ||
+    val === "device_reconnected" || val === "apk_installed"
+  ) {
     cls = "is-accent";
-  } else if (val === "role_assigned" || val === "snapshot_saved" || val === "snapshot_restored" || val === "account_updated") {
+  } else if (
+    val === "role_assigned" || val === "snapshot_saved" ||
+    val === "snapshot_restored" || val === "account_updated" ||
+    val === "compatibility_recorded"
+  ) {
     cls = "is-violet";
   } else if (val === "lease_reaped" || val === "archived" || val === "readiness_changed") {
     cls = "is-warn";
+  } else if (val === "apk_install_failed" || val === "device_reconnect_failed") {
+    cls = "is-bad";
   }
   return `<span class="fm-pill ${cls}">${esc(val.replaceAll("_", " "))}</span>`;
 }
@@ -145,6 +213,9 @@ export function createFarmWorkspace({
     renameDraft: "",
     registerOpen: false,
     appFilter: "all",
+    apkInstallOpen: false,
+    apkBusy: false,
+    reconnectBusyId: "",
     selectedProfileId: "",
     profileReport: null,
     appsReport: null,
@@ -282,7 +353,17 @@ export function createFarmWorkspace({
           fState.profileReport = null;
         }
       } else if (fState.activeTab === "apps") {
-        fState.appsReport = await api(`farm/devices/${encodeURIComponent(dev.id)}/apps`);
+        let matrix = null;
+        try {
+          matrix = await api(`farm/devices/${encodeURIComponent(dev.id)}/compatibility`);
+        } catch (compatErr) {
+          if (compatErr.status === 404 || compatErr.status === 501) {
+            matrix = await api(`farm/devices/${encodeURIComponent(dev.id)}/apps`);
+          } else {
+            throw compatErr;
+          }
+        }
+        fState.appsReport = normalizeAppsCompatibility(matrix, dev);
       } else if (fState.activeTab === "accounts") {
         const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`);
         fState.accounts = Array.isArray(resp?.accounts) ? resp.accounts : [];
@@ -438,6 +519,7 @@ export function createFarmWorkspace({
           <td>${leasePort}</td>
           <td>
             <div class="fm-row-actions" data-fm-stop-prop>
+              <button type="button" class="fm-btn fm-btn-xs" data-fm-reconnect="${esc(d.id)}" title="Recover ADB connectivity for this serial"${d.archived || !d.serial || state.config?.preview || fState.reconnectBusyId === d.id ? " disabled" : ""}>${fState.reconnectBusyId === d.id ? "Reconnecting…" : "Reconnect"}</button>
               <button type="button" class="fm-btn fm-btn-xs" data-fm-rename-start="${esc(d.id)}" title="Rename device">Rename</button>
               <button type="button" class="fm-btn fm-btn-xs" data-fm-use-canvas="${esc(d.id)}" title="Switch to Build and select this device">Use in Canvas</button>
               <button type="button" class="fm-btn fm-btn-xs" data-fm-view-journal="${esc(d.id)}" title="Open Journal filtered to this device">View in Journal</button>
@@ -468,7 +550,10 @@ export function createFarmWorkspace({
       <div class="fm-card">
         <div class="fm-card-head">
           <h3>${esc(dev.friendly_name || dev.id)}</h3>
-          ${availabilityPillHtml(dev.availability, esc)}
+          <div class="fm-inline-row">
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-reconnect="${esc(dev.id)}"${dev.archived || !dev.serial || state.config?.preview || fState.reconnectBusyId === dev.id ? " disabled" : ""}>${fState.reconnectBusyId === dev.id ? "Reconnecting…" : "Reconnect"}</button>
+            ${availabilityPillHtml(dev.availability, esc)}
+          </div>
         </div>
         <div class="fm-kv-grid">
           <div class="fm-kv"><span>Serial</span><span class="fm-mono">${esc(dev.serial || "—")}</span></div>
@@ -545,24 +630,103 @@ export function createFarmWorkspace({
   }
 
   function renderAppsTab(dev) {
-    if (!dev) return `<div class="fm-empty">Select a device to check installed apps and catalogue pins.</div>`;
+    if (!dev) return `<div class="fm-empty">Select a device to inspect app compatibility, diagnostics, and APK controls.</div>`;
     const report = fState.appsReport;
     if (!report) return `<div class="fm-empty">Loading app compatibility…</div>`;
     const sum = report.summary || {};
-    const apps = (report.apps || []).filter((a) => fState.appFilter === "all" || a.status === fState.appFilter);
-    const filters = ["all", "Installed", "Version difference", "Untested", "Unavailable"];
-    const filterHtml = filters.map((f) =>
-      `<button type="button" class="fm-seg-btn" data-fm-app-filter="${esc(f)}" aria-pressed="${fState.appFilter === f}">${esc(f === "all" ? "All" : f)}</button>`
-    ).join("");
-    const rowsHtml = apps.length
-      ? apps.map((a) => `
-          <tr>
-            <td><strong>${esc(a.name)}</strong><div class="fm-dev-meta">${esc(a.package || "—")}</div></td>
-            <td class="fm-mono">${esc(a.installed_version || "—")}</td>
-            <td class="fm-mono">${esc((a.pins || []).join(", ") || "—")}</td>
-            <td>${compatPillHtml(a.status, esc)}</td>
-          </tr>`).join("")
-      : `<tr><td colspan="4" class="fm-empty">No apps match this filter.</td></tr>`;
+    const isProtected = PROTECTED_AVDS.has(dev.friendly_name) || PROTECTED_AVDS.has(dev.details?.avd_name) || Boolean(dev.details?.protected);
+    const isPhysical = dev.environment_kind === "physical";
+    const isVirtual = dev.environment_kind === "virtual";
+    const apkDisabled = Boolean(dev.archived || state.config?.preview || isProtected || fState.apkBusy);
+
+    const filterBtns = [
+      `<button type="button" class="fm-seg-btn" data-fm-app-filter="all" aria-pressed="${fState.appFilter === "all"}">All (${esc(report.total_apps ?? (report.apps || []).length)})</button>`,
+      ...COMPAT_CLASSIFICATIONS.map((c) => {
+        const count = Number(sum[c.id] || 0);
+        return `<button type="button" class="fm-seg-btn" data-fm-app-filter="${esc(c.id)}" aria-pressed="${fState.appFilter === c.id}">${esc(c.label)} (${esc(count)})</button>`;
+      }),
+    ].join("");
+
+    const apps = (report.apps || []).filter((a) => fState.appFilter === "all" || a.classification === fState.appFilter);
+    const cardsHtml = apps.length
+      ? apps.map((a) => {
+          const supCount = Number(a.supported_action_count ?? (a.supported_actions || []).length ?? 0);
+          const testedCount = Number(a.tested_action_count ?? Object.keys(a.tested_actions || {}).length ?? 0);
+          const passedCount = Number(a.passed_action_count ?? 0);
+          const pct = supCount > 0 ? Math.min(100, Math.round((passedCount / supCount) * 100)) : 0;
+          const verDiff = a.installed_version && a.reference_version && a.installed_version.toLowerCase() !== a.reference_version.toLowerCase();
+          const testedEntries = Object.entries(a.tested_actions || {});
+          const prepList = Array.isArray(a.prep_requirements) ? a.prep_requirements : [];
+          const hasTech = Boolean(a.last_diagnostic_technical || testedEntries.length || prepList.length || a.limitations || (a.last_tested_config && Object.keys(a.last_tested_config).length));
+          const actionRows = testedEntries.map(([actName, info]) => {
+            const st = String(info?.status || "untested");
+            const pillCls = st === "pass" ? "is-good" : st === "fail" ? "is-bad" : "";
+            const adapters = Array.isArray(info?.adapters_applied) && info.adapters_applied.length
+              ? ` · adapters: ${info.adapters_applied.join(", ")}`
+              : "";
+            return `<div class="fm-compat-act"><span class="fm-mono">${esc(actName)}</span><span class="fm-pill ${pillCls}">${esc(st)}</span><span class="fm-muted">${esc(`pass ${info?.passed_count || 0} / fail ${info?.failed_count || 0}${adapters}`)}</span></div>`;
+          }).join("");
+
+          const techBlock = hasTech
+            ? `<details class="fm-details">
+                 <summary>Technical diagnostics</summary>
+                 ${a.last_diagnostic_technical ? `<pre class="fm-pre">${esc(a.last_diagnostic_technical)}</pre>` : ""}
+                 ${actionRows ? `<div class="fm-compat-acts">${actionRows}</div>` : ""}
+                 ${prepList.length ? `<div class="fm-muted" style="margin-top:6px;"><strong>Preparation:</strong> ${esc(prepList.join(" · "))}</div>` : ""}
+                 ${a.limitations ? `<div class="fm-muted" style="margin-top:4px;"><strong>Limitations:</strong> ${esc(a.limitations)}</div>` : ""}
+                 ${a.last_tested_config && Object.keys(a.last_tested_config).length ? `<pre class="fm-pre">${esc(JSON.stringify(a.last_tested_config, null, 2))}</pre>` : ""}
+               </details>`
+            : "";
+
+          return `
+            <article class="fm-compat-card" data-fm-compat-cls="${esc(a.classification)}">
+              <div class="fm-card-head">
+                <div>
+                  <strong>${esc(a.name || a.app_id)}</strong>
+                  <div class="fm-dev-meta">${esc(a.package_name || a.app_id || "—")}</div>
+                </div>
+                ${compatClassPillHtml(a.classification, esc)}
+              </div>
+              <div class="fm-compat-meta">
+                <div><span class="fm-compat-lbl">Installed</span> <span class="fm-mono">${esc(a.installed_version || "—")}</span></div>
+                <div><span class="fm-compat-lbl">Ref</span> <span class="fm-mono">${esc(a.reference_version || "—")}</span>${verDiff ? ` <span class="fm-pill is-warn" style="height:17px;font-size:10px;">diff</span>` : ""}</div>
+                <div><span class="fm-compat-lbl">Actions</span> <span class="fm-mono">${esc(`${testedCount} tested / ${supCount} supported`)}</span></div>
+              </div>
+              ${supCount > 0 ? `<div class="fm-progress" title="${esc(`${passedCount} of ${supCount} supported actions passed`)}"><span style="width:${pct}%"></span></div>` : ""}
+              ${a.last_diagnostic_summary ? `<p class="fm-compat-summary">${esc(a.last_diagnostic_summary)}</p>` : ""}
+              ${techBlock}
+            </article>`;
+        }).join("")
+      : `<div class="fm-empty" style="padding:16px;">No apps match this compatibility classification filter.</div>`;
+
+    const apkDrawerHtml = fState.apkInstallOpen
+      ? `<form id="fm-apk-form" class="fm-apk-drawer" autocomplete="off">
+           <div class="fm-card-head">
+             <strong>Install local APK</strong>
+             <button type="button" class="fm-btn fm-btn-xs" data-fm-apk-toggle>Cancel</button>
+           </div>
+           <p class="fm-muted">${
+             isProtected
+               ? "This device is protected (Medium_Phone_API_35). Local APK installation is refused."
+               : isVirtual
+                 ? "Installs a local .apk onto this disposable virtual device only, recording its SHA-256 hash in device history."
+                 : "This is a non-disposable device. APK installation is blocked by default unless explicitly overridden below."
+           }</p>
+           <label class="fm-field">Local APK path
+             <input name="apk_path" class="fm-input" required placeholder="C:\\path\\to\\app.apk"${apkDisabled ? " disabled" : ""}>
+           </label>
+           <label class="fm-toggle-label">
+             <input type="checkbox" name="replace" checked${apkDisabled ? " disabled" : ""}>
+             <span>Replace existing installation (<code>adb install -r</code>)</span>
+           </label>
+           ${isPhysical ? `<label class="fm-toggle-label"><input type="checkbox" name="allow_physical"${apkDisabled ? " disabled" : ""}><span>Allow installation on this physical device (explicit override)</span></label>` : ""}
+           <div class="fm-form-actions">
+             <button type="button" class="fm-btn fm-btn-xs" data-fm-apk-toggle>Cancel</button>
+             <button type="submit" class="fm-btn fm-btn-xs fm-btn-primary"${apkDisabled ? " disabled" : ""}>${fState.apkBusy ? "Installing…" : "Install APK"}</button>
+           </div>
+         </form>`
+      : "";
+
     const other = report.other_installed || [];
     const otherHtml = other.length
       ? `<details class="fm-details">
@@ -573,19 +737,22 @@ export function createFarmWorkspace({
            </table>
          </details>`
       : "";
+
     return `
       <div class="fm-card">
         <div class="fm-card-head">
-          <h3>Catalogue compatibility</h3>
-          <span class="fm-muted">${esc(`${sum.installed || 0} installed · ${sum.version_difference || 0} diff · ${sum.untested || 0} untested · ${sum.unavailable || 0} unavailable`)}</span>
+          <h3>App compatibility matrix</h3>
+          <div class="fm-inline-row">
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-reconnect="${esc(dev.id)}"${dev.archived || !dev.serial || state.config?.preview || fState.reconnectBusyId === dev.id ? " disabled" : ""}>${fState.reconnectBusyId === dev.id ? "Reconnecting…" : "Reconnect"}</button>
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-apk-toggle${dev.archived || state.config?.preview ? " disabled" : ""}>Install local APK…</button>
+          </div>
         </div>
-        <div class="fm-seg">${filterHtml}</div>
-        <div class="fm-table-scroll" style="max-height:360px;">
-          <table class="fm-table">
-            <thead><tr><th>App</th><th>Installed</th><th>Pin</th><th>Status</th></tr></thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
+        <div class="fm-compat-badges">
+          ${COMPAT_CLASSIFICATIONS.map((c) => `<span class="fm-pill ${c.cls}">${esc(c.label)}: ${esc(sum[c.id] || 0)}</span>`).join("")}
         </div>
+        ${apkDrawerHtml}
+        <div class="fm-seg fm-seg-wrap" role="group" aria-label="Compatibility classification filter">${filterBtns}</div>
+        <div class="fm-compat-list">${cardsHtml}</div>
         ${otherHtml}
       </div>`;
   }
@@ -1122,6 +1289,35 @@ export function createFarmWorkspace({
         }
         return;
       }
+      if (form.id === "fm-apk-form") {
+        const dev = selectedDevice();
+        if (!dev) return;
+        const fd = new FormData(form);
+        const apkPath = String(fd.get("apk_path") || "").trim();
+        if (!apkPath) {
+          toast?.("Enter a local .apk file path.", true);
+          return;
+        }
+        const payload = {
+          apk_path: apkPath,
+          replace: fd.get("replace") === "on",
+          allow_physical: fd.get("allow_physical") === "on",
+        };
+        fState.apkBusy = true;
+        render();
+        try {
+          const res = await api(`farm/devices/${encodeURIComponent(dev.id)}/install-apk`, payload);
+          fState.apkInstallOpen = false;
+          toast?.(`Installed ${res.apk_name || "APK"} (SHA-256 ${String(res.sha256 || "").slice(0, 10)}).`);
+          await loadCore();
+        } catch (err) {
+          toast?.(err.message || "Could not install local APK.", true);
+        } finally {
+          fState.apkBusy = false;
+          render();
+        }
+        return;
+      }
       if (form.id === "fm-avd-create-form") {
         const fd = new FormData(form);
         try {
@@ -1166,6 +1362,32 @@ export function createFarmWorkspace({
         if (btn.dataset.fmAppFilter !== undefined) {
           fState.appFilter = btn.dataset.fmAppFilter;
           render();
+          return;
+        }
+        if (btn.dataset.fmApkToggle !== undefined) {
+          fState.apkInstallOpen = !fState.apkInstallOpen;
+          render();
+          return;
+        }
+        if (btn.dataset.fmReconnect !== undefined) {
+          const did = btn.dataset.fmReconnect;
+          fState.reconnectBusyId = did;
+          render();
+          try {
+            const res = await api(`farm/devices/${encodeURIComponent(did)}/reconnect`, {});
+            toast?.(
+              res.reconnected
+                ? `Reconnected ${res.serial} (state: ${res.adb_state}).`
+                : `Reconnect finished with state '${res.adb_state}' for ${res.serial}.`,
+              !res.reconnected,
+            );
+            await loadCore();
+          } catch (err) {
+            toast?.(err.message || "Could not reconnect device.", true);
+          } finally {
+            fState.reconnectBusyId = "";
+            render();
+          }
           return;
         }
         if (btn.dataset.fmOpenRegister !== undefined) {

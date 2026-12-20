@@ -23,7 +23,18 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 import action_catalog
+from puma_canvas.compatibility import (
+    CLASSIFICATION_META,
+    CLASSIFICATIONS as COMPAT_CLASSIFICATIONS,
+    classify_compatibility,
+    diagnose_failure,
+    normalize_classification,
+    summarize_classifications,
+)
 import workbench as wb
+
+PROTECTED_AVD_NAMES: frozenset[str] = frozenset({"Medium_Phone_API_35"})
+_CAPABILITIES_REGISTER_CACHE: dict[str, Any] = {"mtime": None, "index": {}}
 
 APPIUM_PORT_START = 4723
 APPIUM_PORT_END = 4799
@@ -194,6 +205,44 @@ CREATE TABLE IF NOT EXISTS farm_account_aliases (
 
 CREATE INDEX IF NOT EXISTS idx_farm_account_aliases_device
     ON farm_account_aliases (device_id, app_id, account_alias);
+
+CREATE TABLE IF NOT EXISTS farm_app_compatibility (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    package_name TEXT NOT NULL DEFAULT '',
+    installed_version TEXT NOT NULL DEFAULT '',
+    reference_version TEXT NOT NULL DEFAULT '',
+    android_version TEXT NOT NULL DEFAULT '',
+    manufacturer TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    environment_kind TEXT NOT NULL DEFAULT 'unknown',
+    locale TEXT NOT NULL DEFAULT '',
+    supported_actions_json TEXT NOT NULL DEFAULT '[]',
+    tested_actions_json TEXT NOT NULL DEFAULT '{}',
+    last_tested_config_json TEXT NOT NULL DEFAULT '{}',
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    prep_requirements_json TEXT NOT NULL DEFAULT '[]',
+    limitations TEXT NOT NULL DEFAULT '',
+    classification TEXT NOT NULL DEFAULT 'untested'
+        CHECK (classification IN (
+            'demonstrated_compatible',
+            'partially_compatible',
+            'known_incompatible',
+            'preparation_required',
+            'untested',
+            'version_difference',
+            'unavailable'
+        )),
+    last_diagnostic_summary TEXT NOT NULL DEFAULT '',
+    last_diagnostic_technical TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(device_id, app_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_farm_app_compatibility_device
+    ON farm_app_compatibility (device_id, classification);
 """
 
 
@@ -2462,6 +2511,941 @@ def assign_device_role(
     }
 
 
+def _load_capability_register_index() -> dict[str, dict[str, Any]]:
+    """Load reference versions and supported actions from docs/puma_app_capabilities.json."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "docs" / "puma_app_capabilities.json"
+    if not path.is_file():
+        return {}
+    try:
+        mtime = path.stat().st_mtime
+        if _CAPABILITIES_REGISTER_CACHE["mtime"] == mtime:
+            return _CAPABILITIES_REGISTER_CACHE["index"]
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        index: dict[str, dict[str, Any]] = {}
+        for app in raw.get("applications") or []:
+            if not isinstance(app, dict):
+                continue
+            aid = str(app.get("id") or "").strip()
+            if not aid:
+                continue
+            entrypoints = (app.get("upstream_support") or {}).get("entrypoints") or {}
+            ref_ver = ""
+            actions: list[str] = []
+            for ep in entrypoints.values():
+                if not isinstance(ep, dict):
+                    continue
+                if not ref_ver and ep.get("supported_version"):
+                    ref_ver = str(ep.get("supported_version")).strip()
+                for act in ep.get("actions") or []:
+                    if isinstance(act, dict):
+                        aname = str(act.get("name") or "").strip()
+                        if aname and not aname.startswith("_") and aname not in actions:
+                            actions.append(aname)
+            prep_reqs = [
+                str(x).strip()
+                for x in (app.get("known_prerequisites_or_blockers") or [])
+                if str(x).strip()
+            ]
+            index[aid] = {
+                "app_id": aid,
+                "name": str(app.get("name") or aid),
+                "package_name": str(app.get("package") or app.get("android_package") or "").strip(),
+                "reference_version": ref_ver,
+                "supported_actions": actions,
+                "prep_requirements": prep_reqs,
+                "platform": str(app.get("platform") or ""),
+            }
+        _CAPABILITIES_REGISTER_CACHE["mtime"] = mtime
+        _CAPABILITIES_REGISTER_CACHE["index"] = index
+        return index
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
+def _row_to_compatibility(row: sqlite3.Row) -> dict[str, Any]:
+    classification = str(row["classification"] or "untested")
+    meta = CLASSIFICATION_META.get(classification, CLASSIFICATION_META["untested"])
+    supported_actions = json.loads(row["supported_actions_json"] or "[]")
+    tested_actions = json.loads(row["tested_actions_json"] or "{}")
+    last_cfg = json.loads(row["last_tested_config_json"] or "{}")
+    prep_reqs = json.loads(row["prep_requirements_json"] or "[]")
+    passed_count = sum(
+        1
+        for entry in (tested_actions.values() if isinstance(tested_actions, dict) else ())
+        if isinstance(entry, dict) and str(entry.get("status") or "").lower() in {"pass", "passed", "ok", "demonstrated"}
+    )
+    tested_count = len(tested_actions) if isinstance(tested_actions, dict) else 0
+    return {
+        "id": str(row["id"]),
+        "device_id": str(row["device_id"]),
+        "app_id": str(row["app_id"]),
+        "package_name": str(row["package_name"] or ""),
+        "installed_version": str(row["installed_version"] or ""),
+        "reference_version": str(row["reference_version"] or ""),
+        "android_version": str(row["android_version"] or ""),
+        "manufacturer": str(row["manufacturer"] or ""),
+        "model": str(row["model"] or ""),
+        "environment_kind": str(row["environment_kind"] or "unknown"),
+        "locale": str(row["locale"] or ""),
+        "supported_actions": copy.deepcopy(supported_actions),
+        "tested_actions": copy.deepcopy(tested_actions),
+        "supported_action_count": len(supported_actions),
+        "tested_action_count": tested_count,
+        "passed_action_count": passed_count,
+        "last_tested_config": copy.deepcopy(last_cfg),
+        "success_count": int(row["success_count"] or 0),
+        "failure_count": int(row["failure_count"] or 0),
+        "prep_requirements": copy.deepcopy(prep_reqs),
+        "limitations": str(row["limitations"] or ""),
+        "classification": classification,
+        "classification_label": meta["label"],
+        "classification_tone": meta["tone"],
+        "last_diagnostic_summary": str(row["last_diagnostic_summary"] or ""),
+        "last_diagnostic_technical": str(row["last_diagnostic_technical"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _find_installed_package(device: dict[str, Any], package_name: str) -> dict[str, Any] | None:
+    pkg = str(package_name or "").strip()
+    if not pkg:
+        return None
+    for item in device.get("packages") or []:
+        if str(item.get("package") or "").strip() == pkg:
+            return item
+    return None
+
+
+def record_compatibility_result(
+    device_id: str,
+    app_id: str,
+    *,
+    action_id: str = "",
+    passed: bool | None = None,
+    package_name: str = "",
+    installed_version: str = "",
+    reference_version: str = "",
+    supported_actions: list[str] | tuple[str, ...] | None = None,
+    prep_requirements: list[str] | tuple[str, ...] | None = None,
+    limitations: str = "",
+    error_text: str = "",
+    page_source: str = "",
+    diagnostic_category: str = "",
+    diagnostic_summary: str = "",
+    diagnostic_technical: str = "",
+    adapters_applied: list[str] | tuple[str, ...] | None = None,
+    verified_incompatibility: bool = False,
+    explicit_classification: str = "",
+    tested_config: dict[str, Any] | None = None,
+    actor: str = "practitioner",
+) -> tuple[dict[str, Any], bool]:
+    """Persist an app compatibility observation with strict classification honesty rules."""
+    clean_app = str(app_id or "").strip()[:120]
+    if not clean_app:
+        raise ValueError("app_id is required.")
+    if explicit_classification:
+        normalize_classification(explicit_classification)
+
+    reg_index = _load_capability_register_index()
+    reg_info = reg_index.get(clean_app) or {}
+    clean_action = str(action_id or "").strip()[:120]
+    adapters = [str(a).strip() for a in (adapters_applied or ()) if str(a).strip()]
+    ts = _iso_utc()
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, device_id))
+        existing_row = db.execute(
+            "SELECT * FROM farm_app_compatibility WHERE device_id = ? AND app_id = ?",
+            (device["id"], clean_app),
+        ).fetchone()
+        existing = _row_to_compatibility(existing_row) if existing_row else None
+
+        pkg = str(
+            package_name
+            or (existing["package_name"] if existing else "")
+            or reg_info.get("package_name")
+            or ""
+        ).strip()[:160]
+        installed_pkg = _find_installed_package(device, pkg) if pkg else None
+        inst_ver = str(
+            installed_version
+            or (installed_pkg or {}).get("app_version")
+            or (existing["installed_version"] if existing else "")
+            or ""
+        ).strip()[:80]
+        ref_ver = str(
+            reference_version
+            or (existing["reference_version"] if existing else "")
+            or reg_info.get("reference_version")
+            or ""
+        ).strip()[:80]
+        sup_actions = list(
+            supported_actions
+            if supported_actions is not None
+            else (
+                existing["supported_actions"]
+                if existing and existing["supported_actions"]
+                else reg_info.get("supported_actions") or []
+            )
+        )
+        sup_actions = [str(a).strip() for a in sup_actions if str(a).strip() and not str(a).startswith("_")]
+        prep_reqs = list(
+            prep_requirements
+            if prep_requirements is not None
+            else (
+                existing["prep_requirements"]
+                if existing and existing["prep_requirements"]
+                else reg_info.get("prep_requirements") or []
+            )
+        )
+        prep_reqs = [str(p).strip() for p in prep_reqs if str(p).strip()]
+
+        tested_actions: dict[str, Any] = copy.deepcopy(existing["tested_actions"]) if existing else {}
+        success_count = int(existing["success_count"]) if existing else 0
+        failure_count = int(existing["failure_count"]) if existing else 0
+        diag_cat = str(diagnostic_category or "").strip().lower()
+        diag_summary = str(diagnostic_summary or "").strip()
+        diag_technical = str(diagnostic_technical or "").strip()
+
+        if passed is True:
+            success_count += 1
+        elif passed is False:
+            failure_count += 1
+            if not diag_summary or not diag_technical or not diag_cat:
+                diag = diagnose_failure(
+                    app_id=clean_app,
+                    error_text=error_text or f"Action '{clean_action or 'unknown'}' failed.",
+                    page_source=page_source,
+                    os_version=device["android_version"],
+                    installed_version=inst_ver,
+                    reference_version=ref_ver,
+                    manufacturer=device["manufacturer"],
+                    locale=device["locale"],
+                    metadata={"diagnostic_category": diag_cat} if diag_cat else None,
+                )
+                diag_cat = diag_cat or diag.category
+                diag_summary = diag_summary or diag.summary
+                diag_technical = diag_technical or diag.technical_details
+
+        if clean_action:
+            prev_act = tested_actions.get(clean_action) if isinstance(tested_actions.get(clean_action), dict) else {}
+            p_cnt = int(prev_act.get("passed_count") or 0) + (1 if passed is True else 0)
+            f_cnt = int(prev_act.get("failed_count") or 0) + (1 if passed is False else 0)
+            if passed is True:
+                act_status = "pass"
+            elif passed is False:
+                act_status = "fail"
+            else:
+                act_status = str(prev_act.get("status") or "untested")
+            tested_actions[clean_action] = {
+                "status": act_status,
+                "passed_count": p_cnt,
+                "failed_count": f_cnt,
+                "last_error": "" if passed is True else str(error_text or prev_act.get("last_error") or "")[:400],
+                "diagnostic_category": "" if passed is True else (diag_cat or str(prev_act.get("diagnostic_category") or "")),
+                "adapters_applied": sorted(set([*(prev_act.get("adapters_applied") or []), *adapters])),
+                "updated_at": ts,
+            }
+
+        is_installed = bool(installed_pkg is not None or inst_ver or passed is not None or not pkg)
+        if explicit_classification == "unavailable":
+            is_installed = False
+
+        classified = classify_compatibility(
+            installed=is_installed,
+            installed_version=inst_ver,
+            reference_version=ref_ver,
+            supported_actions=sup_actions,
+            tested_actions=tested_actions,
+            success_count=success_count,
+            failure_count=failure_count,
+            prep_requirements=prep_reqs,
+            diagnostic_category=diag_cat,
+            verified_incompatibility=verified_incompatibility,
+            explicit_classification=explicit_classification,
+        )
+        final_classification = classified["classification"]
+        if not diag_summary:
+            diag_summary = classified["reason"]
+        if not diag_technical and classified["notes"]:
+            diag_technical = "; ".join(classified["notes"])
+        elif existing and not diag_technical and passed is None:
+            diag_technical = existing["last_diagnostic_technical"]
+
+        final_limitations = str(
+            limitations if limitations else (existing["limitations"] if existing else "")
+        ).strip()[:1000]
+        if classified["version_differs"] and not final_limitations:
+            final_limitations = f"Installed {inst_ver} differs from reference {ref_ver}."
+
+        last_cfg = {
+            "android_version": device["android_version"],
+            "manufacturer": device["manufacturer"],
+            "model": device["model"],
+            "environment_kind": device["environment_kind"],
+            "locale": device["locale"],
+            "installed_version": inst_ver,
+            "reference_version": ref_ver,
+            "adapters_applied": adapters,
+            **(tested_config if isinstance(tested_config, dict) else {}),
+        }
+
+        if existing:
+            rec_id = existing["id"]
+            created = False
+            db.execute(
+                """UPDATE farm_app_compatibility SET
+                    package_name = ?, installed_version = ?, reference_version = ?,
+                    android_version = ?, manufacturer = ?, model = ?,
+                    environment_kind = ?, locale = ?,
+                    supported_actions_json = ?, tested_actions_json = ?,
+                    last_tested_config_json = ?, success_count = ?, failure_count = ?,
+                    prep_requirements_json = ?, limitations = ?, classification = ?,
+                    last_diagnostic_summary = ?, last_diagnostic_technical = ?, updated_at = ?
+                   WHERE id = ?""",
+                (
+                    pkg,
+                    inst_ver,
+                    ref_ver,
+                    device["android_version"],
+                    device["manufacturer"],
+                    device["model"],
+                    device["environment_kind"],
+                    device["locale"],
+                    _canonical_json(sup_actions),
+                    _canonical_json(tested_actions),
+                    _canonical_json(last_cfg),
+                    success_count,
+                    failure_count,
+                    _canonical_json(prep_reqs),
+                    final_limitations,
+                    final_classification,
+                    diag_summary[:600],
+                    diag_technical[:1200],
+                    ts,
+                    rec_id,
+                ),
+            )
+        else:
+            rec_id = f"fcompat-{uuid.uuid4().hex[:12]}"
+            created = True
+            db.execute(
+                """INSERT INTO farm_app_compatibility (
+                    id, device_id, app_id, package_name, installed_version, reference_version,
+                    android_version, manufacturer, model, environment_kind, locale,
+                    supported_actions_json, tested_actions_json, last_tested_config_json,
+                    success_count, failure_count, prep_requirements_json, limitations,
+                    classification, last_diagnostic_summary, last_diagnostic_technical, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rec_id,
+                    device["id"],
+                    clean_app,
+                    pkg,
+                    inst_ver,
+                    ref_ver,
+                    device["android_version"],
+                    device["manufacturer"],
+                    device["model"],
+                    device["environment_kind"],
+                    device["locale"],
+                    _canonical_json(sup_actions),
+                    _canonical_json(tested_actions),
+                    _canonical_json(last_cfg),
+                    success_count,
+                    failure_count,
+                    _canonical_json(prep_reqs),
+                    final_limitations,
+                    final_classification,
+                    diag_summary[:600],
+                    diag_technical[:1200],
+                    ts,
+                ),
+            )
+        row = db.execute("SELECT * FROM farm_app_compatibility WHERE id = ?", (rec_id,)).fetchone()
+        _record_event_locked(
+            db,
+            device["id"],
+            "compatibility_recorded",
+            summary=(
+                f"Compatibility for '{clean_app}' recorded as {final_classification.replace('_', ' ')}"
+                + (f" (action: {clean_action})." if clean_action else ".")
+            ),
+            details={
+                "app_id": clean_app,
+                "action_id": clean_action,
+                "passed": passed,
+                "classification": final_classification,
+                "adapters_applied": adapters,
+                "created": created,
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+    return _row_to_compatibility(row), created
+
+
+def list_compatibility_matrix(
+    device_id: str = "",
+    *,
+    classification: str = "",
+    app_id: str = "",
+) -> dict[str, Any]:
+    """Return the 7-classification compatibility matrix for one device or the whole farm."""
+    filt_cls = normalize_classification(classification) if str(classification or "").strip() and str(classification).strip().lower() != "all" else ""
+    filt_app = str(app_id or "").strip()
+    did = str(device_id or "").strip()
+
+    if not did:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if filt_cls:
+            clauses.append("classification = ?")
+            params.append(filt_cls)
+        if filt_app:
+            clauses.append("app_id = ?")
+            params.append(filt_app)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with wb.transaction() as db:
+            ensure_schema(db)
+            rows = db.execute(
+                f"SELECT * FROM farm_app_compatibility {where_sql} ORDER BY app_id ASC, device_id ASC",
+                params,
+            ).fetchall()
+        entries = [_row_to_compatibility(r) for r in rows]
+        return {
+            "device_id": "",
+            "checked_at": _iso_utc(),
+            "classifications": [
+                {"id": cid, **CLASSIFICATION_META[cid]} for cid in COMPAT_CLASSIFICATIONS
+            ],
+            "summary": summarize_classifications(entries),
+            "apps": entries,
+        }
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, did))
+        saved_rows = db.execute(
+            "SELECT * FROM farm_app_compatibility WHERE device_id = ?",
+            (device["id"],),
+        ).fetchall()
+    saved_by_app = {str(r["app_id"]): _row_to_compatibility(r) for r in saved_rows}
+    reg_index = _load_capability_register_index()
+    catalog_rows = _load_catalog_rows()
+    catalog_by_id = {str(r.get("id") or ""): r for r in catalog_rows if r.get("id")}
+    all_app_ids = sorted(set(reg_index.keys()) | set(catalog_by_id.keys()) | set(saved_by_app.keys()))
+    installed_by_pkg = {
+        str(p.get("package") or "").strip(): p
+        for p in device["packages"]
+        if str(p.get("package") or "").strip()
+    }
+
+    entries: list[dict[str, Any]] = []
+    catalog_pkgs: set[str] = set()
+    for aid in all_app_ids:
+        if filt_app and aid != filt_app:
+            continue
+        reg = reg_index.get(aid) or {}
+        cat = catalog_by_id.get(aid) or {}
+        rec = saved_by_app.get(aid)
+        # Skip iOS-only catalogue rows when evaluating Android devices unless explicitly recorded.
+        if not rec and str(reg.get("platform") or "").lower() == "ios":
+            continue
+        pkg = str(
+            (rec["package_name"] if rec else "")
+            or cat.get("package")
+            or reg.get("package_name")
+            or ""
+        ).strip()
+        if pkg:
+            catalog_pkgs.add(pkg)
+        installed = installed_by_pkg.get(pkg) if pkg else None
+        inst_ver = str((installed or {}).get("app_version") or (rec["installed_version"] if rec else "") or "").strip()
+        ref_ver = str(
+            (rec["reference_version"] if rec else "")
+            or (cat.get("pins")[0] if cat.get("pins") else "")
+            or reg.get("reference_version")
+            or ""
+        ).strip()
+        sup_actions = list(
+            (rec["supported_actions"] if rec and rec["supported_actions"] else None)
+            or reg.get("supported_actions")
+            or []
+        )
+        prep_reqs = list(
+            (rec["prep_requirements"] if rec and rec["prep_requirements"] else None)
+            or reg.get("prep_requirements")
+            or []
+        )
+        if rec:
+            item = copy.deepcopy(rec)
+            item["name"] = str(cat.get("name") or reg.get("name") or aid)
+            item["package_name"] = pkg
+            item["installed_version"] = inst_ver
+            item["reference_version"] = ref_ver
+            item["supported_actions"] = sup_actions
+            item["supported_action_count"] = len(sup_actions)
+            item["prep_requirements"] = prep_reqs
+            if installed is None and not rec["success_count"] and not rec["failure_count"] and pkg:
+                item["classification"] = "unavailable"
+                item["classification_label"] = CLASSIFICATION_META["unavailable"]["label"]
+                item["classification_tone"] = CLASSIFICATION_META["unavailable"]["tone"]
+                item["last_diagnostic_summary"] = "Not present in this device's saved package inventory."
+        else:
+            classified = classify_compatibility(
+                installed=installed is not None,
+                installed_version=inst_ver,
+                reference_version=ref_ver,
+                supported_actions=sup_actions,
+                prep_requirements=prep_reqs,
+            )
+            cls_id = classified["classification"]
+            item = {
+                "id": "",
+                "device_id": device["id"],
+                "app_id": aid,
+                "name": str(cat.get("name") or reg.get("name") or aid),
+                "package_name": pkg,
+                "installed_version": inst_ver,
+                "reference_version": ref_ver,
+                "android_version": device["android_version"],
+                "manufacturer": device["manufacturer"],
+                "model": device["model"],
+                "environment_kind": device["environment_kind"],
+                "locale": device["locale"],
+                "supported_actions": sup_actions,
+                "tested_actions": {},
+                "supported_action_count": len(sup_actions),
+                "tested_action_count": 0,
+                "passed_action_count": 0,
+                "last_tested_config": {},
+                "success_count": 0,
+                "failure_count": 0,
+                "prep_requirements": prep_reqs,
+                "limitations": (
+                    f"Installed {inst_ver} differs from reference {ref_ver}."
+                    if classified["version_differs"]
+                    else ""
+                ),
+                "classification": cls_id,
+                "classification_label": CLASSIFICATION_META[cls_id]["label"],
+                "classification_tone": CLASSIFICATION_META[cls_id]["tone"],
+                "last_diagnostic_summary": classified["reason"],
+                "last_diagnostic_technical": "; ".join(classified["notes"]),
+                "updated_at": "",
+            }
+        entries.append(item)
+
+    full_summary = summarize_classifications(entries)
+    filtered_entries = [
+        e for e in entries if (not filt_cls or e["classification"] == filt_cls)
+    ]
+    other_installed = [
+        copy.deepcopy(p)
+        for pkg, p in sorted(installed_by_pkg.items())
+        if pkg not in catalog_pkgs
+    ]
+    return {
+        "device_id": device["id"],
+        "device_name": device["friendly_name"] or device["model"] or device["id"],
+        "environment_kind": device["environment_kind"],
+        "android_version": device["android_version"],
+        "locale": device["locale"],
+        "checked_at": _iso_utc(),
+        "classifications": [
+            {"id": cid, **CLASSIFICATION_META[cid]} for cid in COMPAT_CLASSIFICATIONS
+        ],
+        "summary": full_summary,
+        "total_apps": len(entries),
+        "apps": filtered_entries,
+        "other_installed": other_installed,
+    }
+
+
+def get_compatibility_readiness_issues(
+    device_id: str,
+    app_ids: list[str] | tuple[str, ...],
+    *,
+    action_map: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate compatibility readiness issues for a set of apps on a device."""
+    matrix = list_compatibility_matrix(device_id)
+    by_app = {row["app_id"]: row for row in matrix["apps"]}
+    clean_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in app_ids or ():
+        aid = str(raw or "").strip()
+        if aid and aid not in seen:
+            clean_ids.append(aid)
+            seen.add(aid)
+
+    issues: list[dict[str, Any]] = []
+    blocking = False
+    for aid in clean_ids:
+        row = by_app.get(aid)
+        if not row:
+            issues.append({
+                "app_id": aid,
+                "classification": "untested",
+                "severity": "warning",
+                "summary": f"No compatibility record found for '{aid}' on this device.",
+                "recommended_action": "Run a compatibility check or record an initial test before relying on this action.",
+                "technical_details": f"device={device_id}; app={aid}; status=not_in_matrix",
+            })
+            continue
+        cls_id = row["classification"]
+        requested_actions = (action_map or {}).get(aid) or []
+        if cls_id == "unavailable":
+            blocking = True
+            issues.append({
+                "app_id": aid,
+                "classification": cls_id,
+                "severity": "blocker",
+                "summary": f"{row.get('name') or aid} is not installed on this device.",
+                "recommended_action": "Install the app on this disposable virtual device (or select a device where it is present).",
+                "technical_details": row["last_diagnostic_technical"] or f"package={row['package_name']}",
+            })
+        elif cls_id == "known_incompatible":
+            blocking = True
+            issues.append({
+                "app_id": aid,
+                "classification": cls_id,
+                "severity": "blocker",
+                "summary": row["last_diagnostic_summary"] or f"{row.get('name') or aid} is known incompatible on this configuration.",
+                "recommended_action": "Choose a compatible device/OS/version or apply a verified adapter.",
+                "technical_details": row["last_diagnostic_technical"],
+            })
+        elif cls_id == "preparation_required":
+            blocking = True
+            issues.append({
+                "app_id": aid,
+                "classification": cls_id,
+                "severity": "blocker",
+                "summary": row["last_diagnostic_summary"] or f"{row.get('name') or aid} requires preparation before running.",
+                "recommended_action": "Complete first-run setup, grant permissions, sign in, or switch locale to English first.",
+                "technical_details": row["last_diagnostic_technical"],
+            })
+        elif cls_id == "version_difference":
+            issues.append({
+                "app_id": aid,
+                "classification": cls_id,
+                "severity": "warning",
+                "summary": (
+                    f"{row.get('name') or aid} version {row['installed_version']} differs from "
+                    f"reference {row['reference_version']}. Compatibility is not yet verified."
+                ),
+                "recommended_action": "Proceed cautiously and record the outcome to update the compatibility matrix.",
+                "technical_details": row["last_diagnostic_technical"],
+            })
+        elif cls_id == "untested":
+            issues.append({
+                "app_id": aid,
+                "classification": cls_id,
+                "severity": "warning",
+                "summary": row["last_diagnostic_summary"] or f"{row.get('name') or aid} has not been tested on this device yet.",
+                "recommended_action": "Run a dry or lab verification pass to gather compatibility evidence.",
+                "technical_details": row["last_diagnostic_technical"],
+            })
+        elif cls_id == "partially_compatible":
+            tested = row.get("tested_actions") or {}
+            failed_req = [
+                a for a in requested_actions
+                if isinstance(tested.get(a), dict) and tested[a].get("status") == "fail"
+            ]
+            untested_req = [a for a in requested_actions if a not in tested]
+            if failed_req:
+                blocking = True
+                issues.append({
+                    "app_id": aid,
+                    "classification": cls_id,
+                    "severity": "blocker",
+                    "summary": f"Requested action(s) failed previously for {row.get('name') or aid}: {', '.join(failed_req)}.",
+                    "recommended_action": "Inspect diagnostics and resolve the failing action before running this scenario.",
+                    "technical_details": row["last_diagnostic_technical"],
+                })
+            elif untested_req:
+                issues.append({
+                    "app_id": aid,
+                    "classification": cls_id,
+                    "severity": "warning",
+                    "summary": f"Requested action(s) not yet verified for {row.get('name') or aid}: {', '.join(untested_req)}.",
+                    "recommended_action": "Test those specific actions on this device before relying on full coverage.",
+                    "technical_details": row["last_diagnostic_technical"],
+                })
+            else:
+                issues.append({
+                    "app_id": aid,
+                    "classification": cls_id,
+                    "severity": "info",
+                    "summary": row["last_diagnostic_summary"] or f"{row.get('name') or aid} is partially compatible on this device.",
+                    "recommended_action": "Monitor untested actions and review limitations.",
+                    "technical_details": row["last_diagnostic_technical"],
+                })
+
+    return {
+        "device_id": matrix["device_id"],
+        "device_name": matrix["device_name"],
+        "checked_apps": clean_ids,
+        "blocking": blocking,
+        "ok": not blocking,
+        "issues": issues,
+        "checked_at": _iso_utc(),
+    }
+
+
+def _is_protected_device(device: dict[str, Any]) -> bool:
+    name = str(device.get("friendly_name") or "").strip()
+    details = device.get("details") if isinstance(device.get("details"), dict) else {}
+    avd_name = str(details.get("avd_name") or "").strip()
+    if name in PROTECTED_AVD_NAMES or avd_name in PROTECTED_AVD_NAMES:
+        return True
+    if details.get("protected") is True:
+        return True
+    return False
+
+
+def install_local_apk(
+    device_id: str,
+    apk_path: str,
+    *,
+    allow_physical: bool = False,
+    replace: bool = True,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Safely install a local ``.apk`` onto a disposable virtual device (with audit event).
+
+    Refuses protected AVDs and non-disposable (physical / unknown) devices by default.
+    """
+    from pathlib import Path
+
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("APK installation is disabled in demonstration mode.")
+    raw_path = str(apk_path or "").strip()
+    if not raw_path:
+        raise ValueError("apk_path is required.")
+    resolved = Path(raw_path).expanduser().resolve(strict=False)
+    if resolved.suffix.lower() != ".apk":
+        raise ValueError("Only local '.apk' files can be installed.")
+    if not resolved.is_file():
+        raise ValueError(f"APK file was not found: {resolved}")
+
+    sha256_hash = hashlib.sha256()
+    with resolved.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            sha256_hash.update(chunk)
+    digest = sha256_hash.hexdigest()
+    size_bytes = resolved.stat().st_size
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, device_id))
+
+    if device["archived"]:
+        raise ValueError(f"Device '{device['friendly_name'] or device_id}' is archived; restore it first.")
+    if _is_protected_device(device):
+        raise PermissionError(
+            f"Device '{device['friendly_name'] or device_id}' is marked protected; refusing APK installation."
+        )
+    if device["environment_kind"] != "virtual" and not allow_physical:
+        raise PermissionError(
+            f"Refusing APK installation on non-disposable ({device['environment_kind']}) device "
+            f"'{device['friendly_name'] or device_id}' without explicit allow_physical=True."
+        )
+    serial = str(device.get("serial") or "").strip()
+    if not serial:
+        raise ValueError("Device has no ADB serial configured.")
+
+    args = ["-s", serial, "install"]
+    if replace:
+        args.append("-r")
+    args.append(str(resolved))
+    ts = _iso_utc()
+    try:
+        output = str(wb._adb(*args, timeout=120) or "").strip()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+        with wb.transaction() as db:
+            ensure_schema(db)
+            _record_event_locked(
+                db,
+                device["id"],
+                "apk_install_failed",
+                summary=f"Failed to install '{resolved.name}': {err}",
+                details={
+                    "apk_name": resolved.name,
+                    "apk_sha256": digest,
+                    "size_bytes": size_bytes,
+                    "serial": serial,
+                    "allow_physical": bool(allow_physical),
+                    "error": str(err)[:400],
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+        raise RuntimeError(f"ADB install failed for '{resolved.name}': {err}") from err
+
+    if "success" not in output.lower():
+        with wb.transaction() as db:
+            ensure_schema(db)
+            _record_event_locked(
+                db,
+                device["id"],
+                "apk_install_failed",
+                summary=f"ADB did not report Success when installing '{resolved.name}'.",
+                details={
+                    "apk_name": resolved.name,
+                    "apk_sha256": digest,
+                    "size_bytes": size_bytes,
+                    "serial": serial,
+                    "allow_physical": bool(allow_physical),
+                    "adb_output": output[:400],
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+        raise RuntimeError(f"ADB install did not succeed for '{resolved.name}': {output or 'no output'}")
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _record_event_locked(
+            db,
+            device["id"],
+            "apk_installed",
+            summary=f"Installed '{resolved.name}' (SHA-256 {digest[:12]}) on {serial}.",
+            details={
+                "apk_name": resolved.name,
+                "apk_path": str(resolved),
+                "apk_sha256": digest,
+                "size_bytes": size_bytes,
+                "serial": serial,
+                "environment_kind": device["environment_kind"],
+                "allow_physical": bool(allow_physical),
+                "replace": bool(replace),
+                "adb_output": output[:400],
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+
+    return {
+        "device_id": device["id"],
+        "serial": serial,
+        "apk_path": str(resolved),
+        "apk_name": resolved.name,
+        "sha256": digest,
+        "size_bytes": size_bytes,
+        "installed": True,
+        "allow_physical": bool(allow_physical),
+        "adb_output": output,
+        "installed_at": ts,
+    }
+
+
+def reconnect_device(device_id: str, *, actor: str = "practitioner") -> dict[str, Any]:
+    """Recover ADB connectivity for a single target serial without disturbing other devices."""
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("ADB reconnect is disabled in demonstration mode.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, device_id))
+    if device["archived"]:
+        raise ValueError(f"Device '{device['friendly_name'] or device_id}' is archived; restore it first.")
+    serial = str(device.get("serial") or "").strip()
+    if not serial:
+        raise ValueError("Device has no ADB serial or TCP endpoint configured.")
+
+    is_wireless = bool(":" in serial)
+    cmd_args = ("connect", serial) if is_wireless else ("-s", serial, "reconnect")
+    ts = _iso_utc()
+    reconnect_output = ""
+    reconnect_error = ""
+    try:
+        reconnect_output = str(wb._adb(*cmd_args, timeout=15) or "").strip()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+        reconnect_error = str(err)
+
+    adb_state = "offline"
+    try:
+        state_out = str(wb._adb("-s", serial, "get-state", timeout=10) or "").strip().lower()
+        if state_out:
+            adb_state = state_out.splitlines()[-1].strip()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        adb_state = "offline"
+
+    online = adb_state == "device"
+    prev_avail = device["availability"]
+    if online:
+        new_avail = "busy" if device["active_lease_id"] else "ready"
+    else:
+        new_avail = "busy" if device["active_lease_id"] else "offline"
+
+    new_details = {**device["details"], "last_state": adb_state}
+    with wb.transaction() as db:
+        ensure_schema(db)
+        if online:
+            db.execute(
+                """UPDATE farm_devices
+                      SET availability = ?, last_seen_at = ?, details_json = ?, updated_at = ?
+                    WHERE id = ?""",
+                (new_avail, ts, _canonical_json(new_details), ts, device["id"]),
+            )
+        else:
+            db.execute(
+                """UPDATE farm_devices
+                      SET availability = ?, details_json = ?, updated_at = ?
+                    WHERE id = ?""",
+                (new_avail, _canonical_json(new_details), ts, device["id"]),
+            )
+        evt_type = "device_reconnected" if online else "device_reconnect_failed"
+        summary = (
+            f"Reconnected {device['friendly_name'] or serial} ({serial}): state={adb_state}."
+            if online
+            else f"Reconnect attempt for {device['friendly_name'] or serial} ({serial}) ended in state={adb_state}."
+        )
+        _record_event_locked(
+            db,
+            device["id"],
+            evt_type,
+            summary=summary,
+            details={
+                "serial": serial,
+                "command": "adb " + " ".join(cmd_args),
+                "output": (reconnect_output or reconnect_error)[:400],
+                "adb_state": adb_state,
+                "previous_availability": prev_avail,
+                "availability": new_avail,
+                "wireless": is_wireless,
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+        if prev_avail != new_avail:
+            _record_event_locked(
+                db,
+                device["id"],
+                "readiness_changed",
+                summary=f"Availability changed from {prev_avail} to {new_avail} after reconnect.",
+                details={"from": prev_avail, "to": new_avail, "source": "reconnect"},
+                actor=actor,
+                occurred_at=ts,
+            )
+
+    return {
+        "device_id": device["id"],
+        "serial": serial,
+        "reconnected": online,
+        "adb_state": adb_state,
+        "availability": new_avail,
+        "previous_availability": prev_avail,
+        "command": "adb " + " ".join(cmd_args),
+        "output": reconnect_output or reconnect_error,
+        "checked_at": ts,
+    }
+
+
 def get_summary() -> dict[str, Any]:
     reap_stale_leases()
     with wb.transaction() as db:
@@ -2474,6 +3458,7 @@ def get_summary() -> dict[str, Any]:
         external_ports = db.execute("SELECT COUNT(*) FROM farm_appium_pool WHERE state = 'external'").fetchone()[0]
         events_count = db.execute("SELECT COUNT(*) FROM farm_device_events").fetchone()[0]
         accounts_count = db.execute("SELECT COUNT(*) FROM farm_account_aliases").fetchone()[0]
+        compat_count = db.execute("SELECT COUNT(*) FROM farm_app_compatibility").fetchone()[0]
     active_rows = [d for d in all_rows if not d["archived"]]
     return {
         "total": len(active_rows),
@@ -2492,6 +3477,7 @@ def get_summary() -> dict[str, Any]:
         "appium_ports_external": int(external_ports),
         "events_count": int(events_count),
         "accounts_count": int(accounts_count),
+        "compatibility_records_count": int(compat_count),
         "adb_available": bool(shutil.which("adb")),
         "preview_mode": bool(wb.PREVIEW_ONLY),
         "checked_at": _iso_utc(),

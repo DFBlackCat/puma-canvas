@@ -1,0 +1,14 @@
+--- a/puma/apps/android/settings/xpaths.py
++++ b/puma/apps/android/settings/xpaths.py
+@@ -3,7 +3,10 @@
+ _SUMMARY = '*[@resource-id="android:id/summary"]'
+ 
+ # Main screen
+-MAIN_SEARCH_BAR = '//*[@resource-id="com.android.settings:id/search_bar_title"]'
++MAIN_SEARCH_BAR = (
++    '//*[@resource-id="com.android.settings:id/search_bar_title"'
++    ' or @resource-id="com.android.settings:id/search_action_bar_title"]'
++)
+ MAIN_HOMEPAGE = '//*[@resource-id="com.android.settings:id/homepage_container"]'
+ 
+ # Internet
