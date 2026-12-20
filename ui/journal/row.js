@@ -880,7 +880,7 @@ export function renderEntryRow(entry, ctx = {}) {
         return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(devLabel)}"${resizedStyle}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
 
       case "app":
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(appLabel)}"${resizedStyle}><span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span>${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(appLabel)}"${resizedStyle}>${appLabel ? `<span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>` : '<span class="ov-muted-cell">—</span>'}</td>`;
 
       case "phone_app": {
         const phoneLine = devLabel

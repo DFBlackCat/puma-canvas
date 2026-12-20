@@ -3047,7 +3047,14 @@ def list_compatibility_matrix(
             item["supported_actions"] = sup_actions
             item["supported_action_count"] = len(sup_actions)
             item["prep_requirements"] = prep_reqs
-            if installed is None and not rec["success_count"] and not rec["failure_count"] and pkg:
+            item["in_inventory"] = installed is not None
+            if (
+                installed is None
+                and not rec["success_count"]
+                and not rec["failure_count"]
+                and pkg
+                and str(rec.get("classification") or "").strip().lower() in ("", "untested", "unavailable")
+            ):
                 item["classification"] = "unavailable"
                 item["classification_label"] = CLASSIFICATION_META["unavailable"]["label"]
                 item["classification_tone"] = CLASSIFICATION_META["unavailable"]["tone"]
@@ -3093,6 +3100,7 @@ def list_compatibility_matrix(
                 "classification_tone": CLASSIFICATION_META[cls_id]["tone"],
                 "last_diagnostic_summary": classified["reason"],
                 "last_diagnostic_technical": "; ".join(classified["notes"]),
+                "in_inventory": installed is not None,
                 "updated_at": "",
             }
         entries.append(item)

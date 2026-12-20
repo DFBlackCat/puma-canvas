@@ -704,6 +704,42 @@ class CapabilityBasedReadinessAddendumTests(unittest.TestCase):
             finally:
                 wb.DATA = orig
 
+    def test_empty_inventory_preserves_explicit_compatibility_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orig = wb.DATA
+            wb.DATA = Path(tmp)
+            try:
+                wb.setup()
+                fs.ensure_schema()
+                dev = fs.register_device({
+                    "friendly_name": "Audit Offline AVD",
+                    "environment_kind": "virtual",
+                    "serial": "emulator-5598",
+                    "availability": "offline",
+                })
+                fs.record_compatibility_result(
+                    dev["id"],
+                    "google_chrome",
+                    installed_version="124.0.6367.219",
+                    explicit_classification="preparation_required",
+                    diagnostic_summary="Chrome is displaying its first-run setup screen.",
+                    prep_requirements=["Complete initial Chrome setup"],
+                )
+                matrix = fs.list_compatibility_matrix(dev["id"])
+                by_app = {r["app_id"]: r for r in matrix["apps"]}
+                chrome = by_app["google_chrome"]
+                self.assertFalse(chrome["in_inventory"])
+                self.assertEqual(chrome["classification"], "preparation_required")
+                self.assertEqual(
+                    chrome["last_diagnostic_summary"],
+                    "Chrome is displaying its first-run setup screen.",
+                )
+                camera = by_app["google_camera"]
+                self.assertFalse(camera["in_inventory"])
+                self.assertEqual(camera["classification"], "unavailable")
+            finally:
+                wb.DATA = orig
+
 
 if __name__ == "__main__":
     unittest.main()

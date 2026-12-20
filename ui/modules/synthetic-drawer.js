@@ -100,6 +100,14 @@ function injectStyles() {
   grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   gap: 10px;
 }
+.syn-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .syn-grid-2 { grid-template-columns: 1fr; }
+}
 .syn-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ic-text-secondary, #3f3f46); }
 .syn-input, .syn-select {
   border: 1px solid var(--ic-border-control, #94a3b8);
@@ -529,13 +537,13 @@ export function createSyntheticDrawer(deps = {}) {
         <h3>Bundle Summary</h3>
         <div class="syn-stats" style="margin-bottom:8px">
           <span class="syn-pill is-info">Seed ${esc(gen.manifest?.seed)}</span>
-          <span class="syn-pill">${esc(counts.participants || 0)} participants</span>
-          <span class="syn-pill">${esc(counts.relationships || 0)} edges</span>
-          <span class="syn-pill">${esc(counts.messages || 0)} messages</span>
-          <span class="syn-pill">${esc(counts.images || 0)} PNGs</span>
-          <span class="syn-pill">${esc(counts.videos || 0)} videos</span>
-          <span class="syn-pill">${esc(counts.documents || 0)} docs</span>
-          <span class="syn-pill is-good">${esc((gen.canvas_scenario?.nodes || []).length)} PUMA 7.1.0 actions</span>
+          <span class="syn-pill">${esc(counts.participants || 0)} ${(counts.participants || 0) === 1 ? "participant" : "participants"}</span>
+          <span class="syn-pill">${esc(counts.relationships || 0)} ${(counts.relationships || 0) === 1 ? "edge" : "edges"}</span>
+          <span class="syn-pill">${esc(counts.messages || 0)} ${(counts.messages || 0) === 1 ? "message" : "messages"}</span>
+          <span class="syn-pill">${esc(counts.images || 0)} ${(counts.images || 0) === 1 ? "PNG" : "PNGs"}</span>
+          <span class="syn-pill">${esc(counts.videos || 0)} ${(counts.videos || 0) === 1 ? "video" : "videos"}</span>
+          <span class="syn-pill">${esc(counts.documents || 0)} ${(counts.documents || 0) === 1 ? "doc" : "docs"}</span>
+          <span class="syn-pill is-good">${esc((gen.canvas_scenario?.nodes || []).length)} PUMA 7.1.0 ${(gen.canvas_scenario?.nodes || []).length === 1 ? "action" : "actions"}</span>
         </div>
         <div class="syn-muted">Manifest SHA-256: <span class="syn-mono">${esc(gen.manifest_sha256)}</span></div>
         <div class="syn-muted">AVD Loopback Brief URL: <span class="syn-mono">${esc(gen.case_brief_url)}</span></div>
@@ -552,7 +560,7 @@ export function createSyntheticDrawer(deps = {}) {
 
       <section class="syn-card">
         <h3>Personas</h3>
-        <div class="syn-grid">${personaCards}</div>
+        <div class="syn-grid-2">${personaCards}</div>
       </section>
 
       <section class="syn-card">
@@ -736,10 +744,15 @@ export function createSyntheticDrawer(deps = {}) {
         method: "POST",
         body: JSON.stringify(state.generated.synthetic_import_bundle),
       });
-      state.notice = `Imported editable scenario "${result?.scenario?.name || "Synthetic Scenario"}" into Canvas.`;
+      const importedMsg = `Imported editable scenario "${result?.scenario?.name || "Synthetic Scenario"}" into Canvas.`;
       if (onScenarioImported) {
+        state.notice = "";
+        state.loading = false;
+        close();
         onScenarioImported(result);
+        return;
       }
+      state.notice = importedMsg;
     } catch (err) {
       state.error = err.message || "Import to Canvas failed.";
     } finally {

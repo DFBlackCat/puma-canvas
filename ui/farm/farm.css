@@ -608,8 +608,53 @@
 .fm-seg-wrap {
   flex-wrap: wrap;
   border-radius: var(--fm-radius-card);
-  padding: 4px;
-  gap: 3px;
+  padding: 5px;
+  gap: 5px;
+}
+
+.fm-compat-chip {
+  border: 1px solid var(--fm-slate-border);
+  background: var(--fm-slate-bg);
+  color: var(--fm-slate);
+}
+
+.fm-compat-chip.is-good {
+  border-color: var(--fm-good-border);
+  background: var(--fm-good-bg);
+  color: var(--fm-good);
+}
+
+.fm-compat-chip.is-warn {
+  border-color: var(--fm-warn-border);
+  background: var(--fm-warn-bg);
+  color: var(--fm-warn);
+}
+
+.fm-compat-chip.is-bad {
+  border-color: var(--fm-bad-border);
+  background: var(--fm-bad-bg);
+  color: var(--fm-bad);
+}
+
+.fm-compat-chip.is-accent {
+  border-color: var(--fm-accent-border);
+  background: var(--fm-accent-bg);
+  color: var(--fm-accent);
+}
+
+.fm-compat-chip.is-muted {
+  opacity: 0.78;
+}
+
+.fm-compat-chip[aria-pressed="true"] {
+  background: var(--fm-accent-btn);
+  border-color: var(--fm-accent-btn);
+  color: var(--fm-accent-ink);
+  opacity: 1;
+}
+
+.fm-compat-chip:hover:not([aria-pressed="true"]) {
+  filter: brightness(0.96);
 }
 
 /* ---- Compatibility Matrix Cards ---- */
@@ -863,6 +908,8 @@
   background: var(--fm-bg-subtle);
   color: var(--fm-text-secondary);
   font: 500 11px/1.4 var(--fm-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   overflow-x: auto;
   max-height: 220px;
 }

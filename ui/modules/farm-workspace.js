@@ -643,7 +643,8 @@ export function createFarmWorkspace({
       `<button type="button" class="fm-seg-btn" data-fm-app-filter="all" aria-pressed="${fState.appFilter === "all"}">All (${esc(report.total_apps ?? (report.apps || []).length)})</button>`,
       ...COMPAT_CLASSIFICATIONS.map((c) => {
         const count = Number(sum[c.id] || 0);
-        return `<button type="button" class="fm-seg-btn" data-fm-app-filter="${esc(c.id)}" aria-pressed="${fState.appFilter === c.id}">${esc(c.label)} (${esc(count)})</button>`;
+        const toneCls = c.cls ? ` ${c.cls}` : "";
+        return `<button type="button" class="fm-seg-btn fm-compat-chip${toneCls}" data-fm-app-filter="${esc(c.id)}" aria-pressed="${fState.appFilter === c.id}">${esc(c.label)}: ${esc(count)}</button>`;
       }),
     ].join("");
 
@@ -747,11 +748,8 @@ export function createFarmWorkspace({
             <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-apk-toggle${dev.archived || state.config?.preview ? " disabled" : ""}>Install local APK…</button>
           </div>
         </div>
-        <div class="fm-compat-badges">
-          ${COMPAT_CLASSIFICATIONS.map((c) => `<span class="fm-pill ${c.cls}">${esc(c.label)}: ${esc(sum[c.id] || 0)}</span>`).join("")}
-        </div>
         ${apkDrawerHtml}
-        <div class="fm-seg fm-seg-wrap" role="group" aria-label="Compatibility classification filter">${filterBtns}</div>
+        <div class="fm-seg fm-seg-wrap fm-compat-filters" role="group" aria-label="Compatibility classification filter">${filterBtns}</div>
         <div class="fm-compat-list">${cardsHtml}</div>
         ${otherHtml}
       </div>`;
