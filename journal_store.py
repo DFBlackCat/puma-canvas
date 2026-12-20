@@ -2171,6 +2171,7 @@ def sync_from_existing_history() -> int:
                 ).fetchall()
             }
             nruns = db.execute("SELECT * FROM scenario_node_runs ORDER BY started_at ASC, rowid ASC").fetchall()
+            expanded_node_maps: dict[str, dict[str, dict[str, Any]]] = {}
             for nr_row in nruns:
                 nr = dict(nr_row)
                 srun_id = str(nr.get("scenario_run_id") or "")
@@ -2180,12 +2181,23 @@ def sync_from_existing_history() -> int:
                 if skey in id_by_source_key or (srun_id, nid, att_num) in existing_node_tuples:
                     continue
                 sr = sruns.get(srun_id, {})
-                snap = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
-                node_meta: dict[str, Any] = {}
-                for n in snap.get("nodes", []) if isinstance(snap.get("nodes"), list) else []:
-                    if isinstance(n, dict) and n.get("id") == nid:
-                        node_meta = n
-                        break
+                if srun_id not in expanded_node_maps:
+                    snap = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
+                    node_lookup: dict[str, dict[str, Any]] = {}
+                    if isinstance(snap, dict) and isinstance(snap.get("nodes"), list):
+                        src_nodes = snap.get("nodes") or []
+                        if any(isinstance(n, dict) and n.get("kind") == "blueprint" for n in src_nodes):
+                            try:
+                                from puma_canvas.engine.blueprint_compiler import expand_scenario_blueprints
+                                exp_snap = expand_scenario_blueprints(snap)
+                                src_nodes = exp_snap.get("nodes") if isinstance(exp_snap, dict) else src_nodes
+                            except Exception:
+                                pass
+                        for n in src_nodes:
+                            if isinstance(n, dict) and n.get("id"):
+                                node_lookup[str(n["id"])] = n
+                    expanded_node_maps[srun_id] = node_lookup
+                node_meta = expanded_node_maps.get(srun_id, {}).get(nid, {})
                 ev_refs, sib_rc, sib_err = _discover_and_clean_evidence_refs(
                     [],
                     screenshot_path=str(nr.get("screenshot_path") or ""),

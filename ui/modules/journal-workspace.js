@@ -584,17 +584,29 @@ export function createJournalWorkspace({
       expected_revision: expectedRevision ?? latestRevisionOf(targetEntry),
     };
     const res = await api(`journal/entries/${encodeURIComponent(rootIdOf(targetEntry))}/outcome`, payload);
-    // Patch in-memory entry quietly (preserving root id) so scroll/focus/auto-save stay intact
+    // Patch in-memory entry AND canonical store entry quietly (preserving root id) so scroll/focus/auto-save stay intact
     const prevOutcome = effOutcome(targetEntry);
-    targetEntry.effective_practitioner_outcome = cleanOutcome;
-    targetEntry.practitioner_outcome = cleanOutcome;
-    targetEntry.effective_note = cleanNote;
-    targetEntry.practitioner_note = cleanNote;
+    const stateEntry = findEntryById(entryId || targetEntry.id);
     const newRev = Number(res?.revision_n || res?.entry?.revision_n || 0);
-    if (Number.isFinite(newRev) && newRev >= 1) {
-      targetEntry.latest_revision_n = Math.max(Number(targetEntry.latest_revision_n || 1), newRev);
-    } else if (res?.id) {
-      targetEntry.latest_revision_n = Number(targetEntry.latest_revision_n || 1) + 1;
+    const patchTarget = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      obj.effective_practitioner_outcome = cleanOutcome;
+      obj.practitioner_outcome = cleanOutcome;
+      obj.effective_note = cleanNote;
+      obj.practitioner_note = cleanNote;
+      if (Number.isFinite(newRev) && newRev >= 1) {
+        const nextRev = Math.max(Number(obj.latest_revision_n || 1), Number(obj.revision_n || 1), newRev);
+        obj.latest_revision_n = nextRev;
+        obj.revision_n = nextRev;
+      } else if (res?.id) {
+        const nextRev = Math.max(Number(obj.latest_revision_n || 1), Number(obj.revision_n || 1)) + 1;
+        obj.latest_revision_n = nextRev;
+        obj.revision_n = nextRev;
+      }
+    };
+    patchTarget(targetEntry);
+    if (stateEntry && stateEntry !== targetEntry) {
+      patchTarget(stateEntry);
     }
     if (prevOutcome !== cleanOutcome && jState.summary) {
       const decKey = prevOutcome === "unable_to_confirm" ? "unable" : prevOutcome;
@@ -4601,6 +4613,14 @@ export function createJournalWorkspace({
     }
   }
 
+  async function handleRunStepProgress(srunId) {
+    void srunId;
+    if (!isVisible()) return;
+    const activeEl = document.activeElement;
+    if (jState.modal || jState.splitViewOpen || activeEl?.matches?.("input,textarea,select")) return;
+    await Promise.all([loadJournal(), loadRuns()]);
+  }
+
   async function handleRunFinished(srunId) {
     if (srunId && (!jState.selectedRunId || !isVisible())) {
       jState.selectedRunId = srunId;
@@ -4628,5 +4648,5 @@ export function createJournalWorkspace({
     syncChrome();
   }
 
-  return { open, close, handleRunFinished, syncChrome, refresh };
+  return { open, close, handleRunStepProgress, handleRunFinished, syncChrome, refresh };
 }

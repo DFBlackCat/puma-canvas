@@ -1725,7 +1725,7 @@ def configured_recipient(db, package, sender, target_device_id, value):
         owner = db.execute("SELECT * FROM accounts WHERE id=?", (binding["owner_account_id"],)).fetchone()
         target, matched = _contact_endpoints(db, owner, package, binding["target_account_id"], target_device_id)
         if owner["status"] != "login_confirmed" or target["status"] != "login_confirmed":
-            raise ValueError("Confirm both test app accounts on the phones before using their linked contact.")
+            raise ValueError("Confirm login for both test app accounts (Phones → Edit profile → Accounts) before using their linked contact.")
         if candidates and candidates[0]["id"] != target["id"]:
             raise ValueError("The matching test contact does not belong to this target account.")
         selected.append({

@@ -1160,14 +1160,23 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
         return normalized
     elif kind in {"boolean", "integer", "number", "json"}:
         numeric = raw.strip()
-        if kind == "number" and re.fullmatch(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", numeric):
+        if kind == "boolean":
+            low = numeric.lower()
+            if low in {"true", "false"}:
+                value = low == "true"
+            else:
+                raise ValueError("Enter true or false.")
+        elif kind == "number" and re.fullmatch(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", numeric):
             value = _finite_json_float(numeric)
             if re.fullmatch(r"-?[0-9]+", numeric):
                 value = int(numeric)
         elif kind == "integer" and re.fullmatch(r"-?[0-9]+", numeric):
             value = int(numeric)
         else:
-            value = json.loads(raw, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
+            try:
+                value = json.loads(raw, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Enter a valid {kind}.") from exc
         valid = {"boolean": type(value) is bool, "integer": type(value) is int,
                  "number": type(value) in {int, float}, "json": True}
         if not valid[kind]:

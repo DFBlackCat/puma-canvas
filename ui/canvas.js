@@ -1987,6 +1987,7 @@ function startRunPolling() {
         }
         if (countRunFinishedNodes(srun) > prevFinished) {
           playSound("execution", "step");
+          void journalWorkspace?.handleRunStepProgress?.(srun.id);
         }
       }
       if ($("#aux-dialog").open && $("#run-log-pre")) {

@@ -1405,6 +1405,134 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             finally:
                 wb.DATA = old_data
 
+    def test_cycle8e_blueprint_validation_and_journal_expansion(self):
+        import tempfile
+        import action_catalog
+        import journal_store
+        import workbench as wb
+
+        # 1. Case-insensitive boolean parsing and clean JSON error guard
+        bool_field = {"kind": "boolean", "name": "front_camera"}
+        self.assertIs(action_catalog.blueprint_parameter_literal(bool_field, "True"), True)
+        self.assertIs(action_catalog.blueprint_parameter_literal(bool_field, "False"), False)
+        self.assertIs(action_catalog.blueprint_parameter_literal(bool_field, "true"), True)
+        self.assertIs(action_catalog.blueprint_parameter_literal(bool_field, "false"), False)
+        with self.assertRaises(ValueError) as ctx_bool:
+            action_catalog.blueprint_parameter_literal(bool_field, "yes_please")
+        self.assertEqual(str(ctx_bool.exception), "Enter true or false.")
+        with self.assertRaises(ValueError) as ctx_json:
+            action_catalog.blueprint_parameter_literal({"kind": "json", "name": "payload"}, "not-json")
+        self.assertNotIn("Expecting value", str(ctx_json.exception))
+        self.assertIn("Enter a valid json", str(ctx_json.exception))
+
+        # 2. Torture-test blueprint has zero capitalised "True"/"False" strings
+        repo_root = Path(__file__).resolve().parent.parent
+        bp_text = (repo_root / "blueprints" / "wade-tony-torture-test.yaml").read_text(encoding="utf-8")
+        self.assertNotIn('"True"', bp_text)
+        self.assertNotIn('"False"', bp_text)
+
+        # 3. sync_from_existing_history expands blueprint nodes so child steps backfill with real app/action/label
+        old_data = wb.DATA
+        with tempfile.TemporaryDirectory() as td:
+            wb.DATA = Path(td)
+            try:
+                wb.setup()
+                dev_id = "e" * 64
+                bp_snap = {
+                    "id": "bp-c8e-demo",
+                    "name": "Demo BP",
+                    "version": "1.0",
+                    "revision": 1,
+                    "roles": [{"id": "phone_a", "label": "Phone A"}],
+                    "steps": [
+                        {
+                            "id": "s1",
+                            "kind": "action",
+                            "role_id": "phone_a",
+                            "app_id": "snapchat",
+                            "action_id": "send_message",
+                            "label": "Send intro ping",
+                            "inputs": {"conversation": "Tony Stark", "message": "Hello from BP"},
+                        },
+                        {
+                            "id": "s2",
+                            "kind": "action",
+                            "role_id": "phone_a",
+                            "app_id": "google_chrome",
+                            "action_id": "visit_url_new_tab",
+                            "label": "Open docs page",
+                            "inputs": {"url_string": "https://example.org"},
+                        },
+                    ],
+                    "edges": [{"id": "be1", "from": "s1", "to": "s2", "condition": "always"}],
+                    "exposed_params": [],
+                }
+                scn_body = {
+                    "id": "scn-c8e",
+                    "name": "BP Expansion Test",
+                    "revision": 1,
+                    "seed": 1,
+                    "nodes": [
+                        {
+                            "id": "bp-1",
+                            "kind": "blueprint",
+                            "app_id": "blueprint",
+                            "action_id": "bp-c8e-demo",
+                            "label": "Demo BP",
+                            "device_id": dev_id,
+                            "blueprint": {
+                                "blueprint_id": "bp-c8e-demo",
+                                "version": "1.0",
+                                "revision": 1,
+                                "role_bindings": {"phone_a": dev_id},
+                                "param_values": {},
+                                "pinned_snapshot": bp_snap,
+                            },
+                        }
+                    ],
+                    "edges": [],
+                }
+                with wb.transaction() as db:
+                    db.execute(
+                        "INSERT OR REPLACE INTO devices (id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                        (dev_id, "SER-C8E-1", "Moto Test", "2026-12-20T00:00:00+00:00", json.dumps({"platform": "android"})),
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO scenarios (id, name, revision, seed, body, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        ("scn-c8e", "BP Expansion Test", 1, 1, json.dumps(scn_body), "2026-12-20T00:00:00+00:00", "2026-12-20T00:00:00+00:00"),
+                    )
+                    db.execute(
+                        """INSERT INTO scenario_runs
+                           (id, scenario_id, scenario_revision, state, started_at, ended_at, summary, validation_json, log_text, fitness_json, run_ids_json)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, '{}', '', '{}', '[]')""",
+                        ("srun-c8e", "scn-c8e", 1, "completed", "2026-12-20T00:01:00+00:00", "2026-12-20T00:02:00+00:00", "ok"),
+                    )
+                    db.execute(
+                        """INSERT INTO scenario_node_runs
+                           (scenario_run_id, node_id, device_id, attempt, state, started_at, ended_at, outcome, error, run_id, gtl_log, screenshot_path)
+                           VALUES (?, ?, ?, 1, 'passed', ?, ?, 'ok', '', '', '', '')""",
+                        ("srun-c8e", "bp-1__s1", dev_id, "2026-12-20T00:01:05+00:00", "2026-12-20T00:01:10+00:00"),
+                    )
+                    db.execute(
+                        """INSERT INTO scenario_node_runs
+                           (scenario_run_id, node_id, device_id, attempt, state, started_at, ended_at, outcome, error, run_id, gtl_log, screenshot_path)
+                           VALUES (?, ?, ?, 1, 'passed', ?, ?, 'ok', '', '', '', '')""",
+                        ("srun-c8e", "bp-1__s2", dev_id, "2026-12-20T00:01:15+00:00", "2026-12-20T00:01:20+00:00"),
+                    )
+                journal_store.sync_from_existing_history()
+                rows = journal_store.list_entries(scenario_run_id="srun-c8e")["entries"]
+                self.assertEqual(len(rows), 2)
+                by_nid = {r["node_id"]: r for r in rows}
+                self.assertEqual(by_nid["bp-1__s1"]["app_id"], "snapchat")
+                self.assertEqual(by_nid["bp-1__s1"]["action_id"], "send_message")
+                self.assertEqual(by_nid["bp-1__s1"]["action_label"], "Send intro ping")
+                self.assertEqual(by_nid["bp-1__s1"]["parameters"].get("message"), "Hello from BP")
+                self.assertEqual(by_nid["bp-1__s2"]["app_id"], "google_chrome")
+                self.assertEqual(by_nid["bp-1__s2"]["action_id"], "visit_url_new_tab")
+                self.assertEqual(by_nid["bp-1__s2"]["action_label"], "Open docs page")
+            finally:
+                wb.DATA = old_data
+
 
 if __name__ == "__main__":
     unittest.main()

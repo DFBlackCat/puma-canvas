@@ -659,7 +659,8 @@ _BUILTIN_BLUEPRINT_FILES = {
     "chrome-browser": "bp-builtin-browser-activity",
     "maps-route": "bp-builtin-maps-route",
     "whatsapp-send-check": "bp-builtin-message-lifecycle",
-    "display-brightness": "bp-builtin-device-settings"
+    "display-brightness": "bp-builtin-device-settings",
+    "wade-tony-torture-test": "bp-builtin-wade-tony-torture-test"
 }
 
 
@@ -720,6 +721,14 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
 
     if _has_actions("settings", "get_brightness", "set_brightness"):
         specs.append(_load_builtin_blueprint("display-brightness"))
+
+    if (
+        _has_actions("snapchat", "send_message", "flip_camera", "send_snap_in_chat")
+        and _has_actions("google_chrome", "visit_url_new_tab", "visit_url", "visit_url_incognito", "bookmark_page")
+        and _has_actions("google_maps", "search_place", "get_directions")
+        and _has_actions("open_camera", "take_picture", "take_video")
+    ):
+        specs.append(_load_builtin_blueprint("wade-tony-torture-test"))
 
     return specs
 
