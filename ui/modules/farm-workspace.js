@@ -3,7 +3,9 @@ import { esc as defaultEsc } from "/modules/text.js";
 const INSPECTOR_TABS = [
   { id: "readiness", label: "Readiness & Profile" },
   { id: "apps", label: "Apps & Compatibility" },
+  { id: "accounts", label: "Accounts & Prep" },
   { id: "snapshots", label: "Snapshots" },
+  { id: "history", label: "History" },
   { id: "appium", label: "Appium & Leases" },
   { id: "avds", label: "Virtual Devices (AVDs)" },
 ];
@@ -83,6 +85,31 @@ function compatPillHtml(status, esc) {
   return `<span class="fm-pill ${map[status] || ""}">${esc(status || "Unknown")}</span>`;
 }
 
+function accountStatusPillHtml(status, esc) {
+  const val = String(status || "unprepared").toLowerCase();
+  const map = {
+    ready: ["Ready", "is-good"],
+    pending: ["Pending", "is-warn"],
+    needs_attention: ["Needs attention", "is-bad"],
+    unprepared: ["Unprepared", ""],
+  };
+  const [label, cls] = map[val] || [val, ""];
+  return `<span class="fm-pill ${cls}">${esc(label)}</span>`;
+}
+
+function eventTypePillHtml(eventType, esc) {
+  const val = String(eventType || "updated").toLowerCase();
+  let cls = "";
+  if (val === "registered" || val === "discovered" || val === "lease_acquired" || val === "avd_started" || val === "appium_started") {
+    cls = "is-accent";
+  } else if (val === "role_assigned" || val === "snapshot_saved" || val === "snapshot_restored" || val === "account_updated") {
+    cls = "is-violet";
+  } else if (val === "lease_reaped" || val === "archived" || val === "readiness_changed") {
+    cls = "is-warn";
+  }
+  return `<span class="fm-pill ${cls}">${esc(val.replaceAll("_", " "))}</span>`;
+}
+
 function resolveTheme() {
   const rootTheme = document?.documentElement?.dataset?.theme;
   if (rootTheme === "dark" || rootTheme === "light") return rootTheme;
@@ -97,7 +124,7 @@ function resolveTheme() {
 
 export function createFarmWorkspace({
   $, state, api, esc = defaultEsc, toast,
-  onUseInCanvas, onViewInJournal, onDevicesChanged,
+  onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned,
 }) {
   const fState = {
     opened: false,
@@ -121,6 +148,8 @@ export function createFarmWorkspace({
     selectedProfileId: "",
     profileReport: null,
     appsReport: null,
+    accounts: [],
+    history: [],
     snapshots: [],
     avdAvailable: true,
     avdMessage: "",
@@ -237,6 +266,8 @@ export function createFarmWorkspace({
     if (!dev) {
       fState.profileReport = null;
       fState.appsReport = null;
+      fState.accounts = [];
+      fState.history = [];
       fState.snapshots = [];
       render();
       return;
@@ -252,6 +283,12 @@ export function createFarmWorkspace({
         }
       } else if (fState.activeTab === "apps") {
         fState.appsReport = await api(`farm/devices/${encodeURIComponent(dev.id)}/apps`);
+      } else if (fState.activeTab === "accounts") {
+        const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`);
+        fState.accounts = Array.isArray(resp?.accounts) ? resp.accounts : [];
+      } else if (fState.activeTab === "history") {
+        const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/history?limit=150`);
+        fState.history = Array.isArray(resp?.events) ? resp.events : [];
       } else if (fState.activeTab === "snapshots") {
         const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/snapshots`);
         fState.snapshots = Array.isArray(resp?.snapshots) ? resp.snapshots : [];
@@ -387,7 +424,7 @@ export function createFarmWorkspace({
              <button type="button" class="fm-btn fm-btn-xs" data-fm-rename-cancel>Cancel</button>
            </div>`
         : `<div class="fm-dev-primary">
-             <span class="fm-dev-name">${esc(d.friendly_name || d.model || d.id)}</span>
+             <span class="fm-dev-name">${esc(d.friendly_name || d.model || d.id)}${d.canvas_role ? ` <span class="fm-pill is-violet" style="margin-left:4px;">${esc(d.canvas_role)}</span>` : ""}</span>
              <span class="fm-dev-meta">${esc(d.serial || d.id)}</span>
            </div>`;
       return `
@@ -440,8 +477,29 @@ export function createFarmWorkspace({
           <div class="fm-kv"><span>Resolution</span><span class="fm-mono">${esc(dev.resolution || "—")}</span></div>
           <div class="fm-kv"><span>Locale / TZ</span><span>${esc([dev.locale, dev.timezone].filter(Boolean).join(" · ") || "—")}</span></div>
           <div class="fm-kv"><span>Last seen</span><span>${esc(formatShortIso(dev.last_seen_at))}</span></div>
+          <div class="fm-kv"><span>Canvas role</span><span>${dev.canvas_role ? `<span class="fm-pill is-violet">${esc(dev.canvas_role)}</span>` : "Unassigned"}</span></div>
+          <div class="fm-kv"><span>Scenario scope</span><span class="fm-mono">${esc(dev.canvas_role_meta?.scenario_id || "—")}</span></div>
         </div>
       </div>
+
+      <form id="fm-role-form" class="fm-card">
+        <div class="fm-card-head">
+          <h3>Assign to Canvas role</h3>
+          ${dev.canvas_role ? `<button type="button" class="fm-btn fm-btn-xs" data-fm-clear-role>Clear role</button>` : ""}
+        </div>
+        <p class="fm-muted">Feeds this authoritative Farm device record into Canvas scenarios without duplicating inventory.</p>
+        <div class="fm-inline-row">
+          <input name="role" list="fm-role-suggestions" class="fm-input" style="flex:1 1 130px;" maxlength="80" placeholder="Sender, Receiver, Observer…" value="${esc(dev.canvas_role || "")}" aria-label="Canvas role name">
+          <datalist id="fm-role-suggestions">
+            <option value="Sender"></option>
+            <option value="Receiver"></option>
+            <option value="Observer"></option>
+            <option value="Baseline"></option>
+          </datalist>
+          <input name="scenario_id" class="fm-input" style="flex:1 1 120px;" maxlength="120" placeholder="Scenario ID (optional)" value="${esc(dev.canvas_role_meta?.scenario_id || "")}" aria-label="Scenario ID">
+          <button type="submit" class="fm-btn fm-btn-primary fm-btn-xs"${dev.archived ? " disabled" : ""}>Assign role</button>
+        </div>
+      </form>
 
       <div class="fm-card">
         <div class="fm-card-head">
@@ -532,6 +590,84 @@ export function createFarmWorkspace({
       </div>`;
   }
 
+  function renderAccountsTab(dev) {
+    if (!dev) return `<div class="fm-empty">Select a device to manage account aliases and preparation status.</div>`;
+    const rowsHtml = fState.accounts.length
+      ? fState.accounts.map((a) => `
+          <tr>
+            <td><strong>${esc(a.account_alias)}</strong><div class="fm-dev-meta">${esc(a.app_id)}</div></td>
+            <td>${accountStatusPillHtml(a.status, esc)}</td>
+            <td>${esc(a.notes || "—")}</td>
+            <td class="fm-muted">${esc(formatShortIso(a.updated_at))}</td>
+          </tr>`).join("")
+      : `<tr><td colspan="4" class="fm-empty" style="padding:14px;">No account aliases recorded for this device yet.</td></tr>`;
+    return `
+      <form id="fm-account-form" class="fm-card" autocomplete="off">
+        <div class="fm-card-head">
+          <h3>Add or update account alias</h3>
+          <button type="submit" class="fm-btn fm-btn-primary fm-btn-xs">Save account</button>
+        </div>
+        <div class="fm-form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          <label class="fm-field">App ID
+            <input name="app_id" class="fm-input" required maxlength="120" placeholder="signal">
+          </label>
+          <label class="fm-field">Account alias
+            <input name="account_alias" class="fm-input" required maxlength="120" placeholder="Lab Account A">
+          </label>
+          <label class="fm-field">Preparation status
+            <select name="status" class="fm-select">
+              <option value="unprepared">Unprepared</option>
+              <option value="pending">Pending</option>
+              <option value="ready">Ready</option>
+              <option value="needs_attention">Needs attention</option>
+            </select>
+          </label>
+          <label class="fm-field">Notes
+            <input name="notes" class="fm-input" maxlength="1000" placeholder="Optional setup notes">
+          </label>
+        </div>
+      </form>
+      <div class="fm-card">
+        <div class="fm-card-head">
+          <h3>Accounts &amp; preparation status</h3>
+          <span class="fm-muted">${esc(fState.accounts.length)} recorded</span>
+        </div>
+        <div class="fm-table-scroll" style="max-height:360px;">
+          <table class="fm-table">
+            <thead><tr><th>Alias / App</th><th>Status</th><th>Notes</th><th>Updated</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function renderHistoryTab(dev) {
+    if (!dev) return `<div class="fm-empty">Select a device to inspect persistent state history.</div>`;
+    const listHtml = fState.history.length
+      ? fState.history.map((ev) => `
+          <div class="fm-snap-item">
+            <div class="fm-snap-head">
+              <div class="fm-inline-row">
+                ${eventTypePillHtml(ev.event_type, esc)}
+                <strong>${esc(formatShortIso(ev.occurred_at))}</strong>
+              </div>
+              ${ev.actor ? `<span class="fm-muted">by ${esc(ev.actor)}</span>` : ""}
+            </div>
+            <div>${esc(ev.summary || ev.event_type)}</div>
+            ${ev.details && Object.keys(ev.details).length ? `<details class="fm-details"><summary>Event details</summary><pre class="fm-pre">${esc(JSON.stringify(ev.details, null, 2))}</pre></details>` : ""}
+          </div>`).join("")
+      : `<p class="fm-muted">No lifecycle events recorded for this device yet.</p>`;
+    return `
+      <div class="fm-card">
+        <div class="fm-card-head">
+          <h3>Device state history</h3>
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-refresh-history>Refresh</button>
+        </div>
+        <p class="fm-muted">Persistent log of registration, discovery, renames, readiness changes, leases, snapshots, AVD events, archive actions, and Canvas role assignments.</p>
+        <div class="fm-snap-list">${listHtml}</div>
+      </div>`;
+  }
+
   function renderSnapshotsTab(dev) {
     if (!dev) return `<div class="fm-empty">Select a device to view immutable environment snapshots.</div>`;
     const listHtml = fState.snapshots.length
@@ -598,15 +734,33 @@ export function createFarmWorkspace({
         }).join("")
       : `<tr><td colspan="5" class="fm-empty" style="padding:12px;">No active leases.</td></tr>`;
     const ports = fState.appium?.ports || [];
+    const managedRange = fState.appium?.managed_port_range || { start: 4725, end: 4799 };
     const portsRows = ports.length
-      ? ports.map((p) => `
-          <tr>
-            <td class="fm-mono">${esc(p.port)}</td>
-            <td><span class="fm-pill ${p.state === "external" ? "is-warn" : p.state === "free" ? "" : "is-accent"}">${esc(p.state)}</span></td>
-            <td>${p.reachable ? (p.ready ? `<span class="fm-pill is-good">Ready</span>` : `<span class="fm-pill is-warn">Reachable</span>`) : `<span class="fm-pill">Not responding</span>`}</td>
-            <td class="fm-mono">${esc(p.version || "—")}</td>
-          </tr>`).join("")
-      : `<tr><td colspan="4" class="fm-empty" style="padding:12px;">No Appium pool records yet.</td></tr>`;
+      ? ports.map((p) => {
+          const ownership = p.ownership || (p.state === "managed" ? "managed" : p.state === "external" ? "external" : "none");
+          const isManaged = ownership === "managed";
+          const ownerPill = isManaged
+            ? `<span class="fm-pill is-accent">managed${p.managed_pid ? ` #${esc(p.managed_pid)}` : ""}</span>`
+            : ownership === "external"
+              ? `<span class="fm-pill is-warn">external</span>`
+              : ownership === "external_reserved"
+                ? `<span class="fm-pill">reserved</span>`
+                : `<span class="fm-pill">—</span>`;
+          const actionCell = isManaged
+            ? `<button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-appium-stop="${esc(p.port)}">Stop</button>`
+            : ownership === "external"
+              ? `<span class="fm-muted" title="External Appium instances are protected and never stopped by PUMA Farm">Protected</span>`
+              : `<span class="fm-muted">—</span>`;
+          return `
+            <tr>
+              <td class="fm-mono">${esc(p.port)}</td>
+              <td>${ownerPill}</td>
+              <td>${p.reachable ? (p.ready ? `<span class="fm-pill is-good">Ready</span>` : `<span class="fm-pill is-warn">Reachable</span>`) : `<span class="fm-pill">Not responding</span>`}</td>
+              <td class="fm-mono">${esc(p.version || "—")}</td>
+              <td>${actionCell}</td>
+            </tr>`;
+        }).join("")
+      : `<tr><td colspan="5" class="fm-empty" style="padding:12px;">No Appium pool records yet.</td></tr>`;
     return `
       <div class="fm-card">
         <div class="fm-card-head">
@@ -627,9 +781,13 @@ export function createFarmWorkspace({
           <h3>Appium port pool (${esc(fState.appium?.port_range?.start ?? 4723)}–${esc(fState.appium?.port_range?.end ?? 4799)})</h3>
           <button type="button" class="fm-btn fm-btn-xs" data-fm-probe-appium>Probe status</button>
         </div>
-        <p class="fm-muted">External Appium processes are detected and never stopped by PUMA Farm.</p>
+        <p class="fm-muted">Managed servers allocate strictly from ports ${esc(managedRange.start)}–${esc(managedRange.end)}. External Appium processes (such as port 4723) are protected and never stopped by PUMA Farm.</p>
+        <form id="fm-appium-start-form" class="fm-inline-row">
+          <input name="port" type="number" min="${esc(managedRange.start)}" max="${esc(managedRange.end)}" class="fm-input" style="width:120px;" placeholder="Auto (${esc(managedRange.start)}–${esc(managedRange.end)})" aria-label="Managed Appium port">
+          <button type="submit" class="fm-btn fm-btn-primary fm-btn-xs"${state.config?.preview ? " disabled" : ""}>Start managed Appium</button>
+        </form>
         <table class="fm-table">
-          <thead><tr><th>Port</th><th>Pool state</th><th>HTTP /status</th><th>Version</th></tr></thead>
+          <thead><tr><th>Port</th><th>Ownership</th><th>HTTP /status</th><th>Version</th><th>Control</th></tr></thead>
           <tbody>${portsRows}</tbody>
         </table>
       </div>`;
@@ -696,7 +854,8 @@ export function createFarmWorkspace({
                   <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-avd-stop="${esc(name)}"${running ? "" : " disabled"}>Stop</button>
                 </div>
               </div>
-              ${avd?.target || avd?.api_level ? `<span class="fm-muted">${esc([avd.target, avd.api_level ? `API ${avd.api_level}` : "", avd.serial].filter(Boolean).join(" · "))}</span>` : ""}
+              ${avd?.target || avd?.api_level || avd?.source ? `<span class="fm-muted">${esc([avd.target, avd.api_level ? `API ${avd.api_level}` : "", avd.serial, avd.source === "farm_extra" ? "Extra root" : ""].filter(Boolean).join(" · "))}</span>` : ""}
+              ${avd?.avd_home ? `<span class="fm-dev-meta">${esc(avd.avd_home)}</span>` : ""}
               <div class="fm-inline-row">
                 <input type="text" class="fm-input" style="flex:1 1 130px;height:24px;" data-fm-avd-snap-input="${esc(name)}" value="${esc(snapVal)}" placeholder="Snapshot name">
                 <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}">Save snapshot</button>
@@ -731,7 +890,9 @@ export function createFarmWorkspace({
     const dev = selectedDevice();
     if (fState.activeTab === "readiness") return renderReadinessTab(dev);
     if (fState.activeTab === "apps") return renderAppsTab(dev);
+    if (fState.activeTab === "accounts") return renderAccountsTab(dev);
     if (fState.activeTab === "snapshots") return renderSnapshotsTab(dev);
+    if (fState.activeTab === "history") return renderHistoryTab(dev);
     if (fState.activeTab === "appium") return renderAppiumTab(dev);
     if (fState.activeTab === "avds") return renderAvdsTab();
     return "";
@@ -892,6 +1053,55 @@ export function createFarmWorkspace({
           await loadCore();
         } catch (err) {
           toast?.(err.message || "Could not save metadata.", true);
+        }
+        return;
+      }
+      if (form.id === "fm-role-form") {
+        const dev = selectedDevice();
+        if (!dev) return;
+        const fd = new FormData(form);
+        const role = String(fd.get("role") || "").trim();
+        const scenario_id = String(fd.get("scenario_id") || "").trim();
+        try {
+          await api(`farm/devices/${encodeURIComponent(dev.id)}/assign-role`, { role, scenario_id });
+          toast?.(role ? `Assigned ${dev.friendly_name || dev.id} to role '${role}'.` : "Cleared Canvas role.");
+          onRoleAssigned?.(dev.id, role, scenario_id);
+          await loadCore();
+        } catch (err) {
+          toast?.(err.message || "Could not assign Canvas role.", true);
+        }
+        return;
+      }
+      if (form.id === "fm-account-form") {
+        const dev = selectedDevice();
+        if (!dev) return;
+        const fd = new FormData(form);
+        try {
+          await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`, {
+            app_id: String(fd.get("app_id") || "").trim(),
+            account_alias: String(fd.get("account_alias") || "").trim(),
+            status: String(fd.get("status") || "unprepared"),
+            notes: String(fd.get("notes") || "").trim(),
+          });
+          toast?.("Account alias saved.");
+          await loadInspectorData();
+        } catch (err) {
+          toast?.(err.message || "Could not save account alias.", true);
+        }
+        return;
+      }
+      if (form.id === "fm-appium-start-form") {
+        const dev = selectedDevice();
+        const fd = new FormData(form);
+        const portRaw = String(fd.get("port") || "").trim();
+        const payload = { device_id: dev?.id || "", wait_ready_s: 12 };
+        if (portRaw !== "") payload.port = Number(portRaw);
+        try {
+          const started = await api("farm/appium/start", payload);
+          toast?.(`Started managed Appium on port ${started.port}.`);
+          await loadCore();
+        } catch (err) {
+          toast?.(err.message || "Could not start managed Appium.", true);
         }
         return;
       }
@@ -1081,6 +1291,34 @@ export function createFarmWorkspace({
           }
           return;
         }
+        if (btn.dataset.fmClearRole !== undefined) {
+          const dev = selectedDevice();
+          if (!dev) return;
+          try {
+            await api(`farm/devices/${encodeURIComponent(dev.id)}/assign-role`, { role: "" });
+            toast?.("Cleared Canvas role.");
+            onRoleAssigned?.(dev.id, "", "");
+            await loadCore();
+          } catch (err) {
+            toast?.(err.message || "Could not clear Canvas role.", true);
+          }
+          return;
+        }
+        if (btn.dataset.fmRefreshHistory !== undefined) {
+          await loadInspectorData();
+          return;
+        }
+        if (btn.dataset.fmAppiumStop !== undefined) {
+          const targetPort = Number(btn.dataset.fmAppiumStop);
+          try {
+            await api("farm/appium/stop", { port: targetPort });
+            toast?.(`Stopped managed Appium on port ${targetPort}.`);
+            await loadCore();
+          } catch (err) {
+            toast?.(err.message || "Could not stop managed Appium.", true);
+          }
+          return;
+        }
         if (btn.dataset.fmProbeAppium !== undefined) {
           try {
             fState.appium = await api("farm/appium/status?probe=1");
@@ -1177,6 +1415,8 @@ export function createFarmWorkspace({
           fState.selectedProfileId = nextDev?.prep_profile_id || fState.profiles[0]?.id || "";
           fState.profileReport = null;
           fState.appsReport = null;
+          fState.accounts = [];
+          fState.history = [];
           fState.snapshots = [];
           render();
           await loadInspectorData();

@@ -27,9 +27,12 @@ import workbench as wb
 
 APPIUM_PORT_START = 4723
 APPIUM_PORT_END = 4799
+MANAGED_APPIUM_PORT_START = 4725
+MANAGED_APPIUM_PORT_END = 4799
 DEFAULT_LEASE_TTL_SECONDS = 900
 VALID_ENV_KINDS = ("physical", "virtual", "unknown")
 VALID_AVAILABILITIES = ("ready", "busy", "offline", "archived", "needs_prep")
+VALID_ACCOUNT_STATUSES = ("unprepared", "pending", "ready", "needs_attention")
 
 _BUILTIN_PROFILES: tuple[dict[str, Any], ...] = (
     {
@@ -163,6 +166,34 @@ CREATE TABLE IF NOT EXISTS farm_appium_pool (
     last_status_json TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS farm_device_events (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    actor TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_farm_device_events_device
+    ON farm_device_events (device_id, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS farm_account_aliases (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    account_alias TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unprepared'
+        CHECK (status IN ('unprepared', 'pending', 'ready', 'needs_attention')),
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(device_id, app_id, account_alias)
+);
+
+CREATE INDEX IF NOT EXISTS idx_farm_account_aliases_device
+    ON farm_account_aliases (device_id, app_id, account_alias);
 """
 
 
@@ -330,6 +361,8 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
     packages = json.loads(row["packages_json"] or "[]")
     details = json.loads(row["details_json"] or "{}")
     charging_val = row["charging"]
+    role_meta = details.get("canvas_role_meta") if isinstance(details.get("canvas_role_meta"), dict) else None
+    canvas_role = str(details.get("canvas_role") or (role_meta.get("role") if role_meta else "") or "")
     return {
         "id": str(row["id"]),
         "friendly_name": str(row["friendly_name"] or ""),
@@ -351,6 +384,8 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "prep_profile_id": str(row["prep_profile_id"] or ""),
         "appium_port": row["appium_port"],
         "active_lease_id": str(row["active_lease_id"] or ""),
+        "canvas_role": canvas_role,
+        "canvas_role_meta": copy.deepcopy(role_meta) if role_meta else None,
         "last_seen_at": str(row["last_seen_at"] or ""),
         "notes": str(row["notes"] or ""),
         "archived": bool(row["archived"]),
@@ -358,6 +393,63 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "details": copy.deepcopy(details),
         "created_at": str(row["created_at"] or ""),
         "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "device_id": str(row["device_id"]),
+        "event_type": str(row["event_type"]),
+        "summary": str(row["summary"] or ""),
+        "details": copy.deepcopy(json.loads(row["details_json"] or "{}")),
+        "actor": str(row["actor"] or ""),
+        "occurred_at": str(row["occurred_at"] or ""),
+    }
+
+
+def _row_to_account_alias(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "device_id": str(row["device_id"]),
+        "app_id": str(row["app_id"]),
+        "account_alias": str(row["account_alias"]),
+        "status": str(row["status"] or "unprepared"),
+        "notes": str(row["notes"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _record_event_locked(
+    db: sqlite3.Connection,
+    device_id: str,
+    event_type: str,
+    *,
+    summary: str = "",
+    details: dict[str, Any] | None = None,
+    actor: str = "",
+    occurred_at: str = "",
+) -> dict[str, Any]:
+    evt_id = f"fevt-{uuid.uuid4().hex[:12]}"
+    ts = occurred_at or _iso_utc()
+    clean_type = str(event_type or "updated").strip()[:60] or "updated"
+    clean_summary = str(summary or "").strip()[:400]
+    clean_actor = str(actor or "").strip()[:120]
+    payload = details if isinstance(details, dict) else {}
+    db.execute(
+        """INSERT INTO farm_device_events
+           (id, device_id, event_type, summary, details_json, actor, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (evt_id, str(device_id), clean_type, clean_summary, _canonical_json(payload), clean_actor, ts),
+    )
+    return {
+        "id": evt_id,
+        "device_id": str(device_id),
+        "event_type": clean_type,
+        "summary": clean_summary,
+        "details": copy.deepcopy(payload),
+        "actor": clean_actor,
+        "occurred_at": ts,
     }
 
 
@@ -439,6 +531,14 @@ def _insert_snapshot_locked(db: sqlite3.Connection, device: dict[str, Any], *, r
            (id, device_id, reason, captured_at, snapshot_json, sha256)
            VALUES (?, ?, ?, ?, ?, ?)""",
         (snap_id, device["id"], reason, captured_at, canonical, digest),
+    )
+    _record_event_locked(
+        db,
+        device["id"],
+        "snapshot_saved",
+        summary=f"Captured environment snapshot ({reason}).",
+        details={"snapshot_id": snap_id, "reason": reason, "sha256": digest[:16]},
+        occurred_at=captured_at,
     )
     return {
         "id": snap_id,
@@ -592,6 +692,14 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         )
         device = _row_to_device(_require_device_row(db, dev_id))
+        _record_event_locked(
+            db,
+            dev_id,
+            "registered",
+            summary=f"Registered {device['friendly_name']} ({device['environment_kind']}, {device['availability']}).",
+            details={"serial": device["serial"], "environment_kind": device["environment_kind"], "availability": device["availability"]},
+            occurred_at=ts,
+        )
         _insert_snapshot_locked(db, device, reason="register")
     return device
 
@@ -679,6 +787,35 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 [*updates.values(), device_id],
             )
         updated = _row_to_device(_require_device_row(db, device_id))
+        ts_evt = _iso_utc()
+        if "friendly_name" in updates and updated["friendly_name"] != current["friendly_name"]:
+            _record_event_locked(
+                db,
+                device_id,
+                "renamed",
+                summary=f"Renamed from '{current['friendly_name']}' to '{updated['friendly_name']}'.",
+                details={"from": current["friendly_name"], "to": updated["friendly_name"]},
+                occurred_at=ts_evt,
+            )
+        if "availability" in updates and updated["availability"] != current["availability"]:
+            _record_event_locked(
+                db,
+                device_id,
+                "readiness_changed",
+                summary=f"Availability changed from {current['availability']} to {updated['availability']}.",
+                details={"from": current["availability"], "to": updated["availability"], "source": "manual_update"},
+                occurred_at=ts_evt,
+            )
+        other_changed = sorted(k for k in updates if k not in {"friendly_name", "availability", "updated_at"})
+        if other_changed:
+            _record_event_locked(
+                db,
+                device_id,
+                "updated",
+                summary=f"Updated device fields: {', '.join(other_changed)}.",
+                details={"fields": other_changed},
+                occurred_at=ts_evt,
+            )
         if payload.get("capture_snapshot") is True:
             _insert_snapshot_locked(db, updated, reason=str(payload.get("snapshot_reason") or "manual"))
     return updated
@@ -722,6 +859,23 @@ def archive_device(device_id: str, *, archived: bool = True, force: bool = False
                 (restored_avail, ts, device_id),
             )
         updated = _row_to_device(_require_device_row(db, device_id))
+        _record_event_locked(
+            db,
+            device_id,
+            "archived" if archived else "restored",
+            summary=f"Device {'archived' if archived else 'restored from archive'} ({updated['availability']}).",
+            details={"archived": archived, "previous_availability": current["availability"], "availability": updated["availability"]},
+            occurred_at=ts,
+        )
+        if updated["availability"] != current["availability"]:
+            _record_event_locked(
+                db,
+                device_id,
+                "readiness_changed",
+                summary=f"Availability changed from {current['availability']} to {updated['availability']}.",
+                details={"from": current["availability"], "to": updated["availability"], "source": "archive" if archived else "restore"},
+                occurred_at=ts,
+            )
         _insert_snapshot_locked(db, updated, reason="archive" if archived else "restore")
     return updated
 
@@ -1032,6 +1186,24 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                     ),
                 )
             refreshed_count += 1
+            if not existing:
+                _record_event_locked(
+                    db,
+                    did,
+                    "discovered",
+                    summary=f"Discovered {friendly_name} ({env_kind}, {availability}) via inventory refresh.",
+                    details={"serial": serial, "connection_type": connection_type, "availability": availability},
+                    occurred_at=ts,
+                )
+            elif existing["availability"] != availability:
+                _record_event_locked(
+                    db,
+                    did,
+                    "readiness_changed",
+                    summary=f"Availability changed from {existing['availability']} to {availability} during discovery.",
+                    details={"from": existing["availability"], "to": availability, "source": "discovery"},
+                    occurred_at=ts,
+                )
             if create_snapshots:
                 updated_dev = _row_to_device(_require_device_row(db, did))
                 _insert_snapshot_locked(db, updated_dev, reason="refresh")
@@ -1048,6 +1220,14 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                               SET availability = 'offline', details_json = ?, updated_at = ?
                             WHERE id = ?""",
                         (_canonical_json(new_details), ts, did),
+                    )
+                    _record_event_locked(
+                        db,
+                        did,
+                        "readiness_changed",
+                        summary=f"Availability changed from {existing['availability']} to offline (not returned by ADB).",
+                        details={"from": existing["availability"], "to": "offline", "source": "discovery_absent"},
+                        occurred_at=ts,
                     )
                     if create_snapshots:
                         updated_dev = _row_to_device(_require_device_row(db, did))
@@ -1465,16 +1645,18 @@ def _allocate_appium_port_locked(
     device_id: str = "",
     lease_id: str = "",
     preferred_port: int | None = None,
+    min_port: int = APPIUM_PORT_START,
+    max_port: int = APPIUM_PORT_END,
 ) -> int:
     ts = _iso_utc()
     existing_rows = {
         int(r["port"]): r
         for r in db.execute("SELECT * FROM farm_appium_pool").fetchall()
     }
-    candidates = list(range(APPIUM_PORT_START, APPIUM_PORT_END + 1))
+    candidates = list(range(min_port, max_port + 1))
     if preferred_port is not None:
-        if not APPIUM_PORT_START <= preferred_port <= APPIUM_PORT_END:
-            raise ValueError(f"Appium port must be between {APPIUM_PORT_START} and {APPIUM_PORT_END}.")
+        if not min_port <= preferred_port <= max_port:
+            raise ValueError(f"Appium port must be between {min_port} and {max_port}.")
         candidates = [preferred_port] + [p for p in candidates if p != preferred_port]
 
     for port in candidates:
@@ -1513,11 +1695,18 @@ def _allocate_appium_port_locked(
         )
         return port
 
-    raise LeaseConflictError(f"No free Appium port is available in range {APPIUM_PORT_START}–{APPIUM_PORT_END}.")
+    raise LeaseConflictError(f"No free Appium port is available in range {min_port}–{max_port}.")
 
 
-def allocate_appium_port(*, device_id: str = "", lease_id: str = "", preferred_port: int | None = None) -> int:
-    """Allocate a non-colliding Appium port in ``4723–4799``."""
+def allocate_appium_port(
+    *,
+    device_id: str = "",
+    lease_id: str = "",
+    preferred_port: int | None = None,
+    min_port: int = APPIUM_PORT_START,
+    max_port: int = APPIUM_PORT_END,
+) -> int:
+    """Allocate a non-colliding Appium port (default ``4723–4799``)."""
     with wb.transaction() as db:
         ensure_schema(db)
         return _allocate_appium_port_locked(
@@ -1525,72 +1714,206 @@ def allocate_appium_port(*, device_id: str = "", lease_id: str = "", preferred_p
             device_id=device_id,
             lease_id=lease_id,
             preferred_port=preferred_port,
+            min_port=min_port,
+            max_port=max_port,
         )
 
 
-def start_managed_appium(port: int | None = None) -> dict[str, Any]:
-    """Optional managed Appium launcher that tracks its own PID without touching external servers."""
-    if wb.PREVIEW_ONLY:
-        raise PermissionError("Managed Appium servers cannot be started in demonstration mode.")
+def _resolve_appium_launch_command(port: int, *, use_drivers: str = "") -> list[str]:
     appium_bin = shutil.which("appium")
     if not appium_bin:
         raise ValueError("Appium executable was not found on PATH.")
-    chosen = allocate_appium_port(preferred_port=port)
+    args = ["--address", "127.0.0.1", "--port", str(port)]
+    if use_drivers:
+        args.extend(["--use-drivers", str(use_drivers).strip()])
+    bin_path = os.path.abspath(appium_bin)
+    if os.name == "nt" and bin_path.lower().endswith((".cmd", ".ps1", ".bat")):
+        node_bin = shutil.which("node")
+        index_js = os.path.join(os.path.dirname(bin_path), "node_modules", "appium", "index.js")
+        if node_bin and os.path.isfile(index_js):
+            return [node_bin, index_js, *args]
+    return [appium_bin, *args]
+
+
+def _ownership_for_pool_row(state: str, managed_pid: int | None, port: int) -> str:
+    if state == "managed" and managed_pid is not None:
+        return "managed"
+    if state == "external":
+        return "external"
+    if port < MANAGED_APPIUM_PORT_START and state in {"allocated", "free"}:
+        return "external_reserved"
+    return "none"
+
+
+def start_managed_appium(
+    port: int | None = None,
+    *,
+    device_id: str = "",
+    use_drivers: str = "",
+    wait_ready_s: float = 0.0,
+) -> dict[str, Any]:
+    """Start a Farm-managed Appium process strictly on ports ``4725–4799`` without touching external servers."""
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("Managed Appium servers cannot be started in demonstration mode.")
+    if port is not None:
+        target = _safe_int(port, field="port", minimum=APPIUM_PORT_START, maximum=APPIUM_PORT_END)
+        assert target is not None
+        if target < MANAGED_APPIUM_PORT_START or target > MANAGED_APPIUM_PORT_END:
+            raise ValueError(
+                f"Managed Appium instances must use ports {MANAGED_APPIUM_PORT_START}–{MANAGED_APPIUM_PORT_END} "
+                f"(port {target} is reserved for external Appium instances)."
+            )
+    else:
+        target = None
+
+    chosen = allocate_appium_port(
+        device_id=str(device_id or "").strip(),
+        preferred_port=target,
+        min_port=MANAGED_APPIUM_PORT_START,
+        max_port=MANAGED_APPIUM_PORT_END,
+    )
     if _is_port_busy(chosen):
         raise LeaseConflictError(f"Port {chosen} is already occupied by another process.")
-    proc = subprocess.Popen(
-        [appium_bin, "--address", "127.0.0.1", "--port", str(chosen)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-    )
+    cmd = _resolve_appium_launch_command(chosen, use_drivers=use_drivers)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    except OSError:
+        with wb.transaction() as db:
+            ensure_schema(db)
+            _free_pool_port_locked(db, chosen)
+        raise
+
     _MANAGED_APPIUM_PROCS[chosen] = proc
     ts = _iso_utc()
+    clean_did = str(device_id or "").strip()
     with wb.transaction() as db:
         ensure_schema(db)
         db.execute(
             """UPDATE farm_appium_pool
-                  SET state = 'managed', managed_pid = ?, updated_at = ?
+                  SET state = 'managed', managed_pid = ?, device_id = ?, updated_at = ?
                 WHERE port = ?""",
-            (proc.pid, ts, chosen),
+            (proc.pid, clean_did, ts, chosen),
         )
+        if clean_did and db.execute("SELECT 1 FROM farm_devices WHERE id = ?", (clean_did,)).fetchone():
+            _record_event_locked(
+                db,
+                clean_did,
+                "appium_started",
+                summary=f"Started managed Appium on port {chosen} (PID {proc.pid}).",
+                details={"port": chosen, "managed_pid": proc.pid, "ownership": "managed"},
+                occurred_at=ts,
+            )
+
+    live_status = {"reachable": False, "ready": False, "version": "", "message": ""}
+    if wait_ready_s and wait_ready_s > 0:
+        import time
+        deadline = time.monotonic() + float(wait_ready_s)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _MANAGED_APPIUM_PROCS.pop(chosen, None)
+                with wb.transaction() as db:
+                    ensure_schema(db)
+                    db.execute(
+                        """UPDATE farm_appium_pool
+                              SET state = 'free', managed_pid = NULL, device_id = '', lease_id = '', updated_at = ?
+                            WHERE port = ?""",
+                        (_iso_utc(), chosen),
+                    )
+                raise RuntimeError(f"Managed Appium on port {chosen} exited early with code {proc.returncode}.")
+            probe_res = _probe_appium_http(chosen, timeout=0.6)
+            if probe_res.get("reachable") and probe_res.get("ready"):
+                live_status = probe_res
+                break
+            time.sleep(0.25)
+        with wb.transaction() as db:
+            ensure_schema(db)
+            db.execute(
+                "UPDATE farm_appium_pool SET last_status_json = ?, updated_at = ? WHERE port = ?",
+                (_canonical_json(live_status), _iso_utc(), chosen),
+            )
+
     return {
         "port": chosen,
         "endpoint_url": f"http://127.0.0.1:{chosen}",
         "state": "managed",
+        "ownership": "managed",
         "managed_pid": proc.pid,
+        "device_id": clean_did,
+        "ready": bool(live_status.get("ready")),
+        "reachable": bool(live_status.get("reachable")),
+        "version": str(live_status.get("version") or ""),
         "started_at": ts,
     }
 
 
 def stop_managed_appium(port: int) -> dict[str, Any]:
-    """Stop only a Farm-managed Appium process; refuse to touch external servers."""
+    """Stop only a Farm-managed Appium process; refuse to touch external servers or ports < 4725."""
     target = _safe_int(port, field="port", minimum=APPIUM_PORT_START, maximum=APPIUM_PORT_END)
     if target is None:
         raise ValueError("Port is required.")
+    if target < MANAGED_APPIUM_PORT_START:
+        raise PermissionError(
+            f"Port {target} is reserved for external Appium instances "
+            f"(managed range is {MANAGED_APPIUM_PORT_START}–{MANAGED_APPIUM_PORT_END}); refusing to stop it."
+        )
     with wb.transaction() as db:
         ensure_schema(db)
         row = db.execute("SELECT * FROM farm_appium_pool WHERE port = ?", (target,)).fetchone()
         if not row or row["state"] != "managed" or not row["managed_pid"]:
             raise PermissionError(f"Port {target} is not a Farm-managed Appium process; refusing to stop it.")
         pid = int(row["managed_pid"])
-        proc = _MANAGED_APPIUM_PROCS.pop(target, None)
+        bound_device_id = str(row["device_id"] or "")
+        proc = _MANAGED_APPIUM_PROCS.get(target)
+        if proc is None and wb.process_exists(pid):
+            raise PermissionError(f"Managed Appium PID {pid} is not owned by this process handle.")
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        elif wb.process_exists(pid):
-            raise PermissionError(f"Managed Appium PID {pid} is not owned by this process handle.")
+                proc.wait(timeout=3)
+        _MANAGED_APPIUM_PROCS.pop(target, None)
         ts = _iso_utc()
         db.execute(
             """UPDATE farm_appium_pool
-                  SET state = 'free', managed_pid = NULL, device_id = '', lease_id = '', updated_at = ?
+                  SET state = 'free', managed_pid = NULL, device_id = '', lease_id = '', last_status_json = '{}', updated_at = ?
                 WHERE port = ?""",
             (ts, target),
         )
-    return {"port": target, "stopped": True, "stopped_at": ts}
+        if bound_device_id and db.execute("SELECT 1 FROM farm_devices WHERE id = ?", (bound_device_id,)).fetchone():
+            _record_event_locked(
+                db,
+                bound_device_id,
+                "appium_stopped",
+                summary=f"Stopped managed Appium on port {target} (PID {pid}).",
+                details={"port": target, "managed_pid": pid, "ownership": "managed"},
+                occurred_at=ts,
+            )
+    return {"port": target, "stopped": True, "ownership": "managed", "stopped_at": ts}
+
+
+def managed_appium_status(*, probe: bool = True) -> dict[str, Any]:
+    """Return ownership-explicit status separating Farm-managed (4725–4799) and external Appium instances."""
+    full = appium_status(probe=probe)
+    managed_ports = [p for p in full["ports"] if p.get("ownership") == "managed"]
+    external_ports = [p for p in full["ports"] if p.get("ownership") == "external"]
+    return {
+        "checked_at": full["checked_at"],
+        "managed_port_range": {"start": MANAGED_APPIUM_PORT_START, "end": MANAGED_APPIUM_PORT_END},
+        "appium_on_path": full["appium_on_path"],
+        "preview_mode": full["preview_mode"],
+        "managed_count": len(managed_ports),
+        "external_count": len(external_ports),
+        "managed_ports": managed_ports,
+        "external_ports": external_ports,
+        "ports": full["ports"],
+    }
 
 
 def appium_status(*, probe: bool = True) -> dict[str, Any]:
@@ -1622,13 +1945,19 @@ def appium_status(*, probe: bool = True) -> dict[str, Any]:
         live_status = probed_map.get(port, stored_status)
         if live_status.get("reachable"):
             any_reachable = True
+        state = str(row.get("state") or "free")
+        managed_pid = row.get("managed_pid")
+        ownership = _ownership_for_pool_row(state, managed_pid, port)
+        pid_alive = wb.process_exists(managed_pid) if (state == "managed" and managed_pid) else None
         ports_out.append({
             "port": port,
             "endpoint_url": str(row.get("endpoint_url") or f"http://127.0.0.1:{port}"),
-            "state": str(row.get("state") or "free"),
+            "state": state,
+            "ownership": ownership,
             "device_id": str(row.get("device_id") or ""),
             "lease_id": str(row.get("lease_id") or ""),
-            "managed_pid": row.get("managed_pid"),
+            "managed_pid": managed_pid,
+            "pid_alive": pid_alive,
             "reachable": bool(live_status.get("reachable")),
             "ready": bool(live_status.get("ready")),
             "version": str(live_status.get("version") or ""),
@@ -1638,13 +1967,16 @@ def appium_status(*, probe: bool = True) -> dict[str, Any]:
 
     if APPIUM_PORT_START not in seen_ports:
         default_status = probed_map.get(APPIUM_PORT_START, {"reachable": False, "ready": False, "version": "", "message": ""})
+        def_state = "external" if default_status.get("reachable") else "free"
         ports_out.insert(0, {
             "port": APPIUM_PORT_START,
             "endpoint_url": f"http://127.0.0.1:{APPIUM_PORT_START}",
-            "state": "external" if default_status.get("reachable") else "free",
+            "state": def_state,
+            "ownership": "external" if def_state == "external" else "external_reserved",
             "device_id": "",
             "lease_id": "",
             "managed_pid": None,
+            "pid_alive": None,
             "reachable": bool(default_status.get("reachable")),
             "ready": bool(default_status.get("ready")),
             "version": str(default_status.get("version") or ""),
@@ -1659,6 +1991,7 @@ def appium_status(*, probe: bool = True) -> dict[str, Any]:
     return {
         "checked_at": checked_at,
         "port_range": {"start": APPIUM_PORT_START, "end": APPIUM_PORT_END},
+        "managed_port_range": {"start": MANAGED_APPIUM_PORT_START, "end": MANAGED_APPIUM_PORT_END},
         "appium_on_path": bool(shutil.which("appium")),
         "preview_mode": bool(wb.PREVIEW_ONLY),
         "any_reachable": any_reachable,
@@ -1709,6 +2042,23 @@ def reap_stale_leases(*, now_iso: str = "") -> dict[str, Any]:
                             WHERE id = ?""",
                         (restored, now_str, device_id),
                     )
+                    _record_event_locked(
+                        db,
+                        device_id,
+                        "lease_reaped",
+                        summary=f"Stale lease '{lease_id}' expired and was reaped (restored to {restored}).",
+                        details={"lease_id": lease_id, "owner": str(row["owner"]), "appium_port": row["appium_port"], "availability": restored},
+                        occurred_at=now_str,
+                    )
+                    if dev["availability"] != restored:
+                        _record_event_locked(
+                            db,
+                            device_id,
+                            "readiness_changed",
+                            summary=f"Availability changed from {dev['availability']} to {restored} after lease reap.",
+                            details={"from": dev["availability"], "to": restored, "source": "lease_reap"},
+                            occurred_at=now_str,
+                        )
                 _free_pool_port_locked(db, row["appium_port"], lease_id=lease_id, ts=now_str)
                 reaped_ids.append(lease_id)
 
@@ -1787,6 +2137,25 @@ def acquire_lease(
                 WHERE id = ?""",
             (lease_id, port, _canonical_json(details), created_at, device["id"]),
         )
+        _record_event_locked(
+            db,
+            device["id"],
+            "lease_acquired",
+            summary=f"Lease acquired by '{clean_owner}' on Appium port {port}.",
+            details={"lease_id": lease_id, "owner": clean_owner, "appium_port": port, "expires_at": expires_at},
+            actor=clean_owner,
+            occurred_at=created_at,
+        )
+        if device["availability"] != "busy":
+            _record_event_locked(
+                db,
+                device["id"],
+                "readiness_changed",
+                summary=f"Availability changed from {device['availability']} to busy (lease {lease_id}).",
+                details={"from": device["availability"], "to": "busy", "source": "lease_acquire"},
+                actor=clean_owner,
+                occurred_at=created_at,
+            )
         row = db.execute("SELECT * FROM farm_leases WHERE id = ?", (lease_id,)).fetchone()
     return _row_to_lease(row)
 
@@ -1821,6 +2190,23 @@ def release_lease(lease_id: str, *, reason: str = "released") -> dict[str, Any]:
                     WHERE id = ?""",
                 (restored, ts, row["device_id"]),
             )
+            _record_event_locked(
+                db,
+                row["device_id"],
+                "lease_released",
+                summary=f"Lease '{lid}' released ({str(reason or 'released').strip()[:120]}).",
+                details={"lease_id": lid, "owner": str(row["owner"]), "reason": str(reason or "released").strip()[:120], "availability": restored},
+                occurred_at=ts,
+            )
+            if dev["availability"] != restored:
+                _record_event_locked(
+                    db,
+                    row["device_id"],
+                    "readiness_changed",
+                    summary=f"Availability changed from {dev['availability']} to {restored} after lease release.",
+                    details={"from": dev["availability"], "to": restored, "source": "lease_release"},
+                    occurred_at=ts,
+                )
         _free_pool_port_locked(db, row["appium_port"], lease_id=lid, ts=ts)
         updated = db.execute("SELECT * FROM farm_leases WHERE id = ?", (lid,)).fetchone()
     return _row_to_lease(updated)
@@ -1849,6 +2235,233 @@ def list_snapshots(device_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
     return [_row_to_snapshot(r) for r in rows]
 
 
+def list_device_events(device_id: str, *, limit: int = 100, event_type: str = "") -> list[dict[str, Any]]:
+    bounded = max(1, min(500, int(limit or 100)))
+    filt = str(event_type or "").strip()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _require_device_row(db, device_id)
+        if filt:
+            rows = db.execute(
+                """SELECT * FROM farm_device_events
+                    WHERE device_id = ? AND event_type = ?
+                    ORDER BY occurred_at DESC, rowid DESC
+                    LIMIT ?""",
+                (device_id, filt, bounded),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT * FROM farm_device_events
+                    WHERE device_id = ?
+                    ORDER BY occurred_at DESC, rowid DESC
+                    LIMIT ?""",
+                (device_id, bounded),
+            ).fetchall()
+    return [_row_to_event(r) for r in rows]
+
+
+def record_device_event(
+    device_ref: str,
+    event_type: str,
+    *,
+    summary: str = "",
+    details: dict[str, Any] | None = None,
+    actor: str = "",
+    allow_missing: bool = False,
+) -> dict[str, Any] | None:
+    """Record a lifecycle event against a device matched by ID, serial, or friendly name."""
+    ref = str(device_ref or "").strip()
+    if not ref:
+        if allow_missing:
+            return None
+        raise ValueError("Device reference is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT id FROM farm_devices WHERE id = ?", (ref,)).fetchone()
+        if not row:
+            row = db.execute(
+                "SELECT id FROM farm_devices WHERE serial = ? OR LOWER(friendly_name) = LOWER(?) LIMIT 1",
+                (ref, ref),
+            ).fetchone()
+        if not row:
+            if allow_missing:
+                return None
+            raise LookupError(f"Farm device '{ref}' was not found.")
+        return _record_event_locked(
+            db,
+            str(row["id"]),
+            event_type,
+            summary=summary,
+            details=details,
+            actor=actor,
+        )
+
+
+def list_account_aliases(device_id: str) -> list[dict[str, Any]]:
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _require_device_row(db, device_id)
+        rows = db.execute(
+            """SELECT * FROM farm_account_aliases
+                WHERE device_id = ?
+                ORDER BY app_id ASC, account_alias ASC""",
+            (device_id,),
+        ).fetchall()
+    return [_row_to_account_alias(r) for r in rows]
+
+
+def upsert_account_alias(device_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Create or update a per-device account alias and preparation status."""
+    if not isinstance(payload, dict):
+        raise ValueError("Account alias payload must be a JSON object.")
+    app_id = str(payload.get("app_id") or "").strip()[:120]
+    account_alias = str(payload.get("account_alias") or "").strip()[:120]
+    status = str(payload.get("status") or "unprepared").strip().lower()
+    notes = str(payload.get("notes") or "").strip()[:1000]
+    if not app_id:
+        raise ValueError("app_id is required.")
+    if not account_alias:
+        raise ValueError("account_alias is required.")
+    if status not in VALID_ACCOUNT_STATUSES:
+        raise ValueError(
+            f"Unsupported account status {status!r}. Choose one of: {', '.join(VALID_ACCOUNT_STATUSES)}."
+        )
+    ts = _iso_utc()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _require_device_row(db, device_id)
+        existing = db.execute(
+            """SELECT id FROM farm_account_aliases
+                WHERE device_id = ? AND app_id = ? AND account_alias = ?""",
+            (device_id, app_id, account_alias),
+        ).fetchone()
+        if existing:
+            rec_id = str(existing["id"])
+            db.execute(
+                """UPDATE farm_account_aliases
+                      SET status = ?, notes = ?, updated_at = ?
+                    WHERE id = ?""",
+                (status, notes, ts, rec_id),
+            )
+            created = False
+        else:
+            rec_id = f"facct-{uuid.uuid4().hex[:12]}"
+            db.execute(
+                """INSERT INTO farm_account_aliases
+                   (id, device_id, app_id, account_alias, status, notes, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (rec_id, device_id, app_id, account_alias, status, notes, ts),
+            )
+            created = True
+        row = db.execute("SELECT * FROM farm_account_aliases WHERE id = ?", (rec_id,)).fetchone()
+        _record_event_locked(
+            db,
+            device_id,
+            "account_updated",
+            summary=f"Account '{account_alias}' for '{app_id}' marked {status}.",
+            details={"app_id": app_id, "account_alias": account_alias, "status": status, "created": created},
+            occurred_at=ts,
+        )
+    return _row_to_account_alias(row), created
+
+
+def assign_device_role(
+    device_id: str,
+    role: str,
+    *,
+    scenario_id: str = "",
+    actor: str = "practitioner",
+    replace: bool = True,
+) -> dict[str, Any]:
+    """Assign (or clear) a Canvas scenario role against an authoritative Farm device."""
+    clean_role = str(role or "").strip()[:80]
+    clean_scenario = str(scenario_id or "").strip()[:120]
+    clean_actor = str(actor or "practitioner").strip()[:120] or "practitioner"
+    ts = _iso_utc()
+    replaced_device_id = ""
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        if clean_role and current["archived"]:
+            raise ValueError(f"Device '{current['friendly_name'] or device_id}' is archived and cannot be assigned a role.")
+
+        if clean_role:
+            others = db.execute(
+                "SELECT * FROM farm_devices WHERE id != ? AND archived = 0",
+                (device_id,),
+            ).fetchall()
+            for orow in others:
+                odev = _row_to_device(orow)
+                rmeta = odev.get("canvas_role_meta") or {}
+                other_role = str(odev.get("canvas_role") or "").strip()
+                other_scenario = str(rmeta.get("scenario_id") or "").strip()
+                if other_role.casefold() == clean_role.casefold() and other_scenario == clean_scenario:
+                    if not replace:
+                        raise wb.ConflictError(
+                            f"Role '{clean_role}' is already assigned to '{odev['friendly_name'] or odev['id']}'."
+                        )
+                    replaced_device_id = odev["id"]
+                    cleared_details = dict(odev["details"])
+                    cleared_details["canvas_role"] = ""
+                    cleared_details.pop("canvas_role_meta", None)
+                    db.execute(
+                        "UPDATE farm_devices SET details_json = ?, updated_at = ? WHERE id = ?",
+                        (_canonical_json(cleared_details), ts, odev["id"]),
+                    )
+                    _record_event_locked(
+                        db,
+                        odev["id"],
+                        "role_assigned",
+                        summary=f"Role '{clean_role}' reassigned to '{current['friendly_name'] or device_id}'.",
+                        details={"role": "", "previous_role": clean_role, "scenario_id": clean_scenario, "reassigned_to": device_id},
+                        actor=clean_actor,
+                        occurred_at=ts,
+                    )
+
+        details = dict(current["details"])
+        prev_role = str(current.get("canvas_role") or "")
+        if clean_role:
+            details["canvas_role"] = clean_role
+            details["canvas_role_meta"] = {
+                "role": clean_role,
+                "scenario_id": clean_scenario,
+                "assigned_at": ts,
+                "assigned_by": clean_actor,
+            }
+            summary = (
+                f"Assigned Canvas role '{clean_role}'"
+                + (f" for scenario '{clean_scenario}'." if clean_scenario else ".")
+            )
+        else:
+            details["canvas_role"] = ""
+            details.pop("canvas_role_meta", None)
+            summary = f"Cleared Canvas role '{prev_role}'." if prev_role else "Cleared Canvas role."
+
+        db.execute(
+            "UPDATE farm_devices SET details_json = ?, updated_at = ? WHERE id = ?",
+            (_canonical_json(details), ts, device_id),
+        )
+        _record_event_locked(
+            db,
+            device_id,
+            "role_assigned",
+            summary=summary,
+            details={"role": clean_role, "previous_role": prev_role, "scenario_id": clean_scenario, "replaced_device_id": replaced_device_id},
+            actor=clean_actor,
+            occurred_at=ts,
+        )
+        updated = _row_to_device(_require_device_row(db, device_id))
+
+    return {
+        "device": updated,
+        "role": clean_role,
+        "scenario_id": clean_scenario,
+        "replaced_device_id": replaced_device_id,
+        "assigned_at": ts,
+    }
+
+
 def get_summary() -> dict[str, Any]:
     reap_stale_leases()
     with wb.transaction() as db:
@@ -1857,7 +2470,10 @@ def get_summary() -> dict[str, Any]:
         active_leases = db.execute("SELECT COUNT(*) FROM farm_leases WHERE status = 'active'").fetchone()[0]
         profiles_count = db.execute("SELECT COUNT(*) FROM farm_prep_profiles").fetchone()[0]
         allocated_ports = db.execute("SELECT COUNT(*) FROM farm_appium_pool WHERE state IN ('allocated', 'managed')").fetchone()[0]
+        managed_ports = db.execute("SELECT COUNT(*) FROM farm_appium_pool WHERE state = 'managed'").fetchone()[0]
         external_ports = db.execute("SELECT COUNT(*) FROM farm_appium_pool WHERE state = 'external'").fetchone()[0]
+        events_count = db.execute("SELECT COUNT(*) FROM farm_device_events").fetchone()[0]
+        accounts_count = db.execute("SELECT COUNT(*) FROM farm_account_aliases").fetchone()[0]
     active_rows = [d for d in all_rows if not d["archived"]]
     return {
         "total": len(active_rows),
@@ -1872,7 +2488,10 @@ def get_summary() -> dict[str, Any]:
         "active_leases": int(active_leases),
         "profiles_count": int(profiles_count),
         "appium_ports_allocated": int(allocated_ports),
+        "appium_ports_managed": int(managed_ports),
         "appium_ports_external": int(external_ports),
+        "events_count": int(events_count),
+        "accounts_count": int(accounts_count),
         "adb_available": bool(shutil.which("adb")),
         "preview_mode": bool(wb.PREVIEW_ONLY),
         "checked_at": _iso_utc(),

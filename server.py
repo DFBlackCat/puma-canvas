@@ -406,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/farm/avds":
-            self._call_avd_manager("list_all_avds", avd_home=wb.DATA / "farm-avds", include_host=True)
+            self._call_avd_manager_list()
             return
 
         m_avd_snaps = re.fullmatch(r"/api/farm/avds/([^/]+)/snapshots", route)
@@ -419,6 +419,27 @@ class Handler(BaseHTTPRequestHandler):
             if raw_port not in (None, ""):
                 kwargs["port"] = int(raw_port)
             self._call_avd_manager("list_snapshots", **kwargs)
+            return
+
+        m_farm_history = re.fullmatch(r"/api/farm/devices/([^/]+)/history", route)
+        if m_farm_history:
+            dev_id = unquote(m_farm_history.group(1))
+            raw_limit = query.get("limit")
+            limit = 100 if raw_limit in (None, "") else int(raw_limit)
+            event_type = str(query.get("event_type") or "").strip()
+            self._json({
+                "device_id": dev_id,
+                "events": farm_service.list_device_events(dev_id, limit=limit, event_type=event_type),
+            })
+            return
+
+        m_farm_accounts = re.fullmatch(r"/api/farm/devices/([^/]+)/accounts", route)
+        if m_farm_accounts:
+            dev_id = unquote(m_farm_accounts.group(1))
+            self._json({
+                "device_id": dev_id,
+                "accounts": farm_service.list_account_aliases(dev_id),
+            })
             return
 
         m_farm_apps = re.fullmatch(r"/api/farm/devices/([^/]+)/apps", route)
@@ -871,7 +892,42 @@ class Handler(BaseHTTPRequestHandler):
                 f"Preview mode is isolated and execution-disabled: '{action_name}' cannot run on devices in preview mode."
             )
 
-    def _call_avd_manager(self, func_name: str, *args, status: int = 200, **kwargs) -> None:
+    def _call_avd_manager_list(self) -> None:
+        import importlib
+        import inspect
+        try:
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json({"error": "AVD manager module is not available in this build.", "available": False}, 501)
+            return
+        fn = getattr(avd_manager, "list_all_avds", None)
+        kwargs: dict = {"avd_home": wb.DATA / "farm-avds", "include_host": True}
+        if callable(fn):
+            try:
+                sig = inspect.signature(fn)
+                if "registry_path" in sig.parameters:
+                    kwargs["registry_path"] = wb.DATA / "farm_avd_roots.json"
+            except (TypeError, ValueError):
+                pass
+        self._call_avd_manager("list_all_avds", **kwargs)
+
+    def _resolve_farm_avd_home(self, avd_name: str) -> Path:
+        default_home = wb.DATA / "farm-avds"
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+            resolver = getattr(avd_manager, "resolve_farm_avd_home", None)
+            if callable(resolver):
+                return resolver(
+                    avd_name,
+                    default_home,
+                    registry_path=wb.DATA / "farm_avd_roots.json",
+                )
+        except (ImportError, ValueError, RuntimeError):
+            pass
+        return default_home
+
+    def _call_avd_manager(self, func_name: str, *args, status: int = 200, **kwargs) -> bool:
         try:
             import importlib
             avd_manager = importlib.import_module("puma_canvas.avd_manager")
@@ -883,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
                 501,
             )
-            return
+            return False
         fn = getattr(avd_manager, func_name, None)
         if not callable(fn):
             self._json(
@@ -893,20 +949,21 @@ class Handler(BaseHTTPRequestHandler):
                 },
                 501,
             )
-            return
+            return False
         safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
         avd_exc = getattr(avd_manager, "AvdError", RuntimeError)
         try:
             result = fn(*args, **kwargs)
         except safety_exc as err:
             self._json({"error": str(err)}, 403)
-            return
+            return False
         except avd_exc as err:
             self._json({"error": str(err)}, 400)
-            return
+            return False
         if isinstance(result, list) and func_name == "list_snapshots":
             result = {"snapshots": result}
         self._json(result, status)
+        return True
 
     def _post(self, route: str, query: dict) -> None:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
@@ -2137,6 +2194,42 @@ class Handler(BaseHTTPRequestHandler):
         elif re.fullmatch(r"/api/farm/devices/([^/]+)/check-profile", route):
             dev_id = unquote(route.split("/")[4])
             self._json(farm_service.evaluate_prep_profile(dev_id, str(body.get("profile_id") or "")))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/accounts", route):
+            dev_id = unquote(route.split("/")[4])
+            record, created = farm_service.upsert_account_alias(dev_id, body)
+            self._json({"account": record, "created": created}, 201 if created else 200)
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/assign-role", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(
+                farm_service.assign_device_role(
+                    dev_id,
+                    str(body.get("role") or ""),
+                    scenario_id=str(body.get("scenario_id") or ""),
+                    actor=str(body.get("actor") or "practitioner"),
+                    replace=body.get("replace", True) is not False,
+                )
+            )
+        elif route == "/api/farm/appium/start":
+            if self.server.preview:
+                raise PermissionError("Managed Appium servers cannot be started in demonstration mode.")
+            raw_port = body.get("port")
+            port_val = None if raw_port in (None, "") else int(raw_port)
+            raw_wait = body.get("wait_ready_s")
+            wait_s = 0.0 if raw_wait in (None, "") else float(raw_wait)
+            self._json(
+                farm_service.start_managed_appium(
+                    port=port_val,
+                    device_id=str(body.get("device_id") or ""),
+                    use_drivers=str(body.get("use_drivers") or ""),
+                    wait_ready_s=wait_s,
+                ),
+                201,
+            )
+        elif route == "/api/farm/appium/stop":
+            raw_port = body.get("port")
+            if raw_port in (None, ""):
+                raise ValueError("Provide the managed Appium port to stop.")
+            self._json(farm_service.stop_managed_appium(int(raw_port)))
         elif route == "/api/farm/leases/acquire":
             ttl = body.get("ttl_seconds")
             pref_port = body.get("preferred_port")
@@ -2181,15 +2274,31 @@ class Handler(BaseHTTPRequestHandler):
                 kwargs["port"] = int(body["port"])
             if isinstance(body.get("headless"), bool):
                 kwargs["headless"] = body["headless"]
-            self._call_avd_manager("start_avd", avd_name, wb.DATA / "farm-avds", **kwargs)
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            if self._call_avd_manager("start_avd", avd_name, avd_home, **kwargs):
+                farm_service.record_device_event(
+                    avd_name,
+                    "avd_started",
+                    summary=f"Started AVD '{avd_name}' from '{avd_home}'.",
+                    details={"avd_name": avd_name, "avd_home": str(avd_home), "port": kwargs.get("port")},
+                    allow_missing=True,
+                )
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/stop", route):
             avd_name = unquote(route.split("/")[4])
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
                 raise ValueError("Invalid AVD name.")
-            kwargs = {"avd_home": wb.DATA / "farm-avds", "name": avd_name}
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            kwargs = {"avd_home": avd_home, "name": avd_name}
             if body.get("port") not in (None, ""):
                 kwargs["port"] = int(body["port"])
-            self._call_avd_manager("stop_avd", **kwargs)
+            if self._call_avd_manager("stop_avd", **kwargs):
+                farm_service.record_device_event(
+                    avd_name,
+                    "avd_stopped",
+                    summary=f"Stopped AVD '{avd_name}'.",
+                    details={"avd_name": avd_name, "avd_home": str(avd_home), "port": kwargs.get("port")},
+                    allow_missing=True,
+                )
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
             avd_name = unquote(route.split("/")[4])
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
@@ -2200,9 +2309,23 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("port") not in (None, ""):
                 kwargs["port"] = int(body["port"])
             if action == "restore":
-                self._call_avd_manager("load_snapshot", snap_name, **kwargs)
+                if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
+                    farm_service.record_device_event(
+                        avd_name,
+                        "snapshot_restored",
+                        summary=f"Restored AVD snapshot '{snap_name}' on '{avd_name}'.",
+                        details={"avd_name": avd_name, "snapshot_name": snap_name, "port": kwargs.get("port")},
+                        allow_missing=True,
+                    )
             else:
-                self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs)
+                if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
+                    farm_service.record_device_event(
+                        avd_name,
+                        "snapshot_saved",
+                        summary=f"Saved AVD snapshot '{snap_name}' on '{avd_name}'.",
+                        details={"avd_name": avd_name, "snapshot_name": snap_name, "port": kwargs.get("port")},
+                        allow_missing=True,
+                    )
         else:
             self._json({"error": "Action not found."}, 404)
 
@@ -2265,6 +2388,23 @@ def _port_error(error: OSError, port: int, preview: bool) -> str:
     return result
 
 
+def configure_device_provider(*, preview: bool = False, disable_farm_provider: bool = False) -> str:
+    """Register FarmDeviceProvider when Farm is enabled, or keep LocalAdbDeviceProvider for standalone mode."""
+    from puma_canvas import device_provider as dp
+    env_off = os.environ.get("PUMA_DISABLE_FARM_PROVIDER", "").strip().lower() in {"1", "true", "yes", "on"}
+    if preview or disable_farm_provider or env_off:
+        dp.reset_device_provider()
+        return "local_adb"
+    try:
+        from puma_canvas import farm_provider
+        farm_service.ensure_schema()
+        farm_provider.install_farm_provider(service=farm_service)
+        return "farm"
+    except Exception:
+        dp.reset_device_provider()
+        return "local_adb"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=None,
@@ -2273,6 +2413,8 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--preview", action="store_true", help="Run an isolated demo with physical execution disabled")
     parser.add_argument("--native-only", action="store_true", help="Require a verified public Native installation")
+    parser.add_argument("--standalone-provider", action="store_true",
+                        help="Use LocalAdbDeviceProvider instead of registering FarmDeviceProvider")
     args = parser.parse_args()
     if wb.CANVAS_RELEASE_STAGE == "offline_v1" and not args.preview:
         parser.error("This Canvas release is offline only. Use the Demo launcher. Physical execution is deferred.")
@@ -2340,6 +2482,11 @@ def main() -> None:
                 stack.callback(scheduled_stop.set)
         else:
             wb.setup()
+        active_provider = configure_device_provider(
+            preview=args.preview,
+            disable_farm_provider=args.standalone_provider,
+        )
+        server.active_provider = active_provider
         worker = None
         if not args.preview:
             worker = threading.Thread(target=wb.worker, name="puma-worker")

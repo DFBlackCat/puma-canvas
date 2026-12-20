@@ -2062,6 +2062,25 @@ const farmWorkspace = createFarmWorkspace({
     void journalWorkspace?.open?.({ tab: "timeline", deviceId });
   },
   onDevicesChanged: refreshDevicesAndReconciliations,
+  onRoleAssigned: (deviceId, roleLabel) => {
+    const cleanRole = String(roleLabel || "").trim();
+    if (!cleanRole || !state.scenario) return;
+    if (!Array.isArray(state.scenario.phone_roles)) state.scenario.phone_roles = [];
+    const existing = state.scenario.phone_roles.find(
+      (r) => String(r.label || "").trim().toLowerCase() === cleanRole.toLowerCase()
+    );
+    if (existing) {
+      existing.device_id = deviceId;
+    } else {
+      state.scenario.phone_roles.push({
+        role_id: "r-" + (globalThis.crypto?.randomUUID?.() || `${Date.now()}`),
+        label: cleanRole,
+        device_id: deviceId,
+        platform: "android",
+      });
+    }
+    if (typeof renderCanvas === "function") renderCanvas();
+  },
 });
 
 function openExecutionInspector(run, history, focusNodeId, opts) {

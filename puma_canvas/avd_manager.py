@@ -516,6 +516,7 @@ def _parse_single_avd_ini(ini_path: Path, *, isolated: bool, source: str) -> dic
         "snapshot_present": config.get("snapshot.present", "").casefold() == "yes",
         "ini_path": str(ini_path.resolve(strict=False)),
         "avd_dir": str(avd_dir.resolve(strict=False)),
+        "avd_home": str(ini_path.parent.resolve(strict=False)),
         "config_present": (avd_dir / "config.ini").is_file(),
         "farm_managed": bool(managed_marker),
         "isolated": bool(isolated and not is_named_protected),
@@ -539,13 +540,67 @@ def _parse_ram_mb(raw: str) -> int | None:
     return amount
 
 
+def discover_extra_farm_avd_homes(
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    *,
+    registry_path: str | Path | None = None,
+    host_avd_home: str | Path | None = None,
+) -> list[Path]:
+    """Return validated, non-host extra isolated Farm AVD root directories.
+
+    Reads explicit ``extra_avd_homes``, the ``PUMA_FARM_AVD_DIRS`` environment
+    variable (delimited by ``os.pathsep``), and an optional JSON registry file
+    containing either a list of directory paths or ``{"roots": [...]}``.
+    """
+    host_dir = (
+        Path(host_avd_home).expanduser().resolve(strict=False)
+        if host_avd_home is not None
+        else discover_host_avd_home()
+    )
+    raw_items: list[str | Path] = []
+    if extra_avd_homes:
+        raw_items.extend(extra_avd_homes)
+    env_dirs = os.environ.get("PUMA_FARM_AVD_DIRS", "").strip()
+    if env_dirs:
+        raw_items.extend(part.strip() for part in env_dirs.split(os.pathsep) if part.strip())
+    if registry_path is not None:
+        reg_file = Path(registry_path).expanduser().resolve(strict=False)
+        if reg_file.is_file():
+            try:
+                loaded = json.loads(reg_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    raw_items.extend(str(p).strip() for p in loaded if str(p).strip())
+                elif isinstance(loaded, dict) and isinstance(loaded.get("roots"), list):
+                    raw_items.extend(str(p).strip() for p in loaded["roots"] if str(p).strip())
+            except (OSError, json.JSONDecodeError):
+                pass
+
+    resolved_roots: list[Path] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        root = Path(text).expanduser().resolve(strict=False)
+        key = str(root).casefold()
+        if key in seen:
+            continue
+        if _is_within(root, host_dir) or _is_within(host_dir, root):
+            continue
+        seen.add(key)
+        resolved_roots.append(root)
+    return resolved_roots
+
+
 def list_avds(
     avd_home: str | Path | None = None,
     *,
     include_host: bool = True,
     host_avd_home: str | Path | None = None,
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    registry_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """List isolated Farm AVDs and optionally read-only host AVDs."""
+    """List isolated Farm AVDs (default and extra roots) and optionally read-only host AVDs."""
     results: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
     host_dir = (
@@ -571,6 +626,22 @@ def list_avds(
                     )
                 )
 
+    for extra_dir in discover_extra_farm_avd_homes(
+        extra_avd_homes,
+        registry_path=registry_path,
+        host_avd_home=host_dir,
+    ):
+        if not extra_dir.is_dir():
+            continue
+        for ini_path in sorted(extra_dir.glob("*.ini")):
+            if not ini_path.is_file():
+                continue
+            key = str(ini_path.resolve(strict=False)).casefold()
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            results.append(_parse_single_avd_ini(ini_path, isolated=True, source="farm_extra"))
+
     if include_host and host_dir.is_dir():
         for ini_path in sorted(host_dir.glob("*.ini")):
             if not ini_path.is_file():
@@ -582,6 +653,29 @@ def list_avds(
             results.append(_parse_single_avd_ini(ini_path, isolated=False, source="host"))
 
     return results
+
+
+def resolve_farm_avd_home(
+    name: str,
+    default_avd_home: str | Path,
+    *,
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    registry_path: str | Path | None = None,
+    host_avd_home: str | Path | None = None,
+) -> Path:
+    """Resolve the isolated AVD root containing disposable AVD ``name``."""
+    safe_name = _validate_avd_name(name)
+    default_dir = _ensure_isolated_avd_home(default_avd_home, host_avd_home=host_avd_home)
+    if (default_dir / f"{safe_name}.ini").is_file():
+        return default_dir
+    for extra_dir in discover_extra_farm_avd_homes(
+        extra_avd_homes,
+        registry_path=registry_path,
+        host_avd_home=host_avd_home,
+    ):
+        if (extra_dir / f"{safe_name}.ini").is_file():
+            return _ensure_isolated_avd_home(extra_dir, host_avd_home=host_avd_home)
+    return default_dir
 
 
 def _resolve_system_image(
@@ -1559,11 +1653,25 @@ def list_all_avds(
     *,
     include_host: bool = True,
     host_avd_home: str | Path | None = None,
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    registry_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Service helper returning grouped Farm and read-only host AVD records."""
-    avds = list_avds(avd_home=avd_home, include_host=include_host, host_avd_home=host_avd_home)
+    avds = list_avds(
+        avd_home=avd_home,
+        include_host=include_host,
+        host_avd_home=host_avd_home,
+        extra_avd_homes=extra_avd_homes,
+        registry_path=registry_path,
+    )
+    extra_roots = discover_extra_farm_avd_homes(
+        extra_avd_homes,
+        registry_path=registry_path,
+        host_avd_home=host_avd_home,
+    )
     return {
         "avd_home": str(Path(avd_home).expanduser().resolve(strict=False)) if avd_home else "",
+        "extra_avd_homes": [str(p) for p in extra_roots],
         "host_avd_home": str(
             Path(host_avd_home).expanduser().resolve(strict=False)
             if host_avd_home is not None
@@ -1582,10 +1690,17 @@ def build_service_payload(
     sdk_root: str | Path | None = None,
     include_host: bool = True,
     probe_accel: bool = False,
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    registry_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Combined JSON-serialisable AVD service payload for Farm API routes."""
     status = get_sdk_status(sdk_root=sdk_root, probe_accel=probe_accel)
-    inventory = list_all_avds(avd_home=avd_home, include_host=include_host)
+    inventory = list_all_avds(
+        avd_home=avd_home,
+        include_host=include_host,
+        extra_avd_homes=extra_avd_homes,
+        registry_path=registry_path,
+    )
     return {
         "environment_kind": "virtual",
         "sdk": status["sdk"],
@@ -1600,9 +1715,17 @@ def get_avd_farm_overview(
     *,
     sdk_root: str | Path | None = None,
     include_host: bool = True,
+    extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
+    registry_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Alias for ``build_service_payload`` for Farm route integration."""
-    return build_service_payload(avd_home=avd_home, sdk_root=sdk_root, include_host=include_host)
+    return build_service_payload(
+        avd_home=avd_home,
+        sdk_root=sdk_root,
+        include_host=include_host,
+        extra_avd_homes=extra_avd_homes,
+        registry_path=registry_path,
+    )
 
 
 __all__ = [
@@ -1621,6 +1744,7 @@ __all__ = [
     "create_disposable_avd",
     "delete_disposable_avd",
     "delete_snapshot",
+    "discover_extra_farm_avd_homes",
     "discover_host_avd_home",
     "discover_sdk",
     "get_avd_farm_overview",
@@ -1634,6 +1758,7 @@ __all__ = [
     "load_snapshot",
     "parse_snapshot_list",
     "recommended_max_concurrent_avds",
+    "resolve_farm_avd_home",
     "save_snapshot",
     "start_avd",
     "stop_avd",
