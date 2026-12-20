@@ -1,24 +1,24 @@
 {
-  "id": "bp-builtin-wade-tony-torture-test",
+  "id": "bp-builtin-two-phone-multi-app-workflow",
   "book_id": "book-multi-device",
   "category": "Multi-device communication",
-  "name": "Wade & Tony multi-app torture test (18 stages)",
-  "description": "Long two-phone forensic stress test alternating Wade Wilson and Tony Stark across Snapchat (text, camera flip, in-chat snaps), Google Chrome (new tabs, bookmarks, incognito), Google Maps (place search, driving & cycling directions), and Open Camera (rear/front/zoom photos and video). Fault-tolerant edges keep all 18 stages moving even if one action hits a UI quirk.",
+  "name": "Two-phone multi-app workflow (18 stages)",
+  "description": "Eighteen-stage two-phone workflow alternating Phone A and Phone B across Snapchat (messages, camera flip, in-chat snaps), Google Chrome (new tabs, bookmarks, incognito), Google Maps (place search, driving and cycling directions), and Open Camera (rear, front, and zoomed photos plus video). Fault-tolerant edges keep all 18 stages moving even if one action stops early.",
   "version": "1.0",
-  "author": "PUMA Research",
+  "author": "PUMA Canvas",
   "builtin": true,
   "roles": [
     {
-      "id": "wade",
-      "label": "Wade Wilson phone",
+      "id": "phone_a",
+      "label": "Phone A",
       "capabilities": [
         "android",
         "network"
       ]
     },
     {
-      "id": "tony",
-      "label": "Tony Stark phone",
+      "id": "phone_b",
+      "label": "Phone B",
       "capabilities": [
         "android",
         "network"
@@ -27,18 +27,18 @@
   ],
   "steps": [
     {
-      "id": "s01_wade_open",
+      "id": "s01_phone_a_open",
       "kind": "action",
-      "role_id": "wade",
-      "target_role_id": "tony",
+      "role_id": "phone_a",
+      "target_role_id": "phone_b",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Wade opens torture test chat",
+      "label": "Phone A opens chat thread",
       "x": 0,
       "y": 0,
       "inputs": {
-        "conversation": "{{bp_in.tony_contact}}",
-        "message": "Yo Tony, starting the 18-stage multi-app torture test — confirm you got this."
+        "conversation": "{{bp_in.phone_b_contact}}",
+        "message": "Hi Sam, starting the 18-stage multi-app workflow — confirm you got this."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -51,18 +51,18 @@
       }
     },
     {
-      "id": "s02_tony_reply",
+      "id": "s02_phone_b_reply",
       "kind": "action",
-      "role_id": "tony",
-      "target_role_id": "wade",
+      "role_id": "phone_b",
+      "target_role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Tony replies before Chrome",
+      "label": "Phone B replies before Chrome",
       "x": 280,
       "y": 220,
       "inputs": {
-        "conversation": "{{bp_in.wade_contact}}",
-        "message": "Loud and clear Wade. Pulling up the briefing pages in Chrome now."
+        "conversation": "{{bp_in.phone_a_contact}}",
+        "message": "Got it, Alex. Opening the reference pages in Chrome now."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -75,12 +75,12 @@
       }
     },
     {
-      "id": "s03a_wade_chrome_new",
+      "id": "s03a_phone_a_chrome_new",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "google_chrome",
       "action_id": "visit_url_new_tab",
-      "label": "Wade opens primary URL tab",
+      "label": "Phone A opens primary URL tab",
       "x": 560,
       "y": 0,
       "inputs": {
@@ -97,12 +97,12 @@
       }
     },
     {
-      "id": "s03b_tony_chrome_new",
+      "id": "s03b_phone_b_chrome_new",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "google_chrome",
       "action_id": "visit_url_new_tab",
-      "label": "Tony opens secondary URL tab",
+      "label": "Phone B opens secondary URL tab",
       "x": 560,
       "y": 220,
       "inputs": {
@@ -119,12 +119,12 @@
       }
     },
     {
-      "id": "s04a_wade_bookmark",
+      "id": "s04a_phone_a_bookmark",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "google_chrome",
       "action_id": "bookmark_page",
-      "label": "Wade bookmarks tab 1",
+      "label": "Phone A bookmarks tab 1",
       "x": 840,
       "y": 0,
       "inputs": {
@@ -141,12 +141,12 @@
       }
     },
     {
-      "id": "s04b_tony_incognito",
+      "id": "s04b_phone_b_incognito",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "google_chrome",
       "action_id": "visit_url_incognito",
-      "label": "Tony visits incognito URL",
+      "label": "Phone B visits incognito URL",
       "x": 840,
       "y": 220,
       "inputs": {
@@ -163,17 +163,17 @@
       }
     },
     {
-      "id": "s05_wade_share_url",
+      "id": "s05_phone_a_share_url",
       "kind": "action",
-      "role_id": "wade",
-      "target_role_id": "tony",
+      "role_id": "phone_a",
+      "target_role_id": "phone_b",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Wade shares bookmarked URL",
+      "label": "Phone A shares bookmarked URL",
       "x": 1120,
       "y": 0,
       "inputs": {
-        "conversation": "{{bp_in.tony_contact}}",
+        "conversation": "{{bp_in.phone_b_contact}}",
         "message": "Bookmarked {{bp_in.primary_url}} on my handset — did your incognito page load okay?"
       },
       "timing": {
@@ -187,17 +187,17 @@
       }
     },
     {
-      "id": "s06_tony_meetup",
+      "id": "s06_phone_b_meetup",
       "kind": "action",
-      "role_id": "tony",
-      "target_role_id": "wade",
+      "role_id": "phone_b",
+      "target_role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Tony checks in before Maps",
+      "label": "Phone B checks in before Maps",
       "x": 1400,
       "y": 220,
       "inputs": {
-        "conversation": "{{bp_in.wade_contact}}",
+        "conversation": "{{bp_in.phone_a_contact}}",
         "message": "Incognito loaded cleanly. Looking up {{bp_in.destination_b}} in Google Maps next."
       },
       "timing": {
@@ -211,12 +211,12 @@
       }
     },
     {
-      "id": "s07a_wade_maps_search",
+      "id": "s07a_phone_a_maps_search",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "google_maps",
       "action_id": "search_place",
-      "label": "Wade searches destination A",
+      "label": "Phone A searches destination A",
       "x": 1680,
       "y": 0,
       "inputs": {
@@ -233,12 +233,12 @@
       }
     },
     {
-      "id": "s07b_tony_maps_search",
+      "id": "s07b_phone_b_maps_search",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "google_maps",
       "action_id": "search_place",
-      "label": "Tony searches destination B",
+      "label": "Phone B searches destination B",
       "x": 1680,
       "y": 220,
       "inputs": {
@@ -255,12 +255,12 @@
       }
     },
     {
-      "id": "s08a_wade_directions",
+      "id": "s08a_phone_a_directions",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "google_maps",
       "action_id": "get_directions",
-      "label": "Wade driving directions",
+      "label": "Phone A driving directions",
       "x": 1960,
       "y": 0,
       "inputs": {
@@ -278,12 +278,12 @@
       }
     },
     {
-      "id": "s08b_tony_directions",
+      "id": "s08b_phone_b_directions",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "google_maps",
       "action_id": "get_directions",
-      "label": "Tony cycling directions",
+      "label": "Phone B cycling directions",
       "x": 1960,
       "y": 220,
       "inputs": {
@@ -301,18 +301,18 @@
       }
     },
     {
-      "id": "s09_wade_maps_msg",
+      "id": "s09_phone_a_maps_msg",
       "kind": "action",
-      "role_id": "wade",
-      "target_role_id": "tony",
+      "role_id": "phone_a",
+      "target_role_id": "phone_b",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Wade updates chat from Maps",
+      "label": "Phone A updates chat from Maps",
       "x": 2240,
       "y": 0,
       "inputs": {
-        "conversation": "{{bp_in.tony_contact}}",
-        "message": "Driving route to {{bp_in.destination_a}} is up. Capturing bench photos and a short clip in Open Camera."
+        "conversation": "{{bp_in.phone_b_contact}}",
+        "message": "Driving route to {{bp_in.destination_a}} is up. Taking sample photos and a short clip in Open Camera."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -325,12 +325,12 @@
       }
     },
     {
-      "id": "s10a_wade_rear_photo",
+      "id": "s10a_phone_a_rear_photo",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "open_camera",
       "action_id": "take_picture",
-      "label": "Wade rear camera photo",
+      "label": "Phone A rear camera photo",
       "x": 2520,
       "y": 0,
       "inputs": {
@@ -348,12 +348,12 @@
       }
     },
     {
-      "id": "s10b_tony_front_photo",
+      "id": "s10b_phone_b_front_photo",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "open_camera",
       "action_id": "take_picture",
-      "label": "Tony front camera photo",
+      "label": "Phone B front camera photo",
       "x": 2520,
       "y": 220,
       "inputs": {
@@ -371,12 +371,12 @@
       }
     },
     {
-      "id": "s11a_wade_video",
+      "id": "s11a_phone_a_video",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "open_camera",
       "action_id": "take_video",
-      "label": "Wade records 4s video",
+      "label": "Phone A records 4s video",
       "x": 2800,
       "y": 0,
       "inputs": {
@@ -395,12 +395,12 @@
       }
     },
     {
-      "id": "s11b_tony_rear_zoom",
+      "id": "s11b_phone_b_rear_zoom",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "open_camera",
       "action_id": "take_picture",
-      "label": "Tony rear zoomed photo",
+      "label": "Phone B rear zoomed photo",
       "x": 2800,
       "y": 220,
       "inputs": {
@@ -418,12 +418,12 @@
       }
     },
     {
-      "id": "s12_wade_flip_cam",
+      "id": "s12_phone_a_flip_cam",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "flip_camera",
-      "label": "Wade flips Snapchat camera",
+      "label": "Phone A flips Snapchat camera",
       "x": 3080,
       "y": 0,
       "inputs": {},
@@ -438,18 +438,18 @@
       }
     },
     {
-      "id": "s13_wade_snap_chat",
+      "id": "s13_phone_a_snap_chat",
       "kind": "action",
-      "role_id": "wade",
-      "target_role_id": "tony",
+      "role_id": "phone_a",
+      "target_role_id": "phone_b",
       "app_id": "snapchat",
       "action_id": "send_snap_in_chat",
-      "label": "Wade sends in-chat snap",
+      "label": "Phone A sends in-chat snap",
       "x": 3360,
       "y": 0,
       "inputs": {
-        "conversation": "{{bp_in.tony_contact}}",
-        "caption": "Bench snap from Wade (Stage 13)"
+        "conversation": "{{bp_in.phone_b_contact}}",
+        "caption": "Sample snap from Phone A (Stage 13)"
       },
       "timing": {
         "delay_before_ms": 0,
@@ -462,18 +462,18 @@
       }
     },
     {
-      "id": "s14_tony_snap_reply",
+      "id": "s14_phone_b_snap_reply",
       "kind": "action",
-      "role_id": "tony",
-      "target_role_id": "wade",
+      "role_id": "phone_b",
+      "target_role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Tony acknowledges snap",
+      "label": "Phone B acknowledges snap",
       "x": 3640,
       "y": 220,
       "inputs": {
-        "conversation": "{{bp_in.wade_contact}}",
-        "message": "Got your snap Wade — sending an in-chat snap right back."
+        "conversation": "{{bp_in.phone_a_contact}}",
+        "message": "Got your snap, Alex — sending a reply snap now."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -486,18 +486,18 @@
       }
     },
     {
-      "id": "s15_tony_snap_chat",
+      "id": "s15_phone_b_snap_chat",
       "kind": "action",
-      "role_id": "tony",
-      "target_role_id": "wade",
+      "role_id": "phone_b",
+      "target_role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "send_snap_in_chat",
-      "label": "Tony sends reply snap",
+      "label": "Phone B sends reply snap",
       "x": 3920,
       "y": 220,
       "inputs": {
-        "conversation": "{{bp_in.wade_contact}}",
-        "caption": "Bench reply snap from Tony (Stage 15)"
+        "conversation": "{{bp_in.phone_a_contact}}",
+        "caption": "Sample reply snap from Phone B (Stage 15)"
       },
       "timing": {
         "delay_before_ms": 0,
@@ -510,12 +510,12 @@
       }
     },
     {
-      "id": "s16a_wade_chrome_nav",
+      "id": "s16a_phone_a_chrome_nav",
       "kind": "action",
-      "role_id": "wade",
+      "role_id": "phone_a",
       "app_id": "google_chrome",
       "action_id": "visit_url",
-      "label": "Wade navigates tab 1 follow-up",
+      "label": "Phone A navigates tab 1 follow-up",
       "x": 4200,
       "y": 0,
       "inputs": {
@@ -533,12 +533,12 @@
       }
     },
     {
-      "id": "s16b_tony_chrome_nav",
+      "id": "s16b_phone_b_chrome_nav",
       "kind": "action",
-      "role_id": "tony",
+      "role_id": "phone_b",
       "app_id": "google_chrome",
       "action_id": "visit_url_new_tab",
-      "label": "Tony opens follow-up URL tab",
+      "label": "Phone B opens follow-up URL tab",
       "x": 4200,
       "y": 220,
       "inputs": {
@@ -555,18 +555,18 @@
       }
     },
     {
-      "id": "s17_wade_wrap",
+      "id": "s17_phone_a_wrap",
       "kind": "action",
-      "role_id": "wade",
-      "target_role_id": "tony",
+      "role_id": "phone_a",
+      "target_role_id": "phone_b",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Wade wraps up test",
+      "label": "Phone A wraps up workflow",
       "x": 4480,
       "y": 0,
       "inputs": {
-        "conversation": "{{bp_in.tony_contact}}",
-        "message": "All four apps exercised on USB Moto (Snapchat, Chrome, Maps, Open Camera). Wrapping up."
+        "conversation": "{{bp_in.phone_b_contact}}",
+        "message": "All four apps run on Phone A (Snapchat, Chrome, Maps, Open Camera). Wrapping up."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -579,18 +579,18 @@
       }
     },
     {
-      "id": "s18_tony_signoff",
+      "id": "s18_phone_b_signoff",
       "kind": "action",
-      "role_id": "tony",
-      "target_role_id": "wade",
+      "role_id": "phone_b",
+      "target_role_id": "phone_a",
       "app_id": "snapchat",
       "action_id": "send_message",
-      "label": "Tony signs off torture test",
+      "label": "Phone B signs off workflow",
       "x": 4760,
       "y": 220,
       "inputs": {
-        "conversation": "{{bp_in.wade_contact}}",
-        "message": "Confirmed on Wireless Moto too — 18-stage torture test complete. Inspect Journal timeline and evidence!"
+        "conversation": "{{bp_in.phone_a_contact}}",
+        "message": "Confirmed on Phone B — 18-stage workflow complete. Check Journal for results and screenshots."
       },
       "timing": {
         "delay_before_ms": 0,
@@ -606,241 +606,241 @@
   "edges": [
     {
       "id": "be-01",
-      "from": "s01_wade_open",
-      "to": "s02_tony_reply",
+      "from": "s01_phone_a_open",
+      "to": "s02_phone_b_reply",
       "condition": "always"
     },
     {
       "id": "be-02",
-      "from": "s02_tony_reply",
-      "to": "s03a_wade_chrome_new",
+      "from": "s02_phone_b_reply",
+      "to": "s03a_phone_a_chrome_new",
       "condition": "always"
     },
     {
       "id": "be-03",
-      "from": "s02_tony_reply",
-      "to": "s03b_tony_chrome_new",
+      "from": "s02_phone_b_reply",
+      "to": "s03b_phone_b_chrome_new",
       "condition": "always"
     },
     {
       "id": "be-04",
-      "from": "s03a_wade_chrome_new",
-      "to": "s04a_wade_bookmark",
+      "from": "s03a_phone_a_chrome_new",
+      "to": "s04a_phone_a_bookmark",
       "condition": "always"
     },
     {
       "id": "be-05",
-      "from": "s03b_tony_chrome_new",
-      "to": "s04b_tony_incognito",
+      "from": "s03b_phone_b_chrome_new",
+      "to": "s04b_phone_b_incognito",
       "condition": "always"
     },
     {
       "id": "be-06",
-      "from": "s04a_wade_bookmark",
-      "to": "s05_wade_share_url",
+      "from": "s04a_phone_a_bookmark",
+      "to": "s05_phone_a_share_url",
       "condition": "always"
     },
     {
       "id": "be-07",
-      "from": "s04b_tony_incognito",
-      "to": "s05_wade_share_url",
+      "from": "s04b_phone_b_incognito",
+      "to": "s05_phone_a_share_url",
       "condition": "always"
     },
     {
       "id": "be-08",
-      "from": "s05_wade_share_url",
-      "to": "s06_tony_meetup",
+      "from": "s05_phone_a_share_url",
+      "to": "s06_phone_b_meetup",
       "condition": "always"
     },
     {
       "id": "be-09",
-      "from": "s06_tony_meetup",
-      "to": "s07a_wade_maps_search",
+      "from": "s06_phone_b_meetup",
+      "to": "s07a_phone_a_maps_search",
       "condition": "always"
     },
     {
       "id": "be-10",
-      "from": "s06_tony_meetup",
-      "to": "s07b_tony_maps_search",
+      "from": "s06_phone_b_meetup",
+      "to": "s07b_phone_b_maps_search",
       "condition": "always"
     },
     {
       "id": "be-11",
-      "from": "s07a_wade_maps_search",
-      "to": "s08a_wade_directions",
+      "from": "s07a_phone_a_maps_search",
+      "to": "s08a_phone_a_directions",
       "condition": "always"
     },
     {
       "id": "be-12",
-      "from": "s07b_tony_maps_search",
-      "to": "s08b_tony_directions",
+      "from": "s07b_phone_b_maps_search",
+      "to": "s08b_phone_b_directions",
       "condition": "always"
     },
     {
       "id": "be-13",
-      "from": "s08a_wade_directions",
-      "to": "s09_wade_maps_msg",
+      "from": "s08a_phone_a_directions",
+      "to": "s09_phone_a_maps_msg",
       "condition": "always"
     },
     {
       "id": "be-14",
-      "from": "s08b_tony_directions",
-      "to": "s09_wade_maps_msg",
+      "from": "s08b_phone_b_directions",
+      "to": "s09_phone_a_maps_msg",
       "condition": "always"
     },
     {
       "id": "be-15",
-      "from": "s09_wade_maps_msg",
-      "to": "s10a_wade_rear_photo",
+      "from": "s09_phone_a_maps_msg",
+      "to": "s10a_phone_a_rear_photo",
       "condition": "always"
     },
     {
       "id": "be-16",
-      "from": "s09_wade_maps_msg",
-      "to": "s10b_tony_front_photo",
+      "from": "s09_phone_a_maps_msg",
+      "to": "s10b_phone_b_front_photo",
       "condition": "always"
     },
     {
       "id": "be-17",
-      "from": "s10a_wade_rear_photo",
-      "to": "s11a_wade_video",
+      "from": "s10a_phone_a_rear_photo",
+      "to": "s11a_phone_a_video",
       "condition": "always"
     },
     {
       "id": "be-18",
-      "from": "s10b_tony_front_photo",
-      "to": "s11b_tony_rear_zoom",
+      "from": "s10b_phone_b_front_photo",
+      "to": "s11b_phone_b_rear_zoom",
       "condition": "always"
     },
     {
       "id": "be-19",
-      "from": "s11a_wade_video",
-      "to": "s12_wade_flip_cam",
+      "from": "s11a_phone_a_video",
+      "to": "s12_phone_a_flip_cam",
       "condition": "always"
     },
     {
       "id": "be-20",
-      "from": "s11b_tony_rear_zoom",
-      "to": "s12_wade_flip_cam",
+      "from": "s11b_phone_b_rear_zoom",
+      "to": "s12_phone_a_flip_cam",
       "condition": "always"
     },
     {
       "id": "be-21",
-      "from": "s12_wade_flip_cam",
-      "to": "s13_wade_snap_chat",
+      "from": "s12_phone_a_flip_cam",
+      "to": "s13_phone_a_snap_chat",
       "condition": "always"
     },
     {
       "id": "be-22",
-      "from": "s13_wade_snap_chat",
-      "to": "s14_tony_snap_reply",
+      "from": "s13_phone_a_snap_chat",
+      "to": "s14_phone_b_snap_reply",
       "condition": "always"
     },
     {
       "id": "be-23",
-      "from": "s14_tony_snap_reply",
-      "to": "s15_tony_snap_chat",
+      "from": "s14_phone_b_snap_reply",
+      "to": "s15_phone_b_snap_chat",
       "condition": "always"
     },
     {
       "id": "be-24",
-      "from": "s15_tony_snap_chat",
-      "to": "s16a_wade_chrome_nav",
+      "from": "s15_phone_b_snap_chat",
+      "to": "s16a_phone_a_chrome_nav",
       "condition": "always"
     },
     {
       "id": "be-25",
-      "from": "s15_tony_snap_chat",
-      "to": "s16b_tony_chrome_nav",
+      "from": "s15_phone_b_snap_chat",
+      "to": "s16b_phone_b_chrome_nav",
       "condition": "always"
     },
     {
       "id": "be-26",
-      "from": "s16a_wade_chrome_nav",
-      "to": "s17_wade_wrap",
+      "from": "s16a_phone_a_chrome_nav",
+      "to": "s17_phone_a_wrap",
       "condition": "always"
     },
     {
       "id": "be-27",
-      "from": "s16b_tony_chrome_nav",
-      "to": "s17_wade_wrap",
+      "from": "s16b_phone_b_chrome_nav",
+      "to": "s17_phone_a_wrap",
       "condition": "always"
     },
     {
       "id": "be-28",
-      "from": "s17_wade_wrap",
-      "to": "s18_tony_signoff",
+      "from": "s17_phone_a_wrap",
+      "to": "s18_phone_b_signoff",
       "condition": "always"
     }
   ],
   "exposed_params": [
     {
-      "name": "tony_contact",
-      "label": "Tony Stark contact name",
+      "name": "phone_b_contact",
+      "label": "Phone B contact name",
       "kind": "text",
       "required": true,
-      "default": "Tony Stark",
-      "placeholder": "Tony Stark",
-      "description": "Exact Snapchat display name for Tony Stark on Wade Wilson's handset.",
+      "default": "Sam",
+      "placeholder": "Sam",
+      "description": "Exact Snapchat display name for Phone B on Phone A.",
       "bindings": [
         {
-          "step_id": "s01_wade_open",
+          "step_id": "s01_phone_a_open",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s05_wade_share_url",
+          "step_id": "s05_phone_a_share_url",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s09_wade_maps_msg",
+          "step_id": "s09_phone_a_maps_msg",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s13_wade_snap_chat",
+          "step_id": "s13_phone_a_snap_chat",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s17_wade_wrap",
+          "step_id": "s17_phone_a_wrap",
           "target": "inputs",
           "field": "conversation"
         }
       ]
     },
     {
-      "name": "wade_contact",
-      "label": "Wade Wilson contact name",
+      "name": "phone_a_contact",
+      "label": "Phone A contact name",
       "kind": "text",
       "required": true,
-      "default": "Wade Wilson",
-      "placeholder": "Wade Wilson",
-      "description": "Exact Snapchat display name for Wade Wilson on Tony Stark's handset.",
+      "default": "Alex",
+      "placeholder": "Alex",
+      "description": "Exact Snapchat display name for Phone A on Phone B.",
       "bindings": [
         {
-          "step_id": "s02_tony_reply",
+          "step_id": "s02_phone_b_reply",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s06_tony_meetup",
+          "step_id": "s06_phone_b_meetup",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s14_tony_snap_reply",
+          "step_id": "s14_phone_b_snap_reply",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s15_tony_snap_chat",
+          "step_id": "s15_phone_b_snap_chat",
           "target": "inputs",
           "field": "conversation"
         },
         {
-          "step_id": "s18_tony_signoff",
+          "step_id": "s18_phone_b_signoff",
           "target": "inputs",
           "field": "conversation"
         }
@@ -853,15 +853,15 @@
       "required": true,
       "default": "https://example.org",
       "placeholder": "https://example.org",
-      "description": "URL opened and bookmarked by Wade Wilson in Chrome.",
+      "description": "URL opened and bookmarked on Phone A in Chrome.",
       "bindings": [
         {
-          "step_id": "s03a_wade_chrome_new",
+          "step_id": "s03a_phone_a_chrome_new",
           "target": "inputs",
           "field": "url_string"
         },
         {
-          "step_id": "s05_wade_share_url",
+          "step_id": "s05_phone_a_share_url",
           "target": "inputs",
           "field": "message"
         }
@@ -874,10 +874,10 @@
       "required": true,
       "default": "https://example.com",
       "placeholder": "https://example.com",
-      "description": "URL opened by Tony Stark in a new Chrome tab.",
+      "description": "URL opened on Phone B in a new Chrome tab.",
       "bindings": [
         {
-          "step_id": "s03b_tony_chrome_new",
+          "step_id": "s03b_phone_b_chrome_new",
           "target": "inputs",
           "field": "url_string"
         }
@@ -890,10 +890,10 @@
       "required": true,
       "default": "https://www.iana.org/domains/reserved",
       "placeholder": "https://www.iana.org/domains/reserved",
-      "description": "URL opened by Tony Stark in an incognito Chrome tab.",
+      "description": "URL opened on Phone B in an incognito Chrome tab.",
       "bindings": [
         {
-          "step_id": "s04b_tony_incognito",
+          "step_id": "s04b_phone_b_incognito",
           "target": "inputs",
           "field": "url_string"
         }
@@ -906,15 +906,15 @@
       "required": true,
       "default": "https://www.bbc.co.uk/news",
       "placeholder": "https://www.bbc.co.uk/news",
-      "description": "Follow-up URL visited by both handsets in Stage 16.",
+      "description": "Follow-up URL visited on both phones in Stage 16.",
       "bindings": [
         {
-          "step_id": "s16a_wade_chrome_nav",
+          "step_id": "s16a_phone_a_chrome_nav",
           "target": "inputs",
           "field": "url_string"
         },
         {
-          "step_id": "s16b_tony_chrome_nav",
+          "step_id": "s16b_phone_b_chrome_nav",
           "target": "inputs",
           "field": "url_string"
         }
@@ -922,25 +922,25 @@
     },
     {
       "name": "destination_a",
-      "label": "Wade Maps destination",
+      "label": "Phone A Maps destination",
       "kind": "text",
       "required": true,
       "default": "London Bridge",
       "placeholder": "London Bridge",
-      "description": "Place searched with driving directions on Wade Wilson's handset.",
+      "description": "Place searched with driving directions on Phone A.",
       "bindings": [
         {
-          "step_id": "s07a_wade_maps_search",
+          "step_id": "s07a_phone_a_maps_search",
           "target": "inputs",
           "field": "search_string"
         },
         {
-          "step_id": "s08a_wade_directions",
+          "step_id": "s08a_phone_a_directions",
           "target": "inputs",
           "field": "search_string"
         },
         {
-          "step_id": "s09_wade_maps_msg",
+          "step_id": "s09_phone_a_maps_msg",
           "target": "inputs",
           "field": "message"
         }
@@ -948,25 +948,25 @@
     },
     {
       "name": "destination_b",
-      "label": "Tony Maps destination",
+      "label": "Phone B Maps destination",
       "kind": "text",
       "required": true,
       "default": "Manchester Piccadilly",
       "placeholder": "Manchester Piccadilly",
-      "description": "Place searched with cycling directions on Tony Stark's handset.",
+      "description": "Place searched with cycling directions on Phone B.",
       "bindings": [
         {
-          "step_id": "s06_tony_meetup",
+          "step_id": "s06_phone_b_meetup",
           "target": "inputs",
           "field": "message"
         },
         {
-          "step_id": "s07b_tony_maps_search",
+          "step_id": "s07b_phone_b_maps_search",
           "target": "inputs",
           "field": "search_string"
         },
         {
-          "step_id": "s08b_tony_directions",
+          "step_id": "s08b_phone_b_directions",
           "target": "inputs",
           "field": "search_string"
         }

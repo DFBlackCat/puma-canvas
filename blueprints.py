@@ -660,7 +660,7 @@ _BUILTIN_BLUEPRINT_FILES = {
     "maps-route": "bp-builtin-maps-route",
     "whatsapp-send-check": "bp-builtin-message-lifecycle",
     "display-brightness": "bp-builtin-device-settings",
-    "wade-tony-torture-test": "bp-builtin-wade-tony-torture-test"
+    "two-phone-multi-app-workflow": "bp-builtin-two-phone-multi-app-workflow"
 }
 
 
@@ -728,7 +728,7 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
         and _has_actions("google_maps", "search_place", "get_directions")
         and _has_actions("open_camera", "take_picture", "take_video")
     ):
-        specs.append(_load_builtin_blueprint("wade-tony-torture-test"))
+        specs.append(_load_builtin_blueprint("two-phone-multi-app-workflow"))
 
     return specs
 

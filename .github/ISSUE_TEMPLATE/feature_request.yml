@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a workflow improvement for Build or PUMA Journal.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Describe the task or workflow that would be easier.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested behaviour
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Build (Canvas / Phone Lanes / Step Stack)
+        - PUMA Journal / Evidence viewer
+        - Blueprints & sharing
+        - Exports
+        - Documentation / Help
+        - Other

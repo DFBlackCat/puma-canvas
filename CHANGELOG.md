@@ -1,21 +1,24 @@
 # Changelog
 
-## 0.6.0-beta.2 — 2026-12-19
+## 0.6.0-beta.2 — 2026-12-20
 
-Hybrid relational Run Journal release bringing the OpenVAL/Qase append-only backend port, dual GTD forensic exports, DataGrip-style Journal workspace, and zero-new-tab evidence inspection.
+Major **PUMA Journal** and multi-phone workflow release built on the append-only SQLite v13 backend, plus nine polish cycles driven directly by live two-phone Android testing.
 
-### Relational backend & forensic integrity
-- **v13 SQLite schema & append-only triggers (`migrations.py`, `journal_store.py`):** Enforced immutable `journal_entries` with SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers (`RAISE(ABORT, ...)`), added a 64-bit UTC microsecond time index (`journal_entry_time_index`), relationship graph storage (`journal_relationships`), workspace state, saved filters, and query history tables, plus idempotent v12→v13 backfill and session GTD metadata (`dataset_purpose`, `environment_snapshot_json`).
-- **Parameterised `WHERE` query compiler (`journal_query.py`):** Supports all six record scopes (`effective_only`, `all_revisions`, `all_including_tombstones`, `superseded_only`, `corrections_only`, `originals_only`), full comparison/pattern/set/range operators, boolean precedence with aliases, parameterised SQL binding throughout, and structured `FilterSyntaxError` diagnostics with position and hint.
-- **Immutability, concurrency & causal ordering:** Added soft-tombstone retractions chained into the SHA-256 ledger, HTTP 409 optimistic concurrency control (`expected_revision`), retroactive session binding via append-only amendments, BFS causal cycle rejection with Kahn topological timeline sorting (`uncalibrated_clock_discrepancy` flagging without logical clocks), on-disk SHA-256 evidence verification and allowlisted snippet reads confined within `DATA`, and CSRF-protected `DELETE /api/journal/saved-filters/<id>`.
+### PUMA Journal & Evidence UX
+- **Calm one-pane Clean Sheet default:** Opens to a single readable table (`Date & Time`, `Phone`, `App`, `Activity`, `Evidence`, `Status`, `Notes`) with optional slide-over **Inspector** and **Runs & Sessions** tree. Switch anytime to **Detailed** or **Technical** (`0px` horizontal overflow at `1366×768`), **Ledger / Run-Step / App-Grouped**, or **Light / Dark / Auto** theme.
+- **Clear execution vs verdict states:** Separates execution outcome (`Not run (skipped)`, `Attempted · failed`, `Ran · awaiting review`, `Ran · passed`, `Manual entry`) from practitioner verdict (`Confirmed`, `Partial`, `Failed`, `Unable`, `Unreviewed`), adds **Hide not-run (skipped) entries** (retaining keyboard focus), and hides duplicate `attempted_execution` stubs by default.
+- **Zero-new-tab evidence & smart auto-save:** Adds Hover-Peek previews, Split View & Full View Lightbox with scrollable GTL logs, SHA-256 verification, red **Close split** button, click-outside minimise, `Save & exit`, and revision-synced auto-save with zero `HTTP 409` conflicts. **Edit…** and **Mark invalid…** modals layer cleanly above Split View.
+- **Columns, dual clocks & lifecycle archiving:** Adds drag-to-reorder and drag-to-resize columns, per-column filters with **Reset filters**, separate `Phone` and `App` columns with Android/iOS logos, editable phone aliases, high-contrast spectrum colours, non-blocking PC vs phone clock-drift notices, OS/app install-date prompts, and archived phone lifecycles (removing unused `Custodian` and `Bench location` fields).
+- **Multi-phone Export Hub:** Select multiple phones or runs and export beautified `.xlsx`, `.csv` (with separate local Journal and device-clock columns), print-ready `gtd-dossier.html`, CASE/UCO JSON-LD (`gtd-provenance.jsonld`), and complete `.zip` bundles with `SHA256SUMS.txt`.
 
-### Dual GTD exports & packaging
-- **Hickman-style dossier & CASE/UCO/PROV provenance (`export.py`):** Added self-contained, print-ready `gtd-dossier.html` (8 structured sections with HTML escaping) and `gtd-provenance.jsonld` (`dcat:Dataset`, `case-investigation:InvestigativeAction`, `prov:Activity`, and `puma:conformanceNote`), bundled into full ZIP packages alongside `OPEN-FIRST.html` and verified `SHA256SUMS.txt`, plus 5 trailing GTD columns (`Origin`, `Truth Domain`, `Expected Artefact`, `Media Descriptor`, `Retracted`) in CSV/XLSX outputs.
-- **Offline install receipts:** Added `canvas/journal_query.py`, `canvas/ui/modules/journal-where.js`, and `canvas/ui/modules/journal-evidence.js` to `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1`.
-
-### Hybrid DataGrip Journal UI & zero-new-tab evidence UX
-- **Journal workspace (`ui/modules/journal-workspace.js`, `ui/concept-shell.css`):** Upgraded to an accessible `role="grid"` table (`aria-multiselectable="true"`), Runs & Sessions tree, 4-tab Forensic Inspector, `Ctrl+L` `WHERE` drawer, `Ctrl+K` Command Palette, App-Grouped view, responsive `3×2` `.ic-j-scopes` export selector, and WCAG AA `--ov-*` Dark/Light design tokens.
-- **Zero-new-tab evidence review (`ui/modules/journal-where.js`, `ui/modules/journal-evidence.js`):** Added 220 ms Hover Peek previews, zoom/pan Lightbox inspection, inline outcome confirmation, and `Save & Next` rapid triage — with zero `eval`, `new Function`, inline `onclick=`, or `window.open`.
+### Build, Phone Lanes & Quick Run
+- **18-stage blueprint expansion & Receiving cards:** Multi-stage blueprints (including the neutral **Two-phone multi-app workflow (18 stages)**) expand across their real execution stages in **Phone Lanes** and **Step Stack** with a collapse toggle. Target-handset cards show dashed **Receiving** styling so sender actions and receiving phones stay unmistakable.
+- **Scroll preservation & wheel pan:** Preserves `scrollTop` and `.ic-timeline-scroll.scrollLeft` across every live rebuild and maps vertical mouse wheel cleanly to horizontal **Phone Lanes** scroll.
+- **Shared Blueprint Quick Setup & authoring:** Adds **Auto-assign connected phones**, **Swap phones**, inline unconfirmed-account check, collapsed optional parameters, grouped readiness issues, **Smart snap** on click (default on in **Settings**), searchable package/app dropdowns, and cross-phone recipient lookup.
+- **Quick Run smoothness & reliability:** Auto-refreshes connected phones on **Run**, replaces blocking Quick Run failure holds with non-blocking teardown notices (strict bench profiles retain holds), preserves explicit non-default step `on_failure` overrides in `blueprint_compiler.py`, parses camera booleans case-insensitively, and allows logged one-shot Phase-1 `app_restarted_pre_activity` recovery in Quick Run only.
+- **Masthead & switcher logo fix:** Removed `image-rendering: pixelated` on high-resolution `canvas-mark.png` and `journal-mark.png` marks and aligned intrinsic dimensions so both logos render sharply.
+- **Relational backend & packaging:** SQLite v13 append-only triggers, parameterised `WHERE` compiler, optimistic concurrency control, and offline install receipts covering all new modules.
+- **Upstream NFI PUMA fix:** Reported `en-GB` Google Maps `"Cycling mode"` selector mismatch upstream at [NetherlandsForensicInstitute/puma#361](https://github.com/NetherlandsForensicInstitute/puma/issues/361) with minimal backwards-compatible [PR #362](https://github.com/NetherlandsForensicInstitute/puma/pull/362).
 
 ## `0.5.0-beta.1` — Functional Windows + Android Beta (`2026-12-19`)
 

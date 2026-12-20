@@ -1,128 +1,81 @@
 # PUMA Canvas User Guide
 
-This guide covers **PUMA Canvas `0.5.0-beta.1`** on Windows x64 for generating mobile ground-truth and training data on Android devices, plus optional phone-free Demo mode. Check **Settings → Canvas version** for the installed version, or open **`/help.html`** inside Canvas for the built-in offline Help guide.
+This guide covers **PUMA Canvas `0.6.0-beta.2`** on Windows x64 for building, running, reviewing, and exporting mobile activity scenarios on Android phones, plus optional phone-free Demo mode. Check **Settings → About & compatibility** for your installed version, or open **`/help.html`** inside Canvas for the built-in offline Help guide.
 
 ---
 
 ## 1. Workspace layout
 
-The interface has three main areas:
+Use the top bar switcher (**Build** | **Journal**) or the **PUMA Suite** menu (`▦` top-left) to move between workspaces:
 
-- **Top toolbar:** Use **Phones**, **New**, **Save**, **Open**, **Run records**, **Export plan**, **Help**, **Sound**, and **Settings**. In **Normal** mode, click **Run** to execute via Quick Run on connected Android handsets (with an always-visible **Stop** button while a run is active). In **Demo · no phone**, click **Rehearse** to run sample fixtures without a handset. Click **Record** to open the optional live session recorder.
-- **View switcher:** Switch freely between **Canvas**, **Step stack** (stage-grouped vertical list), and **Phone lanes** (DaVinci Resolve-style `Phone × Stage` timeline). All three views share the same topological execution order.
-- **Canvas viewport:** An infinite dotted pan-and-zoom workspace. Bottom controls offer **-** / **100%** / **+** zoom, **Compact** / **Detailed** / **Technical** card density views, **Arrange** (automatic multi-phone Phone × Stage layout when 2+ phones are assigned), **Undo**, **Redo**, **Clear**, and **Canvas tools** (including **Select group** drag-box marquee with inline group renaming).
-- **Left panel (Actions / Blueprints):** Search for actions or drop in reusable blueprints. Includes 23 original SVG app icons, persistent per-app card colours, and manual-activity inheritance (when filtered to a specific app, adding a Manual activity inherits that app name automatically).
+- **Build** — visual planning (**Canvas**, **Step stack**, **Phone lanes**), phone/account setup, and live Android **Quick Run**.
+- **Journal** — **PUMA Journal** for reviewing executed and manual entries, inspecting screenshots/logs without leaving the page, recording notes/verdicts (auto-saved), and exporting bundles.
+- **Utilities** — **Phones** (with live connection indicator), **Help**, and **Settings** (global timezone, theme options, and **Smart snap** toggle).
 
 ---
 
-## 2. Authoring scenarios and configuring actions
+## 2. Authoring in Build
 
-**Use named phone roles in reusable plans.** Open **Phones → Phone roles**, add roles such as *Sender* and *Receiver*, then click **Apply to plan**. Pick those roles in an action's **Executing phone**, its target phone, or a placed blueprint's phone slots. You can save a plan before assigning handsets. Before running, bind each role to a different registered phone and click **Save**. Nicknames, models, connection type, and ID endings help you tell identical handsets apart. Updating a role updates its linked steps in the current draft without altering past runs. A direct phone choice applies only to that card.
+### Named phone roles and shared blueprints
+Open **Phones → Phone roles**, add abstract roles such as *Phone A* and *Phone B*, and assign them on cards or inside reusable blueprints. Portable exports clear local phone bindings so a colleague can drop your blueprint onto a blank canvas, click **Auto-assign connected phones** (or **Swap phones**), confirm logins inline if needed, and run right away without hunting through a wall of errors.
 
-Portable exports keep the role names and clear local handset bindings so you can reuse the same scenario smoothly on another workstation.
-
-### Add and connect actions
-
-1. Select an action in the left **Actions** panel and drag it onto the canvas, or double-click empty canvas space to open quick search.
-2. Pick the target handset directly from the **inline phone selector** inside any action or blueprint card (no double-click needed).
-3. Drag from an action's output port (`○`) to another action's input port to create a directional edge.
-4. Click the edge condition badge to cycle between `always`, `on_success`, and `on_failure`.
-5. In **Phone lanes** (with 2+ phones), click **`+ Next on [Phone]`** on any card — or drop a card into **`+ Next stage`** — to chain cross-phone turns such as `Persona A → Persona B → Persona A` automatically.
-6. Right-click any card during authoring or execution to log a note (for example, a dismissed prompt or notification).
+### Smart snap & three linked views
+- **Smart snap on click** (default on in **Settings → General & Timezone → Canvas authoring**): placing an action or blueprint advances cleanly to the next slot on **Canvas**, **Step Stack**, and **Phone Lanes**.
+- **Canvas:** Drag actions or blueprints, pick phones inline on each card, draw selection groups, and click **Arrange** for multi-phone layouts.
+- **Phone Lanes:** DaVinci-style `Phone × Stage` timeline with sticky stage headers, SVG cross-track links, drag-to-retime, ripple delete, track lock/mute, `+ Next on [Phone]` chaining, and **18-stage blueprint expansion**. Cards on the target handset carry a dashed **Receiving** badge so sender actions and receiving phones stay unmistakable. Scroll horizontally across stages with your mouse wheel — live run updates preserve your exact scroll position.
+- **Step Stack:** Vertical stage-grouped overview with `After S# · Phone` links and collapsible blueprint expansion.
 
 ### Configure an action card
-
-1. Double-click an action card (or focus it and press `Enter`) to open its editor.
-2. Set the target phone, account or recipient hints, plain-English inputs, and Magic Variables (`{x}`) referencing upstream outputs. Manually typed recipient values stay intact.
-3. Expand **Execution & overrides** to adjust **Repeat**, **Wait before starting**, **Timeout**, **Retry count**, **Failure behaviour**, **Enforce pinned app version**, **Capture screenshot**, or **Record GTL log**.
-4. Click **Apply** to commit your changes to the card.
-
-> **Tip:** Unapplied edits display an amber **Unapplied** badge. Closing or switching cards before applying lets you choose **Keep editing**, **Discard edits**, or **Apply & close**.
-
-### Switch card density views
-
-| View | Purpose |
-| --- | --- |
-| **Compact** | Short labels for scanning large graphs quickly. |
-| **Detailed** | Plain-English summaries of each step. |
-| **Technical** | Raw application IDs, parameter keys, and version metadata. |
+1. Click an action card to open its drawer.
+2. Choose the phone, accounts/recipients (with searchable package/app dropdowns and cross-phone recipient lookup), and plain-English inputs.
+3. Expand **Execution & overrides** to set **Repeat**, **Wait before starting**, **Timeout**, **Failure behaviour**, **Enforce pinned app version**, **Capture screenshot**, or **Record GTL log**.
+4. Click **Apply**. Unapplied edits show an amber **Unapplied** badge and prompt before closing.
 
 ---
 
-## 3. Blueprints and portable plans
+## 3. Running live on Android (Quick Run)
 
-- **Create a blueprint:** Select one or more connected actions (or the whole scenario) and click **Save as blueprint** in the **Blueprints** tab. Organise blueprints into books.
-- **Use a blueprint:** Placed blueprint cards reference their pinned revision. Expand them inline (**Show actions** / **Hide actions**) or unlink them into standalone editable actions.
-- **Export a portable plan:** Choose **Export plan → Portable plan (.json)** to replace local phone assignments with role names. Review the JSON before sharing if it contains names, URLs, messages, or identifiers.
-- **Import a portable plan:** Choose **Open → Import a portable plan…**, assign each role to a local phone, review your inputs and contacts, and click **Save**. Editing an imported plan resets previous role mappings.
+1. Connect your Android handset(s) over USB or Wireless ADB (`adb devices` shows `device`) and start Appium on `127.0.0.1:4723`.
+2. Click **Save**, then click **Run** to open **Review run** (Quick Run rescans connected phones automatically).
+3. Tick the phone confirmation, acknowledge any one-time app-version drift prompt if shown, and start the run.
+4. Watch live spinners, elapsed timers, and colour-coded status borders. Click **Stop** anytime. Steps running past `60s` display a floating **`?`** prompt so you can note a dismissed prompt or stop the run.
 
----
-
-## 4. Built-in safeguards
-
-- **Unsaved-work protection:** Any edit lights the **Save •** indicator and adds a `•` prefix to the browser tab title. Press `Ctrl+S` (or `Cmd+S`) to save inside Canvas. Closing the tab or switching scenarios prompts **Save & continue**, **Discard changes**, or **Cancel**.
-- **Confirmation prompts:** **Clear plan** and deletions inside **Devices** ask for confirmation before removing items. Clearing the canvas never deletes saved scenarios, run history, or exported files.
-- **Mixed-workflow guard:** Canvas blocks mixing physical handsets and `[SIMULATION]` fixtures in the same scenario and explains which card to reassign.
-- **Control-flow options:** **Loop**, **Condition**, and **Parallel** blocks under **Canvas tools → Evolution & control flow** are currently disabled; use per-action **Repeat**, scenario **Repeat ×N**, and conditional edges instead.
+**Safeguards behind the scenes:** cooperative device locks, saved-plan approval, no automatic retry once an action starts, and logged one-shot Phase-1 app-restart recovery (`app_restarted_pre_activity`) if an app opens on an unrecognised screen before an action begins. Standard Quick Run shows a non-blocking notice on teardown anomalies instead of locking your phone; optional strict bench profiles (`-ReviewedBenchProfileSha256`) keep pause-until-cleared holds active.
 
 ---
 
-## 5. Running scenarios and inspecting outcomes
+## 4. Reviewing and exporting in PUMA Journal
 
-### Explore with Demo mode first
+### Calm one-pane default (**Clean** view)
+**Journal** opens as a single clean table (`Date & Time`, `Phone`, `App`, `Activity`, `Evidence`, `Status`, `Notes`) with zero clutter:
+- **Execution vs verdict:** Execution pills (`Ran · awaiting review`, `Ran · passed`, `Attempted · failed`, `Not run (skipped)`, `Manual entry`) stay separate from your independent verdict (`Confirmed`, `Partial`, `Failed`, `Unable`, `Unreviewed`).
+- **View ▾ menu:** Switch between **Clean**, **Detailed**, and **Technical**; **Ledger**, **Run-Step**, and **App-Grouped** layouts; **Light / Dark / Auto** theme; and display toggles such as **Hide not-run (skipped) entries** or **Hide archived phone lifecycles**.
+- **Columns & filtering:** Drag column headers left or right to reorder, drag column edges to resize, filter inside any column header (multi-select for Phones, Apps, and Outcomes), or click **Reset filters**.
+- **Side panels on demand:** Open **Inspector** or the **Runs & Sessions** tree only when you want them; press `Esc` to close.
 
-Follow [Getting started](GETTING_STARTED.md) to launch `Start-PUMA-Canvas-Demo.ps1 -Port 0`. **Rehearse** runs one to twelve actions against bundled synthetic fixtures, supporting **Get brightness** and Google Chrome **Visit URL new tab** on `https://example.test` (with `/missing` demonstrating a failed step).
+### Evidence without new tabs + auto-save
+- **Hover-Peek:** Hover any evidence chip for a fast non-blocking preview.
+- **Split View & Full View:** Click an evidence chip to inspect screenshots (zoom/pan, `Prev/Next`, SHA-256 verify) alongside scrollable **GTL logs** — no extra browser tabs needed.
+- **Smart auto-save:** Typing notes or changing verdicts saves automatically in place and flushes cleanly when you click **Close split**, click back onto the Journal grid, or click **Save & exit**. Clicking **Edit…** or **Mark invalid…** opens cleanly above Split View with your latest text preserved.
 
-If a scenario changes in another browser tab while you edit, save your current draft as a portable copy before reloading the newer revision.
+### Dual clocks & version tracking
+- **Journal** displays your global timezone (configured once in **Settings**, default **UK `Europe/London`**) alongside non-blocking drift chips if a phone's clock differs from PC time. Both timestamps export as separate columns.
+- When an app or OS updates on a connected handset, confirm the install date in **Phones** so your record stays up to date. Archiving a phone lifecycle cleanly separates past histories before wiping or repurposing a handset.
 
-### Run live on Android (Quick Run and optional strict profiles)
-
-In **Normal** mode, open **Phones → Find connected phones** with `adb` on `PATH` and Appium running on `127.0.0.1:4723`. Assign phones on your cards, click **Save**, and click **Run** to open **Review run**.
-
-Quick Run lets you confirm your target phone(s) in one tick, acknowledge any one-time app-version drift prompt, and launch straight away. Cooperative device locks, exact saved-plan approval, single-use receipts, no automatic retry, always-visible **Stop**, and sticky quarantine (cleared via **Phone checked — clear hold** after checking the phone) stay active behind the scenes. Optional strict bench profiles remain available via `Start-PUMA-Canvas.ps1 -ReviewedBenchProfileSha256 ...`.
-
-| Option | What it does on Android |
-| --- | --- |
-| **Run complete scenario** | Runs the entire saved plan across its assigned Android handset(s). |
-| **Run selected actions** | Runs only the selected actions and their prerequisites. |
-| **Step through scenario** / **Repeat scenario** | Use **Run complete scenario** or per-action **Repeat** for repeated Android steps. |
-
-**Phone Lanes** mirrors the inherited `Phone × Stage` execution order: cards in the same stage column run concurrently on different phones, and the next column right runs after that stage finishes. During execution, any step running longer than `60s` shows a floating **`?`** prompt so you can record a dismissed notification, stop the run, or dismiss the alert and reopen it via **`? Slow`**.
-
-### Review results on the canvas and in the inspector
-
-- **Read-only execution overlay:** When showing results from a finished run, the canvas locks read-only so you do not edit over result badges by accident. Click **Edit canvas** (or dismiss the overlay) to keep editing.
-- **Execution inspector (`Inspect run`):** Shows runner status, captured artefacts (`Screenshot`, `GTL`, `results.json`, console log), timestamps (`Host clock (UTC)` plus your selected timezone), and optional human review tags (**I observed the intended activity**, **The intended activity did not occur**, or **Unable to confirm**).
-- **Batch review:** Batch confirmation skips failed, earlier-failed, and previously rejected attempts so you can inspect them individually.
+### Multi-phone Export Hub
+Click **Export** in **Journal** to select one or more phones or runs and download:
+- **Excel workbook (`.xlsx`)** and **CSV (`.csv`)** with separate local Journal and device-clock columns, autofilters, colour-coded badges, and formula-injection protection.
+- **HTML dossier (`gtd-dossier.html`)** — self-contained, print-ready summary.
+- **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)** — vendor-neutral graph-linked timeline for automated tools.
+- **Full ZIP bundle (`.zip`)** — includes `OPEN-FIRST.html`, captured screenshots/logs, `manifest.json`, and `SHA256SUMS.txt`.
 
 ---
 
-## 6. Run history, exports, and live recording
+## 5. Offline Demo mode and package checks
 
-- **Run history (`Run records`):** Browse and filter every past run across scenarios, including failed or cancelled runs and runs whose original draft changed or was deleted. Reopen inspection, finish pending review notes, duplicate the preserved scenario revision into a new draft, or export files.
-- **Beautified exports:** Click **Export evidence** from **Run records** or **Inspect run** to download formatted **CSV**, **Excel workbook (.xlsx)** (navy banners, autofilters, colour-coded status badges, key columns leftmost, full `>= 27`-character date widths), **JSONL**, **Execution manifest (.json)**, individual captured artefacts, or a **Complete evidence package (.zip)** containing `OPEN-FIRST.html` and `SHA256SUMS.txt`. Pick any of **419 offline IANA timezones** (default **UK `Europe/London`**, day-first `dd/mm/yyyy`) in **Settings** or inside the **Export** dialog; canonical ISO UTC stays intact in `manifest.json` and `activities.jsonl`.
-- **Live session recorder (`Record`):** Open the session panel to log automated steps alongside manual notes in chronological order and export beautified session `.xlsx` / `.csv` sheets.
-
----
-
-## 7. Check a saved ZIP package offline
-
-1. Use **Open → Check a saved package…** for ZIP files up to `24 MiB`, or run the standalone Python checker below with no Canvas server running.
-2. Extract to a new folder and open **OPEN-FIRST.html** for a clean browsable summary of actions, captured files, and saved inputs.
-
-From the folder containing `check_package.py`:
-
-```powershell
-py -3.12 .\check_package.py .\your-run.zip
-```
-
-Optional flags: `--sha256 VALUE --run-id ID --scenario-id ID --revision NUMBER`.
-- **Exit 0:** All supported file hashes, manifests, and event logs match.
-- **Exit 2:** Mismatch, unreadable file, or unsupported input.
-- **Exit 3:** Missing or incomplete archive contents.
-
-The checker inspects archive hashes, event logs, IDs, revisions, and machine-readable activity rows without running the package contents (limits: `384 MiB` archive, `64 MiB` per member).
-
-To export multiple attempts from the same run into a single `.pumax` bundle, click **Export several attempts from this run**, select `2–24` attempts, and download the bundle. Each attempt keeps its own event ledger and digest (screenshots and view-tree files are not included in `.pumax` bundles).
-
-To generate a reproducible local reference picture for authoring exercises, see [Prepare a test image](docs/PREPARED-TEST-IMAGE.md).
+- Launch `Start-PUMA-Canvas-Demo.ps1 -Port 0` to explore **Build** and **Journal** without a phone or Appium.
+- Verify any exported ZIP package offline with:
+  ```powershell
+  py -3.12 .\check_package.py .\your-run.zip
+  ```
+  Exit `0` means hashes and manifests match; `2` flags a mismatch or unreadable input; `3` flags missing files.

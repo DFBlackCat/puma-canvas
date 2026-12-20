@@ -2,7 +2,7 @@
 
 **PUMA Canvas** is an independent open-source visual workbench for generating mobile ground-truth and training data on top of the Netherlands Forensic Institute's [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). It is not an official NFI product.
 
-> **Note:** PUMA Canvas (`0.5.0-beta.1`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Schemas and interfaces may evolve before `1.0.0`.
+> **Note:** PUMA Canvas (`0.6.0-beta.2`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in issues and pull requests. Schemas and interfaces may evolve before `1.0.0`.
 
 ---
 
@@ -29,5 +29,5 @@ Get-ChildItem -Path ui -Recurse -Filter '*.js' | ForEach-Object { node --check $
 python -m py_compile (Get-ChildItem -Filter '*.py' -Name)
 $env:PUMA_MAP_OFFLINE = '1'; $env:PUMA_RUN_PHYSICAL_ACCEPTANCE = '0'
 python -m unittest discover -s tests -p "test_*.py"
-powershell -NoProfile -File .\New-PUMA-Canvas-NativeArchive.ps1 -SourceDir . -OutputDir .\tmp-archive -ReviewOnly
+powershell -NoProfile -File .\New-PUMA-Canvas-NativeArchive.ps1 -OutputDir .\tmp-archive
 ```

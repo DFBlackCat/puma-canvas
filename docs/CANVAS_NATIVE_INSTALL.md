@@ -1,4 +1,4 @@
-# Installation, isolation, and rollback (`0.5.0-beta.1` on Windows)
+# Installation, isolation, and rollback (`0.6.0-beta.2` on Windows)
 
 **Quick start:** [Getting started](../GETTING_STARTED.md). PUMA Canvas ships as editable source installed into an isolated Python `3.12` virtual environment on Windows x64. Always pick a fresh destination folder so earlier builds and datasets stay untouched.
 
@@ -9,8 +9,8 @@ If you have an expected SHA-256 hash for the ZIP and its `.manifest.json`, pass 
 ```powershell
 $downloads = 'C:\Path\To\Canvas Downloads'
 $staging = 'C:\Path\To\Extracted Canvas'
-$root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta05'
-$archive = Join-Path $downloads 'PUMA-Canvas-0.5.0-beta.1-Source-<commit>.zip'
+$root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta062'
+$archive = Join-Path $downloads 'PUMA-Canvas-0.6.0-beta.2-Source-<commit>.zip'
 $manifest = "$archive.manifest.json"
 $installer = Join-Path $staging 'Install-PUMA-Canvas-Native.ps1'
 $expected = Read-Host 'Paste the archive SHA-256'

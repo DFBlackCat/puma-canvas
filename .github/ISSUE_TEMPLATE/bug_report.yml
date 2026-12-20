@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a problem in PUMA Canvas (Build or Journal).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve PUMA Canvas! Please omit handset serials, private LAN IPs, real credentials, and personal data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Build — Canvas
+        - Build — Phone Lanes / Step Stack
+        - Build — Phones, accounts, or Quick Run
+        - PUMA Journal / Evidence viewer
+        - Exports (CSV, XLSX, HTML, JSON-LD, ZIP)
+        - Installer or startup
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Canvas version
+      placeholder: e.g. 0.6.0-beta.2
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Normal (physical Android)
+        - Demo (no phone)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Python, and handset (if applicable)
+      placeholder: e.g. Windows 11, Python 3.12, Moto G32 Android 13 (en-GB), App vX.Y.Z
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitised error text or logs (optional)
+      render: text

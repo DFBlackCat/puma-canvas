@@ -555,7 +555,7 @@ export function createNodeEditor({
         const ph = requiredUrl
           ? "Enter a URL"
           : isListJson
-            ? "e.g. Wade Wilson, Tony Stark"
+            ? "e.g. Alice, Bob"
             : isPkgField
               ? (p.placeholder || "Search app name or package ID…")
               : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
@@ -1011,7 +1011,7 @@ export function createNodeEditor({
         : (suggestions.length && (RECIPIENT_FIELDS.has(f.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
       const rawPh = pm.placeholder || "";
       const ph = isListJson
-        ? ((!rawPh || /\[|\bjson\b/i.test(rawPh)) ? "e.g. Wade Wilson, Tony Stark" : rawPh)
+        ? ((!rawPh || /\[|\bjson\b/i.test(rawPh)) ? "e.g. Alice, Bob" : rawPh)
         : isPkgField
           ? (rawPh || "Search app name or package ID…")
           : (rawPh || `Enter ${(pm.display_name || f.label).toLowerCase()}`);
@@ -1175,7 +1175,7 @@ export function createNodeEditor({
       const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
       const attrs = fieldAttributes(f, `sess:${f.name}`, f.label);
       const inheritedAttr = `data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}"`;
-      const placeholder = esc(isInherited ? "Edit to override" : (isListJson ? "e.g. Wade Wilson, Tony Stark" : isPkgField ? "Search app name or package ID…" : `Enter ${f.label.toLowerCase()}`));
+      const placeholder = esc(isInherited ? "Edit to override" : (isListJson ? "e.g. Alice, Bob" : isPkgField ? "Search app name or package ID…" : `Enter ${f.label.toLowerCase()}`));
       const ctrl = f.kind === "boolean"
         ? `<select class="ic-sc-token-select" ${attrs}><option value="">${isInherited ? `Inherited (${esc(effVal)})` : "Select…"}</option>` +
           `<option value="false"${rawVal === "false" ? " selected" : ""}>false</option><option value="true"${rawVal === "true" ? " selected" : ""}>true</option></select>`

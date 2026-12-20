@@ -1425,9 +1425,9 @@ class TestV062StaticUiInvariants(unittest.TestCase):
         self.assertNotIn("Expecting value", str(ctx_json.exception))
         self.assertIn("Enter a valid json", str(ctx_json.exception))
 
-        # 2. Torture-test blueprint has zero capitalised "True"/"False" strings
+        # 2. Multi-phone workflow blueprint has zero capitalised "True"/"False" strings
         repo_root = Path(__file__).resolve().parent.parent
-        bp_text = (repo_root / "blueprints" / "wade-tony-torture-test.yaml").read_text(encoding="utf-8")
+        bp_text = (repo_root / "blueprints" / "two-phone-multi-app-workflow.yaml").read_text(encoding="utf-8")
         self.assertNotIn('"True"', bp_text)
         self.assertNotIn('"False"', bp_text)
 
