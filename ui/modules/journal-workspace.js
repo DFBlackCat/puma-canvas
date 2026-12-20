@@ -27,6 +27,7 @@ import {
   renderShellSkeleton,
   renderGtdOverview,
   renderSettingsPopover as renderSettingsPopoverBody,
+  renderPaginationBar as renderPaginationBarView,
   renderStatusBar as renderStatusBarView,
 } from "/journal/shell.js";
 import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
@@ -164,10 +165,11 @@ function normalizeColumnOrder(raw) {
 }
 
 const EXPORT_SCOPES = [
-  { id: "filtered", title: "Current filtered view", desc: "Entries matching active search, WHERE, phone, app, triage, and column filters." },
+  { id: "filtered", title: "Current filtered view", desc: "All entries across the dataset matching active search, WHERE, phone, app, triage, and column filters." },
   { id: "phone", title: "Entire phone history", desc: "All recorded actions, directions, and reviews for one phone." },
   { id: "run", title: "Individual scenario run", desc: "Every activity and amendment belonging to one scenario run." },
   { id: "selected", title: "Selected activities", desc: "Only the entries currently ticked in the grid." },
+  { id: "page", title: "Current visible page", desc: "Only the entries displayed on the current page." },
   { id: "date_range", title: "Defined date range", desc: "Activities occurring between two date/time boundaries." },
   { id: "session", title: "Named recording session", desc: "All automated and manual entries tied to one session." },
   { id: "all_phones", title: "All participating phones & data directions", desc: "Full cross-phone history plus Source → Target matrix." },
@@ -527,10 +529,18 @@ export function createJournalWorkspace({
     recentQueries: [],
     rawEntries: [],
     entries: [],
+    page: 1,
+    pageSize: 100,
+    filteredTotal: 0,
+    totalRows: 0,
+    rawTotalRows: 0,
+    snapshotMaxSeq: null,
+    hasMore: false,
     summary: { total: 0, returned: 0, partial: 0, failed: 0, confirmed: 0, unable: 0, unreviewed: 0, manual: 0, amendments: 0, retracted: 0 },
     clockDiscrepancies: [],
     knownDevices: [],
     knownSessions: [],
+    knownApps: [],
     runs: [],
     runsLoaded: false,
     sessions: [],
@@ -568,6 +578,7 @@ export function createJournalWorkspace({
 
   let shellBuilt = false;
   let searchTimer = null;
+  let colTextTimer = null;
   let prefsTimer = null;
   let journalReqSeq = 0;
   let exportCountReqSeq = 0;
@@ -1034,6 +1045,13 @@ export function createJournalWorkspace({
 
   function mergeAppOptions() {
     const map = new Map();
+    for (const a of (jState.knownApps || [])) {
+      const id = String(a?.id || "").trim();
+      const name = String(a?.name || id).trim();
+      const key = id || name.toLowerCase();
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, { id: id || name, name: name || id });
+    }
     for (const e of jState.rawEntries) {
       const id = String(e?.app_id || "").trim();
       const name = String(e?.app_name || id).trim();
@@ -1252,7 +1270,8 @@ export function createJournalWorkspace({
   }
 
   function applyClientFilters() {
-    jState.entries = jState.rawEntries.filter(entryMatchesClientFilters);
+    // Filtering, sorting, and pagination now execute server-side against the full dataset.
+    jState.entries = jState.rawEntries.slice();
     const visibleIds = new Set(jState.entries.map((e) => e.id));
     for (const sid of Array.from(jState.selectedIds)) {
       if (!visibleIds.has(sid)) jState.selectedIds.delete(sid);
@@ -1264,20 +1283,74 @@ export function createJournalWorkspace({
     }
   }
 
-  function computeSummaryFromRaw() {
-    const base = jState.rawEntries;
-    jState.summary = {
-      total: base.length,
-      returned: base.filter((e) => e.run_outcome === "returned").length,
-      partial: base.filter((e) => e.run_outcome === "partial" || effOutcome(e) === "partial").length,
-      failed: base.filter((e) => e.run_outcome === "failed" || effOutcome(e) === "failed").length,
-      confirmed: base.filter((e) => effOutcome(e) === "confirmed").length,
-      unable: base.filter((e) => effOutcome(e) === "unable_to_confirm").length,
-      unreviewed: base.filter((e) => effOutcome(e) === "unreviewed").length,
-      manual: base.filter((e) => e.entry_kind === "manual_activity").length,
-      amendments: base.reduce((acc, e) => acc + Number(e.amendment_count || (e.entry_kind === "amendment" ? 1 : 0)), 0),
-      retracted: base.filter((e) => effRetracted(e)).length,
+  function buildServerFilterState() {
+    const f = jState.filters;
+    const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+    const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+    const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+    const colFilters = {};
+    if (jState.prefs.hide_skipped) colFilters.hide_skipped = true;
+    if (f.clockSkewOnly) colFilters.clock_skew_only = true;
+    if (f.exec_states?.size) colFilters.exec_states = Array.from(f.exec_states);
+    if (f.verdicts?.size) colFilters.verdicts = Array.from(f.verdicts);
+    if (String(f.col_text?.id || "").trim()) colFilters.id = String(f.col_text.id).trim();
+    if (String(f.col_text?.activity || "").trim()) colFilters.activity = String(f.col_text.activity).trim();
+    if (String(f.col_text?.notes || "").trim()) colFilters.notes = String(f.col_text.notes).trim();
+    if (f.evidence_mode) colFilters.evidence_mode = f.evidence_mode;
+    return {
+      search: String(f.search || "").trim(),
+      device_ids: devIds,
+      app_ids: appIds,
+      session_id: String(f.session_id || "").trim(),
+      scenario_run_id: String(f.scenario_run_id || "").trim(),
+      outcomes: outs,
+      triage: String(f.triage || "").trim(),
+      evidence_mode: String(f.evidence_mode || "").trim(),
+      from_iso: f.ts_from ? `${f.ts_from}T00:00:00Z` : "",
+      to_iso: f.ts_to ? `${f.ts_to}T23:59:59.999Z` : "",
+      col_filters: Object.keys(colFilters).length ? colFilters : null,
+      record_scope: jState.prefs.record_scope,
+      sort_mode: jState.prefs.sort_mode,
+      include_system_audit: Boolean(jState.prefs.show_system_audit),
+      include_retracted: Boolean(jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones"),
+      include_archived_epochs: !jState.prefs.hide_archived_epochs,
     };
+  }
+
+  function reloadFromServer({ resetPage = true, resetSnapshot = true } = {}) {
+    if (resetPage) jState.page = 1;
+    if (resetSnapshot) jState.snapshotMaxSeq = null;
+    void loadJournal({ resetPage: false, resetSnapshot: false });
+  }
+
+  function scheduleColTextReload() {
+    clearTimeout(colTextTimer);
+    colTextTimer = setTimeout(() => {
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
+    }, 220);
+  }
+
+  function applyServerSummary(sumObj, fallbackTotal = 0) {
+    if (sumObj && typeof sumObj === "object") {
+      jState.summary = {
+        total: Number(sumObj.total ?? fallbackTotal),
+        returned: Number(sumObj.returned ?? 0),
+        partial: Number(sumObj.partial ?? 0),
+        failed: Number(sumObj.failed ?? 0),
+        confirmed: Number(sumObj.confirmed ?? 0),
+        unable: Number(sumObj.unable ?? 0),
+        unreviewed: Number(sumObj.unreviewed ?? 0),
+        manual: Number(sumObj.manual ?? 0),
+        amendments: Number(sumObj.amendments ?? 0),
+        retracted: Number(sumObj.retracted ?? 0),
+      };
+    } else {
+      jState.summary = {
+        total: Number(fallbackTotal || 0),
+        returned: 0, partial: 0, failed: 0, confirmed: 0,
+        unable: 0, unreviewed: 0, manual: 0, amendments: 0, retracted: 0,
+      };
+    }
   }
 
   function findEntryById(entryId) {
@@ -1285,24 +1358,49 @@ export function createJournalWorkspace({
     return jState.rawEntries.find((e) => e.id === entryId || rootIdOf(e) === entryId) || null;
   }
 
-  async function loadJournal() {
+  async function loadJournal({ resetPage = false, resetSnapshot = false } = {}) {
+    if (resetPage) jState.page = 1;
+    if (resetSnapshot) jState.snapshotMaxSeq = null;
     const mySeq = ++journalReqSeq;
     jState.loadingJournal = true;
     jState.journalError = "";
     renderGrid();
+    renderPaginationBar();
     try {
       let data;
+      const fs = buildServerFilterState();
+      const pageSize = Math.max(1, Number(jState.pageSize || 100));
+      const pageNum = Math.max(1, Number(jState.page || 1));
+      const offset = (pageNum - 1) * pageSize;
+      const maxSeq = jState.snapshotMaxSeq !== null && jState.snapshotMaxSeq !== undefined ? jState.snapshotMaxSeq : null;
       const whereExpr = jState.whereApplied.trim();
       if (whereExpr && whereExpr !== "__clock_skew__") {
+        const qBody = {
+          where_clause: whereExpr,
+          record_scope: fs.record_scope,
+          sort_mode: fs.sort_mode,
+          include_system_audit: fs.include_system_audit,
+          include_retracted: fs.include_retracted,
+          include_archived_epochs: fs.include_archived_epochs,
+          limit: pageSize,
+          offset,
+          record_history: true,
+        };
+        if (maxSeq !== null) qBody.max_seq = maxSeq;
+        if (fs.search) qBody.global_search = fs.search;
+        if (fs.device_ids.length) qBody.device_ids = fs.device_ids;
+        if (fs.app_ids.length) qBody.app_ids = fs.app_ids;
+        if (fs.session_id) qBody.session_id = fs.session_id;
+        if (fs.scenario_run_id) qBody.scenario_run_id = fs.scenario_run_id;
+        if (fs.outcomes.length) qBody.outcomes = fs.outcomes;
+        if (fs.triage) qBody.triage = fs.triage;
+        if (fs.evidence_mode) qBody.evidence_mode = fs.evidence_mode;
+        if (fs.from_iso) qBody.date_from = fs.from_iso;
+        if (fs.to_iso) qBody.date_to = fs.to_iso;
+        if (fs.col_filters) qBody.col_filters = fs.col_filters;
         data = await rawJournalFetch("/api/journal/query", {
           method: "POST",
-          body: JSON.stringify({
-            where_clause: whereExpr,
-            record_scope: jState.prefs.record_scope,
-            sort_mode: jState.prefs.sort_mode,
-            limit: 500,
-            record_history: true,
-          }),
+          body: JSON.stringify(qBody),
         });
         if (mySeq !== journalReqSeq) return;
         jState.whereError = null;
@@ -1313,50 +1411,79 @@ export function createJournalWorkspace({
           total_rows: data?.total_rows,
         };
         jState.rawEntries = Array.isArray(data?.entries) ? data.entries : (Array.isArray(data?.rows) ? data.rows : []);
-        computeSummaryFromRaw();
+        applyServerSummary(data?.summary, Number(data?.filtered_total ?? jState.rawEntries.length));
       } else {
         const qs = new URLSearchParams();
-        qs.set("limit", "500");
-        qs.set("record_scope", jState.prefs.record_scope);
-        qs.set("sort_mode", jState.prefs.sort_mode);
-        qs.set("include_system_audit", jState.prefs.show_system_audit ? "1" : "0");
-        qs.set("include_retracted", (jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones") ? "1" : "0");
-        qs.set("include_archived_epochs", jState.prefs.hide_archived_epochs ? "0" : "1");
+        qs.set("limit", String(pageSize));
+        qs.set("offset", String(offset));
+        if (maxSeq !== null) qs.set("max_seq", String(maxSeq));
+        qs.set("record_scope", fs.record_scope);
+        qs.set("sort_mode", fs.sort_mode);
+        qs.set("include_system_audit", fs.include_system_audit ? "1" : "0");
+        qs.set("include_retracted", fs.include_retracted ? "1" : "0");
+        qs.set("include_archived_epochs", fs.include_archived_epochs ? "1" : "0");
+        if (fs.search) qs.set("search", fs.search);
+        if (fs.device_ids.length === 1) qs.set("device_id", fs.device_ids[0]);
+        else if (fs.device_ids.length > 1) qs.set("device_ids", fs.device_ids.join(","));
+        if (fs.app_ids.length === 1) qs.set("app_id", fs.app_ids[0]);
+        else if (fs.app_ids.length > 1) qs.set("app_ids", fs.app_ids.join(","));
+        if (fs.session_id) qs.set("session_id", fs.session_id);
+        if (fs.scenario_run_id) qs.set("scenario_run_id", fs.scenario_run_id);
+        if (fs.outcomes.length === 1) qs.set("outcome", fs.outcomes[0]);
+        else if (fs.outcomes.length > 1) qs.set("outcomes", fs.outcomes.join(","));
+        if (fs.triage) qs.set("triage", fs.triage);
+        if (fs.evidence_mode) qs.set("evidence_mode", fs.evidence_mode);
+        if (fs.from_iso) qs.set("from", fs.from_iso);
+        if (fs.to_iso) qs.set("to", fs.to_iso);
+        if (fs.col_filters) qs.set("col_filters", JSON.stringify(fs.col_filters));
         data = await api(`journal?${qs.toString()}`);
         if (mySeq !== journalReqSeq) return;
         jState.queryMeta = null;
         jState.whereError = null;
         jState.rawEntries = Array.isArray(data?.entries) ? data.entries : [];
-        if (data?.summary && typeof data.summary === "object") {
-          jState.summary = {
-            total: Number(data.summary.total ?? jState.rawEntries.length),
-            returned: Number(data.summary.returned ?? 0),
-            partial: Number(data.summary.partial ?? 0),
-            failed: Number(data.summary.failed ?? 0),
-            confirmed: Number(data.summary.confirmed ?? 0),
-            unable: Number(data.summary.unable ?? 0),
-            unreviewed: Number(data.summary.unreviewed ?? 0),
-            manual: Number(data.summary.manual ?? 0),
-            amendments: Number(data.summary.amendments ?? 0),
-            retracted: Number(data.summary.retracted ?? 0),
-          };
-        } else {
-          computeSummaryFromRaw();
+        applyServerSummary(data?.summary, Number(data?.filtered_total ?? jState.rawEntries.length));
+      }
+      jState.filteredTotal = Number(data?.filtered_total ?? data?.summary?.total ?? jState.rawEntries.length);
+      jState.totalRows = Number(data?.total_rows ?? jState.filteredTotal);
+      jState.rawTotalRows = Number(data?.raw_total_rows ?? jState.totalRows);
+      if (data?.pagination && typeof data.pagination === "object") {
+        if (data.pagination.snapshot_max_seq !== undefined && data.pagination.snapshot_max_seq !== null) {
+          jState.snapshotMaxSeq = Number(data.pagination.snapshot_max_seq);
         }
+        jState.hasMore = Boolean(data.pagination.has_more);
+      } else {
+        jState.hasMore = (offset + jState.rawEntries.length) < jState.filteredTotal;
       }
       jState.knownDevices = Array.isArray(data?.known_devices) ? data.known_devices : [];
       jState.knownSessions = Array.isArray(data?.known_sessions) ? data.known_sessions : [];
+      if (Array.isArray(data?.known_apps)) jState.knownApps = data.known_apps;
       jState.clockDiscrepancies = Array.isArray(data?.clock_discrepancies) ? data.clock_discrepancies : [];
+
+      if (pageNum > 1 && jState.rawEntries.length === 0 && jState.filteredTotal > 0) {
+        jState.page = Math.max(1, Math.ceil(jState.filteredTotal / pageSize));
+        void loadJournal({ resetPage: false, resetSnapshot: false });
+        return;
+      }
+
       applyClientFilters();
-      announce(`${jState.entries.length} of ${jState.summary.total} journal entries shown.`);
+      if (jState.exportOpen && (jState.exportConfig.scope === "filtered" || jState.exportConfig.scope === "page")) {
+        void refreshExportCount();
+      }
+      const totalPages = Math.max(1, Math.ceil(jState.filteredTotal / pageSize));
+      announce(`Showing ${jState.entries.length} of ${jState.filteredTotal} matching activities (page ${jState.page} of ${totalPages}).`);
     } catch (err) {
       if (mySeq !== journalReqSeq) return;
+      jState.rawEntries = [];
+      jState.entries = [];
+      jState.filteredTotal = 0;
+      jState.hasMore = false;
       if (jState.whereApplied.trim() && err?.status === 400) {
         jState.whereError = {
           message: err.message || "Invalid WHERE expression.",
           position: err.position,
           hint: err.hint || "",
         };
+        jState.journalError = err.message || "Invalid WHERE expression.";
         jState.whereOpen = true;
       } else {
         jState.journalError = err?.message || "Could not load journal entries.";
@@ -1401,7 +1528,7 @@ export function createJournalWorkspace({
   async function refresh() {
     ensureShell();
     syncThemeAndDensity();
-    await Promise.all([loadJournal(), loadRuns(), loadSessions()]);
+    await Promise.all([loadJournal({ resetPage: false, resetSnapshot: true }), loadRuns(), loadSessions()]);
     if (jState.exportOpen) await refreshExportCount();
   }
 
@@ -1412,9 +1539,8 @@ export function createJournalWorkspace({
       jState.whereApplied = "__clock_skew__";
       jState.whereError = null;
       jState.filters.clockSkewOnly = true;
-      applyClientFilters();
-      renderAll();
-      announce(`Filtered to ${jState.entries.length} clock-discrepancy entries.`);
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
+      announce("Filtering to clock-discrepancy entries.");
       return;
     }
     jState.filters.clockSkewOnly = false;
@@ -1445,7 +1571,7 @@ export function createJournalWorkspace({
     jState.whereApplied = raw;
     jState.whereError = null;
     schedulePersistPrefs();
-    void loadJournal();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
   }
 
   async function handleQuickOutcome(entryId, outcomeKey, noteOverride = null) {
@@ -1665,6 +1791,7 @@ export function createJournalWorkspace({
     }
     if (ec.scope === "session") payload.session_id = ec.session_id;
     if (ec.scope === "selected") payload.entry_ids = Array.from(jState.selectedIds);
+    if (ec.scope === "page") payload.entry_ids = jState.entries.map((e) => e.id).filter(Boolean);
     if (ec.scope === "date_range") {
       payload.from_iso = datetimeLocalToIso(ec.from);
       payload.to_iso = datetimeLocalToIso(ec.to);
@@ -1681,8 +1808,14 @@ export function createJournalWorkspace({
       updateExportBadge();
       return;
     }
-    if (ec.scope === "filtered") {
+    if (ec.scope === "page") {
       ec.matchingCount = jState.entries.length;
+      ec.counting = false;
+      updateExportBadge();
+      return;
+    }
+    if (ec.scope === "filtered") {
+      ec.matchingCount = Number(jState.filteredTotal ?? jState.summary.total ?? 0);
       ec.counting = false;
       updateExportBadge();
       return;
@@ -2293,6 +2426,7 @@ export function createJournalWorkspace({
       renderTree();
       renderGrid();
       renderBatchBar();
+      renderPaginationBar();
       renderStatusBar();
       renderInspector();
     }
@@ -2315,7 +2449,7 @@ export function createJournalWorkspace({
       sessions: mergeSessionOptions(),
       runs: jState.runs,
       filters: jState.filters,
-      summary: jState.summary,
+      summary: { ...jState.summary, total: jState.totalRows || jState.summary.total },
       treeOpen: Boolean(jState.treeOpen),
       inspectorOpen: Boolean(jState.inspectorOpen),
       exportOpen: Boolean(jState.exportOpen),
@@ -2543,6 +2677,25 @@ export function createJournalWorkspace({
     });
   }
 
+  function renderPaginationBar() {
+    const mount = getMount();
+    const el = mount ? queryOne("#ov-pagination-bar", mount) : null;
+    if (!el) return;
+    renderPaginationBarView({
+      esc,
+      el,
+      page: jState.page,
+      pageSize: jState.pageSize,
+      totalRows: jState.totalRows || jState.summary.total || 0,
+      filteredTotal: jState.filteredTotal,
+      returnedCount: jState.entries.length,
+      loading: jState.loadingJournal,
+      error: jState.journalError,
+      isFiltered: countActiveFilters() > 0,
+      snapshotMaxSeq: jState.snapshotMaxSeq,
+    });
+  }
+
   function renderStatusBar() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-status-bar", mount) : null;
@@ -2552,8 +2705,8 @@ export function createJournalWorkspace({
       esc,
       el,
       entries: jState.entries,
-      total: jState.summary.total,
-      filteredTotal: jState.queryMeta?.filtered_total,
+      total: jState.totalRows || jState.summary.total,
+      filteredTotal: jState.filteredTotal,
       selectedCount: jState.selectedIds.size,
       sortMode: jState.prefs.sort_mode,
       recordScope: scopeLabel,
@@ -2561,6 +2714,7 @@ export function createJournalWorkspace({
       clockCount: jState.clockDiscrepancies.length,
       showAudit: jState.prefs.show_system_audit,
       liveClock: formatLiveClockText(),
+      error: jState.journalError,
     });
   }
 
@@ -2767,7 +2921,7 @@ export function createJournalWorkspace({
         if (sortBtn) {
           jState.prefs.sort_mode = sortBtn.dataset.ovSort === "causal" ? "causal" : "physical";
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderSettingsPopover();
           return;
         }
@@ -2813,23 +2967,19 @@ export function createJournalWorkspace({
         } else if (t.id === "ov-set-audit") {
           jState.prefs.show_system_audit = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-retracted") {
           jState.prefs.show_retracted = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-hide-archived") {
           jState.prefs.hide_archived_epochs = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-hide-skipped") {
           jState.prefs.hide_skipped = Boolean(t.checked);
           schedulePersistPrefs();
-          applyClientFilters();
-          renderGrid();
-          renderTree();
-          renderCtxBar();
-          renderStatusBar();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.dataset?.ovColToggle) {
           const cid = t.dataset.ovColToggle;
           if (t.checked) jState.prefs.hidden_columns.delete(cid);
@@ -3523,8 +3673,26 @@ export function createJournalWorkspace({
       return;
     }
     if (!jState.entries.some((e) => e.id === target.id)) {
-      jState.filters = { device_id: "", app_id: "", session_id: "", scenario_run_id: "", outcome: "", search: "", triage: "", clockSkewOnly: false };
-      applyClientFilters();
+      jState.filters = {
+        device_id: "",
+        device_ids: new Set(),
+        app_id: "",
+        app_ids: new Set(),
+        exec_states: new Set(),
+        verdicts: new Set(),
+        evidence_mode: "",
+        col_text: { id: "", activity: "", notes: "" },
+        ts_from: "",
+        ts_to: "",
+        session_id: "",
+        scenario_run_id: "",
+        outcome: "",
+        outcomes: new Set(),
+        search: "",
+        triage: "",
+        clockSkewOnly: false,
+      };
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
       notify(`Cleared active filters to jump to ${displayId(target)}.`);
     }
     jState.exportOpen = false;
@@ -3657,8 +3825,7 @@ export function createJournalWorkspace({
         if (t.dataset?.ovFpDevAll) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpDev) {
           toggleDeviceIdFilter(t.dataset.ovFpDev);
@@ -3666,30 +3833,26 @@ export function createJournalWorkspace({
         } else if (t.dataset?.ovFpAppAll) {
           jState.filters.app_ids.clear();
           jState.filters.app_id = "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpAppChk) {
           const v = t.dataset.ovFpAppChk;
           if (jState.filters.app_ids.has(v)) jState.filters.app_ids.delete(v);
           else jState.filters.app_ids.add(v);
           jState.filters.app_id = jState.filters.app_ids.size === 1 ? Array.from(jState.filters.app_ids)[0] : "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpOutcomeAll) {
           jState.filters.outcomes.clear();
           jState.filters.outcome = "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpOutcomeChk) {
           const v = t.dataset.ovFpOutcomeChk;
           if (jState.filters.outcomes.has(v)) jState.filters.outcomes.delete(v);
           else jState.filters.outcomes.add(v);
           jState.filters.outcome = jState.filters.outcomes.size === 1 ? Array.from(jState.filters.outcomes)[0] : "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         }
       });
@@ -3698,8 +3861,7 @@ export function createJournalWorkspace({
         if (tr) {
           const k = tr.dataset.ovFpTriage;
           jState.filters.triage = (k === "total" || jState.filters.triage === k) ? "" : k;
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
           return;
         }
@@ -3731,7 +3893,7 @@ export function createJournalWorkspace({
       esc,
       triageItems: tItems,
       triage: tri,
-      summary: jState.summary,
+      summary: { ...jState.summary, total: jState.totalRows || jState.summary.total },
       devices: devs,
       apps,
       outcomes: FILTER_OUTCOMES.filter((o) => o.value),
@@ -3783,11 +3945,8 @@ export function createJournalWorkspace({
     jState.whereError = null;
     if (hadWhere) {
       schedulePersistPrefs();
-      void loadJournal();
-    } else {
-      applyClientFilters();
-      renderAll();
     }
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
     notify("All filters reset.");
     announce("All filters reset.");
   }
@@ -3798,8 +3957,7 @@ export function createJournalWorkspace({
     if (jState.filters.device_ids.has(id)) jState.filters.device_ids.delete(id);
     else jState.filters.device_ids.add(id);
     syncDeviceIdFromSet();
-    applyClientFilters();
-    renderAll();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
     if (jState.deviceFilterOpen) renderDeviceFilterPopover();
   }
 
@@ -3820,8 +3978,7 @@ export function createJournalWorkspace({
         if (t.dataset?.ovDevAll) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderDeviceFilterPopover();
         } else if (t.dataset?.ovDevChk) {
           toggleDeviceIdFilter(t.dataset.ovDevChk);
@@ -3831,8 +3988,7 @@ export function createJournalWorkspace({
         if (e.target.closest('[data-ov-dev-act="clear"]')) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderDeviceFilterPopover();
         } else if (e.target.closest('[data-ov-dev-act="done"]')) {
           closeDeviceFilterPopover();
@@ -3891,8 +4047,7 @@ export function createJournalWorkspace({
     else if (k === "evidence") { f.evidence_mode = ""; }
     else if (k === "timestamp") { f.ts_from = ""; f.ts_to = ""; }
     else if (k === "id" || k === "activity" || k === "notes") { f.col_text[k] = ""; }
-    applyClientFilters();
-    renderAll();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
   }
 
   function renderColFilterPopover() {
@@ -3914,21 +4069,11 @@ export function createJournalWorkspace({
         if (t.dataset?.ovCfText) {
           const key = t.dataset.ovCfText;
           jState.filters.col_text[key] = t.value || "";
-          applyClientFilters();
-          renderCtxBar();
-          renderToolbar();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
+          scheduleColTextReload();
         } else if (t.dataset?.ovCfDate) {
           if (t.dataset.ovCfDate === "from") jState.filters.ts_from = t.value || "";
           else jState.filters.ts_to = t.value || "";
-          applyClientFilters();
-          renderCtxBar();
-          renderToolbar();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
+          scheduleColTextReload();
         }
         void cid;
       });
@@ -3947,14 +4092,12 @@ export function createJournalWorkspace({
             else setRef.delete(val);
             if (kind === "device") syncDeviceIdFromSet();
             if (kind === "app") jState.filters.app_id = "";
-            applyClientFilters();
-            renderAll();
+            reloadFromServer({ resetPage: true, resetSnapshot: true });
             renderColFilterPopover();
           }
         } else if (t.dataset?.ovCfEv !== undefined) {
           jState.filters.evidence_mode = t.value || "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderColFilterPopover();
         }
       });
@@ -4250,8 +4393,7 @@ export function createJournalWorkspace({
           openModal({ type: "save-preset", whereClause: expr });
         } else if (act === "filter-skew") {
           jState.filters.clockSkewOnly = !jState.filters.clockSkewOnly;
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (act === "open-bind") {
           if (jState.selectedIds.size) openModal({ type: "bind", entryIds: Array.from(jState.selectedIds) });
         } else if (act === "open-bind-single") {
@@ -4290,16 +4432,27 @@ export function createJournalWorkspace({
         return;
       }
 
+      const pageBtn = target.closest("[data-ov-page]");
+      if (pageBtn && !pageBtn.disabled) {
+        const totalPages = Math.max(1, Math.ceil(Number(jState.filteredTotal || 0) / Math.max(1, Number(jState.pageSize || 100))));
+        const dir = pageBtn.dataset.ovPage;
+        const nextPage = dir === "first" ? 1
+          : dir === "prev" ? Math.max(1, jState.page - 1)
+          : dir === "next" ? Math.min(totalPages, jState.page + 1)
+          : dir === "last" ? totalPages
+          : jState.page;
+        if (nextPage !== jState.page) {
+          jState.page = nextPage;
+          void loadJournal({ resetPage: false, resetSnapshot: false });
+        }
+        return;
+      }
+
       const triageBtn = target.closest("[data-ov-triage]");
       if (triageBtn) {
         const key = triageBtn.dataset.ovTriage;
         jState.filters.triage = (key === "total" || jState.filters.triage === key) ? "" : key;
-        applyClientFilters();
-        renderCtxBar();
-        renderGrid();
-        renderBatchBar();
-        renderStatusBar();
-        announce(`Triage filter: ${jState.filters.triage || "All"} (${jState.entries.length} entries).`);
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
 
@@ -4374,16 +4527,14 @@ export function createJournalWorkspace({
       if (target.closest("[data-ov-tree-all]")) {
         jState.filters.session_id = "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const treeSess = target.closest("[data-ov-tree-session]");
       if (treeSess) {
         jState.filters.session_id = treeSess.dataset.ovTreeSession || "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const treeRun = target.closest("[data-ov-tree-run]");
@@ -4392,8 +4543,7 @@ export function createJournalWorkspace({
         jState.filters.scenario_run_id = rid;
         jState.selectedRunId = rid;
         jState.filters.session_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const gtdBtn = target.closest("[data-ov-gtd-session]");
@@ -4406,8 +4556,7 @@ export function createJournalWorkspace({
       if (filterSess) {
         jState.filters.session_id = filterSess.dataset.ovFilterSession || "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const filterRun = target.closest("[data-ov-filter-run]");
@@ -4416,8 +4565,7 @@ export function createJournalWorkspace({
         jState.filters.scenario_run_id = rid;
         jState.selectedRunId = rid;
         jState.filters.session_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
 
@@ -4658,16 +4806,18 @@ export function createJournalWorkspace({
       } else if (t.id === "ov-qr-occurred") {
         jState.quickRecord.occurred_at = t.value || "";
         renderQuickRecord();
+      } else if (t.id === "ov-page-size") {
+        const nextSize = Math.max(25, Math.min(500, Number(t.value) || 100));
+        jState.pageSize = nextSize;
+        reloadFromServer({ resetPage: true, resetSnapshot: false });
       } else if (t.id === "ov-flt-device") {
         jState.filters.device_id = t.value || "";
         jState.exportConfig.device_id = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-app") {
         jState.filters.app_ids.clear();
         jState.filters.app_id = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-ctx-select" || t.id === "ov-flt-sessrun") {
         const v = t.value || "";
         if (v.startsWith("sess:")) {
@@ -4681,16 +4831,14 @@ export function createJournalWorkspace({
           jState.filters.session_id = "";
           jState.filters.scenario_run_id = "";
         }
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-outcome") {
         jState.filters.outcome = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-scope") {
         jState.prefs.record_scope = t.value || "effective_only";
         schedulePersistPrefs();
-        void loadJournal();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.dataset?.ovVerdictSelect !== undefined || t.classList?.contains("ov-verdict-select")) {
         const eid = t.dataset.ovEntry;
         if (eid && t.value) void handleQuickOutcome(eid, t.value);
@@ -4801,12 +4949,8 @@ export function createJournalWorkspace({
         jState.filters.search = e.target.value || "";
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
-          applyClientFilters();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
-          announce(`${jState.entries.length} entries match search.`);
-        }, 140);
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
+        }, 200);
       }
     });
 
@@ -4922,11 +5066,7 @@ export function createJournalWorkspace({
         e.preventDefault();
         clearTimeout(searchTimer);
         jState.filters.search = e.target.value || "";
-        applyClientFilters();
-        renderGrid();
-        renderBatchBar();
-        renderStatusBar();
-        announce(`${jState.entries.length} entries match search.`);
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const tabBtn = e.target.closest?.('.ov-insp-tabs [role="tab"]');

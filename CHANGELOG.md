@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0-beta.4 — 2026-12-20
+
+Journal correctness, full-dataset server-side search/pagination, SQL planner fixes, bounded timezone caching, and streaming exports.
+
+### Journal Correctness & Server-Side Search / Pagination
+- **Resolved the 500-row client-side search ceiling:** Moved search, filtering (device, app, session, scenario run, execution outcome, practitioner verdict, triage, evidence availability, date range, column filters, `include_system_audit`, `include_retracted`, `include_archived_epochs`, `record_scope`), deterministic sorting (`started_at`/`occurred_at_us`, `seq`, `id`), and pagination (`limit`, `offset`, snapshot-pinned `max_seq`) server-side in `journal_store.py`, `journal_query.py`, `server.py`, and `ui/modules/journal-workspace.js`.
+- **Snapshot-pinned pagination & honest status banners:** Added `ov-pagination-bar` showing exact matching and total counts across the full dataset, server-computed summaries across both `GET /api/journal` and `POST /api/journal/query`, distinct `known_apps` across the whole dataset, snapshot-pinned `max_seq` paging for duplicate-free pagination during live recording, explicit error banners on backend failure (never masquerading as zero matches), and a unified `"page"` export scope alongside `"filtered"`, `"selected"`, and `"all_phones"`.
+
+### Database Planner & Streaming Exports
+- **SQL fast path & planner fixes:** Enabled `include_system_audit=False` (including exact `attempted_execution` stub exclusion), date bounds, archived-epoch filtering, and offset pagination on the SQL fast path; fixed the `manual_amend_cnt` `idx_journal_entries_kind_retracted` planner trap with unary `+entry_kind` (forcing PK lookup even without `ANALYZE`); replaced `get_summary()` full Python hydration with pure SQL aggregation; removed duplicate `list_entries(limit=0)` in `export.py` via `journal_store.count_entries()`.
+- **Bounded timezone caching:** Added `@lru_cache(maxsize=256)` to `puma_canvas.timezones._resolve_zoneinfo`, eliminating repeated uncached `ZoneInfo` / `importlib` filesystem lookups on Windows without `tzdata` while preserving exact historical/DST semantics.
+- **Streaming XLSX & temp-file ZIP assembly:** Switched `journal.xlsx` export to streaming `xlsxwriter(constant_memory=True)` with reused format objects, literal-string formula-injection protection, preserved leading zeros/Unicode/multiline content, and transparent disclosure on `Overview` when cells exceed Excel's 32,767-character limit (full text remains in CSV/JSONL/HTML/ZIP). Temp-file ZIP assembly ensures failed exports never emit partial archives.
+
 ## 0.7.0-beta.3 — 2026-12-20
 
 End-to-end runtime integration release connecting every `0.7.0` seam across live HTTP routes, execution runtime, Journal persistence, and exports.

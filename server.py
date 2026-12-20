@@ -413,6 +413,10 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/journal":
             raw_limit = query.get("limit")
             limit = 500 if raw_limit in (None, "") else int(raw_limit)
+            raw_offset = query.get("offset")
+            offset = 0 if raw_offset in (None, "") else max(0, int(raw_offset))
+            raw_max_seq = query.get("max_seq")
+            max_seq = None if raw_max_seq in (None, "") else max(0, int(raw_max_seq))
             include_am = str(query.get("include_amendments") or "").strip().lower() in {"1", "true", "yes"}
             raw_audit = str(query.get("include_system_audit") if query.get("include_system_audit") is not None else "").strip().lower()
             include_audit = raw_audit not in {"0", "false", "no"} if raw_audit else True
@@ -423,19 +427,40 @@ class Handler(BaseHTTPRequestHandler):
             has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
             raw_dids = str(query.get("device_ids") or "").strip()
             raw_srids = str(query.get("scenario_run_ids") or "").strip()
+            raw_aids = str(query.get("app_ids") or "").strip()
+            raw_outs = str(query.get("outcomes") or "").strip()
+            raw_cf = str(query.get("col_filters") or "").strip()
+            col_filters_obj = None
+            if raw_cf:
+                try:
+                    parsed_cf = json.loads(raw_cf)
+                    if isinstance(parsed_cf, dict):
+                        col_filters_obj = parsed_cf
+                except ValueError as err:
+                    raise ValueError(f"Invalid col_filters JSON: {err}") from err
             self._json(journal_store.list_entries(
                 device_id=str(query.get("device_id") or ""),
                 device_ids=[x.strip() for x in raw_dids.split(",") if x.strip()] if raw_dids else None,
                 scenario_run_id=str(query.get("scenario_run_id") or ""),
                 scenario_run_ids=[x.strip() for x in raw_srids.split(",") if x.strip()] if raw_srids else None,
                 session_id=str(query.get("session_id") or ""),
+                app_id=str(query.get("app_id") or ""),
+                app_ids=[x.strip() for x in raw_aids.split(",") if x.strip()] if raw_aids else None,
                 from_iso=str(query.get("from") or ""),
                 to_iso=str(query.get("to") or ""),
                 outcome=str(query.get("outcome") or ""),
+                outcomes=[x.strip() for x in raw_outs.split(",") if x.strip()] if raw_outs else None,
+                triage=str(query.get("triage") or ""),
+                evidence_mode=str(query.get("evidence_mode") or ""),
+                col_filters=col_filters_obj,
                 entry_kind=str(query.get("entry_kind") or ""),
                 search=str(query.get("search") or ""),
                 include_amendments=include_am,
                 limit=limit,
+                offset=offset,
+                sort_col=str(query.get("sort_col") or ""),
+                sort_dir=str(query.get("sort_dir") or ""),
+                max_seq=max_seq,
                 include_system_audit=include_audit,
                 include_retracted=include_ret,
                 include_archived_epochs=include_arch,
@@ -1986,6 +2011,7 @@ class Handler(BaseHTTPRequestHandler):
                 col_filters=_opt_dict(body.get("col_filters"), "col_filters"),
                 active_filters=_opt_dict(body.get("active_filters"), "active_filters"),
                 sort_mode=_opt_str(body.get("sort_mode")) or "physical",
+                evidence_mode=_opt_str(body.get("evidence_mode")),
             )
             receipt = None
             if isinstance(req_formats, list) and any(

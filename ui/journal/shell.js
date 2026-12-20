@@ -104,6 +104,7 @@ export function renderShellSkeleton(mount) {
       <section class="ov-grid-pane" id="ov-grid-pane" aria-label="Activity journal grid">
         <div class="ov-grid-scroll" id="ov-grid-scroll"></div>
         <div class="ov-batch-bar" id="ov-batch-bar" hidden role="region" aria-label="Batch actions"></div>
+        <nav class="ov-pagination-bar" id="ov-pagination-bar" hidden aria-label="Journal pagination"></nav>
         <footer class="ov-status-bar" id="ov-status-bar"></footer>
       </section>
       <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Entry inspector"></aside>
@@ -548,6 +549,83 @@ export function renderSettingsPopover({
 }
 
 /**
+ * Render the pagination bar and honest result banner directly above the status bar.
+ */
+export function renderPaginationBar({
+  esc = defaultEsc,
+  el,
+  page = 1,
+  pageSize = 100,
+  totalRows = 0,
+  filteredTotal = 0,
+  returnedCount = 0,
+  loading = false,
+  error = "",
+  isFiltered = false,
+  snapshotMaxSeq = null,
+} = {}) {
+  if (!el) return;
+  const errMsg = String(error || "").trim();
+  const totalN = Math.max(0, Number(totalRows || 0));
+  const filtN = Math.max(0, Number(filteredTotal || 0));
+  const sizeN = Math.max(1, Number(pageSize || 100));
+  const pageN = Math.max(1, Number(page || 1));
+  const retN = Math.max(0, Number(returnedCount || 0));
+  const totalPages = Math.max(1, Math.ceil(filtN / sizeN));
+  const showBar = Boolean(errMsg || totalN > 0 || filtN > 0 || loading);
+  el.hidden = !showBar;
+  if (!showBar) {
+    el.innerHTML = "";
+    return;
+  }
+
+  let bannerHtml;
+  if (errMsg) {
+    bannerHtml = `<span class="ov-page-banner is-error" role="alert">Query failed — results not shown (${esc(errMsg)})</span>`;
+  } else if (loading && retN === 0) {
+    bannerHtml = `<span class="ov-page-banner" role="status">Loading activities…</span>`;
+  } else if (filtN === 0) {
+    bannerHtml = totalN > 0
+      ? `<span class="ov-page-banner">Showing <strong>0</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`
+      : `<span class="ov-page-banner">Showing <strong>0</strong> activities</span>`;
+  } else {
+    const startIdx = (pageN - 1) * sizeN + 1;
+    const endIdx = Math.min(startIdx + Math.max(retN, 1) - 1, filtN);
+    if (isFiltered || filtN !== totalN) {
+      bannerHtml = `<span class="ov-page-banner">Showing <strong>${startIdx.toLocaleString()}–${endIdx.toLocaleString()}</strong> of <strong>${filtN.toLocaleString()}</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`;
+    } else {
+      bannerHtml = `<span class="ov-page-banner">Showing <strong>${startIdx.toLocaleString()}–${endIdx.toLocaleString()}</strong> of <strong>${totalN.toLocaleString()}</strong> activities</span>`;
+    }
+  }
+
+  const prevDisabled = loading || Boolean(errMsg) || pageN <= 1;
+  const nextDisabled = loading || Boolean(errMsg) || pageN >= totalPages;
+  const snapTitle = snapshotMaxSeq !== null && snapshotMaxSeq !== undefined
+    ? `Snapshot pinned at seq #${snapshotMaxSeq} for duplicate-free paging. Click Refresh to include newer entries.`
+    : "Reload latest entries from database.";
+
+  el.innerHTML = `
+    <div class="ov-page-left">${bannerHtml}</div>
+    <div class="ov-page-right">
+      <label class="ov-page-size-wrap" for="ov-page-size">
+        <span>Rows</span>
+        <select class="ov-select ov-page-size" id="ov-page-size" aria-label="Rows per page"${loading ? " disabled" : ""}>
+          ${[50, 100, 250, 500].map((n) => `<option value="${n}"${n === sizeN ? " selected" : ""}>${n}</option>`).join("")}
+        </select>
+      </label>
+      <div class="ov-page-controls">
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="first"${prevDisabled ? " disabled" : ""} aria-label="First page">«</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="prev"${prevDisabled ? " disabled" : ""} aria-label="Previous page">Prev</button>
+        <span class="ov-page-indicator">Page <strong>${pageN.toLocaleString()}</strong> of <strong>${totalPages.toLocaleString()}</strong></span>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="next"${nextDisabled ? " disabled" : ""} aria-label="Next page">Next</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="last"${nextDisabled ? " disabled" : ""} aria-label="Last page">»</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="refresh" title="${esc(snapTitle)}" aria-label="Refresh journal">Refresh</button>
+      </div>
+    </div>
+  `;
+}
+
+/**
  * Render the slim single bottom status bar.
  */
 export function renderStatusBar({
@@ -563,11 +641,12 @@ export function renderStatusBar({
   liveClock = "",
   clockCount = 0,
   showAudit = false,
+  error = "",
 } = {}) {
   if (!el) return;
 
   const shown = Array.isArray(entries) ? entries.length : Number(entries || 0);
-  const grandTotal = Number(total || shown || 0);
+  const grandTotal = Number(total || 0);
   const filtTotal = filteredTotal !== undefined && filteredTotal !== null ? Number(filteredTotal) : grandTotal;
   const orderLabel = String(sortMode || "").toLowerCase() === "causal" ? "Linked order" : "Time order";
   const rawScope = String(recordScope || "all").trim().toLowerCase().replace(/\s+/g, "_");
@@ -588,10 +667,13 @@ export function renderStatusBar({
   const tzDisplay = tz || "Europe/London";
   const selN = Number(selectedCount || 0);
   const clockN = Number(clockCount || 0);
+  const metricHtml = error
+    ? `<span class="ov-status-metric is-error"><strong>Error</strong> loading journal</span>`
+    : `<span class="ov-status-metric"><strong>${shown.toLocaleString()}</strong>${filtTotal !== shown ? ` / ${filtTotal.toLocaleString()}` : ""} of ${grandTotal.toLocaleString()} entries</span>`;
 
   el.innerHTML = `
     <div class="ov-status-left">
-      <span class="ov-status-metric"><strong>${shown}</strong>${filtTotal !== shown ? ` / ${filtTotal}` : ""} of ${grandTotal} entries</span>
+      ${metricHtml}
       <span class="ov-status-sep" aria-hidden="true">·</span>
       <span>${esc(orderLabel)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>

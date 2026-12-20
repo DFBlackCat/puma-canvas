@@ -59,7 +59,10 @@ def _zone_group(tz_name: str) -> str:
     return tz_name.split("/", 1)[0] if "/" in tz_name else "Other"
 
 
+@lru_cache(maxsize=256)
 def _resolve_zoneinfo(tz_name: str):
+    if not isinstance(tz_name, str) or not tz_name:
+        return None
     try:
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     except Exception:
@@ -124,16 +127,23 @@ def list_timezones() -> list[dict[str, str]]:
     return items
 
 
-def _lookup_bundled(dt_utc: datetime, tz_name: str) -> tuple[datetime, str, int]:
+@lru_cache(maxsize=256)
+def _tz_entry_and_keys(tz_name: str) -> tuple[int, str, list[Any], list[int]]:
     zones = _load_tz_data()
     entry = zones[tz_name]
     init_off = int(entry[0])
     init_abbr = str(entry[1])
     if len(entry) >= 3 and entry[2]:
         transitions = entry[2]
-        ts = int(dt_utc.timestamp())
-        # transitions entries are [epoch_sec, offset_min, abbr]
         keys = [t[0] for t in transitions]
+        return init_off, init_abbr, transitions, keys
+    return init_off, init_abbr, [], []
+
+
+def _lookup_bundled(dt_utc: datetime, tz_name: str) -> tuple[datetime, str, int]:
+    init_off, init_abbr, transitions, keys = _tz_entry_and_keys(tz_name)
+    if transitions:
+        ts = int(dt_utc.timestamp())
         idx = bisect_right(keys, ts) - 1
         if idx >= 0:
             _, off_min, abbr = transitions[idx]
@@ -210,5 +220,8 @@ def format_timestamp(iso_str: str, tz_name: str = "UTC") -> str:
         return raw
     converted, abbr, offset_min = convert_utc_datetime(parsed, canonical)
     ms = converted.microsecond // 1000
-    stamp = converted.strftime("%d/%m/%Y %H:%M:%S")
+    stamp = (
+        f"{converted.day:02d}/{converted.month:02d}/{converted.year:04d} "
+        f"{converted.hour:02d}:{converted.minute:02d}:{converted.second:02d}"
+    )
     return f"{stamp}.{ms:03d} {abbr} ({_offset_str(offset_min)})"
