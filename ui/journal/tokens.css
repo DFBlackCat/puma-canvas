@@ -1,6 +1,6 @@
 /* ==========================================================================
    PUMA Canvas × OpenVAL Journal — Helium Design Tokens & Complete Stylesheet
-   Release target: 0.6.0-beta.2
+   Release target: 0.7.0-beta.2
    Visual grammar: Airy rounded pills (999px), soft panels (8–10px),
    subtle 1px hairline dividers, zero rigid spreadsheet boxiness.
    WCAG 2.1 AA >= 4.5:1 verified for primary, secondary, muted & pill colours.
@@ -4141,9 +4141,16 @@ dialog.ov-modal textarea {
   gap: 6px;
   flex-wrap: wrap;
 }
+.ov-qr-field-sess {
+  flex: 0 1 178px;
+  min-width: 148px;
+}
 .ov-qr-field-dev {
   flex: 0 1 160px;
   min-width: 130px;
+}
+.ov-qr-dup-btn {
+  white-space: nowrap;
 }
 .ov-qr-field-app {
   flex: 0 1 140px;

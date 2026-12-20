@@ -52,6 +52,119 @@ const RECIPIENT_FIELDS = new Set([
 const ACCOUNT_FIELDS = new Set(["own_username", "own_display"]);
 const IDENTITY_SESSION_FIELDS = ["own_username", "own_display", "peer_username", "peer_display", "approved_username"];
 
+const APPEARANCE_KEY = "puma.appearance.v1";
+const JOURNAL_PREFS_KEY = "puma.journal.workspace.prefs.v1";
+const JOURNAL_THEME_SELECTOR = [
+  "#journal-workspace",
+  ".ov-journal-root",
+  ".ov-settings-popover",
+  ".ov-hover-peek",
+  ".ov-peek-popover",
+  ".ov-lightbox-backdrop",
+  ".ov-palette-backdrop",
+  ".ov-cmd-backdrop",
+  ".ov-multi-pop",
+  ".ov-col-filter-pop",
+  ".ov-filters-pop",
+  "#ov-modal-root",
+  ".ov-modal-backdrop",
+  ".ov-dialog-backdrop",
+  ".ov-modal-scrim",
+  "dialog.ov-modal",
+].join(", ");
+
+let currentAppearancePref = "auto";
+let lastSeenJournalLocalTheme = "";
+
+function normalizeAppearance(value) {
+  const s = String(value || "auto").trim().toLowerCase();
+  return s === "light" || s === "dark" || s === "auto" ? s : "auto";
+}
+
+function readJournalLocalTheme() {
+  try {
+    const raw = localStorage.getItem(JOURNAL_PREFS_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw);
+    const t = String(parsed?.theme || "").trim().toLowerCase();
+    return t === "light" || t === "dark" || t === "auto" ? t : "";
+  } catch {
+    return "";
+  }
+}
+
+function writeJournalLocalTheme(pref) {
+  try {
+    const raw = localStorage.getItem(JOURNAL_PREFS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = parsed && typeof parsed === "object" ? { ...parsed, theme: pref } : { theme: pref };
+    localStorage.setItem(JOURNAL_PREFS_KEY, JSON.stringify(next));
+    lastSeenJournalLocalTheme = pref;
+  } catch { /* ignore storage restrictions */ }
+}
+
+function resolveEffectiveTheme(pref = currentAppearancePref) {
+  if (pref === "dark") return "dark";
+  if (pref === "light") return "light";
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function syncJournalThemeAttributes(effective) {
+  if (typeof document === "undefined") return;
+  for (const el of document.querySelectorAll(JOURNAL_THEME_SELECTOR)) {
+    el.dataset.journalTheme = effective;
+  }
+}
+
+function getAppearancePreference() {
+  return currentAppearancePref;
+}
+
+function applyAppearancePreference(value, { persist = true, syncJournal = true } = {}) {
+  const pref = normalizeAppearance(value);
+  const effective = resolveEffectiveTheme(pref);
+  currentAppearancePref = pref;
+  state.appearance = pref;
+  state.effectiveTheme = effective;
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    if (root) {
+      root.dataset.theme = effective;
+      root.dataset.appearance = pref;
+    }
+    const appEl = document.getElementById("app");
+    if (appEl) {
+      appEl.dataset.theme = effective;
+      appEl.dataset.appearance = pref;
+    }
+    syncJournalThemeAttributes(effective);
+  }
+  if (persist) {
+    try { localStorage.setItem(APPEARANCE_KEY, pref); } catch { /* ignore */ }
+    writeJournalLocalTheme(pref);
+  }
+  if (persist && syncJournal && typeof api === "function") {
+    void api("journal/workspace", { theme: pref }).catch(() => {});
+  }
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("puma:appearance-changed", { detail: { appearance: pref, effective } }));
+  }
+  return pref;
+}
+
+function restoreAppearance() {
+  let saved = "";
+  try { saved = localStorage.getItem(APPEARANCE_KEY) || ""; } catch { saved = ""; }
+  const journalTheme = readJournalLocalTheme();
+  lastSeenJournalLocalTheme = journalTheme;
+  const pref = saved ? normalizeAppearance(saved) : (journalTheme || "auto");
+  applyAppearancePreference(pref, { persist: false, syncJournal: false });
+}
+
 const state = {
   config: null,
   apps: {},
@@ -72,6 +185,8 @@ const state = {
   workspaceMode: "build",
   nodeDensity: "detailed",
   smartSnapEnabled: true,
+  appearance: currentAppearancePref,
+  effectiveTheme: resolveEffectiveTheme(currentAppearancePref),
   savedScenarios: [],
   nodeConfigRequest: 0,
   savedTemplates: [],
@@ -133,6 +248,8 @@ const state = {
   redoStack: [],
   nodeClipboard: null,
 };
+
+restoreAppearance();
 
 
 const pointerState = {
@@ -1113,6 +1230,7 @@ function setWorkspaceMode(mode) {
   if (journalMount) {
     if (!isJournal) journalWorkspace?.close?.();
     journalMount.hidden = !isJournal;
+    if (isJournal) syncJournalThemeAttributes(state.effectiveTheme || resolveEffectiveTheme());
   }
   if (farmMount) {
     if (!isFarm) farmWorkspace?.close?.();
@@ -1968,7 +2086,7 @@ const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmart
   onStackLinksChanged: renderSuiteSwitcherLinks,
   openDefaultsModal: (...args) => openDefaultsModal(...args), openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
-  toast, validateCurrentScenario,
+  toast, validateCurrentScenario, getAppearancePreference, applyAppearancePreference,
 });
 
 const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
@@ -2614,7 +2732,40 @@ function setupEvents() {
   });
   window.addEventListener("storage", (e) => {
     if (e.key === STACK_LINKS_KEY) renderSuiteSwitcherLinks();
+    if (e.key === APPEARANCE_KEY) {
+      applyAppearancePreference(e.newValue || "auto", { persist: false, syncJournal: false });
+    } else if (e.key === JOURNAL_PREFS_KEY) {
+      const nextTheme = readJournalLocalTheme();
+      if (nextTheme && nextTheme !== lastSeenJournalLocalTheme) {
+        lastSeenJournalLocalTheme = nextTheme;
+        applyAppearancePreference(nextTheme, { persist: true, syncJournal: false });
+      }
+    }
   });
+  try {
+    window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+      if (currentAppearancePref === "auto") {
+        applyAppearancePreference("auto", { persist: false, syncJournal: false });
+      }
+    });
+  } catch { /* ignore */ }
+  const journalThemeMount = $("#journal-workspace");
+  if (journalThemeMount && typeof MutationObserver === "function") {
+    new MutationObserver(() => {
+      const jTheme = readJournalLocalTheme();
+      if (jTheme && jTheme !== lastSeenJournalLocalTheme) {
+        lastSeenJournalLocalTheme = jTheme;
+        if (jTheme !== currentAppearancePref) {
+          applyAppearancePreference(jTheme, { persist: true, syncJournal: false });
+          return;
+        }
+      }
+      const eff = state.effectiveTheme || resolveEffectiveTheme();
+      if (journalThemeMount.dataset.journalTheme !== eff && !jTheme) {
+        syncJournalThemeAttributes(eff);
+      }
+    }).observe(journalThemeMount, { attributes: true, attributeFilter: ["data-journal-theme"] });
+  }
 
   const toolbarActions = bindToolbarInteractions({
     $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
@@ -2906,6 +3057,7 @@ async function boot() {
       loadAppIconRegistry(),
     ]);
     installCatalog(config);
+    restoreAppearance();
     restoreBoardSkin();
     restoreSmartSnap();
     showStartupRuntimeReview(config.runtime_preflight);

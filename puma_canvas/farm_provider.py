@@ -42,6 +42,20 @@ class FarmDeviceProvider(dp.DeviceProvider):
         self._lock = threading.Lock()
         self._lease_map: dict[str, tuple[str, ...]] = {}
 
+    def list_devices(self) -> list[dict[str, Any]]:
+        """Return saved non-archived farm devices without probing ADB or creating snapshots."""
+        farm_all = self._service.list_devices(include_archived=True)
+        known_ids = {str(d.get("id") or "") for d in farm_all}
+        rows = [_to_provider_device(d) for d in farm_all if not d.get("archived")]
+        if self._service is farm_service:
+            import workbench as wb
+            for wb_dev in (wb.devices() or []):
+                did = str(wb_dev.get("id") or "")
+                if did and did not in known_ids:
+                    rows.append(copy.deepcopy(wb_dev))
+                    known_ids.add(did)
+        return rows
+
     def discover_devices(self) -> list[dict[str, Any]]:
         result = self._service.refresh_inventory(probe_adb=True, create_snapshots=True)
         return [_to_provider_device(d) for d in (result.get("devices") or []) if not d.get("archived")]
@@ -165,7 +179,18 @@ class FarmDeviceProvider(dp.DeviceProvider):
         if not ids:
             raise ValueError("Provide at least one device ID to reserve.")
 
-        resolved = [self.resolve_identity(did) for did in ids]
+        try:
+            resolved = [self.resolve_identity(did) for did in ids]
+        except LookupError:
+            if self._service is not farm_service:
+                raise
+            import workbench as wb
+            wb_ids = {str(d.get("id") or "") for d in (wb.devices() or [])}
+            wb_serials = {str(d.get("serial") or "") for d in (wb.devices() or []) if d.get("serial")}
+            if not any(did in wb_ids or did in wb_serials for did in ids):
+                raise
+            self._service.refresh_inventory(probe_adb=False, create_snapshots=False)
+            resolved = [self.resolve_identity(did) for did in ids]
         canonical_ids = tuple(dict.fromkeys(str(item["id"]) for item in resolved))
         serials = tuple(
             dict.fromkeys(

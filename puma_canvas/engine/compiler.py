@@ -15,9 +15,44 @@ from .validator import _topological_waves
 from .variable_resolver import _resolve_seeded_value
 
 
+def _match_produced_receipt(
+    receipts_by_node: dict[str, list[dict[str, Any]]] | None,
+    src_node_id: str,
+    port: str = "output",
+) -> dict[str, Any] | None:
+    if not receipts_by_node or not src_node_id:
+        return None
+    candidates = receipts_by_node.get(src_node_id) or []
+    if not candidates:
+        return None
+    want_port = str(port or "output").strip() or "output"
+    for rec in candidates:
+        if isinstance(rec, dict) and str(rec.get("port") or "output") == want_port:
+            return rec
+    if want_port == "output" and len(candidates) == 1 and isinstance(candidates[0], dict):
+        return candidates[0]
+    return None
+
+
+def _parse_file_ref(ref_entry: dict[str, Any]) -> tuple[str, str, str]:
+    src_id = str(ref_entry.get("from_step") or ref_entry.get("source_node_id") or "").strip()
+    port = str(ref_entry.get("port") or "output").strip() or "output"
+    raw_ref = str(ref_entry.get("produced_file_ref") or "").strip()
+    if raw_ref and not src_id:
+        if ":" in raw_ref:
+            src_id, maybe_port = raw_ref.split(":", 1)
+            src_id = src_id.strip()
+            if maybe_port.strip() and not ref_entry.get("port"):
+                port = maybe_port.strip()
+        else:
+            src_id = raw_ref
+    return src_id, port, str(ref_entry.get("receipt_id") or "").strip()
+
+
 def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict], seq: int, *,
                         runtime_outputs: dict[str, Any] | None = None,
                         runtime_states: dict[str, str] | None = None,
+                        produced_file_receipts: dict[str, list[dict[str, Any]]] | None = None,
                         strict_runtime: bool = False, planned_markers=None,
                         marker_iteration: int = 1, marker_repetition: int = 1) -> dict:
     """Compile a single scenario node (applying 5-layer configuration inheritance & Magic Variables) into action_runner config."""
@@ -42,9 +77,66 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
         scenario, device_map, defs, action_catalog.app_state_models(wb.RESEARCH), profile_cache=profile_cache,
     )["node_states"]
     raw_inputs = dict(rconf["inputs"])
+    resolved_df_bindings: list[dict[str, Any]] = []
+    seen_df_keys: set[tuple[str, str]] = set()
+
+    def _add_df_binding(field_name: str, receipt_id_val: str, *, producer_node_id: str = "", port: str = "output") -> None:
+        key = (field_name, receipt_id_val)
+        if field_name and receipt_id_val and key not in seen_df_keys:
+            seen_df_keys.add(key)
+            item: dict[str, Any] = {"field": field_name, "receipt_id": receipt_id_val, "port": port}
+            if producer_node_id:
+                item["producer_node_id"] = producer_node_id
+            resolved_df_bindings.append(item)
+
     for ctx_k, ctx_v in ((sim_states.get(node["id"]) or {}).get("inherited_context") or {}).items():
         if not str(raw_inputs.get(ctx_k) or "").strip():
             raw_inputs[ctx_k] = str(ctx_v)
+
+    # Resolve explicit dict file-chain references declared inside inputs
+    for fname, raw_v in list(raw_inputs.items()):
+        if not isinstance(raw_v, dict):
+            continue
+        if any(k in raw_v for k in ("from_step", "source_node_id", "produced_file_ref", "receipt_id")):
+            src_id, port, explicit_rid = _parse_file_ref(raw_v)
+            if explicit_rid:
+                _add_df_binding(fname, explicit_rid, producer_node_id=src_id, port=port)
+                if raw_v.get("value"):
+                    raw_inputs[fname] = str(raw_v["value"])
+                elif strict_runtime and src_id:
+                    matched = _match_produced_receipt(produced_file_receipts, src_id, port)
+                    if matched:
+                        raw_inputs[fname] = str(matched.get("device_path") or matched.get("content_uri") or "")
+            else:
+                matched = _match_produced_receipt(produced_file_receipts, src_id, port)
+                if matched:
+                    _add_df_binding(fname, str(matched["receipt_id"]), producer_node_id=src_id, port=port)
+                    raw_inputs[fname] = str(matched.get("device_path") or matched.get("content_uri") or "")
+                elif strict_runtime:
+                    raise ValueError(
+                        f"Upstream step '{src_id}' produced no recorded device-file receipt on port '{port}' for input '{fname}'."
+                    )
+
+    # Resolve explicit device_file_bindings declared on the node
+    for raw_b in (node.get("device_file_bindings") or []):
+        if not isinstance(raw_b, dict):
+            continue
+        bfield = str(raw_b.get("field") or "").strip()
+        if not bfield:
+            continue
+        src_id, port, explicit_rid = _parse_file_ref(raw_b)
+        if explicit_rid:
+            _add_df_binding(bfield, explicit_rid, producer_node_id=src_id, port=port)
+            continue
+        matched = _match_produced_receipt(produced_file_receipts, src_id, port)
+        if matched:
+            _add_df_binding(bfield, str(matched["receipt_id"]), producer_node_id=src_id, port=port)
+            if not str(raw_inputs.get(bfield) or "").strip():
+                raw_inputs[bfield] = str(matched.get("device_path") or matched.get("content_uri") or "")
+        elif strict_runtime:
+            raise ValueError(
+                f"Upstream step '{src_id}' produced no recorded device-file receipt on port '{port}' for binding '{bfield}'."
+            )
 
     # Retain only an explicitly chosen, allowlisted marker in an action input.
     # Compile without a reservation (e.g. standalone Python export) must fail closed.
@@ -98,6 +190,15 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
             if fname != "assertion.target" and action_catalog.is_file_like_field(fname) and src_out.get("device_local_file"):
                 if node.get("device_id") and src_node.get("device_id") and node["device_id"] != src_node["device_id"]:
                     raise ValueError(f"Cross-device file reference blocked for '{{{{{tok}}}}}'.")
+            if fname != "assertion.target" and fname in raw_inputs and produced_file_receipts:
+                matched_rec = _match_produced_receipt(produced_file_receipts, src_id, "output")
+                if matched_rec and (
+                    action_catalog.is_file_like_field(fname, node.get("app_id", ""))
+                    or subfield in {"device_path", "content_uri", "path", "uri", "output_path", "file_path"}
+                ):
+                    from .file_input_contract import gallery_input_notes
+                    if fname not in gallery_input_notes(node, app_def):
+                        _add_df_binding(fname, str(matched_rec["receipt_id"]), producer_node_id=src_id, port=str(matched_rec.get("port") or "output"))
             if strict_runtime:
                 if runtime_states is not None and runtime_states.get(src_id) != "passed":
                     raise ValueError(f"Upstream action '{src_node['label']}' ended with status '{runtime_states.get(src_id)}'; output for '{{{{{tok}}}}}' is unavailable.")
@@ -185,6 +286,8 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     }
     if node.get("blueprint_provenance"):
         provenance_payload["blueprint"] = node["blueprint_provenance"]
+    if isinstance(scenario.get("synthetic_provenance"), dict) and scenario["synthetic_provenance"].get("is_synthetic") is True:
+        provenance_payload["synthetic_provenance"] = copy.deepcopy(scenario["synthetic_provenance"])
     provenance = _redact_provenance(provenance_payload)
     provenance["intended_activity"] = _build_intended_activity(
         app_def,
@@ -234,8 +337,14 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
         "repeat": dict(node.get("repeat") or {"count": 1, "delay_ms": 0}),
         "provenance": provenance,
         **({"recipient_scope": recip_scope} if recip_scope else {}),
+        **({"device_file_bindings": resolved_df_bindings} if resolved_df_bindings else {}),
+        **({"producer_outputs": copy.deepcopy(node["produced_file_output"])} if node.get("produced_file_output") else {}),
+        **({"synthetic_provenance": copy.deepcopy(scenario["synthetic_provenance"])}
+           if isinstance(scenario.get("synthetic_provenance"), dict) and scenario["synthetic_provenance"].get("is_synthetic") is True
+           else {}),
         "blueprint_provenance": node.get("blueprint_provenance"),
         "device_id": node.get("device_id", ""),
+        "epoch_id": str(dev_obj.get("active_epoch_id") or ""),
         "device_origin": dev_origin,
         "is_synthetic": dev_origin == "synthetic",
         "execution_channel": exec_channel,

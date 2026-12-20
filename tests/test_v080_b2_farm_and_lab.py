@@ -480,6 +480,186 @@ class DualAvdIsolationAndHttpTests(FarmB2TestBase):
         self.assertEqual(st, 400)
         self.assertIn("4725", start_ext["error"])
 
+    def test_farm_provider_synergy_with_api_devices_and_scenario_engine(self) -> None:
+        import action_catalog
+        import journal_store
+        import scenario_engine as se
+
+        chosen = srv.configure_device_provider(preview=False, disable_farm_provider=False)
+        self.assertEqual(chosen, "farm")
+        self.assertIsInstance(dp.get_device_provider(), fp.FarmDeviceProvider)
+
+        # Register one Farm device and one archived Farm device.
+        farm_dev = fs.register_device({
+            "id": "farm-syn-1",
+            "friendly_name": "Farm Pixel 8",
+            "environment_kind": "virtual",
+            "serial": "emulator-5570",
+            "availability": "ready",
+        })
+        fs.register_device({
+            "id": "farm-arch-1",
+            "friendly_name": "Archived Unit",
+            "environment_kind": "physical",
+            "serial": "ARCH-01",
+            "availability": "archived",
+            "archived": True,
+        })
+
+        # Add an unimported device directly in wb.devices() (simulating an upgraded 0.7.0 profile).
+        wb_dev_id = "dev-wb-upgrade-1"
+        wb_epoch_id = "epoch-wb-upgrade-v1"
+        wb_record = {
+            "id": wb_dev_id,
+            "alias": "Upgraded Phone Original",
+            "serial": "UPGRADE-SYNTH-01",
+            "state": "device",
+            "transport": "Simulated fixture",
+            "device_origin": "synthetic",
+            "origin_provenance": "synthetic_fixture",
+            "is_synthetic": True,
+            "recorded_device_kind": "synthetic",
+            "manufacturer": "Google",
+            "model": "Pixel 8 Synth",
+            "android": "14",
+            "timezone": "Europe/London",
+            "clock_offset_ms": 180,
+            "active_epoch_id": wb_epoch_id,
+            "packages": [{"package": "org.example.files", "app_version": "1.0.0"}],
+        }
+        with wb.transaction() as db:
+            db.execute(
+                "INSERT INTO devices(id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                (wb_dev_id, wb_record["serial"], wb_record["alias"], wb.now(), json.dumps(wb_record)),
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO device_epochs(id, device_id, epoch_number, label, reason, started_at, ended_at, is_active) VALUES (?, ?, 1, ?, '', ?, '', 1)",
+                (wb_epoch_id, wb_dev_id, "Initial Epoch", wb.now()),
+            )
+
+        before_snaps = len(fs.list_snapshots(farm_dev["id"]))
+        with mock.patch.object(wb, "devices", return_value=[dict(wb_record)]), \
+             mock.patch.object(fs, "refresh_inventory", wraps=fs.refresh_inventory) as spy_refresh:
+            st_get, devs = self._request("GET", "/api/devices")
+            self.assertEqual(st_get, 200)
+            ids = {d["id"] for d in devs}
+            self.assertIn(farm_dev["id"], ids)
+            self.assertIn(wb_dev_id, ids)
+            self.assertNotIn("farm-arch-1", ids)
+            self.assertTrue(all("color" in d for d in devs))
+            # Read-only GET must not probe ADB or spam snapshots.
+            self.assertEqual(spy_refresh.call_count, 0)
+            self.assertEqual(len(fs.list_snapshots(farm_dev["id"])), before_snaps)
+
+        with mock.patch.object(fs, "refresh_inventory", return_value={"devices": [farm_dev]}) as mock_refresh:
+            st_disc, disc_rows = self._request("POST", "/api/devices/discover", {})
+            self.assertEqual(st_disc, 200)
+            self.assertEqual(mock_refresh.call_count, 1)
+            self.assertEqual(disc_rows[0]["id"], farm_dev["id"])
+
+        # Run a synthetic scenario through scenario_engine with FarmDeviceProvider active.
+        fake_defs = {
+            "demo_files": {
+                "id": "demo_files",
+                "name": "Demo Files",
+                "package": "org.example.files",
+                "platform": "android",
+                "version": "1.0.0",
+                "commit": "a" * 40,
+                "session_fields": [],
+                "actions": [{
+                    "id": "noop",
+                    "label": "Noop",
+                    "return_type": "bool",
+                    "fields": [],
+                    "output": {"has_output": True, "type": "boolean", "device_local_file": False},
+                }],
+            }
+        }
+        scn = {
+            "name": "Farm Provider Synergy Test",
+            "seed": 1,
+            "device_id": wb_dev_id,
+            "defaults": {"app_id": "demo_files"},
+            "nodes": [{
+                "id": "n1",
+                "kind": "action",
+                "app_id": "demo_files",
+                "action_id": "noop",
+                "device_id": wb_dev_id,
+                "label": "Noop step",
+                "params": {},
+                "x": 0,
+                "y": 0,
+            }],
+            "edges": [],
+        }
+
+        def fake_validate(raw, **_kw):
+            import hashlib
+            return {
+                "valid": True,
+                "errors": [],
+                "warnings": [],
+                "fingerprint": hashlib.sha256(f"fp-{raw.get('id', '')}-{raw.get('revision', 1)}".encode()).hexdigest(),
+            }
+
+        from puma_canvas.engine.executor import _RunnerCompletion
+
+        def fake_exec(_cfg, _serial, node_out, _timeout_s, _cancel):
+            rep_dir = node_out / "WB-SYNTH"
+            rep_dir.mkdir(parents=True, exist_ok=True)
+            (rep_dir / "results.json").write_text(json.dumps({
+                "metadata": {
+                    "attempt_id": "att-step-01-noop",
+                    "observed_app_version": "1.0.0",
+                    "supported_version": "1.0.0",
+                    "commit": "a" * 40,
+                    "registry_version": 1,
+                },
+                "scenarios": {
+                    "step-01-noop": {
+                        "action": "Noop step",
+                        "expected": "ok",
+                        "status": "PASS",
+                        "utc": wb.now(),
+                        "observed": {"returned": True},
+                        "execution_stage": "activity_returned",
+                        "outcome_status": "activity_returned",
+                        "retry_eligible": False,
+                        "reconciliation_reason": "Completed cleanly.",
+                        "duration_ms": 15,
+                    }
+                },
+            }), encoding="utf-8")
+            return _RunnerCompletion(0, "ok")
+
+        with mock.patch.object(wb, "devices", return_value=[dict(wb_record)]), \
+             mock.patch.object(action_catalog, "definitions", return_value=fake_defs), \
+             mock.patch.object(action_catalog, "app_state_models", return_value={}), \
+             mock.patch.object(se, "validate_scenario", side_effect=fake_validate), \
+             mock.patch.object(fs, "_is_port_busy", return_value=False):
+            run = se.start_scenario_execution(scn, synchronous=True, node_executor=fake_exec, skip_live_check=True)
+
+        self.assertEqual(run["state"], "completed")
+        # Active lease was released; historical lease exists in farm_leases.
+        self.assertEqual(len(fs.list_leases(status="active")), 0)
+        all_leases = fs.list_leases(status="released")
+        self.assertTrue(any(l["device_id"] == wb_dev_id for l in all_leases))
+        # Snapshot exists and was frozen into Journal.
+        snaps = fs.list_snapshots(wb_dev_id)
+        self.assertGreaterEqual(len(snaps), 1)
+        fs.update_device(wb_dev_id, {"friendly_name": "RENAMED AFTER RUN"})
+        j_rows = [
+            e for e in journal_store.list_entries(scenario_run_id=run["id"])["entries"]
+            if e.get("node_id") == "n1"
+        ]
+        self.assertTrue(j_rows)
+        self.assertEqual(j_rows[0]["device_epoch_id"], wb_epoch_id)
+        self.assertEqual(j_rows[0]["device_snapshot"]["alias"], "Upgraded Phone Original")
+        self.assertTrue(j_rows[0]["device_snapshot"]["snapshot_id"].startswith("fsnap-"))
+        self.assertEqual(j_rows[0]["device_snapshot"]["clock_offset_ms"], 180)
+
 
 if __name__ == "__main__":
     unittest.main()

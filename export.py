@@ -1469,6 +1469,18 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
     if issues and integrity_report["status"] == "verified":
         integrity_report["status"] = "degraded"
     integrity_report["issues"] = issues
+    fit_syn_prov = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) and fit["synthetic_provenance"].get("is_synthetic") is True else None
+    if fit_syn_prov is None and isinstance(rev_snapshot, dict):
+        rs_sp = rev_snapshot.get("synthetic_provenance")
+        if isinstance(rs_sp, dict) and rs_sp.get("is_synthetic") is True:
+            fit_syn_prov = rs_sp
+    fit_dev_snaps = fit.get("device_snapshots") if isinstance(fit.get("device_snapshots"), dict) else {}
+    fit_dev_epochs = fit.get("device_epochs") if isinstance(fit.get("device_epochs"), dict) else {}
+    for row in activity_rows:
+        row_did = str((nodes_map.get(row.get("node_id") or "") or {}).get("device_id") or (node_meta.get(row.get("node_id") or "") or {}).get("device_id") or "")
+        row.setdefault("device_epoch_id", str(fit_dev_epochs.get(row_did) or ""))
+        row.setdefault("device_snapshot", _format_device_snapshot_cell(fit_dev_snaps.get(row_did)))
+        row.setdefault("synthetic_provenance", _format_synthetic_provenance_cell(fit_syn_prov))
     return {
         "srun_id": sid,
         "srun": srun,
@@ -1476,6 +1488,9 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
         "scenario_name": scn_name,
         "scenario_revision": scn_rev,
         "is_synthetic": is_syn,
+        "synthetic_provenance": _scrub_json_value(fit_syn_prov) if fit_syn_prov is not None else None,
+        "device_snapshots": _scrub_json_value(fit_dev_snaps) if fit_dev_snaps else {},
+        "device_epochs": _scrub_json_value(fit_dev_epochs) if fit_dev_epochs else {},
         "channel": channel,
         "channel_label": channel_label,
         "rev_snapshot": rev_snapshot,
@@ -1529,6 +1544,9 @@ _SCENARIO_CSV_HEADERS = [
     ("native_run_ref", "Run"),
     ("native_run_id", "Full result ID"),
     ("native_attempt_id", "Result attempt ID"),
+    ("device_epoch_id", "Device epoch ID"),
+    ("device_snapshot", "Device snapshot"),
+    ("synthetic_provenance", "Synthetic provenance"),
     ("observation_or_error", "Observation / error"),
     ("planned_test_markers", "Planned test markers"),
 ]
@@ -1575,6 +1593,9 @@ _SCENARIO_XLSX_HEADERS = [
     ("native_run_ref", "Run"),
     ("native_run_id", "Full result ID"),
     ("native_attempt_id", "Result attempt ID"),
+    ("device_epoch_id", "Device epoch ID"),
+    ("device_snapshot", "Device snapshot"),
+    ("synthetic_provenance", "Synthetic provenance"),
     ("planned_test_markers", "Planned test markers"),
 ]
 
@@ -1741,6 +1762,8 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
         ("Execution channel", ctx["channel_label"]),
         ("Timestamp source", "Host clock (UTC)" if canonical_tz == "UTC" else f"Host clock (UTC, displayed in {canonical_tz})"),
         ("Synthetic simulation", "Yes" if ctx["is_synthetic"] else "No"),
+        *([("Synthetic provenance", _format_synthetic_provenance_cell(ctx.get("synthetic_provenance")))] if ctx.get("synthetic_provenance") else []),
+        *([("Device epochs", "; ".join(f"{k}={v}" for k, v in sorted((ctx.get("device_epochs") or {}).items())))] if ctx.get("device_epochs") else []),
         ("Canvas at execution", str((srun.get("fitness") or {}).get("canvas_build") or "Not recorded")),
         ("Canvas source at execution", str((srun.get("fitness") or {}).get("canvas_source_commit") or "Not recorded")),
     ]
@@ -1856,6 +1879,9 @@ def _scenario_manifest_dict_from_ctx(ctx: dict) -> dict:
             "execution_mode": str(srun.get("execution_mode") or "complete"),
             "execution_channel": ctx["channel"],
             "is_synthetic_simulation": ctx["is_synthetic"],
+            **({"synthetic_provenance": ctx["synthetic_provenance"]} if ctx.get("synthetic_provenance") else {}),
+            **({"device_snapshots": ctx["device_snapshots"]} if ctx.get("device_snapshots") else {}),
+            **({"device_epochs": ctx["device_epochs"]} if ctx.get("device_epochs") else {}),
             "state": str(srun.get("state") or ""),
             "verification_status": str(srun.get("verification_status") or ""),
             "review_status": str(srun.get("review_status") or ""),
@@ -2174,6 +2200,56 @@ def _scrub_journal_evidence_refs(refs: object) -> list[dict]:
     return out
 
 
+def _format_device_snapshot_cell(snap: object) -> str:
+    if not isinstance(snap, dict) or not snap:
+        return ""
+    scrubbed = _scrub_json_value(snap)
+    if not isinstance(scrubbed, dict):
+        return ""
+    parts: list[str] = []
+    alias = str(scrubbed.get("alias") or "").strip()
+    model = str(scrubbed.get("model") or "").strip()
+    if alias:
+        parts.append(alias)
+    if model and model != alias:
+        parts.append(model)
+    android_v = str(scrubbed.get("android_version") or "").strip()
+    if android_v:
+        parts.append(f"Android {android_v}")
+    tz_v = str(scrubbed.get("timezone") or "").strip()
+    if tz_v:
+        parts.append(f"tz={tz_v}")
+    off_ms = scrubbed.get("clock_offset_ms")
+    if isinstance(off_ms, (int, float)) and not isinstance(off_ms, bool):
+        parts.append(f"offset={int(off_ms)}ms")
+    cap_at = str(scrubbed.get("captured_at") or "").strip()
+    if cap_at:
+        parts.append(f"captured={cap_at}")
+    return _scrub_text(" | ".join(parts))
+
+
+def _format_synthetic_provenance_cell(sp: object) -> str:
+    if not isinstance(sp, dict) or sp.get("is_synthetic") is not True:
+        return ""
+    parts = ["SYNTHETIC"]
+    gen = str(sp.get("generator") or "").strip()
+    if gen:
+        parts.append(f"generator={gen}")
+    ver = str(sp.get("version") or "").strip()
+    if ver:
+        parts.append(f"version={ver}")
+    seed = sp.get("seed")
+    if seed is not None and seed != "":
+        parts.append(f"seed={seed}")
+    stage = str(sp.get("provenance_stage") or "").strip()
+    if stage:
+        parts.append(f"stage={stage}")
+    sha = str(sp.get("manifest_sha256") or "").strip()
+    if sha:
+        parts.append(f"sha256={sha}")
+    return _scrub_text(" | ".join(parts))
+
+
 def _format_evidence_refs_cell(refs: object) -> str:
     cleaned = _scrub_journal_evidence_refs(refs)
     if not cleaned:
@@ -2183,10 +2259,14 @@ def _format_evidence_refs_cell(refs: object) -> str:
         kind = str(ref.get("kind") or "").strip()
         label = (
             str(ref.get("filename") or "").strip()
+            or str(ref.get("receipt_id") or "").strip()
             or str(ref.get("run_id") or "").strip()
             or str(ref.get("text") or "").strip()
             or str(ref.get("value") or "").strip()
         )
+        if kind in {"device_file_receipt", "verified_file_binding"} and ref.get("sha256"):
+            sha_short = str(ref["sha256"])[:12]
+            label = f"{label} [sha256:{sha_short}]" if label else f"sha256:{sha_short}"
         if kind and label:
             parts.append(f"{kind}: {label}")
         elif label:
@@ -3090,6 +3170,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "App", "Action / Intended Activity", "Run Outcome", "Practitioner Outcome",
         "Note", "Scenario", "Run ID", "Session", "Parameters",
         "Evidence Refs", "Amendments", "Ledger Hash",
+        "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
@@ -3126,6 +3207,9 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(_format_evidence_refs_cell(entry.get("evidence_refs"))),
             int(entry.get("amendment_count") or 0),
             _clean_csv_text(entry.get("ledger_hash") or ""),
+            _clean_csv_text(entry.get("device_epoch_id") or entry.get("epoch_id") or ""),
+            _clean_csv_text(_format_device_snapshot_cell(entry.get("device_snapshot"))),
+            _clean_csv_text(_format_synthetic_provenance_cell(entry.get("synthetic_provenance"))),
             _clean_csv_text(_entry_origin_class(entry)),
             _clean_csv_text(_entry_truth_domain(entry)),
             _clean_csv_text(_entry_expected_artefact(entry)),
@@ -3148,6 +3232,10 @@ def _journal_jsonl_bytes_from_ctx(ctx: dict) -> bytes:
 
 
 def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] | None = None) -> dict:
+    syn_entries = [
+        e for e in (ctx.get("entries") or [])
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
+    ]
     return {
         "schema_version": "puma-canvas-journal-manifest-v1",
         "export_version": ctx.get("export_version") or str(wb.CANVAS_BUILD),
@@ -3163,6 +3251,8 @@ def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] 
         "included_count": int(ctx.get("included_count", len(ctx.get("entries") or []))),
         "excluded_count": int(ctx.get("excluded_count", 0)),
         "total_matching_dataset": int(ctx.get("total_matching_dataset", len(ctx.get("entries") or []))),
+        "has_synthetic_entries": bool(syn_entries),
+        "synthetic_entry_count": len(syn_entries),
         "active_filters": dict(ctx.get("active_filters") or {}),
         "selected_devices": list(ctx.get("selected_devices") or []),
         "selected_sessions": list(ctx.get("selected_sessions") or []),
@@ -3315,6 +3405,14 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         ("Manual", int(summary.get("manual") or 0), "int"),
         ("Amendments", int(summary.get("amendments") or 0), "int"),
     ]
+    syn_entries_ov = [
+        e for e in (ctx.get("entries") or [])
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
+    ]
+    if syn_entries_ov:
+        ov_rows.append(("Synthetic entries", len(syn_entries_ov), "int"))
+        syn_summaries = list(dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_entries_ov))
+        ov_rows.append(("Synthetic provenance", "; ".join(s for s in syn_summaries if s), "text"))
     apply_banner(
         ws_ov,
         2,
@@ -3370,6 +3468,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
         "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
         "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
+        "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     ja_date_cols = {2, 5}  # 0-based indices for Date & time (Journal), Finished
@@ -3399,6 +3498,9 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             _format_evidence_refs_cell(entry.get("evidence_refs")),
             int(entry.get("amendment_count") or 0),
             str(entry.get("ledger_hash") or ""),
+            str(entry.get("device_epoch_id") or entry.get("epoch_id") or ""),
+            _format_device_snapshot_cell(entry.get("device_snapshot")),
+            _format_synthetic_provenance_cell(entry.get("synthetic_provenance")),
             _entry_origin_class(entry),
             _entry_truth_domain(entry),
             _entry_expected_artefact(entry),
@@ -3419,7 +3521,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             s = str(row_vals[c_idx]) if row_vals[c_idx] is not None else ""
             longest = max((len(p) for p in s.splitlines()), default=0)
             max_len = max(max_len, longest)
-        cap = 52 if c_idx in {11, 14, 18, 19, 24, 25} else 44
+        cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28} else 44
         ja_widths.append(min(max(max_len + 4, 12), cap))
 
     apply_banner(
@@ -3793,20 +3895,52 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
         for d in ctx["directions"]
     ) or '<tr><td colspan="7" class="muted">No directed interactions in this scope.</td></tr>'
 
-    entry_rows_html = "".join(
-        "<tr>"
-        f"<td>{int(e.get('seq') or 0)}</td>"
-        f"<td>{fmt_ts(e.get('started_at'))}</td>"
-        f"<td>{esc(str(e.get('device_label') or e.get('device_id') or ''))}</td>"
-        f"<td>{esc(str(e.get('data_direction') or ''))}</td>"
-        f"<td>{esc(str(e.get('app_name') or e.get('app_id') or '—'))}</td>"
-        f"<td>{esc(_format_activity_cell(e))}</td>"
-        f"<td><span class=\"badge\">{esc(str(e.get('run_outcome') or ''))}</span></td>"
-        f"<td><span class=\"badge\">{esc(str(e.get('effective_practitioner_outcome') or 'unreviewed'))}</span></td>"
-        f"<td>{esc(_scrub_text(e.get('effective_note') or ''))}</td>"
-        "</tr>"
-        for e in ctx["entries"]
-    ) or '<tr><td colspan="9" class="muted">No journal entries match this scope.</td></tr>'
+    entry_row_parts: list[str] = []
+    for e in ctx["entries"]:
+        ep_val = str(e.get("device_epoch_id") or "")
+        ep_html = f"<br><small><code>{esc(ep_val)}</code></small>" if ep_val else ""
+        snap_txt = _format_device_snapshot_cell(e.get("device_snapshot"))
+        snap_html = f"<br><small>{esc(snap_txt)}</small>" if snap_txt else ""
+        syn_txt = _format_synthetic_provenance_cell(e.get("synthetic_provenance"))
+        syn_html = (
+            ' <span class="badge" style="background:#fef3c7;color:#92400e;">SYNTHETIC</span>'
+            f"<br><small>{esc(syn_txt)}</small>"
+            if syn_txt
+            else ""
+        )
+        entry_row_parts.append(
+            "<tr>"
+            f"<td>{int(e.get('seq') or 0)}</td>"
+            f"<td>{fmt_ts(e.get('started_at'))}</td>"
+            f"<td>{esc(str(e.get('device_label') or e.get('device_id') or ''))}{ep_html}{snap_html}</td>"
+            f"<td>{esc(str(e.get('data_direction') or ''))}</td>"
+            f"<td>{esc(str(e.get('app_name') or e.get('app_id') or '—'))}</td>"
+            f"<td>{esc(_format_activity_cell(e))}{syn_html}</td>"
+            f"<td><span class=\"badge\">{esc(str(e.get('run_outcome') or ''))}</span></td>"
+            f"<td><span class=\"badge\">{esc(str(e.get('effective_practitioner_outcome') or 'unreviewed'))}</span></td>"
+            f"<td>{esc(_scrub_text(e.get('effective_note') or ''))}</td>"
+            "</tr>"
+        )
+    entry_rows_html = "".join(entry_row_parts) or '<tr><td colspan="9" class="muted">No journal entries match this scope.</td></tr>'
+    syn_entries_html = [
+        e for e in (ctx.get("entries") or [])
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
+    ]
+    syn_banner_html = ""
+    if syn_entries_html:
+        syn_items_html = "".join(
+            f"<li><code>{esc(s)}</code></li>"
+            for s in dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_entries_html)
+            if s
+        )
+        syn_noun = "entry" if len(syn_entries_html) == 1 else "entries"
+        syn_banner_html = (
+            '<section style="border-left:4px solid #d97706;background:#fffbeb;">'
+            f"<h2>Synthetic Provenance Notice ({len(syn_entries_html)} synthetic {syn_noun})</h2>"
+            '<p>Entries marked <strong>SYNTHETIC</strong> were generated or imported from synthetic bundles and are strictly separated from organic or human-performed handset activity.</p>'
+            f"<ul>{syn_items_html}</ul>"
+            "</section>"
+        )
 
     am_rows_html = "".join(
         "<tr>"
@@ -3866,6 +4000,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
 </header>
 <main>
   <div class="kpis">{kpi_cards}</div>
+  {syn_banner_html}
   <section>
     <h2>Included Files</h2>
     <ul>{files_html}</ul>
@@ -3935,6 +4070,23 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         in _ANOMALOUS_PRACTITIONER_OUTCOMES
     ]
     chain = _ledger_chain_summary(entries, amendment_rows)
+    syn_dossier_entries = [
+        e for e in entries
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
+    ]
+    syn_dossier_banner_html = ""
+    if syn_dossier_entries:
+        syn_dossier_items = "".join(
+            f"<li><code>{esc(s)}</code></li>"
+            for s in dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_dossier_entries)
+            if s
+        )
+        syn_dossier_banner_html = (
+            '<div class="chain-box" style="border-left:4px solid #d97706;background:#fffbeb;margin-top:10px;">'
+            f'<strong>Synthetic provenance notice ({len(syn_dossier_entries)} synthetic entr{"y" if len(syn_dossier_entries) == 1 else "ies"}):</strong> '
+            'Synthetic-attributed entries are never conflated with organic or human activity.'
+            f'<ul>{syn_dossier_items}</ul></div>'
+        )
 
     ev_by_entry: dict[str, list[dict]] = {}
     for item in ev_list:
@@ -4240,6 +4392,10 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                 f'<div>{render_outcome_badge(ro)} {render_outcome_badge(po)}</div>',
                 f'<div class="meta-sub">{esc(origin_lbl)} &middot; {esc(truth_lbl)}</div>',
             ]
+            if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True:
+                review_bits.append(f'<div class="meta-sub"><strong>SYNTHETIC:</strong> <code>{esc(_format_synthetic_provenance_cell(e["synthetic_provenance"]))}</code></div>')
+            if isinstance(e.get("device_snapshot"), dict) and e["device_snapshot"]:
+                review_bits.append(f'<div class="meta-sub">Snapshot: {esc(_format_device_snapshot_cell(e["device_snapshot"]))}</div>')
             if note:
                 review_bits.append(f'<div class="note-sub">{esc(note)}</div>')
             if retracted:
@@ -4593,6 +4749,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <div class="kpis">{kpi_html}</div>
     <div class="tz-notice"><strong>Timezone notice:</strong> Human-readable dates and times in this dossier are displayed in <strong>{esc(tz_name)}</strong>. Canonical machine-readable timestamps remain stored and exported in UTC (ISO 8601).</div>
     <div class="chain-box"><strong>SHA-256 ledger chain summary:</strong> {chain_html}</div>
+    {syn_dossier_banner_html}
   </section>
 
   <section id="epistemic-notice">
@@ -4714,6 +4871,10 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
     purpose_key = _resolve_dataset_purpose(ctx)
     tz_name = str(ctx.get("tz_name") or "Europe/London")
 
+    syn_jsonld_count = sum(
+        1 for e in entries
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
+    )
     dataset_node: dict = {
         "@id": dataset_uri,
         "@type": "dcat:Dataset",
@@ -4726,6 +4887,8 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         "puma:entryCount": len(entries),
         "puma:amendmentCount": len(amendment_rows),
         "puma:evidenceCount": len(ev_list),
+        "puma:hasSyntheticEntries": bool(syn_jsonld_count),
+        "puma:syntheticEntryCount": syn_jsonld_count,
     }
     gen_utc = _to_xsd_datetime(ctx.get("generated_at"))
     if gen_utc:
@@ -4882,6 +5045,10 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         ep_id = _scrub_text(str(e.get("device_epoch_id") or e.get("epoch_id") or ""))
         if ep_id:
             node["puma:deviceEpochId"] = ep_id
+        if isinstance(e.get("device_snapshot"), dict) and e["device_snapshot"]:
+            node["puma:deviceSnapshot"] = _scrub_json_value(e["device_snapshot"])
+        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True:
+            node["puma:syntheticProvenance"] = _scrub_json_value(e["synthetic_provenance"])
         sess_id = _scrub_text(str(e.get("session_id") or ""))
         if sess_id:
             node["puma:sessionId"] = sess_id

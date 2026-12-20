@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import heapq
 import json
 import re
 import shutil
@@ -276,6 +277,37 @@ def ensure_schema(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE journal_workspace_state ADD COLUMN column_order_json TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_root ON journal_entries(root_entry_id, revision_n)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes ON journal_entries(supersedes_entry_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_seq ON journal_entries(seq DESC)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes_ne "
+        "ON journal_entries(supersedes_entry_id) WHERE supersedes_entry_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_amends_kind_seq "
+        "ON journal_entries(amends_entry_id, seq, id) "
+        "WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_dev_app_outcome "
+        "ON journal_entries(device_id, app_name, practitioner_outcome)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_app_started ON journal_entries(app_name, started_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_outcome ON journal_entries(practitioner_outcome, run_outcome)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_kind_retracted ON journal_entries(entry_kind, retracted)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_session_ret "
+        "ON journal_entries(session_id, retracted, scenario_run_id) WHERE session_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_counterparty "
+        "ON journal_entries(counterparty_device_id) WHERE counterparty_device_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_time_us_desc_entry "
+        "ON journal_entry_time_index(occurred_at_us DESC, entry_id)"
+    )
 
     existing_triggers = {
         row[0]
@@ -513,6 +545,19 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             snap = _build_device_snapshot(db, snap_did)
             if snap is not None:
                 params_to_store["device_snapshot"] = snap
+    raw_syn_prov = row.get("synthetic_provenance")
+    if isinstance(raw_syn_prov, dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(raw_syn_prov)
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+    elif isinstance(params_to_store.get("synthetic_provenance"), dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(params_to_store["synthetic_provenance"])
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+        else:
+            params_to_store.pop("synthetic_provenance", None)
     if row.get("retrospective"):
         params_to_store["retrospective"] = True
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
@@ -699,20 +744,34 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
 
 def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
-    raw_params = _safe_json_loads(d.pop("parameters_json", "{}"), {})
-    if isinstance(raw_params, dict):
-        snap_raw = raw_params.pop("device_snapshot", None)
-        d["device_snapshot"] = dict(snap_raw) if isinstance(snap_raw, dict) else None
-        retro_raw = raw_params.pop("retrospective", False)
-        d["retrospective"] = bool(retro_raw)
-        d["parameters"] = raw_params
-    else:
+    params_text = d.pop("parameters_json", "{}")
+    if not params_text or params_text == "{}":
         d["device_snapshot"] = None
+        d["synthetic_provenance"] = None
         d["retrospective"] = False
         d["parameters"] = {}
+    else:
+        raw_params = _safe_json_loads(params_text, {})
+        if isinstance(raw_params, dict):
+            snap_raw = raw_params.pop("device_snapshot", None)
+            d["device_snapshot"] = dict(snap_raw) if isinstance(snap_raw, dict) else None
+            sp_raw = raw_params.pop("synthetic_provenance", None)
+            d["synthetic_provenance"] = (
+                dict(sp_raw) if isinstance(sp_raw, dict) and sp_raw.get("is_synthetic") is True else None
+            )
+            retro_raw = raw_params.pop("retrospective", False)
+            d["retrospective"] = bool(retro_raw)
+            d["parameters"] = raw_params
+        else:
+            d["device_snapshot"] = None
+            d["synthetic_provenance"] = None
+            d["retrospective"] = False
+            d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
-    d["evidence_refs"] = _safe_json_loads(d.pop("evidence_refs_json", "[]"), [])
-    d["relations"] = _safe_json_loads(d.pop("relations_json", "[]"), [])
+    ev_text = d.pop("evidence_refs_json", "[]")
+    d["evidence_refs"] = [] if (not ev_text or ev_text == "[]") else _safe_json_loads(ev_text, [])
+    rel_text = d.pop("relations_json", "[]")
+    d["relations"] = [] if (not rel_text or rel_text == "[]") else _safe_json_loads(rel_text, [])
     d["retracted"] = bool(d.get("retracted", 0))
     d["revision_n"] = int(d.get("revision_n") or 1)
     d["root_entry_id"] = str(d.get("root_entry_id") or d.get("amends_entry_id") or d.get("id") or "")
@@ -950,6 +1009,8 @@ def _discover_and_clean_evidence_refs(
                     scan_dirs.append(fp.parent)
             else:
                 out.append(dict(ref))
+        elif kind in {"device_file_receipt", "verified_file_binding"} and ref.get("receipt_id"):
+            out.append(dict(ref))
         elif rtext or rurl:
             out.append(dict(ref))
 
@@ -1139,6 +1200,8 @@ def record_automated_action(
     device_id: str = "",
     device_label: str = "",
     device_epoch_id: str = "",
+    device_snapshot: dict[str, Any] | None = None,
+    synthetic_provenance: dict[str, Any] | None = None,
     target_device_id: str = "",
     target_device_label: str = "",
     scenario_id: str = "",
@@ -1202,6 +1265,8 @@ def record_automated_action(
             "device_id": device_id,
             "device_label": device_label,
             "device_epoch_id": device_epoch_id,
+            **({"device_snapshot": dict(device_snapshot)} if isinstance(device_snapshot, dict) else {}),
+            **({"synthetic_provenance": dict(synthetic_provenance)} if isinstance(synthetic_provenance, dict) else {}),
             "scenario_id": scenario_id,
             "scenario_name": scenario_name,
             "scenario_revision": scenario_revision,
@@ -1345,7 +1410,10 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         epoch_id = str(body.get("device_epoch_id") or "").strip() or _lookup_active_epoch(db, device_id)
         session_id = str(body.get("session_id") or "").strip()
         session_name = str(body.get("session_name") or "").strip()
-        if not session_id:
+        if body.get("unassign_session") is True:
+            session_id = ""
+            session_name = ""
+        elif not session_id:
             session_id, session_name = _active_session_info(db)
         elif not session_name:
             session_name = _lookup_session_name(db, session_id)
@@ -1532,6 +1600,8 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         }
         if next_device_id == latest_dict["device_id"]:
             amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
+        if isinstance(latest_dict.get("synthetic_provenance"), dict):
+            amend_row["synthetic_provenance"] = latest_dict["synthetic_provenance"]
         return _insert_entry_row(db, amend_row)
 
 
@@ -1578,6 +1648,7 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "intended_activity": latest_dict["intended_activity"],
             "parameters": latest_dict["parameters"],
             "device_snapshot": latest_dict.get("device_snapshot"),
+            **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
             "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -1660,6 +1731,7 @@ def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str =
                 "intended_activity": latest_dict["intended_activity"],
                 "parameters": latest_dict["parameters"],
                 "device_snapshot": latest_dict.get("device_snapshot"),
+                **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
                 "retrospective": bool(latest_dict.get("retrospective")),
                 "data_direction": latest_dict["data_direction"],
                 "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -1908,28 +1980,42 @@ def analyze_causal_timeline(entries: list[dict[str, Any]], relationships: list[d
                 "classification": "uncalibrated_clock_discrepancy",
             })
 
+    raw_utc_order = sorted(roots, key=_sort_key)
+    if not causal_edges:
+        return {
+            "ok": True,
+            "entry_count": len(roots),
+            "causal_edge_count": 0,
+            "uses_logical_clocks": False,
+            "raw_utc_order": raw_utc_order,
+            "causal_topological_order": raw_utc_order,
+            "order_differs_from_raw_utc": False,
+            "discrepancies": [],
+            "causal_edges": [],
+        }
+
     indeg = {r: 0 for r in roots}
     adj_map: dict[str, list[str]] = {r: [] for r in roots}
     for edge in causal_edges:
         adj_map[edge["earlier_root_id"]].append(edge["later_root_id"])
         indeg[edge["later_root_id"]] += 1
-    ready = sorted([r for r, d in indeg.items() if d == 0], key=_sort_key)
+    key_by_root = {r: _sort_key(r) for r in roots}
+    heap = [(key_by_root[r], r) for r, d in indeg.items() if d == 0]
+    heapq.heapify(heap)
     causal_order: list[str] = []
-    while ready:
-        cur = ready.pop(0)
+    while heap:
+        _, cur = heapq.heappop(heap)
         causal_order.append(cur)
         for nxt in adj_map[cur]:
             indeg[nxt] -= 1
             if indeg[nxt] == 0:
-                ready.append(nxt)
-                ready.sort(key=_sort_key)
+                heapq.heappush(heap, (key_by_root[nxt], nxt))
 
     # Append any remaining nodes defensively (should never occur because writes reject cycles).
     if len(causal_order) < len(roots):
         seen_ordered = set(causal_order)
-        causal_order.extend(sorted([r for r in roots if r not in seen_ordered], key=_sort_key))
+        causal_order.extend(sorted([r for r in roots if r not in seen_ordered], key=key_by_root.__getitem__))
 
-    raw_utc_order = sorted(roots, key=_sort_key)
     return {
         "ok": True,
         "entry_count": len(roots),
@@ -2337,11 +2423,26 @@ def sync_from_existing_history() -> int:
                 app_name = app_id.replace("_", " ").title() if app_id else ""
                 act_id = str(node_meta.get("action_id") or "")
                 label = str(node_meta.get("label") or act_id or nid)
+                fit_obj = _safe_json_loads(sr.get("fitness_json"), {})
+                snap_obj = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
+                sync_sp = (
+                    fit_obj.get("synthetic_provenance")
+                    if isinstance(fit_obj, dict) and isinstance(fit_obj.get("synthetic_provenance"), dict)
+                    else (
+                        snap_obj.get("synthetic_provenance")
+                        if isinstance(snap_obj, dict) and isinstance(snap_obj.get("synthetic_provenance"), dict)
+                        else None
+                    )
+                )
+                sync_snaps = fit_obj.get("device_snapshots") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_snapshots"), dict) else {}
+                sync_epochs = fit_obj.get("device_epochs") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_epochs"), dict) else {}
                 saved = _insert_entry_row(db, {
                     "entry_kind": "automated_action",
                     "device_id": did,
                     "device_label": dev_names.get(did, did),
-                    "device_epoch_id": _lookup_active_epoch(db, did),
+                    "device_epoch_id": str(sync_epochs.get(did) or _lookup_active_epoch(db, did) or ""),
+                    **({"device_snapshot": dict(sync_snaps[did])} if isinstance(sync_snaps.get(did), dict) else {}),
+                    **({"synthetic_provenance": dict(sync_sp)} if isinstance(sync_sp, dict) and sync_sp.get("is_synthetic") is True else {}),
                     "scenario_id": str(sr.get("scenario_id") or ""),
                     "scenario_name": str(sr.get("scenario_name") or ""),
                     "scenario_revision": int(sr.get("scenario_revision") or 0),
@@ -2564,6 +2665,133 @@ def _has_screenshot_ref(item: dict[str, Any]) -> bool:
     return False
 
 
+def _enrich_sessions_sql(db: sqlite3.Connection, sup_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    """Compute effective non-retracted entry counts and run IDs per session directly in SQL."""
+    counts: dict[str, int] = {}
+    runs_by_sess: dict[str, set[str]] = {}
+    run_counts: dict[tuple[str, str], int] = {}
+    try:
+        agg_rows = db.execute(
+            """SELECT session_id, scenario_run_id, COUNT(*)
+               FROM journal_entries
+               WHERE session_id != '' AND retracted = 0
+               GROUP BY session_id, scenario_run_id"""
+        ).fetchall()
+        for ar in agg_rows:
+            sid = str(ar[0] or "")
+            if not sid:
+                continue
+            srun = str(ar[1] or "").strip()
+            cnt = int(ar[2] or 0)
+            counts[sid] = counts.get(sid, 0) + cnt
+            if srun:
+                run_counts[(sid, srun)] = run_counts.get((sid, srun), 0) + cnt
+        effective_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db)
+        # Notice: do not leave low-selectivity index idx_journal_entries_retracted forcing random seeks.
+        if effective_sup:
+            sup_list = list(effective_sup)
+            for i in range(0, len(sup_list), 500):
+                chunk = sup_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                for sr in db.execute(
+                    f"""SELECT session_id, scenario_run_id, retracted
+                        FROM journal_entries INDEXED BY sqlite_autoindex_journal_entries_1
+                        WHERE id IN ({ph})""",
+                    chunk,
+                ).fetchall():
+                    if sr[2]:
+                        continue
+                    sid = str(sr[0] or "")
+                    if not sid:
+                        continue
+                    srun = str(sr[1] or "").strip()
+                    counts[sid] = max(0, counts.get(sid, 0) - 1)
+                    if srun:
+                        key = (sid, srun)
+                        run_counts[key] = max(0, run_counts.get(key, 0) - 1)
+        for (sid, srun), cnt in run_counts.items():
+            if cnt > 0:
+                runs_by_sess.setdefault(sid, set()).add(srun)
+    except sqlite3.Error:
+        pass
+
+    sessions_list: list[dict[str, Any]] = []
+    try:
+        rows = db.execute(
+            "SELECT * FROM canvas_recording_sessions ORDER BY started_at DESC"
+        ).fetchall()
+        for r in rows:
+            d = dict(r)
+            sid = str(d.get("id") or "")
+            sessions_list.append({
+                "id": sid,
+                "name": str(d.get("name") or ""),
+                "status": str(d.get("status") or ""),
+                "started_at": str(d.get("started_at") or ""),
+                "stopped_at": str(d.get("stopped_at") or ""),
+                "dataset_purpose": str(d.get("dataset_purpose") or "actions_exploratory"),
+                "environment_snapshot": _safe_json_loads(d.get("environment_snapshot_json"), {}),
+                "entry_count": counts.get(sid, 0),
+                "run_ids": sorted(runs_by_sess.get(sid, set())),
+            })
+    except sqlite3.Error:
+        pass
+    return sessions_list
+
+
+def _fetch_lineages(db: sqlite3.Connection, root_ids: list[str]) -> list[dict[str, Any]]:
+    """Fetch only the journal_entries rows belonging to the given root IDs (chunked safely)."""
+    unique_ids = list(dict.fromkeys(str(rid) for rid in root_ids if rid))
+    if not unique_ids:
+        return []
+    seen_entry_ids: set[str] = set()
+    rows_out: list[dict[str, Any]] = []
+    chunk_size = 250
+    for i in range(0, len(unique_ids), chunk_size):
+        chunk = unique_ids[i : i + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        fetched = db.execute(
+            f"""SELECT * FROM journal_entries
+                WHERE id IN ({ph}) OR root_entry_id IN ({ph}) OR amends_entry_id IN ({ph})""",
+            (*chunk, *chunk, *chunk),
+        ).fetchall()
+        for raw_r in fetched:
+            eid = str(raw_r["id"])
+            if eid in seen_entry_ids:
+                continue
+            seen_entry_ids.add(eid)
+            rows_out.append(_row_to_dict(raw_r))
+    rows_out.sort(key=lambda r: (int(r.get("seq") or 0), str(r.get("id") or "")))
+    return rows_out
+
+
+def _fetch_relationships_for_roots(db: sqlite3.Connection, root_ids: list[str]) -> list[dict[str, Any]]:
+    """Fetch only journal_relationships touching the given root entry IDs."""
+    unique_ids = list(dict.fromkeys(str(rid) for rid in root_ids if rid))
+    if not unique_ids:
+        return []
+    seen_rel_ids: set[str] = set()
+    out: list[dict[str, Any]] = []
+    chunk_size = 400
+    for i in range(0, len(unique_ids), chunk_size):
+        chunk = unique_ids[i : i + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        fetched = db.execute(
+            f"""SELECT * FROM journal_relationships
+                WHERE from_entry_id IN ({ph}) OR to_entry_id IN ({ph})
+                ORDER BY created_at ASC""",
+            (*chunk, *chunk),
+        ).fetchall()
+        for raw_r in fetched:
+            rid = str(raw_r["id"])
+            if rid in seen_rel_ids:
+                continue
+            seen_rel_ids.add(rid)
+            out.append(dict(raw_r))
+    out.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+    return out
+
+
 def _enrich_sessions(db: sqlite3.Connection, hydrated_all: list[dict[str, Any]]) -> list[dict[str, Any]]:
     counts: dict[str, int] = {}
     runs_by_sess: dict[str, set[str]] = {}
@@ -2704,6 +2932,93 @@ def _annotate_discrepancies(entries: list[dict[str, Any]], discrepancies: list[d
                 target["clock_discrepancy"] = disc
 
 
+def _phones_and_directions_from_sql_rows(agg_rows: list[sqlite3.Row]) -> dict[str, list[dict[str, Any]]]:
+    phones: dict[str, dict[str, Any]] = {}
+    dirs: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def _touch_phone(did: str, dlabel: str, min_ts: str, max_ts: str) -> dict[str, Any]:
+        key = did or dlabel or "unassigned"
+        if key not in phones:
+            phones[key] = {
+                "device_id": did,
+                "device_label": dlabel or did or "Unassigned",
+                "total_actions": 0,
+                "outbound": 0,
+                "inbound": 0,
+                "bidirectional": 0,
+                "local": 0,
+                "system": 0,
+                "returned": 0,
+                "partial": 0,
+                "failed": 0,
+                "first_seen": min_ts,
+                "last_seen": max_ts,
+            }
+        rec = phones[key]
+        if min_ts and (not rec["first_seen"] or min_ts < rec["first_seen"]):
+            rec["first_seen"] = min_ts
+        if max_ts and (not rec["last_seen"] or max_ts > rec["last_seen"]):
+            rec["last_seen"] = max_ts
+        return rec
+
+    for ar in agg_rows:
+        did = str(ar[0] or "")
+        dlabel = str(ar[1] or did or "Unassigned")
+        tid = str(ar[2] or "")
+        tlabel = str(ar[3] or tid or ("External / Local" if not tid else tid))
+        direction = str(ar[4] or "local")
+        app_name = str(ar[5] or ar[6] or "")
+        ro = str(ar[7] or "")
+        cnt = int(ar[8] or 0)
+        min_ts = str(ar[9] or "")
+        max_ts = str(ar[10] or "")
+        prec = _touch_phone(did, dlabel, min_ts, max_ts)
+        prec["total_actions"] += cnt
+        if direction in prec:
+            prec[direction] += cnt
+        if ro == "returned":
+            prec["returned"] += cnt
+        elif ro == "partial":
+            prec["partial"] += cnt
+        elif ro == "failed":
+            prec["failed"] += cnt
+        if tid:
+            _touch_phone(tid, tlabel, min_ts, max_ts)
+        dkey = (did or dlabel, tid or tlabel, direction, app_name)
+        if dkey not in dirs:
+            dirs[dkey] = {
+                "source_device_id": did,
+                "source_label": dlabel,
+                "target_device_id": tid,
+                "target_label": tlabel,
+                "data_direction": direction,
+                "app_name": app_name,
+                "action_count": 0,
+                "returned": 0,
+                "partial": 0,
+                "failed": 0,
+                "first_at": min_ts,
+                "last_at": max_ts,
+            }
+        drec = dirs[dkey]
+        drec["action_count"] += cnt
+        if ro == "returned":
+            drec["returned"] += cnt
+        elif ro == "partial":
+            drec["partial"] += cnt
+        elif ro == "failed":
+            drec["failed"] += cnt
+        if min_ts and (not drec["first_at"] or min_ts < drec["first_at"]):
+            drec["first_at"] = min_ts
+        if max_ts and (not drec["last_at"] or max_ts > drec["last_at"]):
+            drec["last_at"] = max_ts
+
+    return {
+        "phones": sorted(phones.values(), key=lambda x: (-x["total_actions"], x["device_label"].lower())),
+        "directions": sorted(dirs.values(), key=lambda x: (-x["action_count"], x["source_label"].lower(), x["target_label"].lower())),
+    }
+
+
 def list_entries(
     *,
     device_id: str = "",
@@ -2736,41 +3051,6 @@ def list_entries(
         norm_sort = "physical"
     where_expr = str(where_clause or "").strip()
 
-    with wb.transaction() as db:
-        ensure_schema(db)
-        rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
-        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
-        devices_list, display_map, short_map = _build_device_display_maps(db)
-        clock_map = _build_device_clock_map(db)
-        where_root_ids: set[str] | None = None
-        if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
-            q_res = journal_query.run_journal_query(
-                db,
-                {
-                    "where_clause": where_expr,
-                    "record_scope": norm_scope,
-                    "limit": 2000,
-                },
-            )
-            where_root_ids = {
-                str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
-                for r in q_res["rows"]
-            }
-        hydrated = _hydrate_with_amendments(
-            rows,
-            relationships=rel_rows,
-            device_display_map=display_map,
-            device_short_map=short_map,
-        )
-        active_epoch_ids: set[str] | None = None
-        if not include_archived_epochs:
-            try:
-                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
-                active_epoch_ids = {str(r["id"]) for r in ep_rows if r["id"]}
-            except sqlite3.Error:
-                active_epoch_ids = None
-        sessions_list = _enrich_sessions(db, hydrated)
-
     from_dt = _parse_iso(from_iso) if from_iso else None
     to_dt = _parse_iso(to_iso) if to_iso else None
     id_filter = {str(x).strip() for x in entry_ids if str(x).strip()} if entry_ids is not None else None
@@ -2793,13 +3073,412 @@ def list_entries(
     kind_filter = str(entry_kind or "").strip().lower()
     origin_filter = str(origin_class or "").strip().lower()
 
-    snode_pairs = {
-        (str(it.get("scenario_run_id") or ""), str(it.get("node_id") or ""))
-        for it in hydrated
-        if str(it.get("source_key") or "").startswith("snode:")
-        and it.get("scenario_run_id")
-        and it.get("node_id")
-    }
+    # Fast SQL-driven path for bounded physical pages (avoids hydrating 100k rows in Python).
+    can_use_sql_fast_path = (
+        bool(limit and limit > 0)
+        and norm_sort == "physical"
+        and not include_amendments
+        and norm_scope in ("effective_only", "all_including_tombstones")
+        and include_system_audit
+        and include_archived_epochs
+        and not where_expr
+        and not from_dt
+        and not to_dt
+        and not kind_filter
+        and id_filter is None
+    )
+
+    if can_use_sql_fast_path:
+        with wb.transaction() as db:
+            ensure_schema(db)
+            devices_list, display_map, short_map = _build_device_display_maps(db)
+            clock_map = _build_device_clock_map(db)
+            sup_ids = journal_query._superseded_id_set(db)
+
+            clauses: list[str] = []
+            binds: list[Any] = []
+            if not include_retracted and norm_scope != "all_including_tombstones":
+                clauses.append("j.retracted = 0")
+            if origin_filter:
+                clauses.append("LOWER(j.origin_class) = ?")
+                binds.append(origin_filter)
+            if has_screenshot:
+                clauses.append(journal_query.VIRTUAL_BOOL_SQL["has_screenshot"])
+            if dev_id_filter is not None:
+                dev_list = sorted(dev_id_filter)
+                ph = ",".join("?" for _ in dev_list)
+                clauses.append(
+                    f"(j.device_id IN ({ph}) OR j.counterparty_device_id IN ({ph}) "
+                    f"OR (j.entry_kind = 'amendment' AND EXISTS ("
+                    f"SELECT 1 FROM journal_entries r "
+                    f"WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                    f"AND r.counterparty_device_id IN ({ph}))))"
+                )
+                binds.extend(dev_list)
+                binds.extend(dev_list)
+                binds.extend(dev_list)
+            if srun_id_filter is not None:
+                sr_list = sorted(srun_id_filter)
+                ph = ",".join("?" for _ in sr_list)
+                clauses.append(f"j.scenario_run_id IN ({ph})")
+                binds.extend(sr_list)
+            if session_id:
+                clauses.append(
+                    "(j.session_id = ? OR (j.entry_kind = 'amendment' AND EXISTS ("
+                    "SELECT 1 FROM journal_entries r "
+                    "WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                    "AND r.session_id = ?"
+                    ")))"
+                )
+                binds.extend([session_id, session_id])
+            if out_filter:
+                clauses.append("(LOWER(j.practitioner_outcome) = ? OR LOWER(j.run_outcome) = ?)")
+                binds.extend([out_filter, out_filter])
+            if q:
+                escaped_q = journal_query._escape_like_literal(q)
+                pat = f"%{escaped_q}%"
+                search_cols = (
+                    "j.device_label",
+                    "j.scenario_name",
+                    "j.app_name",
+                    "j.action_label",
+                    "j.intended_activity",
+                    "j.practitioner_note",
+                    "j.session_name",
+                    "j.expected_artifact",
+                    "j.media_descriptor",
+                    "j.parameters_json",
+                )
+                ors = " OR ".join(f"LOWER({col}) LIKE ? ESCAPE '\\'" for col in search_cols)
+                clauses.append(f"({ors})")
+                binds.extend([pat] * len(search_cols))
+
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            has_filters = bool(clauses)
+            root_expr = (
+                "CASE WHEN j.entry_kind = 'amendment' "
+                "THEN COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                "ELSE j.id END"
+            )
+
+            if q:
+                # Single scan for search queries so LIKE runs once instead of five times.
+                raw_matches = db.execute(
+                    f"""SELECT j.id, {root_expr} AS rid, j.entry_kind,
+                               j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                               j.data_direction, j.app_name, j.app_id,
+                               j.run_outcome, j.practitioner_outcome, j.retracted,
+                               COALESCE(NULLIF(j.started_at, ''), j.recorded_at) AS ts, j.seq
+                        FROM journal_entries j
+                        {where_sql}
+                        ORDER BY j.started_at DESC, j.seq DESC""",
+                    binds,
+                ).fetchall()
+                eff_matches = [r for r in raw_matches if str(r[0]) not in sup_ids]
+                top_root_ids = [str(r[1]) for r in eff_matches[: int(limit)] if r[1]]
+                matched_rids = [str(r[1]) for r in eff_matches if r[1]]
+                amend_rids = [str(r[1]) for r in eff_matches if r[2] == "amendment" and r[1]]
+                manual_amend_cnt = 0
+                if amend_rids:
+                    for i in range(0, len(amend_rids), 500):
+                        chunk = amend_rids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        manual_amend_cnt += int(
+                            db.execute(
+                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'manual_activity' AND id IN ({ph})",
+                                chunk,
+                            ).fetchone()[0]
+                        )
+                amend_cnt = 0
+                if matched_rids:
+                    for i in range(0, len(matched_rids), 500):
+                        chunk = matched_rids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        amend_cnt += int(
+                            db.execute(
+                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id IN ({ph})",
+                                chunk,
+                            ).fetchone()[0]
+                        )
+                summary = {
+                    "total": len(eff_matches),
+                    "returned": sum(1 for r in eff_matches if r[10] == "returned"),
+                    "partial": sum(1 for r in eff_matches if r[10] == "partial" or r[11] == "partial"),
+                    "failed": sum(1 for r in eff_matches if r[10] == "failed" or r[11] == "failed"),
+                    "confirmed": sum(1 for r in eff_matches if r[11] == "confirmed"),
+                    "unable": sum(1 for r in eff_matches if r[11] == "unable_to_confirm"),
+                    "unreviewed": sum(1 for r in eff_matches if r[11] == "unreviewed"),
+                    "retracted": sum(1 for r in eff_matches if r[12]),
+                    "manual": sum(1 for r in eff_matches if r[2] == "manual_activity") + manual_amend_cnt,
+                    "amendments": amend_cnt,
+                }
+                pnd_map: dict[tuple[str, ...], list[Any]] = {}
+                for r in eff_matches:
+                    key = (
+                        str(r[3] or ""), str(r[4] or ""), str(r[5] or ""), str(r[6] or ""),
+                        str(r[7] or ""), str(r[8] or ""), str(r[9] or ""), str(r[10] or ""),
+                    )
+                    ts_val = str(r[13] or "")
+                    cur = pnd_map.get(key)
+                    if cur is None:
+                        pnd_map[key] = [*key, 1, ts_val, ts_val]
+                    else:
+                        cur[8] += 1
+                        if ts_val and (not cur[9] or ts_val < cur[9]):
+                            cur[9] = ts_val
+                        if ts_val and (not cur[10] or ts_val > cur[10]):
+                            cur[10] = ts_val
+                pnd = _phones_and_directions_from_sql_rows(list(pnd_map.values()))
+            else:
+                # Reverse index scan for top `limit` effective rows (sub-millisecond when unfiltered).
+                top_root_ids = []
+                batch_limit = max(int(limit) * 2, 200)
+                offset_scan = 0
+                while len(top_root_ids) < int(limit):
+                    batch = db.execute(
+                        f"""SELECT j.id, {root_expr} AS rid
+                            FROM journal_entries j
+                            {where_sql}
+                            ORDER BY j.started_at DESC, j.seq DESC
+                            LIMIT ? OFFSET ?""",
+                        (*binds, batch_limit, offset_scan),
+                    ).fetchall()
+                    if not batch:
+                        break
+                    for bid, brid in batch:
+                        if str(bid) not in sup_ids and brid:
+                            top_root_ids.append(str(brid))
+                            if len(top_root_ids) >= int(limit):
+                                break
+                    if len(batch) < batch_limit:
+                        break
+                    offset_scan += batch_limit
+
+                # Single GROUP BY pass over matching rows, then subtract superseded rows by PK.
+                grp_rows = db.execute(
+                    f"""SELECT
+                          j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                          j.data_direction, j.app_name, j.app_id,
+                          j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind,
+                          COUNT(*),
+                          MIN(j.started_at),
+                          MAX(j.started_at)
+                        FROM journal_entries j
+                        {where_sql}
+                        GROUP BY j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                                 j.data_direction, j.app_name, j.app_id,
+                                 j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind""",
+                    binds,
+                ).fetchall()
+                sum_total = sum_ret = sum_part = sum_fail = sum_conf = sum_unab = sum_unrev = sum_retracted = sum_manual = 0
+                pnd_buckets: dict[tuple[str, ...], list[Any]] = {}
+                for gr in grp_rows:
+                    ro, po, ret, ek, cnt = str(gr[7] or ""), str(gr[8] or ""), int(gr[9] or 0), str(gr[10] or ""), int(gr[11] or 0)
+                    sum_total += cnt
+                    if ro == "returned":
+                        sum_ret += cnt
+                    if ro == "partial" or po == "partial":
+                        sum_part += cnt
+                    if ro == "failed" or po == "failed":
+                        sum_fail += cnt
+                    if po == "confirmed":
+                        sum_conf += cnt
+                    if po == "unable_to_confirm":
+                        sum_unab += cnt
+                    if po == "unreviewed":
+                        sum_unrev += cnt
+                    if ret:
+                        sum_retracted += cnt
+                    if ek == "manual_activity":
+                        sum_manual += cnt
+                    key = (
+                        str(gr[0] or ""), str(gr[1] or ""), str(gr[2] or ""), str(gr[3] or ""),
+                        str(gr[4] or ""), str(gr[5] or ""), str(gr[6] or ""), ro,
+                    )
+                    mn, mx = str(gr[12] or ""), str(gr[13] or "")
+                    cur = pnd_buckets.get(key)
+                    if cur is None:
+                        pnd_buckets[key] = [*key, cnt, mn, mx]
+                    else:
+                        cur[8] += cnt
+                        if mn and (not cur[9] or mn < cur[9]):
+                            cur[9] = mn
+                        if mx and (not cur[10] or mx > cur[10]):
+                            cur[10] = mx
+
+                if sup_ids:
+                    sup_list = list(sup_ids)
+                    sup_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+                    for i in range(0, len(sup_list), 500):
+                        chunk = sup_list[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        # Omit GROUP BY on id IN (...) so SQLite always uses PRIMARY KEY lookup.
+                        for sr in db.execute(
+                            f"""SELECT
+                                  j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                                  j.data_direction, j.app_name, j.app_id,
+                                  j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind
+                                FROM journal_entries j
+                                WHERE j.id IN ({ph}) {sup_where}""",
+                            (*chunk, *binds),
+                        ).fetchall():
+                            ro, po, ret, ek = str(sr[7] or ""), str(sr[8] or ""), int(sr[9] or 0), str(sr[10] or "")
+                            sum_total -= 1
+                            if ro == "returned":
+                                sum_ret -= 1
+                            if ro == "partial" or po == "partial":
+                                sum_part -= 1
+                            if ro == "failed" or po == "failed":
+                                sum_fail -= 1
+                            if po == "confirmed":
+                                sum_conf -= 1
+                            if po == "unable_to_confirm":
+                                sum_unab -= 1
+                            if po == "unreviewed":
+                                sum_unrev -= 1
+                            if ret:
+                                sum_retracted -= 1
+                            if ek == "manual_activity":
+                                sum_manual -= 1
+                            key = (
+                                str(sr[0] or ""), str(sr[1] or ""), str(sr[2] or ""), str(sr[3] or ""),
+                                str(sr[4] or ""), str(sr[5] or ""), str(sr[6] or ""), ro,
+                            )
+                            cur = pnd_buckets.get(key)
+                            if cur is not None:
+                                cur[8] -= 1
+
+                # Count active amendments whose root is manual_activity.
+                manual_amend_cnt = 0
+                am_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+                am_rows = db.execute(
+                    f"""SELECT j.id, {root_expr} AS rid
+                        FROM journal_entries j
+                        WHERE j.entry_kind = 'amendment' {am_where}""",
+                    binds,
+                ).fetchall()
+                eff_am_rids = [str(r[1]) for r in am_rows if str(r[0]) not in sup_ids and r[1]]
+                if eff_am_rids:
+                    for i in range(0, len(eff_am_rids), 500):
+                        chunk = eff_am_rids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        manual_amend_cnt += int(
+                            db.execute(
+                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'manual_activity' AND id IN ({ph})",
+                                chunk,
+                            ).fetchone()[0]
+                        )
+
+                if has_filters:
+                    amend_rids_set = {str(r[1]) for r in am_rows if r[1]}
+                    amend_cnt = 0
+                    if amend_rids_set:
+                        # Count all amendments linked to matching effective roots.
+                        all_am_links = db.execute(
+                            f"""SELECT a.amends_entry_id, COUNT(*)
+                                FROM journal_entries a
+                                WHERE a.entry_kind = 'amendment' AND a.amends_entry_id != ''
+                                GROUP BY a.amends_entry_id"""
+                        ).fetchall()
+                        # Check which amends_entry_id roots survive in our filtered set.
+                        cand_rids = [str(r[0]) for r in all_am_links if str(r[0]) in amend_rids_set]
+                        if cand_rids:
+                            # Effective amendments for those roots were already captured in eff_am_rids.
+                            eff_am_set = set(eff_am_rids)
+                            amend_cnt = sum(int(r[1]) for r in all_am_links if str(r[0]) in eff_am_set)
+                else:
+                    amend_cnt = int(
+                        db.execute(
+                            "SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+                        ).fetchone()[0]
+                        or 0
+                    )
+
+                summary = {
+                    "total": max(0, sum_total),
+                    "returned": max(0, sum_ret),
+                    "partial": max(0, sum_part),
+                    "failed": max(0, sum_fail),
+                    "confirmed": max(0, sum_conf),
+                    "unable": max(0, sum_unab),
+                    "unreviewed": max(0, sum_unrev),
+                    "retracted": max(0, sum_retracted),
+                    "manual": max(0, sum_manual) + manual_amend_cnt,
+                    "amendments": amend_cnt,
+                }
+                live_pnd = [v for v in pnd_buckets.values() if v[8] > 0]
+                pnd = _phones_and_directions_from_sql_rows(live_pnd)
+
+            lineage_rows = _fetch_lineages(db, top_root_ids)
+            rel_rows = _fetch_relationships_for_roots(db, top_root_ids)
+            sessions_list = _enrich_sessions_sql(db, sup_ids=sup_ids)
+
+        hydrated_page = _hydrate_with_amendments(
+            lineage_rows,
+            relationships=rel_rows,
+            device_display_map=display_map,
+            device_short_map=short_map,
+        )
+        timeline = analyze_causal_timeline(hydrated_page, rel_rows)
+        _annotate_discrepancies(hydrated_page, timeline["discrepancies"])
+        _annotate_device_clock(hydrated_page, clock_map)
+        hydrated_page.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
+        return {
+            "entries": hydrated_page[: int(limit)],
+            "summary": summary,
+            "phones": pnd["phones"],
+            "directions": pnd["directions"],
+            "known_devices": devices_list,
+            "known_sessions": sessions_list,
+            "clock_discrepancies": timeline["discrepancies"],
+        }
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
+        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
+        devices_list, display_map, short_map = _build_device_display_maps(db)
+        clock_map = _build_device_clock_map(db)
+        where_root_ids: set[str] | None = None
+        if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
+            q_res = journal_query.run_journal_query(
+                db,
+                {
+                    "where_clause": where_expr,
+                    "record_scope": norm_scope,
+                    "limit": 0,
+                },
+            )
+            where_root_ids = {
+                str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+                for r in q_res["rows"]
+            }
+        hydrated = _hydrate_with_amendments(
+            rows,
+            relationships=rel_rows,
+            device_display_map=display_map,
+            device_short_map=short_map,
+        )
+        active_epoch_ids: set[str] | None = None
+        if not include_archived_epochs:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                active_epoch_ids = {str(r["id"]) for r in ep_rows if r["id"]}
+            except sqlite3.Error:
+                active_epoch_ids = None
+        sessions_list = _enrich_sessions(db, hydrated)
+
+    snode_pairs = (
+        {
+            (str(it.get("scenario_run_id") or ""), str(it.get("node_id") or ""))
+            for it in hydrated
+            if str(it.get("source_key") or "").startswith("snode:")
+            and it.get("scenario_run_id")
+            and it.get("node_id")
+        }
+        if not include_system_audit
+        else set()
+    )
     filtered: list[dict[str, Any]] = []
     for item in hydrated:
         if where_root_ids is not None and item["id"] not in where_root_ids:
@@ -2925,18 +3604,22 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     with wb.transaction() as db:
         ensure_schema(db)
         q_res = journal_query.run_journal_query(db, body)
-        all_rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
-        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
+        matched_root_ids = list(dict.fromkeys(
+            str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+            for r in q_res["rows"]
+        ))
+        lineage_rows = _fetch_lineages(db, matched_root_ids)
+        rel_rows = _fetch_relationships_for_roots(db, matched_root_ids)
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
         hydrated_all = _hydrate_with_amendments(
-            all_rows,
+            lineage_rows,
             relationships=rel_rows,
             device_display_map=display_map,
             device_short_map=short_map,
         )
         hydrated_by_root = {item["id"]: item for item in hydrated_all}
-        sessions_list = _enrich_sessions(db, hydrated_all)
+        sessions_list = _enrich_sessions_sql(db)
 
     rows_out: list[dict[str, Any]] = []
     matched_roots: dict[str, dict[str, Any]] = {}

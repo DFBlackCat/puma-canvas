@@ -188,6 +188,12 @@ def normalize_scenario(raw: dict) -> dict:
             node_entry["blueprint"] = bp_cfg
         if isinstance(n.get("blueprint_provenance"), dict):
             node_entry["blueprint_provenance"] = dict(n["blueprint_provenance"])
+        if isinstance(n.get("device_file_bindings"), list) and n["device_file_bindings"]:
+            node_entry["device_file_bindings"] = [
+                copy.deepcopy(item) for item in n["device_file_bindings"] if isinstance(item, dict)
+            ]
+        if isinstance(n.get("produced_file_output"), (dict, list)) and n["produced_file_output"]:
+            node_entry["produced_file_output"] = copy.deepcopy(n["produced_file_output"])
         if str(n.get("device_role_id") or "").strip():
             node_entry["device_role_id"] = str(n.get("device_role_id")).strip()
         if str(n.get("target_device_role_id") or "").strip():
@@ -252,6 +258,13 @@ def normalize_scenario(raw: dict) -> dict:
     meta.setdefault("generation", 0)
     meta.setdefault("parent_ids", [])
 
+    raw_syn_prov = raw.get("synthetic_provenance") if "synthetic_provenance" in raw else meta.get("synthetic_provenance")
+    syn_prov = None
+    if raw_syn_prov is not None:
+        from .provenance import normalize_synthetic_provenance
+        syn_prov = normalize_synthetic_provenance(raw_syn_prov)
+        meta["synthetic_provenance"] = copy.deepcopy(syn_prov)
+
     try:
         scn_rev = max(1, int(raw.get("revision") or 1))
     except (TypeError, ValueError):
@@ -268,6 +281,8 @@ def normalize_scenario(raw: dict) -> dict:
         "groups": groups,
         "metadata": meta,
     }
+    if syn_prov is not None:
+        out_scn["synthetic_provenance"] = copy.deepcopy(syn_prov)
     if isinstance(raw.get("defaults_overrides"), list):
         out_scn["defaults_overrides"] = [str(k) for k in raw["defaults_overrides"] if k]
     if "phone_roles" in raw:

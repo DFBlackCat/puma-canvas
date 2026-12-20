@@ -74,7 +74,8 @@ from puma_canvas.engine.planning import (
     _is_safe_navigation_prerequisite, _simulate_scenario_states, _verification_plan_gate,
     classify_blueprints_next, classify_next_actions, classify_placed_blueprint_link,
 )
-from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance
+from puma_canvas import device_provider
+from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance, normalize_synthetic_provenance
 from puma_canvas.engine.result_recording import (
     _ExecutionResult, _extract_step_diagnostics, _persist_partial_evidence_on_exception,
     _resolve_runner_outcome, _result_for_execution,
@@ -847,16 +848,49 @@ def _recording_evidence(diag: dict | None, shot_path: str, run_id: str) -> tuple
 
 def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionStop, device_serials: dict,
                                *, owner: ExitStack, synthetic_profile=None, **kwargs):
+    provider = device_provider.get_device_provider()
+    lease = None
+    device_snapshots: dict[str, dict[str, Any]] = {}
+    device_epochs: dict[str, str] = {}
     try:
-        with claim_devices(device_serials.values(), synthetic_profile=synthetic_profile):
-            devs = {d["id"]: d for d in wb.devices()}
-            if any(devs.get(did, {}).get("serial", "") != serial for did, serial in device_serials.items()):
-                raise DeviceBusy("A device assignment changed while waiting to acquire execution ownership.")
-            if synthetic_profile is not None and any(
-                _derive_device_origin(devs.get(did, {})) != "synthetic" for did in device_serials
-            ):
-                raise DeviceBusy("The synthetic device origin changed after confirmation.")
-            _execute_scenario_worker(srun_id, scn, cancel_event, devices=devs, **kwargs)
+        device_ids = [str(did) for did in device_serials.keys() if str(did).strip()]
+        if device_ids:
+            lease = provider.acquire_reservation(device_ids, owner=srun_id)
+        devs = {d["id"]: d for d in wb.devices()}
+        if any(devs.get(did, {}).get("serial", "") != serial for did, serial in device_serials.items()):
+            raise DeviceBusy("A device assignment changed while waiting to acquire execution ownership.")
+        if synthetic_profile is not None and any(
+            _derive_device_origin(devs.get(did, {})) != "synthetic" for did in device_serials
+        ):
+            raise DeviceBusy("The synthetic device origin changed after confirmation.")
+        for did in device_ids:
+            snap = None
+            try:
+                snap = provider.capture_environment_snapshot(did)
+            except (LookupError, ValueError):
+                snap = None
+            if isinstance(snap, dict):
+                snap_copy = copy.deepcopy(snap)
+                device_snapshots[did] = snap_copy
+                ep = str(
+                    snap_copy.get("device_epoch_id")
+                    or snap_copy.get("epoch_id")
+                    or (devs.get(did) or {}).get("active_epoch_id")
+                    or ""
+                )
+                if ep:
+                    device_epochs[did] = ep
+            elif (devs.get(did) or {}).get("active_epoch_id"):
+                device_epochs[did] = str(devs[did]["active_epoch_id"])
+        _execute_scenario_worker(
+            srun_id,
+            scn,
+            cancel_event,
+            devices=devs,
+            device_snapshots=device_snapshots,
+            device_epochs=device_epochs,
+            **kwargs,
+        )
     except Exception as err:
         from puma_canvas.normal_saved_plan import OwnedPlanChanged
         message = str(err) if isinstance(err, (DeviceBusy, OwnedPlanChanged)) else "Execution ended unexpectedly. Inspect the run log and device."
@@ -868,6 +902,11 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
             db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
                           WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
     finally:
+        if lease is not None:
+            try:
+                provider.release_reservation(lease)
+            except Exception:
+                _LOG.exception("Failed to release device reservation lease %s", getattr(lease, "lease_id", ""))
         try:
             import journal_store
             journal_store.sync_from_existing_history()
@@ -1136,7 +1175,7 @@ def _scenario_body_matches_existing(cand: dict, stored_body: str) -> bool:
     except (ValueError, TypeError):
         return False
     keys = ("name", "seed", "device_id", "defaults", "defaults_overrides", "params",
-            "nodes", "edges", "groups", "metadata")
+            "nodes", "edges", "groups", "metadata", "synthetic_provenance")
     return all(cand.get(k) == stored.get(k) for k in keys)
 
 
@@ -1321,6 +1360,11 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         for n in scn["nodes"]
         if n["id"] not in {nid for wave in waves for nid in wave}
     ]
+    syn_prov = (
+        copy.deepcopy(scn["synthetic_provenance"])
+        if isinstance(scn.get("synthetic_provenance"), dict) and scn["synthetic_provenance"].get("is_synthetic") is True
+        else None
+    )
     init_fit = {
         "execution_mode": exec_mode,
         "canvas_build": wb.CANVAS_BUILD,
@@ -1328,6 +1372,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         "rehearsal_fixture": rehearsal.FIXTURE if rehearsal_fingerprint else "",
         "execution_channel": exec_cls["execution_channel"],
         "is_synthetic_simulation": exec_cls["is_synthetic_simulation"],
+        **({"synthetic_provenance": syn_prov} if syn_prov is not None else {}),
         "ordered_node_ids": [nid for wave in waves for nid in wave],
         "owner_protocol": 1,
         "iterations_requested": max(1, min(50, int(iterations or 1))) if exec_mode == "repeat" else 1,
@@ -1397,6 +1442,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
             "direct_local_run": direct_local_run,
+            "synthetic_provenance": syn_prov,
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -1436,6 +1482,8 @@ def resume_mixed_plan(
     resume_token: str,
     *,
     entered_or_completed_node_ids: list[str] | None = None,
+    fresh_state_sha256: str | None = None,
+    device_epoch_id: str | None = None,
     node_executor=None,
     skip_live_check: bool = False,
     synchronous: bool = False,
@@ -1472,6 +1520,8 @@ def resume_mixed_plan(
                 node_id=node_id,
                 resume_token=resume_token,
                 entered_or_completed_node_ids=list(entered_or_completed_node_ids or []),
+                fresh_state_sha256=fresh_state_sha256,
+                device_epoch_id=device_epoch_id,
             )
             retained_markers = test_markers.retained(db, srun_id)
             if not allowed_remaining:
@@ -1510,6 +1560,15 @@ def resume_mixed_plan(
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
             "direct_local_run": direct_local_run,
+            "synthetic_provenance": (
+                copy.deepcopy(fit["synthetic_provenance"])
+                if isinstance(fit.get("synthetic_provenance"), dict) and fit["synthetic_provenance"].get("is_synthetic") is True
+                else (
+                    copy.deepcopy(saved_scn["synthetic_provenance"])
+                    if isinstance(saved_scn.get("synthetic_provenance"), dict) and saved_scn["synthetic_provenance"].get("is_synthetic") is True
+                    else None
+                )
+            ),
         }
         args = (srun_id, exec_scn, cancel_ev, device_serials)
         worker_owner = owner.pop_all()
@@ -1530,6 +1589,119 @@ def resume_mixed_plan(
                 wb.recover_scenario_owners()
                 raise
     return get_scenario_run(srun_id)
+
+
+def import_synthetic_bundle(payload: dict) -> dict:
+    """Validate explicit synthetic attribution from a generated bundle and save an editable scenario."""
+    import hmac
+
+    if not isinstance(payload, dict):
+        raise ValueError("Synthetic bundle payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
+    manifest = payload.get("manifest")
+    if not isinstance(manifest, dict):
+        raise ValueError("Synthetic bundle must include a 'manifest' JSON object.")
+
+    nested_sp = manifest.get("synthetic_provenance") if isinstance(manifest.get("synthetic_provenance"), dict) else {}
+    has_explicit_flag = manifest.get("is_synthetic") is True or nested_sp.get("is_synthetic") is True
+    if manifest.get("is_synthetic") is False or nested_sp.get("is_synthetic") is False or not has_explicit_flag:
+        raise ValueError(
+            "Synthetic bundle manifest must explicitly declare is_synthetic: true. "
+            "Bundles without explicit synthetic attribution are rejected."
+        )
+
+    computed_sha = hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    supplied_sha = str(payload.get("manifest_sha256") or "").strip().lower()
+    if supplied_sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", supplied_sha):
+            raise ValueError("manifest_sha256 must be a 64-character lowercase hex SHA-256 digest.")
+        if not hmac.compare_digest(supplied_sha, computed_sha):
+            raise ValueError("manifest_sha256 mismatch: synthetic bundle manifest digest does not match.")
+
+    merged_sp = {
+        "is_synthetic": True,
+        "generator": nested_sp.get("generator") or manifest.get("generator") or "puma-synthetic-090",
+        "version": nested_sp.get("version") or manifest.get("version") or manifest.get("generator_version") or "",
+        "seed": nested_sp.get("seed") if "seed" in nested_sp else manifest.get("seed"),
+        "manifest_sha256": computed_sha,
+        "provenance_stage": nested_sp.get("provenance_stage") or manifest.get("provenance_stage") or "generated",
+        "device_claims": nested_sp.get("device_claims") or manifest.get("device_claims") or {},
+        "bundle_name": manifest.get("bundle_name") or manifest.get("name") or "",
+        "bundle_id": manifest.get("bundle_id") or manifest.get("id") or "",
+        "created_at": manifest.get("created_at") or manifest.get("generated_at") or "",
+        "blueprint_id": manifest.get("blueprint_id") or payload.get("blueprint_id") or "",
+    }
+    syn_prov = normalize_synthetic_provenance(merged_sp, require_explicit=True)
+
+    raw_scn = payload.get("scenario")
+    overrides = payload.get("blueprint_parameter_overrides") if isinstance(payload.get("blueprint_parameter_overrides"), dict) else {}
+    if isinstance(raw_scn, dict):
+        scn_input = copy.deepcopy(raw_scn)
+        # Always force a fresh editable scenario ID when importing unless explicitly supplied with revision=1?
+        # Keep ID unset so importing never silently overwrites an existing non-synthetic scenario.
+        scn_input.pop("id", None)
+        scn_input.pop("revision", None)
+        scn_input.pop("expected_revision", None)
+        if overrides:
+            for node in scn_input.get("nodes") or []:
+                if isinstance(node, dict) and node.get("kind") == "blueprint":
+                    bp = node.setdefault("blueprint", {})
+                    if isinstance(bp, dict):
+                        pv = dict(bp.get("param_values") or {})
+                        pv.update(copy.deepcopy(overrides))
+                        bp["param_values"] = pv
+    elif str(manifest.get("blueprint_id") or payload.get("blueprint_id") or "").strip():
+        import blueprints
+        bp_id = str(manifest.get("blueprint_id") or payload.get("blueprint_id")).strip()
+        bp_obj = blueprints.get_blueprint(bp_id, revision=int(manifest.get("blueprint_revision") or 0))
+        param_vals = dict(manifest.get("blueprint_parameters") or {})
+        param_vals.update(copy.deepcopy(overrides))
+        scn_name = str(manifest.get("name") or manifest.get("bundle_name") or f"Synthetic: {bp_obj.get('name') or bp_id}")
+        scn_input = {
+            "name": scn_name[:120],
+            "seed": int(syn_prov["seed"]) if isinstance(syn_prov["seed"], int) else 1,
+            "nodes": [
+                {
+                    "id": "bp-synthetic-1",
+                    "kind": "blueprint",
+                    "label": str(bp_obj.get("name") or bp_id)[:90],
+                    "x": 160,
+                    "y": 160,
+                    "blueprint": {
+                        "blueprint_id": bp_id,
+                        "name": bp_obj.get("name") or bp_id,
+                        "version": bp_obj.get("version") or "1.0",
+                        "revision": int(bp_obj.get("revision") or 1),
+                        "param_values": param_vals,
+                        "role_bindings": dict(manifest.get("role_bindings") or {}),
+                        "pinned_snapshot": {k: v for k, v in bp_obj.items() if k != "revisions"},
+                    },
+                }
+            ],
+            "edges": [],
+        }
+    else:
+        scn_name = str(manifest.get("name") or manifest.get("bundle_name") or "Synthetic Imported Scenario")
+        scn_input = {
+            "name": scn_name[:120],
+            "seed": int(syn_prov["seed"]) if isinstance(syn_prov["seed"], int) else 1,
+            "nodes": copy.deepcopy(manifest.get("nodes")) if isinstance(manifest.get("nodes"), list) else [],
+            "edges": copy.deepcopy(manifest.get("edges")) if isinstance(manifest.get("edges"), list) else [],
+        }
+
+    scn_input["synthetic_provenance"] = copy.deepcopy(syn_prov)
+    meta = dict(scn_input.get("metadata") or {})
+    meta["synthetic_provenance"] = copy.deepcopy(syn_prov)
+    meta["origin"] = "synthetic_bundle_import"
+    scn_input["metadata"] = meta
+    saved = save_scenario(scn_input)
+    return {
+        "scenario": saved,
+        "synthetic_provenance": saved["synthetic_provenance"],
+        "manifest_sha256": computed_sha,
+    }
 
 
 def list_scenario_runs(scenario_id: str) -> list[dict]:

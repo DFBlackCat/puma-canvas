@@ -22,7 +22,25 @@ import observations
 from device_ownership import DeviceBusy, claim_scenario_owner, require_qualified_physical_transport
 
 PROJECT = Path(__file__).resolve().parent
-RESEARCH = Path(os.environ.get("PUMA_RESEARCH_ROOT", PROJECT.parent)).resolve()
+_REGISTER_REL = Path("docs") / "puma_app_capabilities.json"
+
+
+def _resolve_research_root() -> Path:
+    """Resolve the root containing docs/puma_app_capabilities.json in priority order."""
+    env_raw = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
+    if env_raw:
+        env_root = Path(env_raw).resolve()
+        if (env_root / _REGISTER_REL).is_file():
+            return env_root
+    sibling_root = PROJECT.parent.resolve()
+    if (sibling_root / _REGISTER_REL).is_file():
+        return sibling_root
+    if (PROJECT / _REGISTER_REL).is_file():
+        return PROJECT.resolve()
+    return Path(env_raw).resolve() if env_raw else sibling_root
+
+
+RESEARCH = _resolve_research_root()
 DATA = Path(os.environ.get("PUMA_WORKBENCH_DATA", PROJECT / "local-data")).resolve()
 FIREFOX = RESEARCH / "firefox-upstream-candidate"
 PYTHON = RESEARCH / "puma" / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -482,7 +500,7 @@ def all_run_details() -> list[dict]:
 
 
 def catalog() -> list[dict]:
-    source = RESEARCH / "docs" / "puma_app_capabilities.json"
+    source = action_catalog.resolve_capability_register(RESEARCH)
     rows = json.loads(source.read_text(encoding="utf-8-sig")).get("applications", []) if source.is_file() else []
     available = action_catalog.definitions(RESEARCH)
     result = []

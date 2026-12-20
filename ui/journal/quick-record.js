@@ -28,33 +28,35 @@ function asArray(val) {
 }
 
 /**
- * Load remembered phone & application defaults from localStorage safely.
+ * Load remembered phone, application, and session defaults from localStorage safely.
  */
 export function loadQuickRecordPrefs() {
   try {
     const raw = globalThis.localStorage?.getItem(QUICK_RECORD_PREFS_KEY);
-    if (!raw) return { device_id: "", app_name: "" };
+    if (!raw) return { device_id: "", app_name: "", session_id: "" };
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return { device_id: "", app_name: "" };
+    if (!parsed || typeof parsed !== "object") return { device_id: "", app_name: "", session_id: "" };
     return {
       device_id: String(parsed.device_id || "").trim(),
       app_name: String(parsed.app_name || "").trim(),
+      session_id: String(parsed.session_id || "").trim(),
     };
   } catch {
-    return { device_id: "", app_name: "" };
+    return { device_id: "", app_name: "", session_id: "" };
   }
 }
 
 /**
- * Persist remembered phone & application defaults into localStorage safely.
+ * Persist remembered phone, application, and session defaults into localStorage safely.
  */
-export function saveQuickRecordPrefs({ device_id = "", app_name = "" } = {}) {
+export function saveQuickRecordPrefs({ device_id = "", app_name = "", session_id = "" } = {}) {
   try {
     globalThis.localStorage?.setItem(
       QUICK_RECORD_PREFS_KEY,
       JSON.stringify({
         device_id: String(device_id || "").trim(),
         app_name: String(app_name || "").trim(),
+        session_id: String(session_id || "").trim(),
       }),
     );
   } catch {
@@ -71,6 +73,7 @@ export function renderQuickRecordBar({
   open = false,
   devices = [],
   apps = [],
+  sessions = [],
   draft = {},
   busy = false,
   capturing = false,
@@ -84,6 +87,7 @@ export function renderQuickRecordBar({
   }
 
   const devList = asArray(devices);
+  const sessList = asArray(sessions);
   const appNames = [];
   const seenApps = new Set();
   for (const item of asArray(apps)) {
@@ -94,11 +98,17 @@ export function renderQuickRecordBar({
     appNames.push(name);
   }
   const selectedDevId = String(draft.device_id || "").trim();
+  const selectedSessId = String(draft.session_id || "").trim();
   const appVal = String(draft.app_name || "");
   const activityVal = String(draft.activity || "");
   const noteVal = String(draft.note || "");
   const occurredVal = String(draft.occurred_at || "");
   const attachments = asArray(draft.attachments);
+  const lastSub = draft.lastSubmitted && typeof draft.lastSubmitted === "object" ? draft.lastSubmitted : null;
+  const hasLast = Boolean(lastSub && String(lastSub.activity || "").trim());
+  const dupTitle = hasLast
+    ? `Copy previous: ${String(lastSub.activity || "").slice(0, 60)}`
+    : "Save an entry first to duplicate it";
   const cameraIconSvg = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h1.6L6.2 2.5h3.6L10.9 4h1.6A1.5 1.5 0 0 1 14 5.5v6A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-6Z"/><circle cx="8" cy="8.5" r="2.25"/></svg>`;
 
   el.innerHTML = `
@@ -112,12 +122,24 @@ export function renderQuickRecordBar({
           }).join("")}
         </div>
         <div class="ov-qr-top-actions">
+          <button type="button" class="ov-btn ov-btn-xs ov-qr-dup-btn" id="ov-qr-dup" data-ov-qr-dup="1" title="${esc(dupTitle)}"${(!hasLast || busy) ? " disabled" : ""}>Duplicate previous</button>
           <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-manual" title="Open full manual entry form with file uploads">Full form…</button>
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="toggle-quick-record" aria-label="Hide quick record bar">Hide</button>
         </div>
       </div>
 
       <div class="ov-qr-row">
+        <select class="ov-select ov-qr-field-sess" id="ov-qr-session" name="session_id" aria-label="Dataset or session" title="Assign new manual entries to a dataset / recording session, or leave unassigned"${busy ? " disabled" : ""}>
+          <option value=""${selectedSessId === "" ? " selected" : ""}>Dataset: Unassigned</option>
+          ${sessList.map((s) => {
+            const sid = String(s?.id || "").trim();
+            if (!sid) return "";
+            const sname = String(s?.name || sid);
+            const liveTag = s?.status === "recording" ? " · Live" : "";
+            return `<option value="${esc(sid)}"${sid === selectedSessId ? " selected" : ""}>${esc(sname + liveTag)}</option>`;
+          }).join("")}
+        </select>
+
         <select class="ov-select ov-qr-field-dev" id="ov-qr-device" name="device_id" aria-label="Phone"${busy ? " disabled" : ""}>
           <option value="">Phone…</option>
           ${devList.map((d) => {

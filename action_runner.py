@@ -1056,38 +1056,16 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                             nav_ms = int((time.monotonic() - nav_t0) * 1000)
 
                         # Pre-consume verification for exact device-produced file bindings (fail-closed)
-                        _df_bindings = config.get("device_file_bindings") or []
-                        if _df_bindings:
-                            import shlex
-                            import workbench as _wb_df
-                            from puma_canvas.engine.device_file_chain import resolve_and_verify_consumer_input
-                            def _adb_file_probe(dev_path, content_uri):
-                                target_path = str(dev_path or "").strip()
-                                if not target_path:
-                                    return None
-                                quoted_path = shlex.quote(target_path)
-                                sz = int(subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "stat", "-c", "%s", quoted_path],
-                                    text=True, encoding="utf-8", timeout=10,
-                                ).strip())
-                                dg_line = subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "sha256sum", quoted_path],
-                                    text=True, encoding="utf-8", timeout=20,
-                                ).strip()
-                                dg = dg_line.split()[0] if dg_line else ""
-                                return {"size_bytes": sz, "sha256": dg}
-                            with _wb_df.transaction() as _df_db:
-                                for _dfb in _df_bindings:
-                                    resolve_and_verify_consumer_input(
-                                        _df_db,
-                                        receipt_id=_dfb["receipt_id"],
-                                        consumer_device_id=config.get("device_id") or "",
-                                        consumer_device_serial_sha256=(scoped_bench or {}).get("hardware_serial_sha256") or direct_hw_sha or "",
-                                        consumer_app_id=config.get("id") or "",
-                                        consumer_action_id=step["action"],
-                                        consumer_field=_dfb["field"],
-                                        live_probe=_adb_file_probe,
-                                    )
+                        _verify_consumer_file_bindings(
+                            config=config,
+                            step=step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
                         # Phase 2: Intended activity execution WITHOUT blind @action re-invocation or restarts
                         app.try_restart = not owned_dispatch
                         _admit_activity(output, note_activity_admitted)
@@ -1100,6 +1078,16 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                             app.current_state = outer_end_state
                         app.try_restart = not owned_dispatch
                     else:
+                        _verify_consumer_file_bindings(
+                            config=config,
+                            step=step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()
                         try:
@@ -1126,6 +1114,19 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         row["observed"]["interruptions"] = list(step_interruptions)
                     row["status"], row["observation_code"] = _outcome(step, result)
                     row["reconciliation_reason"] = "Activity returned cleanly and observed screen state recorded."
+                    if row["status"] == "PASS" or (row["outcome_status"] == "activity_returned" and not row.get("error")):
+                        _record_step_produced_files(
+                            result=result,
+                            config=config,
+                            step=raw_step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            metadata=metadata,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
             except Exception as err:
                 # A scoped child never probes a failed or unowned session for extra diagnostics.
                 if not supervised and not isinstance(err, (InterruptionError, RunnerCancelledError, RunnerUncertainOutcomeError)):
@@ -1359,6 +1360,158 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         if ledger:
             ledger.append("driver_lifecycle_closed", metadata["driver_lifecycle"])
             ledger.write_manifest()
+
+
+def _resolve_device_serial_sha256(device: str, config: dict, scoped_bench: dict | None, direct_hw_sha: str) -> str:
+    explicit = str((scoped_bench or {}).get("hardware_serial_sha256") or direct_hw_sha or config.get("device_serial_sha256") or "").strip().lower()
+    if explicit:
+        return explicit
+    return hashlib.sha256(str(device).encode("utf-8")).hexdigest() if device else ""
+
+
+def _verify_consumer_file_bindings(
+    *,
+    config: dict,
+    step: dict,
+    device: str,
+    scoped_bench: dict | None,
+    direct_hw_sha: str,
+    row: dict,
+    ledger: typing.Any,
+    name: str,
+) -> list[dict]:
+    """Fail-closed verification for exact device-produced file bindings before dispatch."""
+    bindings = config.get("device_file_bindings") or []
+    if not bindings:
+        return []
+    import workbench as _wb_df
+    from puma_canvas.engine.device_file_chain import probe_device_file_adb, resolve_and_verify_consumer_input
+
+    def _live_probe(dev_path: str, content_uri: str) -> dict | None:
+        return probe_device_file_adb(device, dev_path, content_uri)
+
+    serial_sha = _resolve_device_serial_sha256(device, config, scoped_bench, direct_hw_sha)
+    verified_list: list[dict] = []
+    with _wb_df.transaction() as _df_db:
+        for binding in bindings:
+            if not isinstance(binding, dict) or not binding.get("receipt_id"):
+                continue
+            verified = resolve_and_verify_consumer_input(
+                _df_db,
+                receipt_id=str(binding["receipt_id"]),
+                consumer_device_id=str(config.get("device_id") or ""),
+                consumer_device_serial_sha256=serial_sha,
+                consumer_app_id=str(config.get("id") or ""),
+                consumer_action_id=str(step["action"]),
+                consumer_field=str(binding["field"]),
+                live_probe=_live_probe,
+            )
+            verified_list.append(verified)
+            if ledger:
+                ledger.append("consumed_file_verified", {
+                    "step": name,
+                    "receipt_id": verified["receipt_id"],
+                    "producer_node_id": verified["producer_node_id"],
+                    "consumer_field": verified["consumer_field"],
+                    "sha256": verified["sha256"],
+                    "size_bytes": verified["size_bytes"],
+                })
+    if verified_list:
+        row["consumed_file_verifications"] = verified_list
+        row.setdefault("observed", {})["consumed_file_verifications"] = verified_list
+    return verified_list
+
+
+def _record_step_produced_files(
+    *,
+    result: typing.Any,
+    config: dict,
+    step: dict,
+    device: str,
+    scoped_bench: dict | None,
+    direct_hw_sha: str,
+    metadata: dict,
+    row: dict,
+    ledger: typing.Any,
+    name: str,
+) -> list[dict]:
+    """Persist immutable device-file receipts for any on-device file produced by a succeeded step."""
+    from puma_canvas.engine.device_file_chain import (
+        extract_produced_file_candidates,
+        probe_device_file_adb,
+        record_produced_file,
+    )
+
+    candidates = extract_produced_file_candidates(result, step=step, config=config)
+    if not candidates:
+        return []
+    prov = config.get("provenance") if isinstance(config.get("provenance"), dict) else {}
+    snap = prov.get("configuration_snapshot") if isinstance(prov.get("configuration_snapshot"), dict) else {}
+    srun_id = str(
+        prov.get("scenario_run_id")
+        or (config.get("owned_plan_dispatch") or {}).get("run")
+        or config.get("scenario_run_id")
+        or ""
+    ).strip()
+    node_id = str(prov.get("node_id") or config.get("node_id") or "").strip()
+    device_id = str(config.get("device_id") or snap.get("device_id") or "").strip()
+    serial_sha = _resolve_device_serial_sha256(device, config, scoped_bench, direct_hw_sha)
+    epoch_id = str(config.get("epoch_id") or snap.get("epoch_id") or "default").strip() or "default"
+    attempt_receipt_id = str(config.get("attempt_receipt_id") or metadata.get("attempt_id") or name).strip()
+    if not (srun_id and node_id and device_id and serial_sha):
+        return []
+
+    import workbench as _wb_df
+
+    receipts: list[dict] = []
+    with _wb_df.transaction() as _df_db:
+        for cand in candidates:
+            dev_path = str(cand.get("device_path") or "")
+            content_uri = str(cand.get("content_uri") or "")
+            probed = probe_device_file_adb(device, dev_path, content_uri) if dev_path else None
+            if isinstance(probed, dict):
+                size_bytes = probed.get("size_bytes")
+                sha256_hex = str(probed.get("sha256") or "").strip().lower()
+            else:
+                size_bytes = cand.get("size_bytes")
+                sha256_hex = str(cand.get("sha256") or "").strip().lower()
+            if type(size_bytes) is not int or size_bytes < 0 or not sha256_hex:
+                logging.warning(
+                    "Skipping device file receipt for %s/%s port=%s: live probe did not provide size_bytes and sha256.",
+                    srun_id, node_id, cand.get("port"),
+                )
+                continue
+            receipt = record_produced_file(
+                _df_db,
+                scenario_run_id=srun_id,
+                node_id=node_id,
+                attempt_receipt_id=attempt_receipt_id,
+                device_id=device_id,
+                device_serial_sha256=serial_sha,
+                epoch_id=epoch_id,
+                port=str(cand.get("port") or "output"),
+                device_path=dev_path,
+                content_uri=content_uri,
+                mime=str(cand.get("mime") or "application/octet-stream"),
+                size_bytes=size_bytes,
+                sha256=sha256_hex,
+                captured_utc=_now(),
+            )
+            receipts.append(receipt)
+            if ledger:
+                ledger.append("produced_file_recorded", {
+                    "step": name,
+                    "receipt_id": receipt["receipt_id"],
+                    "port": receipt["port"],
+                    "device_path": receipt["device_path"],
+                    "content_uri": receipt["content_uri"],
+                    "sha256": receipt["sha256"],
+                    "size_bytes": receipt["size_bytes"],
+                })
+    if receipts:
+        row["produced_file_receipts"] = receipts
+        row.setdefault("observed", {})["produced_file_receipts"] = receipts
+    return receipts
 
 
 def _copy_native_gtl(isolation: Path, output_root: Path) -> None:

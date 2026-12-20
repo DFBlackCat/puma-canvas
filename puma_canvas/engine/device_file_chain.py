@@ -12,7 +12,9 @@ from hashlib import sha256
 import hmac
 import json
 import re
+import shlex
 import sqlite3
+import subprocess
 from typing import Any, Callable
 
 from .file_input_contract import (
@@ -413,3 +415,185 @@ def resolve_and_verify_consumer_input(
         "consumer_field": consumer_field,
         "live_probe_verified": True,
     }
+
+
+def probe_device_file_adb(
+    serial: str,
+    device_path: str,
+    content_uri: str = "",
+) -> dict[str, Any] | None:
+    """Measure live size_bytes and SHA-256 of an on-device POSIX file via ADB."""
+    target_path = str(device_path or "").strip()
+    if not target_path:
+        return None
+    if not serial or not str(serial).strip():
+        raise ValueError("ADB serial is required for live device file probing.")
+    _validate_device_locations(target_path, "")
+    quoted_path = shlex.quote(target_path)
+    sz = int(
+        subprocess.check_output(
+            ["adb", "-s", str(serial).strip(), "shell", "stat", "-c", "%s", quoted_path],
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        ).strip()
+    )
+    dg_line = subprocess.check_output(
+        ["adb", "-s", str(serial).strip(), "shell", "sha256sum", quoted_path],
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    ).strip()
+    dg = dg_line.split()[0].lower() if dg_line else ""
+    return {"size_bytes": sz, "sha256": dg}
+
+
+def _looks_like_device_path_or_uri(value: str) -> tuple[str, str]:
+    text = value.strip()
+    if not text or any(ord(ch) < 32 for ch in text):
+        return "", ""
+    if text.startswith("content://"):
+        return "", text
+    if (
+        text.startswith("/")
+        and not text.startswith("//")
+        and not _WIN_PATH_RE.match(text)
+        and "://" not in text
+        and ".." not in text.split("/")
+        and _SAFE_DEVICE_PATH_RE.match(text)
+    ):
+        return text, ""
+    return "", ""
+
+
+def _candidate_from_mapping(raw: dict[str, Any], default_port: str = "output") -> dict[str, Any] | None:
+    dev_path = str(
+        raw.get("device_path")
+        or raw.get("output_path")
+        or raw.get("file_path")
+        or raw.get("path")
+        or ""
+    ).strip()
+    content_uri = str(
+        raw.get("content_uri")
+        or raw.get("uri")
+        or ""
+    ).strip()
+    if not dev_path and not content_uri:
+        nested = raw.get("produced_file")
+        if isinstance(nested, dict):
+            return _candidate_from_mapping(nested, default_port=default_port)
+        if isinstance(nested, str):
+            dev_path, content_uri = _looks_like_device_path_or_uri(nested)
+    if dev_path and dev_path.startswith("content://") and not content_uri:
+        content_uri, dev_path = dev_path, ""
+    if dev_path:
+        clean_p, _ = _looks_like_device_path_or_uri(dev_path)
+        dev_path = clean_p
+    if content_uri and not content_uri.startswith("content://"):
+        content_uri = ""
+    if not dev_path and not content_uri:
+        return None
+    cand: dict[str, Any] = {
+        "port": str(raw.get("port") or default_port).strip() or default_port,
+        "device_path": dev_path,
+        "content_uri": content_uri,
+        "mime": str(raw.get("mime") or raw.get("mime_type") or "application/octet-stream").strip() or "application/octet-stream",
+    }
+    raw_size = raw.get("size_bytes")
+    if type(raw_size) is int and raw_size >= 0:
+        cand["size_bytes"] = raw_size
+    raw_sha = raw.get("sha256")
+    if isinstance(raw_sha, str) and _DIGEST_RE.fullmatch(raw_sha.strip().lower()):
+        cand["sha256"] = raw_sha.strip().lower()
+    return cand
+
+
+def extract_produced_file_candidates(
+    result: Any,
+    *,
+    step: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract on-device produced file candidates from action return values and producer metadata."""
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _add(item: dict[str, Any] | None) -> None:
+        if not item:
+            return
+        key = (item["port"], item["device_path"], item["content_uri"])
+        if key not in seen:
+            seen.add(key)
+            candidates.append(item)
+
+    if isinstance(result, str):
+        dev_path, content_uri = _looks_like_device_path_or_uri(result)
+        if dev_path or content_uri:
+            _add({
+                "port": "output",
+                "device_path": dev_path,
+                "content_uri": content_uri,
+                "mime": "application/octet-stream",
+            })
+    elif isinstance(result, dict):
+        nested_list = result.get("produced_files")
+        if isinstance(nested_list, list):
+            for entry in nested_list:
+                if isinstance(entry, dict):
+                    _add(_candidate_from_mapping(entry))
+                elif isinstance(entry, str):
+                    dev_path, content_uri = _looks_like_device_path_or_uri(entry)
+                    if dev_path or content_uri:
+                        _add({
+                            "port": "output",
+                            "device_path": dev_path,
+                            "content_uri": content_uri,
+                            "mime": "application/octet-stream",
+                        })
+        _add(_candidate_from_mapping(result))
+    elif isinstance(result, (tuple, list)):
+        for idx, elem in enumerate(result):
+            port_name = "output" if idx == 0 else f"output_{idx}"
+            if isinstance(elem, dict):
+                _add(_candidate_from_mapping(elem, default_port=port_name))
+            elif isinstance(elem, str):
+                dev_path, content_uri = _looks_like_device_path_or_uri(elem)
+                if dev_path or content_uri:
+                    _add({
+                        "port": port_name,
+                        "device_path": dev_path,
+                        "content_uri": content_uri,
+                        "mime": "application/octet-stream",
+                    })
+
+    for meta_src in (
+        (step or {}).get("produced_file_output") if isinstance(step, dict) else None,
+        (config or {}).get("producer_outputs") if isinstance(config, dict) else None,
+    ):
+        if isinstance(meta_src, dict):
+            _add(_candidate_from_mapping(meta_src))
+        elif isinstance(meta_src, list):
+            for idx, entry in enumerate(meta_src):
+                if isinstance(entry, dict):
+                    _add(_candidate_from_mapping(entry, default_port="output" if idx == 0 else f"output_{idx}"))
+    return candidates
+
+
+def list_produced_files(db: sqlite3.Connection, scenario_run_id: str, node_id: str = "") -> list[dict[str, Any]]:
+    """List immutable device-produced file receipts recorded for a run (optionally filtered by node)."""
+    if not _table_exists(db, "canvas_device_file_receipts"):
+        return []
+    if node_id:
+        rows = db.execute(
+            f"SELECT {','.join(_RECEIPT_COLUMNS)} FROM canvas_device_file_receipts "
+            "WHERE scenario_run_id=? AND node_id=? ORDER BY port ASC",
+            (scenario_run_id, node_id),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            f"SELECT {','.join(_RECEIPT_COLUMNS)} FROM canvas_device_file_receipts "
+            "WHERE scenario_run_id=? ORDER BY node_id ASC, port ASC",
+            (scenario_run_id,),
+        ).fetchall()
+    return [{"schema": SCHEMA, **_row_to_dict(r)} for r in rows]

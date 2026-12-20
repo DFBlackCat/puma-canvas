@@ -100,6 +100,16 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         "gtl_log_url": "",
         "ledger_integrity": ledger_info,
         "termination_reason": "",
+        "produced_file_receipts": (
+            list(raw_row.get("produced_file_receipts"))
+            if isinstance(raw_row.get("produced_file_receipts"), list)
+            else []
+        ),
+        "consumed_file_verifications": (
+            list(raw_row.get("consumed_file_verifications"))
+            if isinstance(raw_row.get("consumed_file_verifications"), list)
+            else []
+        ),
     }
 
 

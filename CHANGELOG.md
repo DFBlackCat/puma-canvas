@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.0-beta.3 — 2026-12-20
+
+End-to-end runtime integration release connecting every `0.7.0` seam across live HTTP routes, execution runtime, Journal persistence, and exports.
+
+### Runtime Integration & Connected Call Paths
+- **`DeviceProvider` across runtime & APIs:** `scenario_engine._run_with_device_ownership()` now acquires and releases device reservations exclusively via `puma_canvas.device_provider.get_device_provider()` (zero double-locking, strict `finally` release on success, error, or cancellation), captures deep-copied immutable environment snapshots and `device_epoch_id` before execution, and persists them through Journal entries and all export formats. `server.py` consults any custom non-`LocalAdbDeviceProvider` on `GET /api/devices`, `POST /api/discover`, and `POST /api/devices/discover` while preserving default local ADB behaviour.
+- **Dynamic device file-chain wiring:** `action_runner.py` now records immutable on-device produced-file receipts via `record_produced_file()` (with live ADB size + SHA-256 probing via shared `probe_device_file_adb()` and explicit ledger events) and enforces fail-closed consumer verification across both navigated and direct action dispatch paths. `compiler.py` and `scheduler.py` propagate upstream receipt IDs from DB/diagnostics into downstream `device_file_bindings` and attribute both producer receipts and verified consumer bindings in Journal `evidence_refs` and exports.
+- **Manual-checkpoint `/resume` verification forwarding:** `POST /api/scenario-runs/<id>/resume`, `scenario_engine.resume_mixed_plan()`, and `ui/modules/manual-activity.js` now forward `fresh_state_sha256` and `device_epoch_id` into constant-time `consume_resume_authorization()`, failing closed without burning the single-use token on mismatch.
+- **Synthetic provenance & bundle import:** Added strict `normalize_synthetic_provenance()` validation, `scenario_engine.import_synthetic_bundle()`, and `POST /api/synthetic/import-bundle` requiring explicit `is_synthetic: true` attribution and SHA-256 manifest verification. Synthetic provenance flows intact through scenarios, runs, append-only Journal `parameters_json` (no v13 schema bump), and CSV/XLSX/HTML/JSON/JSON-LD/ZIP exports, always distinctly labelled as synthetic.
+
+## 0.7.0-beta.2 — 2026-12-20
+
+Standalone **Canvas & Journal** hardening release delivering software independence from developer env vars, up to `39.8×` faster 100k-row Journal queries, unified Light / Dark / Auto appearance across the entire app, hardened manual-checkpoint resumption, and clean-recipient **Operation Wear** compatibility on pinned NFI PUMA `7.1.0`.
+
+### Independence, Demo & Installer Verification
+- **Bundled capability register (`docs/puma_app_capabilities.json`):** Shipped pinned NFI PUMA `7.1.0` capabilities (`0` developer paths) with deterministic resolution order (`PUMA_RESEARCH_ROOT` → sibling `docs/` → repo-bundled `docs/`).
+- **Clean-recipient `Operation Wear`:** Added `blueprints/operation_wear_native.yaml` (`bp-demo-operation-wear-native`) built solely from pinned upstream NFI PUMA `7.1.0` actions (`whatsapp`, `open_camera`, `google_chrome`, `google_maps`, `settings`, plus `manual_checkpoint`) while keeping `operation_wear_demo.yaml` for research branches.
+- **Disposable migration verification:** Tested disposable copies of `Beta05` (`v11 → v13`) and `Beta062-Cycle8` (`v13 → v13`) SQLite profiles confirming zero lost records and untouched original SHA-256 digests.
+
+### Journal Scale, Manual Recording & Unified Theme
+- **100k-row scalability (no schema bump):** Added 9 idempotent composite/partial covering indexes in `journal_store.py`, split `IS_SUPERSEDED_SQL` `EXISTS` branches, reverse time-index driving, scoped hydration in `query_entries`, SQL fast-path `list_entries`, and `heapq` causal ordering (`query_entries` p1 @ 100k: `8,249.97 ms → 207.53 ms`, SQL `646.89 ms → 3.37 ms`).
+- **Quick Record rapid-entry polish:** Added **Duplicate previous**, **Dataset / Session** selector (including explicit `Unassigned` while another session is active), and sticky Enter-to-save description focus.
+- **Unified Light / Dark / Auto theme:** Single shared `puma.appearance.v1` preference in **Settings → General & Timezone → Appearance**, synchronised across Build, Journal, popovers, and dialogs without altering `Board colours`.
+
+### Execution Assurance
+- **Manual-checkpoint hardening:** `manual_checkpoint.consume_resume_authorization()` now verifies `fresh_state_sha256` and `device_epoch_id` using constant-time `hmac.compare_digest` without burning the single-use token on mismatch.
+- **Gap analysis & failure-mode tests:** Recorded full §9–§26 status in `v070_gap_analysis.md` and added real-runtime failure-mode tests covering uncertain outcomes, owner loss, single-use resume tokens, cancellation, and stop-on-failure semantics.
+
 ## 0.7.0-beta.1 — 2026-12-20
 
 Focused **Canvas & Journal** stabilisation release delivering independent manual recording, immutable historical device snapshots, filter-aware transparent exports, Canvas authoring upgrades, the flagship `OPERATION WEAR` demo blueprint, and the pre-Farm `DeviceProvider` seam.
