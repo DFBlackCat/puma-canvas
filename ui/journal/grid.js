@@ -148,16 +148,97 @@ const CLEAN_COLUMN_LABELS = {
   notes: "Notes",
 };
 
-const CLEAN_DEFAULT_COL_WIDTHS = {
+export const MIN_COL_WIDTHS = {
   chk: 32,
-  ts: 96,
-  timestamp: 96,
-  phone: 124,
-  device: 124,
-  app: 112,
-  evidence: 124,
-  review: 112,
-  verdict: 112,
+  id: 92,
+  ts: 102,
+  timestamp: 102,
+  phone: 144,
+  device: 144,
+  app: 116,
+  activity: 220,
+  state: 112,
+  execution: 112,
+  relations: 92,
+  evidence: 128,
+  review: 148,
+  verdict: 148,
+  notes: 140,
+};
+
+export function getMinColWidth(colId) {
+  const key = String(colId || "").trim();
+  if (Object.prototype.hasOwnProperty.call(MIN_COL_WIDTHS, key)) {
+    return MIN_COL_WIDTHS[key];
+  }
+  return 88;
+}
+
+const DEFAULT_COL_WIDTHS_BY_DENSITY = {
+  clean: {
+    chk: 32,
+    ts: 108,
+    timestamp: 108,
+    phone: 164,
+    device: 164,
+    app: 132,
+    activity: 300,
+    evidence: 138,
+    review: 152,
+    verdict: 152,
+    notes: 220,
+  },
+  compact: {
+    chk: 32,
+    id: 96,
+    ts: 112,
+    timestamp: 112,
+    phone: 168,
+    device: 168,
+    app: 136,
+    activity: 280,
+    state: 118,
+    execution: 118,
+    relations: 96,
+    evidence: 144,
+    review: 152,
+    verdict: 152,
+    notes: 180,
+  },
+  detailed: {
+    chk: 32,
+    id: 96,
+    ts: 112,
+    timestamp: 112,
+    phone: 168,
+    device: 168,
+    app: 136,
+    activity: 320,
+    state: 118,
+    execution: 118,
+    relations: 96,
+    evidence: 144,
+    review: 152,
+    verdict: 152,
+    notes: 220,
+  },
+  technical: {
+    chk: 32,
+    id: 112,
+    ts: 132,
+    timestamp: 132,
+    phone: 176,
+    device: 176,
+    app: 144,
+    activity: 360,
+    state: 126,
+    execution: 126,
+    relations: 110,
+    evidence: 152,
+    review: 152,
+    verdict: 152,
+    notes: 240,
+  },
 };
 
 const FILTERABLE_COLUMN_IDS = new Set([
@@ -210,7 +291,9 @@ function lookupColumnWidth(columnWidths, colId) {
       : (Object.prototype.hasOwnProperty.call(columnWidths, key) ? columnWidths[key] : undefined);
     if (raw === undefined || raw === null || raw === "") continue;
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= 40) return Math.min(1200, Math.round(n));
+    if (Number.isFinite(n) && n >= 40) {
+      return Math.max(getMinColWidth(colId), Math.min(1200, Math.round(n)));
+    }
   }
   return null;
 }
@@ -221,21 +304,19 @@ function hasAnyExplicitWidth(columnWidths, cols) {
 }
 
 function buildColgroupHtml(esc, cols, columnWidths, density) {
+  const norm = normaliseDensity(density);
+  const defaults = DEFAULT_COL_WIDTHS_BY_DENSITY[norm] || DEFAULT_COL_WIDTHS_BY_DENSITY.detailed;
   const colTags = cols.map((c) => {
     if (!c || !c.id) return "";
     if (c.id === "chk") {
-      const w = density === "clean" ? CLEAN_DEFAULT_COL_WIDTHS.chk : 34;
+      const w = defaults.chk || 32;
       return `<col data-ov-col="chk" style="width:${w}px;min-width:${w}px;">`;
     }
+    const minW = getMinColWidth(c.id);
     const explicit = lookupColumnWidth(columnWidths, c.id);
-    if (explicit !== null) {
-      return `<col data-ov-col="${esc(c.id)}" style="width:${explicit}px;min-width:${explicit}px;">`;
-    }
-    if (density === "clean" && Object.prototype.hasOwnProperty.call(CLEAN_DEFAULT_COL_WIDTHS, c.id)) {
-      const defW = CLEAN_DEFAULT_COL_WIDTHS[c.id];
-      return `<col data-ov-col="${esc(c.id)}" style="width:${defW}px;min-width:${Math.max(88, defW - 20)}px;">`;
-    }
-    return `<col data-ov-col="${esc(c.id)}">`;
+    const rawDef = Object.prototype.hasOwnProperty.call(defaults, c.id) ? defaults[c.id] : minW;
+    const targetW = explicit !== null ? explicit : Math.max(minW, rawDef);
+    return `<col data-ov-col="${esc(c.id)}" style="width:${targetW}px;min-width:${minW}px;">`;
   }).join("");
   return `<colgroup>${colTags}</colgroup>`;
 }

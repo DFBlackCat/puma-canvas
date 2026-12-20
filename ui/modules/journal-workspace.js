@@ -30,7 +30,7 @@ import {
   renderStatusBar as renderStatusBarView,
 } from "/journal/shell.js";
 import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
-import { computeVisibleColumns, renderGrid as renderGridView } from "/journal/grid.js";
+import { computeVisibleColumns, getMinColWidth, renderGrid as renderGridView } from "/journal/grid.js";
 import { renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
 import { renderSessionTree } from "/journal/session-tree.js";
 import {
@@ -665,7 +665,7 @@ export function createJournalWorkspace({
     }
     const d = jState.prefs.density || "clean";
     if (!jState.prefs.column_widths_by_density[d]) jState.prefs.column_widths_by_density[d] = {};
-    jState.prefs.column_widths_by_density[d][colId] = Math.max(64, Math.min(720, Math.round(px)));
+    jState.prefs.column_widths_by_density[d][colId] = Math.max(getMinColWidth(colId), Math.min(720, Math.round(px)));
   }
 
   let overlayNodes = {
@@ -2377,9 +2377,13 @@ export function createJournalWorkspace({
         }
         if (e.target.closest('[data-ov-action="reset-col-order"]')) {
           jState.prefs.column_order = [...DEFAULT_COL_ORDER];
+          const curDensity = jState.prefs.density || "clean";
+          if (jState.prefs.column_widths_by_density && typeof jState.prefs.column_widths_by_density === "object") {
+            jState.prefs.column_widths_by_density[curDensity] = {};
+          }
           schedulePersistPrefs();
           renderGrid();
-          notify("Column order reset.");
+          notify("Column order and widths reset.");
           return;
         }
         if (e.target.closest("[data-ov-close-settings]")) closeSettingsPopover();
@@ -2446,7 +2450,7 @@ export function createJournalWorkspace({
     const actions = [
       { id: "bind", section: "Actions", label: "Add selected entries to session…", hint: `${jState.selectedIds.size} selected`, run: () => openModal({ type: "bind", entryIds: Array.from(jState.selectedIds) }) },
       { id: "reset-flt", section: "Actions", label: "Reset all filters", hint: `${countActiveFilters()} active`, run: () => resetAllFilters() },
-      { id: "reset-cols", section: "Layout", label: "Reset column order", run: () => { jState.prefs.column_order = [...DEFAULT_COL_ORDER]; schedulePersistPrefs(); renderGrid(); notify("Column order reset."); } },
+      { id: "reset-cols", section: "Layout", label: "Reset column order & widths", run: () => { jState.prefs.column_order = [...DEFAULT_COL_ORDER]; const curDensity = jState.prefs.density || "clean"; if (jState.prefs.column_widths_by_density && typeof jState.prefs.column_widths_by_density === "object") jState.prefs.column_widths_by_density[curDensity] = {}; schedulePersistPrefs(); renderGrid(); notify("Column order and widths reset."); } },
       { id: "sort", section: "Actions", label: "Switch time order / linked order", hint: jState.prefs.sort_mode === "causal" ? "Linked order" : "Time order", run: () => toggleSortMode() },
       { id: "view-ledger", section: "Views", label: "Switch to Ledger view", run: () => switchViewMode("ledger") },
       { id: "view-runs", section: "Views", label: "Switch to Run-Step outline", run: () => switchViewMode("runs") },
@@ -3763,9 +3767,13 @@ export function createJournalWorkspace({
           return;
         } else if (act === "reset-col-order") {
           jState.prefs.column_order = [...DEFAULT_COL_ORDER];
+          const curDensity = jState.prefs.density || "clean";
+          if (jState.prefs.column_widths_by_density && typeof jState.prefs.column_widths_by_density === "object") {
+            jState.prefs.column_widths_by_density[curDensity] = {};
+          }
           schedulePersistPrefs();
           renderGrid();
-          notify("Column order reset.");
+          notify("Column order and widths reset.");
           return;
         }
         else if (act === "start-session") openModal({ type: "session-new" });
@@ -4123,7 +4131,7 @@ export function createJournalWorkspace({
       const startX = e.clientX;
       const startW = th.getBoundingClientRect().width;
       const onMove = (ev) => {
-        const nextW = Math.max(64, Math.min(720, Math.round(startW + (ev.clientX - startX))));
+        const nextW = Math.max(getMinColWidth(colId), Math.min(720, Math.round(startW + (ev.clientX - startX))));
         setColumnWidth(colId, nextW);
         const colEl = mount.querySelector(`col[data-ov-col="${CSS.escape(colId)}"]`);
         if (colEl) { colEl.style.width = `${nextW}px`; colEl.style.minWidth = `${nextW}px`; }

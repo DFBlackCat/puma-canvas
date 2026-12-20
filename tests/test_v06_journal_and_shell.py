@@ -781,6 +781,20 @@ class TestV06ShellInvariants(unittest.TestCase):
         self.assertIn("resolveSmartSnapPlacement", inv_js)
         self.assertIn("resolveSmartSnapPlacement", board_js)
 
+    def test_cycle8c_journal_columns_rich_content_and_auto_discover(self) -> None:
+        grid_js = (REPO_ROOT / "ui" / "journal" / "grid.js").read_text(encoding="utf-8")
+        row_js = (REPO_ROOT / "ui" / "journal" / "row.js").read_text(encoding="utf-8")
+        jw_js = (REPO_ROOT / "ui" / "modules" / "journal-workspace.js").read_text(encoding="utf-8")
+        rc_js = (REPO_ROOT / "ui" / "modules" / "run-controls.js").read_text(encoding="utf-8")
+        self.assertIn("MIN_COL_WIDTHS", grid_js)
+        self.assertIn("DEFAULT_COL_WIDTHS_BY_DENSITY", grid_js)
+        self.assertIn("review: 148", grid_js)
+        self.assertIn("verdict: 148", grid_js)
+        self.assertIn("getMinColWidth", jw_js)
+        self.assertIn("buildActivityContentSummary", row_js)
+        self.assertIn("shouldRefreshQuickRunDiscovery", rc_js)
+        self.assertIn("hasStrictBenchProfile(check)", rc_js)
+
 
 if __name__ == "__main__":
     unittest.main()

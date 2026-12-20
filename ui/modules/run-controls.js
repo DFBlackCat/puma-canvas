@@ -11,6 +11,7 @@ export function createRunControls({
   scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
   syncAuthoringCheck = null,
 }) {
+  let lastQuickRunDiscoverAt = 0;
   function syncCheckState(val, snapshot, exactComplete) {
     if (typeof syncAuthoringCheck !== "function") return;
     const phones = val?.layers?.operational?.devices || [];
@@ -1597,6 +1598,12 @@ export function createRunControls({
       );
     };
 
+    const shouldRefreshQuickRunDiscovery = (check) => {
+      if (state.config?.preview || hasStrictBenchProfile(check) || Boolean(exploratoryFingerprint)) return false;
+      if (needsDiscoveryRefresh(check)) return true;
+      return Date.now() - lastQuickRunDiscoverAt > 5000;
+    };
+
     let val;
     try {
       val = await api("scenarios/validate", { ...plan, require_live_devices: !state.config.preview });
@@ -1613,9 +1620,9 @@ export function createRunControls({
     }
     if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
 
-    // Note 31: On Quick Run, automatically refresh discovery once if validation flags stale/unscanned phones.
+    // Note 31 + Cycle 8c: Refresh live phone discovery & app versions before Quick Run so in-place app updates never fail immediately.
     let discoveryAttempted = false;
-    if (!discoveryAttempted && needsDiscoveryRefresh(val)) {
+    if (!discoveryAttempted && shouldRefreshQuickRunDiscovery(val)) {
       discoveryAttempted = true;
       const runBtn = $("#run-btn");
       const statusCue = $("#status-pill");
@@ -1626,6 +1633,7 @@ export function createRunControls({
       if (statusCue && !statusCue.hidden) statusCue.textContent = "Checking connected phones…";
       try {
         const scanned = await api("discover", {});
+        lastQuickRunDiscoverAt = Date.now();
         if (Array.isArray(scanned)) state.devices = scanned;
         else {
           const refreshed = await api("devices");

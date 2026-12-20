@@ -1972,8 +1972,11 @@ dialog.ov-modal * {
 /* Compact Inline Verdict Select */
 .ov-verdict-select {
   height: 26px;
-  min-width: 112px;
-  max-width: 140px;
+  width: 114px;
+  min-width: 110px;
+  max-width: 100%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   padding: 0 22px 0 9px;
   border-radius: var(--ov-radius-pill);
   border: 1px solid var(--ov-border);
@@ -3894,12 +3897,34 @@ dialog.ov-modal textarea {
 .ov-verdict-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
   vertical-align: middle;
 }
 .ov-verdict-select {
   font: 600 var(--ov-text-xs)/1.2 var(--ov-font-sans);
   vertical-align: middle;
+}
+.ov-grid-table td.is-review,
+.ov-grid-table td.is-verdict {
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ov-grid-table:not(.has-col-widths) {
+  table-layout: fixed;
+  min-width: 100%;
+}
+.ov-grid-table td.is-phone,
+.ov-grid-table td.is-device,
+.ov-grid-table td.is-app,
+.ov-grid-table td.is-ts,
+.ov-grid-table td.is-timestamp,
+.ov-grid-table td.is-id {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Note 27 — Split Phone & App columns, fixed 16x16 aligned icon slot, zero horizontal scroll in Clean at 1366x768 */

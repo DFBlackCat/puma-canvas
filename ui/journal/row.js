@@ -270,19 +270,69 @@ function truncateText(str, maxLen = 56) {
   return `${s.slice(0, maxLen - 1)}…`;
 }
 
+function formatRichParamValue(rawVal, maxLen = 64) {
+  if (rawVal === null || rawVal === undefined || rawVal === "") return "";
+  if (Array.isArray(rawVal)) {
+    const items = rawVal
+      .map((item) => (item && typeof item === "object" ? (item.name || item.display_name || item.filename || item.path || "") : String(item ?? "")))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length ? truncateText(items.join(", "), maxLen) : "";
+  }
+  if (typeof rawVal === "object") return "";
+  return truncateText(String(rawVal), maxLen);
+}
+
 function summarizeParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) return [];
   const parts = [];
+  const priorityOrder = [
+    "conversation", "recipient", "recipients", "contact", "chat", "group", "to", "phone_number", "target",
+    "message", "message_text", "text", "body", "caption", "content", "subject",
+    "attachment", "attachments", "file", "filename", "media", "image", "video", "audio",
+    "url_string", "url", "uri", "query", "ssid", "call_type", "duration",
+  ];
+  const seen = new Set();
+  for (const key of priorityOrder) {
+    if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+    const valStr = formatRichParamValue(params[key], 56);
+    if (!valStr) continue;
+    seen.add(key);
+    parts.push(`${formatParamKey(key)}: ${valStr}`);
+    if (parts.length >= 4) return parts;
+  }
   for (const [rawKey, rawVal] of Object.entries(params)) {
-    if (IGNORED_PARAM_KEYS.has(String(rawKey).toLowerCase())) continue;
-    if (rawVal === null || rawVal === undefined || rawVal === "") continue;
-    if (typeof rawVal === "object") continue;
-    const valStr = truncateText(String(rawVal), 48);
+    const low = String(rawKey).toLowerCase();
+    if (seen.has(rawKey) || IGNORED_PARAM_KEYS.has(low)) continue;
+    const valStr = formatRichParamValue(rawVal, 48);
     if (!valStr) continue;
     parts.push(`${formatParamKey(rawKey)}: ${valStr}`);
-    if (parts.length >= 3) break;
+    if (parts.length >= 4) break;
   }
   return parts;
+}
+
+export function buildActivityContentSummary(params, maxLen = 96) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return "";
+  const pick = (keys, cap = 56) => {
+    for (const k of keys) {
+      if (!Object.prototype.hasOwnProperty.call(params, k)) continue;
+      const v = formatRichParamValue(params[k], cap);
+      if (v) return v;
+    }
+    return "";
+  };
+  const recipient = pick(["conversation", "recipient", "recipients", "contact", "chat", "group", "to", "phone_number", "target"], 36);
+  const body = pick(["message", "message_text", "text", "body", "caption", "content"], 60);
+  const attachment = pick(["attachment", "attachments", "file", "filename", "media", "image", "video", "audio"], 36);
+  const url = pick(["url_string", "url", "uri"], 48);
+  const parts = [];
+  if (recipient) parts.push(`To ${recipient}`);
+  if (body) parts.push(`"${body}"`);
+  if (attachment) parts.push(`Attachment: ${attachment}`);
+  if (!body && !attachment && url) parts.push(url);
+  if (parts.length) return truncateText(parts.join(" · "), maxLen);
+  return extractPrimaryParamDetail(params);
 }
 
 function plainLabel(value) {
@@ -665,9 +715,9 @@ function buildActivityCellHtml(entry, {
       return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(retractionReason || removedText)}">${esc(removedText)}</span></div>`;
     }
     const originText = resolveCleanOriginText(entry);
-    const primaryDetail = extractPrimaryParamDetail(params);
-    const subText = primaryDetail ? `${originText} · ${primaryDetail}` : originText;
-    return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-meta" title="${esc(subText)}">${esc(subText)}</span></div>`;
+    const contentDetail = buildActivityContentSummary(params, 96);
+    const subText = contentDetail ? `${contentDetail}` : originText;
+    return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-meta" title="${esc(contentDetail ? `${originText} · ${contentDetail}` : originText)}">${esc(subText)}</span></div>`;
   }
 
   const sessionPill = sessId
