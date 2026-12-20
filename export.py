@@ -2051,9 +2051,9 @@ def make_native_artifact_download(run_id: str, index: int) -> tuple[str, str, by
     return safe_name, mime, data
 
 
-# --- Wave 10+ Run Journal 6-Scope Export Engine ---
+# --- Wave 10+ Run Journal 7-Scope Export Engine ---
 
-_JOURNAL_SCOPES = frozenset({"phone", "run", "selected", "date_range", "session", "all_phones"})
+_JOURNAL_SCOPES = frozenset({"phone", "run", "selected", "date_range", "session", "all_phones", "filtered"})
 _JOURNAL_SCOPE_LABELS = {
     "phone": "Single phone",
     "run": "Scenario run",
@@ -2061,6 +2061,7 @@ _JOURNAL_SCOPE_LABELS = {
     "date_range": "Date range",
     "session": "Named session",
     "all_phones": "All phones",
+    "filtered": "Filtered view",
 }
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _JOURNAL_EVIDENCE_KINDS = frozenset({
@@ -2130,6 +2131,8 @@ def _safe_journal_stem(scope_key: str, *, device_id: str = "", device_count: int
         return f"puma-journal-range-{f_part}-to-{t_part}"
     if scope_key == "session":
         return f"puma-journal-session-{_safe_archive_component(session_id[:16], fallback='session', max_len=24).lower()}"
+    if scope_key == "filtered":
+        return f"puma-journal-filtered-{entry_count}-entries"
     return "puma-journal-all-phones"
 
 
@@ -2596,6 +2599,137 @@ def _clean_id_list(values: list[str] | None, field_name: str) -> list[str]:
     return deduped
 
 
+def _format_active_filters_text(active_filters: dict | None) -> str:
+    if not isinstance(active_filters, dict) or not active_filters:
+        return "None (full scope)"
+    parts: list[str] = []
+    for k, v in active_filters.items():
+        if v is None or v == "" or v == [] or v == {}:
+            continue
+        if isinstance(v, (list, tuple, set)):
+            joined = ", ".join(str(x) for x in v if str(x).strip())
+            if joined:
+                parts.append(f"{k}: {joined}")
+        elif isinstance(v, dict):
+            nested = ", ".join(f"{nk}={nv}" for nk, nv in v.items() if nv not in (None, "", [], {}))
+            if nested:
+                parts.append(f"{k}: {nested}")
+        else:
+            parts.append(f"{k}: {v}")
+    return _scrub_text(" | ".join(parts)) if parts else "None (full scope)"
+
+
+def _format_id_list_text(values: list[str] | None, empty_label: str) -> str:
+    clean = [str(v).strip() for v in (values or []) if str(v).strip()]
+    return _scrub_text(", ".join(clean)) if clean else empty_label
+
+
+def _journal_exec_state_key(entry: dict) -> str:
+    ro = str(entry.get("run_outcome") or "").strip().lower()
+    if entry.get("effective_retracted") or entry.get("retracted"):
+        return "retracted"
+    if ro in {"skipped", "not executed", "not_executed", "cancelled"}:
+        return "skipped"
+    if ro in {"failed", "error"}:
+        return "failed"
+    if ro in {"passed", "ok", "success", "completed"}:
+        return "passed"
+    if ro == "partial":
+        return "partial"
+    if ro == "manual" or entry.get("entry_kind") == "manual_activity":
+        return "manual"
+    return "inconclusive"
+
+
+def _entry_matches_export_filters(
+    entry: dict,
+    *,
+    app_filter: set[str],
+    outcomes_filter: set[str],
+    triage_key: str,
+    col_filters: dict | None,
+) -> bool:
+    if app_filter:
+        e_app_id = str(entry.get("app_id") or "").strip().lower()
+        e_app_name = str(entry.get("app_name") or "").strip().lower()
+        if e_app_id not in app_filter and e_app_name not in app_filter:
+            return False
+    po = str(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed").strip().lower()
+    ro = str(entry.get("run_outcome") or "").strip().lower()
+    ek = _journal_exec_state_key(entry)
+    if outcomes_filter and po not in outcomes_filter and ro not in outcomes_filter and ek not in outcomes_filter:
+        return False
+    if triage_key:
+        if triage_key == "confirmed" and po != "confirmed":
+            return False
+        if triage_key == "partial" and po != "partial" and ro != "partial":
+            return False
+        if triage_key == "failed" and po != "failed" and ro != "failed":
+            return False
+        if triage_key == "unable" and po != "unable_to_confirm":
+            return False
+        if triage_key == "unreviewed" and po != "unreviewed":
+            return False
+        if triage_key == "manual" and entry.get("entry_kind") != "manual_activity":
+            return False
+        if triage_key == "amendments" and int(entry.get("amendment_count") or 0) <= 0 and entry.get("entry_kind") != "amendment":
+            return False
+        if triage_key == "retracted" and not _entry_is_retracted(entry):
+            return False
+    if isinstance(col_filters, dict) and col_filters:
+        if col_filters.get("hide_skipped") and ro in {"skipped", "not executed", "not_executed", "cancelled"}:
+            return False
+        if col_filters.get("clock_skew_only") and not entry.get("clock_discrepancy"):
+            return False
+        exec_states = {str(x).strip().lower() for x in (col_filters.get("exec_states") or []) if str(x).strip()}
+        if exec_states and ek not in exec_states:
+            return False
+        verdicts = {str(x).strip().lower() for x in (col_filters.get("verdicts") or []) if str(x).strip()}
+        if verdicts and po not in verdicts:
+            return False
+        ev_mode = str(col_filters.get("evidence_mode") or "").strip().lower()
+        refs = entry.get("evidence_refs") if isinstance(entry.get("evidence_refs"), list) else []
+        if ev_mode == "screenshot":
+            has_shot = any(
+                isinstance(r, dict) and (
+                    str(r.get("kind") or "").strip().lower() == "screenshot"
+                    or Path(str(r.get("path") or r.get("filename") or "")).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+                )
+                for r in refs
+            )
+            if not has_shot:
+                return False
+        elif ev_mode == "any" and not refs:
+            return False
+        elif ev_mode == "none" and refs:
+            return False
+        id_q = str(col_filters.get("id") or "").strip().lower()
+        if id_q:
+            seq_val = int(entry.get("seq") or 0)
+            disp_id = f"jrn-{seq_val:04d}" if seq_val > 0 else str(entry.get("id") or "").lower()
+            if id_q not in disp_id and id_q not in str(entry.get("id") or "").lower():
+                return False
+        act_q = str(col_filters.get("activity") or "").strip().lower()
+        if act_q:
+            hay = " ".join([
+                str(entry.get("effective_action_label") or ""),
+                str(entry.get("effective_intended_activity") or ""),
+                str(entry.get("action_label") or ""),
+                str(entry.get("action_id") or ""),
+                str(entry.get("effective_session_name") or ""),
+                str(entry.get("scenario_name") or ""),
+                json.dumps(entry.get("effective_parameters") or entry.get("parameters") or {}, ensure_ascii=False, default=str),
+            ]).lower()
+            if act_q not in hay:
+                return False
+        notes_q = str(col_filters.get("notes") or "").strip().lower()
+        if notes_q:
+            note_val = str(entry.get("effective_note") or entry.get("practitioner_note") or "").lower()
+            if notes_q not in note_val:
+                return False
+    return True
+
+
 def _collect_journal_export_context(
     *,
     scope: str,
@@ -2608,7 +2742,25 @@ def _collect_journal_export_context(
     entry_ids: list[str] | None = None,
     from_iso: str = "",
     to_iso: str = "",
+    search: str = "",
+    where_clause: str = "",
+    record_scope: str = "effective_only",
+    outcome: str = "",
+    outcomes: list[str] | None = None,
+    entry_kind: str = "",
+    origin_class: str = "",
+    has_screenshot: bool = False,
+    include_system_audit: bool = True,
+    include_retracted: bool = True,
+    include_archived_epochs: bool = True,
+    app_id: str = "",
+    app_ids: list[str] | None = None,
+    triage: str = "",
+    col_filters: dict | None = None,
+    active_filters: dict | None = None,
+    sort_mode: str = "physical",
 ) -> dict:
+    import journal_query
     import journal_store
 
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="Europe/London")
@@ -2623,11 +2775,29 @@ def _collect_journal_export_context(
     srun_id = str(scenario_run_id or "").strip()
     clean_srun_ids = _clean_id_list(scenario_run_ids, "scenario_run_ids")
     sess_id = str(session_id or "").strip()
+    clean_app_ids = _clean_id_list(app_ids, "app_ids")
+    clean_outcomes = _clean_id_list(outcomes, "outcomes")
+    norm_record_scope = str(record_scope or "effective_only").strip()
+    if norm_record_scope not in journal_query.RECORD_SCOPES:
+        norm_record_scope = "effective_only"
+    norm_search = str(search or "").strip()
+    norm_where = str(where_clause or "").strip()
+    norm_outcome = str(outcome or "").strip().lower()
+    norm_kind = str(entry_kind or "").strip().lower()
+    norm_origin = str(origin_class or "").strip().lower()
+    norm_app_id = str(app_id or "").strip()
+    norm_triage = str(triage or "").strip().lower()
+    norm_sort = str(sort_mode or "physical").strip().lower()
+    if norm_sort not in {"physical", "causal"}:
+        norm_sort = "physical"
+
     clean_ids: list[str] | None = None
     from_utc = ""
     to_utc = ""
     scope_params: dict = {}
     scope_detail = "All participating phones and recorded journal entries"
+    selected_devices: list[str] = list(dict.fromkeys([*([dev_id] if dev_id else []), *clean_dev_ids]))
+    selected_sessions: list[str] = [sess_id] if sess_id else []
 
     if scope_key == "phone":
         merged_devs = list(dict.fromkeys([*([dev_id] if dev_id else []), *clean_dev_ids]))
@@ -2637,7 +2807,7 @@ def _collect_journal_export_context(
             dev_id = merged_devs[0]
             scope_params = {"device_id": dev_id}
             scope_detail = f"Phone ID: {dev_id}"
-            query_kwargs = {"device_id": dev_id}
+            query_kwargs: dict = {"device_id": dev_id}
         else:
             scope_params = {"device_ids": merged_devs}
             scope_detail = f"{len(merged_devs)} selected phones"
@@ -2691,6 +2861,51 @@ def _collect_journal_export_context(
         scope_params = {"session_id": sess_id}
         scope_detail = f"Session ID: {sess_id}"
         query_kwargs = {"session_id": sess_id}
+    elif scope_key == "filtered":
+        query_kwargs = {
+            "record_scope": norm_record_scope,
+            "include_system_audit": bool(include_system_audit),
+            "include_retracted": bool(include_retracted),
+            "include_archived_epochs": bool(include_archived_epochs),
+            "sort_mode": norm_sort,
+        }
+        from_raw = str(from_iso or "").strip()
+        to_raw = str(to_iso or "").strip()
+        if from_raw:
+            from_utc = _local_bound_to_utc_iso(from_raw, canonical_tz, is_end=False)
+            query_kwargs["from_iso"] = from_utc
+        if to_raw:
+            to_utc = _local_bound_to_utc_iso(to_raw, canonical_tz, is_end=True)
+            query_kwargs["to_iso"] = to_utc
+        if from_utc and to_utc and from_utc > to_utc:
+            raise ValueError("Start date/time must be on or before end date/time.")
+        if dev_id:
+            query_kwargs["device_id"] = dev_id
+        if clean_dev_ids:
+            query_kwargs["device_ids"] = clean_dev_ids
+        if srun_id:
+            query_kwargs["scenario_run_id"] = srun_id
+        if clean_srun_ids:
+            query_kwargs["scenario_run_ids"] = clean_srun_ids
+        if sess_id:
+            query_kwargs["session_id"] = sess_id
+        if norm_search:
+            query_kwargs["search"] = norm_search
+        if norm_where:
+            query_kwargs["where_clause"] = norm_where
+        if norm_outcome:
+            query_kwargs["outcome"] = norm_outcome
+        if norm_kind:
+            query_kwargs["entry_kind"] = norm_kind
+        if norm_origin:
+            query_kwargs["origin_class"] = norm_origin
+        if has_screenshot:
+            query_kwargs["has_screenshot"] = True
+        if isinstance(entry_ids, list) and entry_ids:
+            clean_ids = _clean_id_list(entry_ids, "entry_ids")
+            if clean_ids:
+                query_kwargs["entry_ids"] = clean_ids
+        scope_params = {"record_scope": norm_record_scope}
     else:
         scope_params = {}
         query_kwargs = {}
@@ -2702,6 +2917,17 @@ def _collect_journal_export_context(
         query_kwargs["scenario_run_ids"] = clean_srun_ids
         scope_params["scenario_run_ids"] = clean_srun_ids
 
+    # Measure total dataset size before scope/filter narrowing so exclusions are explicit.
+    total_dataset_data = journal_store.list_entries(
+        include_amendments=False,
+        limit=0,
+        include_system_audit=True,
+        include_retracted=True,
+        include_archived_epochs=True,
+        record_scope=norm_record_scope,
+    )
+    total_matching_dataset = int((total_dataset_data.get("summary") or {}).get("total") or 0)
+
     data = journal_store.list_entries(include_amendments=True, limit=0, **query_kwargs)
     raw_entries = sorted(
         list(data.get("entries") or []),
@@ -2711,7 +2937,98 @@ def _collect_journal_export_context(
         list(data.get("amendment_rows") or []),
         key=lambda r: (int(r.get("seq") or 0), str(r.get("recorded_at") or ""), str(r.get("id") or "")),
     )
-    if scope_key == "phone" and dev_id and len(clean_dev_ids) <= 1:
+
+    app_filter = {x.lower() for x in [*([norm_app_id] if norm_app_id else []), *clean_app_ids] if x}
+    outcomes_filter = {x.lower() for x in clean_outcomes if x}
+    has_post_filter = bool(
+        app_filter
+        or outcomes_filter
+        or norm_triage
+        or (isinstance(col_filters, dict) and any(bool(v) for v in col_filters.values()))
+    )
+    if has_post_filter:
+        raw_entries = [
+            e for e in raw_entries
+            if _entry_matches_export_filters(
+                e,
+                app_filter=app_filter,
+                outcomes_filter=outcomes_filter,
+                triage_key=norm_triage,
+                col_filters=col_filters,
+            )
+        ]
+        included_ids = {str(e.get("id") or "") for e in raw_entries}
+        raw_amendments = [a for a in raw_amendments if str(a.get("amends_entry_id") or "") in included_ids]
+        summary_out = {
+            "total": len(raw_entries),
+            "returned": sum(1 for e in raw_entries if e.get("run_outcome") == "returned"),
+            "partial": sum(1 for e in raw_entries if e.get("run_outcome") == "partial" or e.get("effective_practitioner_outcome") == "partial"),
+            "failed": sum(1 for e in raw_entries if e.get("run_outcome") == "failed" or e.get("effective_practitioner_outcome") == "failed"),
+            "confirmed": sum(1 for e in raw_entries if e.get("effective_practitioner_outcome") == "confirmed"),
+            "unable": sum(1 for e in raw_entries if e.get("effective_practitioner_outcome") == "unable_to_confirm"),
+            "unreviewed": sum(1 for e in raw_entries if e.get("effective_practitioner_outcome") == "unreviewed"),
+            "retracted": sum(1 for e in raw_entries if e.get("effective_retracted")),
+            "manual": sum(1 for e in raw_entries if e.get("entry_kind") == "manual_activity"),
+            "amendments": sum(int(e.get("amendment_count") or 0) for e in raw_entries),
+        }
+        pnd = journal_store.participating_phones_and_directions(raw_entries)
+        phones_out = pnd["phones"]
+        directions_out = pnd["directions"]
+    else:
+        summary_out = dict(data.get("summary") or {})
+        phones_out = list(data.get("phones") or [])
+        directions_out = list(data.get("directions") or [])
+
+    derived_filters: dict = {}
+    if isinstance(active_filters, dict):
+        for k, v in active_filters.items():
+            if v not in (None, "", [], {}):
+                derived_filters[str(k)] = v
+    if norm_search and "search" not in derived_filters:
+        derived_filters["search"] = norm_search
+    if norm_where and "where_clause" not in derived_filters:
+        derived_filters["where_clause"] = norm_where
+    if norm_record_scope != "effective_only" and "record_scope" not in derived_filters:
+        derived_filters["record_scope"] = norm_record_scope
+    if selected_devices and "devices" not in derived_filters and "device_ids" not in derived_filters:
+        derived_filters["device_ids"] = selected_devices
+    if selected_sessions and "session_id" not in derived_filters:
+        derived_filters["session_id"] = selected_sessions[0]
+    if app_filter and "apps" not in derived_filters and "app_ids" not in derived_filters:
+        derived_filters["app_ids"] = sorted(app_filter)
+    if norm_triage and "triage" not in derived_filters:
+        derived_filters["triage"] = norm_triage
+    if norm_outcome and "outcome" not in derived_filters:
+        derived_filters["outcome"] = norm_outcome
+    if outcomes_filter and "outcomes" not in derived_filters:
+        derived_filters["outcomes"] = sorted(outcomes_filter)
+    if norm_kind and "entry_kind" not in derived_filters:
+        derived_filters["entry_kind"] = norm_kind
+    if norm_origin and "origin_class" not in derived_filters:
+        derived_filters["origin_class"] = norm_origin
+    if has_screenshot and "has_screenshot" not in derived_filters:
+        derived_filters["has_screenshot"] = True
+    if from_utc and "from_iso" not in derived_filters:
+        derived_filters["from_iso"] = from_utc
+    if to_utc and "to_iso" not in derived_filters:
+        derived_filters["to_iso"] = to_utc
+    if not include_system_audit:
+        derived_filters["include_system_audit"] = False
+    if not include_retracted:
+        derived_filters["include_retracted"] = False
+    if not include_archived_epochs:
+        derived_filters["include_archived_epochs"] = False
+    if isinstance(col_filters, dict):
+        compact_cf = {k: v for k, v in col_filters.items() if v not in (None, "", [], {}, False)}
+        if compact_cf and "col_filters" not in derived_filters:
+            derived_filters["col_filters"] = compact_cf
+    scrubbed_active_filters = _scrub_json_value(derived_filters) if derived_filters else {}
+
+    if scope_key == "filtered":
+        filter_summary_txt = _format_active_filters_text(scrubbed_active_filters)
+        scope_detail = f"{len(raw_entries)} matching entr{'y' if len(raw_entries) == 1 else 'ies'} ({filter_summary_txt})"
+        scope_params["active_filters"] = scrubbed_active_filters
+    elif scope_key == "phone" and dev_id and len(clean_dev_ids) <= 1:
         dev_match = next((d for d in data.get("known_devices") or [] if d.get("id") == dev_id), None)
         if dev_match and dev_match.get("label"):
             scope_detail = f"{dev_match['label']} ({dev_id})"
@@ -2719,6 +3036,10 @@ def _collect_journal_export_context(
         sess_match = next((s for s in data.get("known_sessions") or [] if s.get("id") == sess_id), None)
         if sess_match and sess_match.get("name"):
             scope_detail = f"{sess_match['name']} ({sess_id})"
+
+    included_count = len(raw_entries)
+    excluded_count = max(0, total_matching_dataset - included_count)
+    export_version = str(wb.CANVAS_BUILD)
 
     explicit_sruns = list(dict.fromkeys([*([srun_id] if srun_id else []), *clean_srun_ids]))
     generated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -2729,7 +3050,7 @@ def _collect_journal_export_context(
         device_count=len(clean_dev_ids),
         scenario_run_id=srun_id or (explicit_sruns[0] if len(explicit_sruns) == 1 else ""),
         session_id=sess_id,
-        entry_count=len(clean_ids) if clean_ids else len(raw_entries),
+        entry_count=len(clean_ids) if (scope_key == "selected" and clean_ids) else included_count,
         from_iso=from_utc or from_iso,
         to_iso=to_utc or to_iso,
     )
@@ -2739,15 +3060,22 @@ def _collect_journal_export_context(
         "scope_label": scope_label,
         "scope_detail": _scrub_text(scope_detail),
         "scope_params": _scrub_json_value(scope_params),
+        "included_count": included_count,
+        "excluded_count": excluded_count,
+        "total_matching_dataset": total_matching_dataset,
+        "active_filters": scrubbed_active_filters,
+        "selected_devices": selected_devices,
+        "selected_sessions": selected_sessions,
+        "export_version": export_version,
         "tz_name": canonical_tz,
         "generated_at": generated_at,
         "stem": stem,
         "explicit_scenario_run_ids": explicit_sruns,
         "entries": raw_entries,
         "amendment_rows": raw_amendments,
-        "summary": dict(data.get("summary") or {}),
-        "phones": list(data.get("phones") or []),
-        "directions": list(data.get("directions") or []),
+        "summary": summary_out,
+        "phones": phones_out,
+        "directions": directions_out,
     }
 
 
@@ -2822,14 +3150,22 @@ def _journal_jsonl_bytes_from_ctx(ctx: dict) -> bytes:
 def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] | None = None) -> dict:
     return {
         "schema_version": "puma-canvas-journal-manifest-v1",
+        "export_version": ctx.get("export_version") or str(wb.CANVAS_BUILD),
         "export_build": wb.CANVAS_BUILD,
         "export_source_commit": wb.CANVAS_SOURCE_COMMIT,
         "exported_at": ctx["generated_at"],
         "display_timezone": ctx["tz_name"],
+        "timezone": ctx["tz_name"],
         "scope": ctx["scope"],
         "scope_label": ctx["scope_label"],
         "scope_detail": ctx["scope_detail"],
         "scope_params": ctx["scope_params"],
+        "included_count": int(ctx.get("included_count", len(ctx.get("entries") or []))),
+        "excluded_count": int(ctx.get("excluded_count", 0)),
+        "total_matching_dataset": int(ctx.get("total_matching_dataset", len(ctx.get("entries") or []))),
+        "active_filters": dict(ctx.get("active_filters") or {}),
+        "selected_devices": list(ctx.get("selected_devices") or []),
+        "selected_sessions": list(ctx.get("selected_sessions") or []),
         "summary": ctx["summary"],
         "phones": _scrub_json_value(ctx["phones"]),
         "directions": _scrub_json_value(ctx["directions"]),
@@ -2959,6 +3295,13 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     ov_rows = [
         ("Scope", f"{ctx['scope_label']} ({ctx['scope']})", "text"),
         ("Scope detail", ctx["scope_detail"], "text"),
+        ("Export version", str(ctx.get("export_version") or wb.CANVAS_BUILD), "text"),
+        ("Included count", int(ctx.get("included_count", len(ctx.get("entries") or []))), "int"),
+        ("Excluded count", int(ctx.get("excluded_count", 0)), "int"),
+        ("Total matching dataset", int(ctx.get("total_matching_dataset", len(ctx.get("entries") or []))), "int"),
+        ("Active filters", _format_active_filters_text(ctx.get("active_filters")), "text"),
+        ("Selected devices", _format_id_list_text(ctx.get("selected_devices"), "All devices"), "text"),
+        ("Selected sessions", _format_id_list_text(ctx.get("selected_sessions"), "All sessions"), "text"),
         ("Timezone", canonical_tz, "text"),
         ("Generated", ctx["generated_at"], "date"),
         ("Participating phones", len(ctx["phones"]), "int"),
@@ -3519,7 +3862,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
 <body>
 <header>
   <h1>PUMA Canvas · Run Journal Export Package</h1>
-  <p>Scope: {esc(ctx['scope_label'])} — {esc(ctx['scope_detail'])} · Timezone: {esc(tz_name)} · Generated: {fmt_ts(ctx['generated_at'])}</p>
+  <p>Scope: {esc(ctx['scope_label'])} — {esc(ctx['scope_detail'])} · {int(ctx.get('included_count', len(ctx.get('entries') or [])))} included / {int(ctx.get('excluded_count', 0))} excluded of {int(ctx.get('total_matching_dataset', len(ctx.get('entries') or [])))} · Version: {esc(str(ctx.get('export_version') or wb.CANVAS_BUILD))} · Timezone: {esc(tz_name)} · Generated: {fmt_ts(ctx['generated_at'])}</p>
 </header>
 <main>
   <div class="kpis">{kpi_cards}</div>
@@ -4238,6 +4581,11 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
       <div><dt>Dataset Purpose</dt><dd>{esc(purpose_display)}</dd></div>
       <div><dt>Export Scope</dt><dd>{esc(ctx.get('scope_label') or '')} (<code>{esc(ctx.get('scope') or '')}</code>)</dd></div>
       <div><dt>Scope Detail</dt><dd>{esc(ctx.get('scope_detail') or '—')}</dd></div>
+      <div><dt>Included / Excluded</dt><dd>{int(ctx.get('included_count', len(entries)))} included &middot; {int(ctx.get('excluded_count', 0))} excluded (of {int(ctx.get('total_matching_dataset', len(entries)))} total matching dataset)</dd></div>
+      <div><dt>Active Filters</dt><dd>{esc(_format_active_filters_text(ctx.get('active_filters')))}</dd></div>
+      <div><dt>Selected Devices</dt><dd>{esc(_format_id_list_text(ctx.get('selected_devices'), 'All devices'))}</dd></div>
+      <div><dt>Selected Sessions</dt><dd>{esc(_format_id_list_text(ctx.get('selected_sessions'), 'All sessions'))}</dd></div>
+      <div><dt>Export Version</dt><dd><code>{esc(str(ctx.get('export_version') or wb.CANVAS_BUILD))}</code></dd></div>
       <div><dt>Generated Timestamp</dt><dd>{fmt_ts(ctx.get('generated_at'))}{fmt_utc_sub(ctx.get('generated_at'))}</dd></div>
       <div><dt>Build / Commit</dt><dd><code>{esc(str(wb.CANVAS_BUILD))}</code> / <code>{esc(str(wb.CANVAS_SOURCE_COMMIT))}</code></dd></div>
       <div><dt>Display Timezone</dt><dd><code>{esc(tz_name)}</code></dd></div>
@@ -4629,8 +4977,25 @@ def export_journal_bundle(
     entry_ids: list[str] | None = None,
     from_iso: str = "",
     to_iso: str = "",
+    search: str = "",
+    where_clause: str = "",
+    record_scope: str = "effective_only",
+    outcome: str = "",
+    outcomes: list[str] | None = None,
+    entry_kind: str = "",
+    origin_class: str = "",
+    has_screenshot: bool = False,
+    include_system_audit: bool = True,
+    include_retracted: bool = True,
+    include_archived_epochs: bool = True,
+    app_id: str = "",
+    app_ids: list[str] | None = None,
+    triage: str = "",
+    col_filters: dict | None = None,
+    active_filters: dict | None = None,
+    sort_mode: str = "physical",
 ) -> tuple[str, str, bytes]:
-    """Export the Run Journal for one of 6 scopes in a single format or SHA-256 ZIP package."""
+    """Export the Run Journal for one of 7 scopes in a single format or SHA-256 ZIP package."""
     if not isinstance(formats, list) or not formats:
         raise ValueError("Select at least one export format.")
     deduped: list[str] = []
@@ -4652,6 +5017,23 @@ def export_journal_bundle(
         entry_ids=entry_ids,
         from_iso=from_iso,
         to_iso=to_iso,
+        search=search,
+        where_clause=where_clause,
+        record_scope=record_scope,
+        outcome=outcome,
+        outcomes=outcomes,
+        entry_kind=entry_kind,
+        origin_class=origin_class,
+        has_screenshot=has_screenshot,
+        include_system_audit=include_system_audit,
+        include_retracted=include_retracted,
+        include_archived_epochs=include_archived_epochs,
+        app_id=app_id,
+        app_ids=app_ids,
+        triage=triage,
+        col_filters=col_filters,
+        active_filters=active_filters,
+        sort_mode=sort_mode,
     )
 
     if len(deduped) == 1 and deduped[0] != "package":

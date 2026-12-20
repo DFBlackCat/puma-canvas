@@ -161,6 +161,8 @@ const IGNORED_PARAM_KEYS = new Set([
   "failure_reason",
   "stderr",
   "exception",
+  "device_snapshot",
+  "retrospective",
 ]);
 
 function fallbackEsc(value) {
@@ -712,8 +714,11 @@ function buildActivityCellHtml(entry, {
   retracted,
   retractionReason,
 }) {
+  const retroPill = entry?.retrospective
+    ? '<span class="ov-pill is-warn" title="Retrospective manual entry — Occurred at differs from Recorded at">Retrospective</span>'
+    : "";
   if (density === "clean") {
-    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span></div>`;
+    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span>${retroPill}</div>`;
     if (errMsg) {
       return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(errMsg)}">Error: ${esc(truncateText(errMsg, 84))}</span></div>`;
     }
@@ -735,7 +740,7 @@ function buildActivityCellHtml(entry, {
   const runPill = entry?.scenario_run_id
     ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run: ${esc(entry.scenario_name || entry.scenario_run_id)}">${esc(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12))}</button>`
     : "";
-  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${sessionPill}${runPill}</div>`;
+  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${retroPill}${sessionPill}${runPill}</div>`;
 
   if (density === "compact") {
     return line1;
@@ -946,7 +951,13 @@ export function renderEntryRow(entry, ctx = {}) {
       case "notes": {
         const notesWidened = Boolean(explicitWidth && explicitWidth >= 240);
         const notesCls = `is-${esc(col.id)} ov-notes-cell${notesWidened ? " is-widened" : ""}${resizedCls}`;
-        return `<td role="gridcell" class="${notesCls}" data-ov-col="${esc(col.id)}" title="${esc(note)}"${resizedStyle}>${note ? `<div class="ov-notes-text">${esc(note)}</div>` : '<span class="ov-muted-cell">—</span>'}</td>`;
+        const editBtn = retracted
+          ? ""
+          : `<button type="button" class="ov-notes-edit-btn" data-ov-edit-note="${esc(entry.id)}" aria-label="Edit notes for ${esc(dispId)}" title="Edit notes (or double-click)">${PENCIL_ICON_SVG}</button>`;
+        const noteBody = note
+          ? `<div class="ov-notes-text">${esc(note)}</div>`
+          : '<span class="ov-muted-cell">—</span>';
+        return `<td role="gridcell" class="${notesCls}" data-ov-col="${esc(col.id)}" data-ov-notes-entry="${esc(entry.id)}" title="${esc(note || (retracted ? "" : "Double-click to edit notes"))}"${resizedStyle}><div class="ov-notes-wrap">${noteBody}${editBtn}</div></td>`;
       }
 
       default:

@@ -14,7 +14,9 @@ import base64
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 import uuid
 from collections import deque
@@ -35,6 +37,14 @@ class ConflictError(Exception):
     def __init__(self, message: str, current: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.current = current
+
+
+class ScreenshotCaptureError(Exception):
+    """Raised when capturing a live phone screenshot fails with an HTTP-mappable status."""
+
+    def __init__(self, message: str, status_code: int = 503) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
 
 
 VALID_ENTRY_KINDS = frozenset({"automated_action", "manual_activity", "lifecycle_event", "amendment"})
@@ -491,6 +501,20 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     if entry_kind not in VALID_ENTRY_KINDS:
         raise ValueError(f"Unsupported entry_kind: {entry_kind}")
     params = row.get("parameters") if isinstance(row.get("parameters"), dict) else _safe_json_loads(row.get("parameters_json"), {})
+    params_to_store = dict(params) if isinstance(params, dict) else {}
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    raw_snap = row.get("device_snapshot")
+    if isinstance(raw_snap, dict):
+        params_to_store["device_snapshot"] = dict(raw_snap)
+    elif "device_snapshot" not in row and not isinstance(params_to_store.get("device_snapshot"), dict):
+        snap_did = str(row.get("device_id") or "").strip()
+        if snap_did:
+            snap = _build_device_snapshot(db, snap_did)
+            if snap is not None:
+                params_to_store["device_snapshot"] = snap
+    if row.get("retrospective"):
+        params_to_store["retrospective"] = True
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
     relations = row.get("relations") if isinstance(row.get("relations"), list) else _safe_json_loads(row.get("relations_json"), [])
     started_at = str(row.get("started_at") or "").strip()
@@ -529,8 +553,6 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     retracted = 1 if row.get("retracted") else 0
     retraction_reason = str(row.get("retraction_reason") or "").strip()
 
-    if not db.in_transaction:
-        db.execute("BEGIN IMMEDIATE")
     seq = _next_seq(db)
     payload_for_hash = {
         "id": entry_id,
@@ -630,7 +652,7 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             str(row.get("action_id") or ""),
             str(row.get("action_label") or ""),
             str(row.get("intended_activity") or ""),
-            json.dumps(params, ensure_ascii=False, default=str),
+            json.dumps(params_to_store, ensure_ascii=False, default=str),
             direction,
             str(row.get("counterparty_device_id") or ""),
             str(row.get("counterparty_device_label") or ""),
@@ -677,7 +699,18 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
 
 def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
-    d["parameters"] = _safe_json_loads(d.pop("parameters_json", "{}"), {})
+    raw_params = _safe_json_loads(d.pop("parameters_json", "{}"), {})
+    if isinstance(raw_params, dict):
+        snap_raw = raw_params.pop("device_snapshot", None)
+        d["device_snapshot"] = dict(snap_raw) if isinstance(snap_raw, dict) else None
+        retro_raw = raw_params.pop("retrospective", False)
+        d["retrospective"] = bool(retro_raw)
+        d["parameters"] = raw_params
+    else:
+        d["device_snapshot"] = None
+        d["retrospective"] = False
+        d["parameters"] = {}
+    d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
     d["evidence_refs"] = _safe_json_loads(d.pop("evidence_refs_json", "[]"), [])
     d["relations"] = _safe_json_loads(d.pop("relations_json", "[]"), [])
     d["retracted"] = bool(d.get("retracted", 0))
@@ -946,6 +979,63 @@ def _discover_and_clean_evidence_refs(
     return out, detected_exit_code, detected_error
 
 
+def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, Any] | None:
+    """Capture an immutable point-in-time snapshot of a device's identity and clock calibration."""
+    did = str(device_id or "").strip()
+    if not did:
+        return None
+    try:
+        row = db.execute("SELECT id, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    det = _safe_json_loads(row["details"], {})
+    alias = str(row["alias"] or "").strip()
+    model = str(det.get("model") or "").strip()
+    manufacturer = str(det.get("manufacturer") or "").strip()
+    android_version = str(
+        det.get("android_version") or det.get("os_version") or det.get("android") or det.get("release") or ""
+    ).strip()
+    manual_tz = str(det.get("manual_timezone") or "").strip()
+    manual_offset = det.get("manual_clock_offset_ms")
+    manual_iso = str(det.get("manual_clock_iso") or "").strip()
+    adb_tz = str(det.get("timezone") or "").strip()
+    adb_offset = det.get("clock_offset_ms")
+    has_manual = manual_offset is not None or bool(manual_tz) or bool(manual_iso)
+    if has_manual:
+        clock_source = "manual"
+        tz_val = manual_tz or adb_tz
+        if isinstance(manual_offset, (int, float)) and not isinstance(manual_offset, bool):
+            off_val: int | None = int(manual_offset)
+        elif isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool):
+            off_val = int(adb_offset)
+        else:
+            off_val = None
+        measured_at = str(det.get("clock_observed_utc") or manual_iso or det.get("clock_measured_at") or "").strip()
+    elif adb_offset is not None or adb_tz or det.get("clock_source") == "adb":
+        clock_source = "adb"
+        tz_val = adb_tz
+        off_val = int(adb_offset) if isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool) else None
+        measured_at = str(det.get("clock_observed_utc") or det.get("clock_measured_at") or "").strip()
+    else:
+        clock_source = ""
+        tz_val = ""
+        off_val = None
+        measured_at = ""
+    return {
+        "device_id": did,
+        "alias": alias,
+        "model": model,
+        "manufacturer": manufacturer,
+        "android_version": android_version,
+        "clock_offset_ms": off_val,
+        "timezone": tz_val,
+        "clock_measured_at": measured_at,
+        "clock_source": clock_source,
+    }
+
+
 def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     clock_map: dict[str, dict[str, Any]] = {}
     try:
@@ -986,18 +1076,30 @@ def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]
 def _annotate_device_clock(entries: list[dict[str, Any]], clock_map: dict[str, dict[str, Any]]) -> None:
     from datetime import timedelta
     for item in entries:
-        did = str(item.get("device_id") or "")
-        info = clock_map.get(did) or {"source": "", "timezone": "", "offset_ms": None}
-        off_ms = info.get("offset_ms")
+        snap = item.get("device_snapshot") if isinstance(item.get("device_snapshot"), dict) else None
+        if snap is not None:
+            off_ms = snap.get("clock_offset_ms")
+            tz_val = str(snap.get("timezone") or "")
+            source = str(snap.get("clock_source") or "")
+            measured_at = str(snap.get("clock_measured_at") or "")
+        else:
+            did = str(item.get("device_id") or "")
+            info = clock_map.get(did) or {"source": "", "timezone": "", "offset_ms": None}
+            off_ms = info.get("offset_ms")
+            tz_val = str(info.get("timezone") or "")
+            source = str(info.get("source") or "")
+            measured_at = ""
         reported = ""
-        if off_ms is not None:
+        if off_ms is not None and not isinstance(off_ms, bool):
             base_dt = _parse_iso(str(item.get("started_at") or item.get("recorded_at") or ""))
             if base_dt is not None:
                 reported = (base_dt + timedelta(milliseconds=int(off_ms))).isoformat(timespec="milliseconds")
         item["device_reported_at"] = reported
-        item["device_timezone"] = str(info.get("timezone") or "")
-        item["device_clock_offset_ms"] = off_ms
-        item["device_clock_source"] = str(info.get("source") or "")
+        item["device_timezone"] = tz_val
+        item["device_clock_offset_ms"] = int(off_ms) if isinstance(off_ms, (int, float)) and not isinstance(off_ms, bool) else None
+        item["device_clock_source"] = source
+        if measured_at:
+            item["device_clock_measured_at"] = measured_at
 
 
 def get_run_logs(scenario_run_id: str) -> dict[str, Any]:
@@ -1251,8 +1353,15 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         target_label = str(body.get("counterparty_device_label") or "").strip()
         if target_id and not target_label:
             target_label = _lookup_device_label(db, target_id)
-        started_at = str(body.get("started_at") or body.get("occurred_at") or _now()).strip()
+        recorded_at = _now()
+        raw_occ = str(body.get("occurred_at") or body.get("started_at") or "").strip()
+        started_at = raw_occ or recorded_at
         finished_at = str(body.get("finished_at") or started_at).strip()
+        occ_dt = _parse_iso(raw_occ) if raw_occ else None
+        rec_dt = _parse_iso(recorded_at)
+        is_retro = bool(body.get("retrospective")) or (
+            occ_dt is not None and rec_dt is not None and (rec_dt - occ_dt).total_seconds() > 60.0
+        )
         app_name = str(body.get("app_name") or body.get("application") or "").strip()
         app_id = infer_app_id(app_name, str(body.get("app_id") or ""))
         direction = str(body.get("data_direction") or "").strip().lower()
@@ -1287,6 +1396,8 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "counterparty_device_label": target_label,
             "started_at": started_at,
             "finished_at": finished_at,
+            "recorded_at": recorded_at,
+            "retrospective": is_retro,
             "run_outcome": "manual",
             "practitioner_outcome": outcome,
             "practitioner_note": note,
@@ -1370,9 +1481,10 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         uploaded_refs = _save_manual_attachments(body.get("attachments"))
         existing_refs = body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else latest_dict["evidence_refs"]
         merged_refs = [*existing_refs, *uploaded_refs]
-        return _insert_entry_row(db, {
+        next_device_id = str(body.get("device_id") or latest_dict["device_id"])
+        amend_row: dict[str, Any] = {
             "entry_kind": "amendment",
-            "device_id": str(body.get("device_id") or latest_dict["device_id"]),
+            "device_id": next_device_id,
             "device_label": device_label,
             "device_epoch_id": latest_dict["device_epoch_id"],
             "scenario_id": latest_dict["scenario_id"],
@@ -1392,6 +1504,7 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             "action_label": activity,
             "intended_activity": intended,
             "parameters": new_params,
+            "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": direction if direction in VALID_DIRECTIONS else latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
             "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -1416,7 +1529,10 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             "relations": relations,
             "retracted": 0,
             "retraction_reason": "",
-        })
+        }
+        if next_device_id == latest_dict["device_id"]:
+            amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
+        return _insert_entry_row(db, amend_row)
 
 
 def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1461,6 +1577,8 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "action_label": latest_dict["action_label"],
             "intended_activity": latest_dict["intended_activity"],
             "parameters": latest_dict["parameters"],
+            "device_snapshot": latest_dict.get("device_snapshot"),
+            "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
             "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -1541,6 +1659,8 @@ def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str =
                 "action_label": latest_dict["action_label"],
                 "intended_activity": latest_dict["intended_activity"],
                 "parameters": latest_dict["parameters"],
+                "device_snapshot": latest_dict.get("device_snapshot"),
+                "retrospective": bool(latest_dict.get("retrospective")),
                 "data_direction": latest_dict["data_direction"],
                 "counterparty_device_id": latest_dict["counterparty_device_id"],
                 "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -2421,7 +2541,15 @@ def _hydrate_with_amendments(
         item["clock_discrepancy"] = None
         short_id = d_short.get(did) or _short_device_id(did)
         item["device_short_id"] = short_id
-        item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
+        snap = item.get("device_snapshot") if isinstance(item.get("device_snapshot"), dict) else None
+        if snap is not None and (snap.get("alias") or snap.get("model")):
+            snap_label = str(snap.get("alias") or snap.get("model") or "").strip()
+            item["device_label"] = snap_label
+            item["device_display_label"] = snap_label
+            item["device_snapshot_used"] = True
+        else:
+            item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
+            item["device_snapshot_used"] = False
     return list(originals.values())
 
 
@@ -2819,7 +2947,15 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         did = str(r.get("device_id") or "")
         r["app_id"] = infer_app_id(str(r.get("app_name") or ""), str(r.get("app_id") or ""))
         r["device_short_id"] = short_map.get(did) or _short_device_id(did)
-        r["device_display_label"] = display_map.get(did) or str(r.get("device_label") or did or "")
+        snap = r.get("device_snapshot") if isinstance(r.get("device_snapshot"), dict) else None
+        if snap is not None and (snap.get("alias") or snap.get("model")):
+            snap_label = str(snap.get("alias") or snap.get("model") or "").strip()
+            r["device_label"] = snap_label
+            r["device_display_label"] = snap_label
+            r["device_snapshot_used"] = True
+        else:
+            r["device_display_label"] = display_map.get(did) or str(r.get("device_label") or did or "")
+            r["device_snapshot_used"] = False
         if hyd is not None:
             matched_roots[root_id] = hyd
             for eff_key in (
@@ -2880,6 +3016,134 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         "causal_timeline": timeline,
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+    }
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_SAFE_ADB_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,128}$")
+
+
+def capture_phone_screenshot(device_id: str, *, timeout: int = 15) -> dict[str, Any]:
+    """Capture a PNG screenshot from a registered, authorised phone into DATA/journal_attachments/."""
+    did = str(device_id or "").strip() if isinstance(device_id, str) else ""
+    if not did:
+        raise ScreenshotCaptureError("Select a registered phone before capturing a screenshot.", status_code=400)
+
+    with wb.transaction() as db:
+        row = db.execute("SELECT id, serial, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+    if not row:
+        raise ScreenshotCaptureError(
+            "The selected phone is not registered or authorised in this workbench.",
+            status_code=400,
+        )
+    det = _safe_json_loads(row["details"], {})
+    is_syn = bool(
+        det.get("is_synthetic")
+        or str(det.get("device_origin") or "").strip().lower() == "synthetic"
+        or str(det.get("transport") or "") == "Simulated fixture"
+    )
+    if is_syn:
+        raise ScreenshotCaptureError(
+            "Cannot capture a live screenshot from a synthetic fixture device.",
+            status_code=409,
+        )
+    serial = str(row["serial"] or "").strip()
+    if not serial or serial.startswith("-") or not _SAFE_ADB_SERIAL_RE.fullmatch(serial):
+        raise ScreenshotCaptureError(
+            "The registered phone does not have a valid ADB serial. Reconnect and refresh devices.",
+            status_code=409,
+        )
+
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        raise ScreenshotCaptureError(
+            "ADB is not available on PATH. Install Android Platform Tools and retry.",
+            status_code=503,
+        )
+
+    try:
+        proc = subprocess.run(
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+            timeout=max(1, int(timeout or 15)),
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ScreenshotCaptureError(
+            "ADB executable could not be started. Verify Android Platform Tools installation.",
+            status_code=503,
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ScreenshotCaptureError(
+            "Timed out waiting for a screenshot from the phone. Check the USB/wireless connection and screen lock.",
+            status_code=503,
+        ) from exc
+    except OSError as exc:
+        raise ScreenshotCaptureError(
+            f"ADB screenshot capture failed: {exc}",
+            status_code=503,
+        ) from exc
+
+    if proc.returncode != 0:
+        err_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        err_low = err_text.lower()
+        if any(tok in err_low for tok in ("not found", "offline", "unauthorized", "no devices", "closed")):
+            raise ScreenshotCaptureError(
+                "Phone is disconnected, offline, or not authorised for ADB debugging. Reconnect and unlock the phone.",
+                status_code=409,
+            )
+        detail = f" ({err_text[:180]})" if err_text else ""
+        raise ScreenshotCaptureError(
+            f"Could not capture screenshot from the phone over ADB{detail}.",
+            status_code=503,
+        )
+
+    png_bytes = proc.stdout if isinstance(proc.stdout, (bytes, bytearray)) else b""
+    png_data = bytes(png_bytes)
+    if not png_data.startswith(_PNG_MAGIC) or len(png_data) <= len(_PNG_MAGIC):
+        raise ScreenshotCaptureError(
+            "Phone did not return a valid PNG screenshot. Confirm the phone is unlocked and connected over ADB.",
+            status_code=409,
+        )
+    if len(png_data) > _MAX_ATTACHMENT_BYTES:
+        raise ScreenshotCaptureError(
+            "Captured screenshot exceeds the 15 MB attachment limit.",
+            status_code=409,
+        )
+
+    captured_at = _now()
+    att_id = f"att-{uuid.uuid4().hex[:12]}"
+    alias = str(row["alias"] or det.get("model") or did[:12]).strip()
+    safe_alias = re.sub(r"[^A-Za-z0-9._-]+", "_", alias).strip("._-")[:32] or "phone"
+    ts_slug = re.sub(r"[^0-9T]", "", captured_at[:19])
+    display_filename = f"{safe_alias}_{ts_slug}.png"
+    stored_name = f"{att_id}_{display_filename}"
+
+    dest_dir = (wb.DATA / "journal_attachments").resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = (dest_dir / stored_name).resolve()
+    if not out_path.is_relative_to(dest_dir):
+        raise PermissionError("Screenshot path escaped storage directory.")
+    out_path.write_bytes(png_data)
+
+    sha256 = hashlib.sha256(png_data).hexdigest()
+    size_bytes = len(png_data)
+    rel_path = out_path.relative_to(wb.DATA.resolve()).as_posix()
+    return {
+        "ok": True,
+        "id": att_id,
+        "kind": "screenshot",
+        "filename": display_filename,
+        "label": display_filename,
+        "path": str(out_path),
+        "rel_path": rel_path,
+        "sha256": sha256,
+        "captured_at": captured_at,
+        "size_bytes": size_bytes,
+        "byte_size": size_bytes,
+        "device_id": did,
+        "device_label": alias,
+        "source": "adb_screencap",
     }
 
 

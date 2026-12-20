@@ -21,7 +21,7 @@ export function createManualActivity({ $, state, api, closePopovers, closeNodeCa
     const appName = node.inputs?.application || state.apps[node.app_id]?.name || node.app_id || "";
     $("#aux-dialog-title").textContent = "Manual activity";
     body.innerHTML = `<section data-manual-step>
-      <p>Follow these instructions yourself. Canvas won’t start the phone or continue the plan.</p>
+      <p>Follow these instructions yourself. Showing this instruction does not prove the activity happened. Canvas won’t start the phone or continue the plan.</p>
       <form data-manual-edit>
         <label class="ic-field">Step title<input data-manual-title maxlength="90" required></label>
         <label class="ic-field">Application<input data-manual-app maxlength="160" required
@@ -203,13 +203,34 @@ export function createManualActivity({ $, state, api, closePopovers, closeNodeCa
   };
 }
 
-export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, api, onResumed }) {
+function formatInterventionElapsed(startedAt) {
+  const startMs = Date.parse(String(startedAt || ""));
+  if (!Number.isFinite(startMs)) return "0m 00s";
+  const totalSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${hrs}h ${pad(mins)}m ${pad(secs)}s` : `${mins}m ${pad(secs)}s`;
+}
+
+export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, api, onResumed, onSkip, onStop }) {
   if (!container || !boundary || !scenarioRunId) return;
   const isPaused = boundary.state === "paused_at_manual_boundary";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const targetPhone = boundary.device_label || boundary.target_phone || boundary.device_id || "Assigned phone";
+  const instruction = boundary.instruction || boundary.inputs?.instruction || boundary.expected || "Complete this human-assisted step on the target phone, then record what you observed.";
+  const startedAt = boundary.started_at || boundary.paused_at || "";
+  const initialEpoch = boundary.epoch_id || "";
+  const initialElapsed = formatInterventionElapsed(startedAt);
   container.innerHTML = `<section data-manual-boundary-panel class="ic-card">
-    <h3>Manual boundary: ${esc(boundary.node_id)}</h3>
-    <p class="ic-muted">State: <strong>${esc(boundary.state)}</strong>. Canvas will not auto-advance or replay completed upstream steps.</p>
+    <h3>Manual step: ${esc(boundary.node_id)}</h3>
+    <p class="ic-muted">Showing this instruction does not prove the activity happened. Canvas will not auto-advance or replay completed upstream steps.</p>
+    <div class="ic-dev-section-card" data-bv-summary>
+      <p><strong>Target phone:</strong> <span data-bv-target-phone>${esc(targetPhone)}</span></p>
+      <p><strong>Operator instruction:</strong> <span data-bv-instruction>${esc(instruction)}</span></p>
+      <p><strong>State:</strong> <strong>${esc(boundary.state)}</strong>${startedAt ? ` · <strong>Elapsed:</strong> <span data-bv-elapsed data-started-at="${esc(startedAt)}">${esc(initialElapsed)}</span>` : ""}</p>
+    </div>
     ${isPaused ? `<form data-boundary-verify-form>
       <label class="ic-field">Verified by (operator)<input data-bv-operator required maxlength="80"></label>
       <label class="ic-field">Outcome<select data-bv-outcome required>
@@ -219,9 +240,19 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
       </select></label>
       <label class="ic-field">Fresh state check<input data-bv-check required maxlength="240"></label>
       <label class="ic-field">Fresh state SHA-256<input data-bv-sha required pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
-      <label class="ic-field">Active device epoch ID<input data-bv-epoch required maxlength="120"></label>
-      <label class="ic-field">Note<textarea data-bv-note rows="2" maxlength="2000"></textarea></label>
-      <button type="submit" class="ic-pill ic-pill-run">Verify and authorise resume</button>
+      <label class="ic-field">Active device epoch ID<input data-bv-epoch required maxlength="120" value="${esc(initialEpoch)}"></label>
+      <label class="ic-field">Operator note<textarea data-bv-note rows="2" maxlength="2000" placeholder="Record what you saw on the phone screen"></textarea></label>
+      <div class="ic-field">
+        <label>Optional evidence attachment</label>
+        <input type="file" data-bv-evidence-file aria-label="Optional evidence attachment">
+        <input type="text" data-bv-evidence-path maxlength="240" placeholder="Optional evidence reference or file note">
+        <small class="ic-muted" data-bv-evidence-status>Saved as reference metadata inside the checkpoint note.</small>
+      </div>
+      <div class="ic-dialog-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <button type="submit" class="ic-pill ic-pill-run" data-bv-confirm-resume>Confirm completed &amp; resume</button>
+        <button type="button" class="ic-pill" data-bv-skip>Skip step</button>
+        <button type="button" class="ic-pill ic-pill-danger" data-bv-stop>Stop scenario</button>
+      </div>
     </form>` : ""}
     <p role="status" data-bv-status></p>
     <button type="button" class="ic-pill ic-pill-run" data-bv-resume hidden>Resume remaining steps</button>
@@ -229,26 +260,113 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
   const status = container.querySelector("[data-bv-status]");
   const resumeBtn = container.querySelector("[data-bv-resume]");
   const form = container.querySelector("[data-boundary-verify-form]");
+  const elapsedEl = container.querySelector("[data-bv-elapsed]");
+  const evidenceFile = container.querySelector("[data-bv-evidence-file]");
+  const evidencePath = container.querySelector("[data-bv-evidence-path]");
+  const evidenceStatus = container.querySelector("[data-bv-evidence-status]");
+  const skipBtn = container.querySelector("[data-bv-skip]");
+  const stopBtn = container.querySelector("[data-bv-stop]");
+  let timerId = null;
+  const stopTimer = () => {
+    if (timerId !== null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+  };
+  if (typeof setInterval === "function" && elapsedEl && startedAt && container.isConnected) {
+    timerId = setInterval(() => {
+      if (!container.isConnected) {
+        stopTimer();
+        return;
+      }
+      elapsedEl.textContent = formatInterventionElapsed(startedAt);
+    }, 1000);
+  }
+  let selectedEvidence = null;
+  if (evidenceFile) {
+    evidenceFile.onchange = () => {
+      const f = evidenceFile.files?.[0] || null;
+      if (f) {
+        selectedEvidence = { name: f.name, size: Number(f.size) || 0, type: f.type || "application/octet-stream" };
+        if (evidenceStatus) evidenceStatus.textContent = `Attached reference: ${f.name} (${selectedEvidence.size} bytes)`;
+        if (evidencePath && !evidencePath.value.trim()) evidencePath.value = f.name;
+      } else {
+        selectedEvidence = null;
+        if (evidenceStatus) evidenceStatus.textContent = "Saved as reference metadata inside the checkpoint note.";
+      }
+    };
+  }
   let resumeToken = "";
   if (form) {
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
-        const res = await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/manual-boundary/verify`, {
+        const baseNote = (form.querySelector("[data-bv-note]")?.value || "").trim();
+        const refText = (evidencePath?.value || "").trim();
+        const metaParts = [];
+        if (selectedEvidence) {
+          metaParts.push(`attachment=${selectedEvidence.name} (${selectedEvidence.size} bytes, ${selectedEvidence.type})`);
+        } else if (refText) {
+          metaParts.push(`ref=${refText}`);
+        }
+        const combinedNote = metaParts.length
+          ? [baseNote, `[Evidence reference: ${metaParts.join("; ")}]`].filter(Boolean).join("\n")
+          : baseNote;
+        const payload = {
           node_id: boundary.node_id,
-          operator: form.querySelector("[data-bv-operator]").value.trim(),
-          outcome: form.querySelector("[data-bv-outcome]").value,
-          fresh_state_check: form.querySelector("[data-bv-check]").value.trim(),
-          fresh_state_sha256: form.querySelector("[data-bv-sha]").value.trim().toLowerCase(),
-          device_epoch_id: form.querySelector("[data-bv-epoch]").value.trim(),
-          note: form.querySelector("[data-bv-note]").value.trim(),
-        });
+          operator: (form.querySelector("[data-bv-operator]")?.value || "").trim(),
+          outcome: form.querySelector("[data-bv-outcome]")?.value || "",
+          fresh_state_check: (form.querySelector("[data-bv-check]")?.value || "").trim(),
+          fresh_state_sha256: (form.querySelector("[data-bv-sha]")?.value || "").trim().toLowerCase(),
+          device_epoch_id: (form.querySelector("[data-bv-epoch]")?.value || "").trim(),
+          note: combinedNote,
+        };
+        if (refText || selectedEvidence) {
+          payload.evidence_ref = refText || selectedEvidence.name;
+        }
+        const res = await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/manual-boundary/verify`, payload);
         resumeToken = res.resume_token || "";
-        status.textContent = "Boundary verified. Ready to resume remaining unentered steps only.";
+        status.textContent = "Boundary verified. Click Resume remaining steps to continue unentered steps only.";
         form.hidden = true;
         resumeBtn.hidden = !resumeToken;
       } catch (err) {
         status.textContent = err.message;
+      }
+    };
+  }
+  if (skipBtn) {
+    skipBtn.onclick = async () => {
+      if (typeof onSkip === "function") {
+        stopTimer();
+        try {
+          await onSkip(boundary);
+          status.textContent = "Step skip requested.";
+        } catch (err) {
+          status.textContent = err.message;
+        }
+        return;
+      }
+      status.textContent = "Skipping this boundary requires stopping or adjusting the plan; no automatic skip was sent.";
+    };
+  }
+  if (stopBtn) {
+    stopBtn.onclick = async () => {
+      stopBtn.disabled = true;
+      if (skipBtn) skipBtn.disabled = true;
+      stopTimer();
+      try {
+        if (typeof onStop === "function") {
+          await onStop(boundary);
+        } else {
+          await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/cancel`, {});
+        }
+        status.textContent = "Stop requested for this scenario run.";
+        if (form) form.hidden = true;
+        resumeBtn.hidden = true;
+      } catch (err) {
+        status.textContent = err.message;
+        stopBtn.disabled = false;
+        if (skipBtn) skipBtn.disabled = false;
       }
     };
   }
@@ -261,6 +379,7 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
         resume_token: resumeToken,
       });
       resumeToken = "";
+      stopTimer();
       status.textContent = "Resuming remaining steps without replaying completed upstream nodes.";
       if (typeof onResumed === "function") onResumed(next);
     } catch (err) {

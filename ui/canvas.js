@@ -130,6 +130,7 @@ const state = {
   repeatIterations: 3,
   undoStack: [],
   redoStack: [],
+  nodeClipboard: null,
 };
 
 
@@ -151,6 +152,150 @@ const reviewValidationSnapshots = new WeakMap();
 let latestAuthoringCheck = null;
 
 const REVIEWER_PREF_KEY = "puma.canvas.reviewer.v2";
+const DRAFT_AUTOSAVE_KEY = "puma_canvas_unsaved_draft_v1";
+const DRAFT_AUTOSAVE_DELAY_MS = 1200;
+const DRAFT_AUTOSAVE_MAX_CHARS = 1500000;
+let draftAutosaveTimer = null;
+let draftBootComplete = false;
+
+function clearSavedDraft() {
+  clearTimeout(draftAutosaveTimer);
+  draftAutosaveTimer = null;
+  try {
+    localStorage.removeItem(DRAFT_AUTOSAVE_KEY);
+  } catch { /* ignore storage errors */ }
+}
+
+function saveUnsavedDraftNow() {
+  clearTimeout(draftAutosaveTimer);
+  draftAutosaveTimer = null;
+  if (!draftBootComplete || !isScenarioDirty()) return false;
+  try {
+    const payload = {
+      schema: DRAFT_AUTOSAVE_KEY,
+      saved_at: new Date().toISOString(),
+      clean_snapshot: state.cleanScenarioSnapshot || "recovered-draft",
+      scenario: state.scenario,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > DRAFT_AUTOSAVE_MAX_CHARS) return false;
+    localStorage.setItem(DRAFT_AUTOSAVE_KEY, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleDraftAutosave() {
+  clearTimeout(draftAutosaveTimer);
+  if (!draftBootComplete || !isScenarioDirty()) return;
+  draftAutosaveTimer = setTimeout(() => {
+    saveUnsavedDraftNow();
+  }, DRAFT_AUTOSAVE_DELAY_MS);
+}
+
+function loadRecoverableDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_AUTOSAVE_KEY);
+    if (!raw || raw.length > DRAFT_AUTOSAVE_MAX_CHARS) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      parsed.schema !== DRAFT_AUTOSAVE_KEY ||
+      !parsed.scenario ||
+      typeof parsed.scenario !== "object" ||
+      !Array.isArray(parsed.scenario.nodes) ||
+      !Array.isArray(parsed.scenario.edges)
+    ) {
+      return null;
+    }
+    if (parsed.clean_snapshot && parsed.clean_snapshot === scenarioDirtyFingerprint(parsed.scenario)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function hideDraftRecoveryBanner() {
+  $("#draft-recovery-banner")?.remove();
+}
+
+function showDraftRecoveryBanner(draft) {
+  hideDraftRecoveryBanner();
+  const host = $("#canvas-viewport") || document.body;
+  if (!host) return;
+  const banner = document.createElement("div");
+  banner.id = "draft-recovery-banner";
+  banner.setAttribute("role", "status");
+  banner.setAttribute("aria-live", "polite");
+  banner.style.cssText = [
+    "position:absolute",
+    "top:12px",
+    "left:50%",
+    "transform:translateX(-50%)",
+    "z-index:45",
+    "display:flex",
+    "align-items:center",
+    "gap:10px",
+    "flex-wrap:wrap",
+    "max-width:min(680px,calc(100% - 24px))",
+    "padding:8px 12px",
+    "border-radius:10px",
+    "border:1px solid var(--ic-border,#cbd5e1)",
+    "background:var(--ic-surface,#ffffff)",
+    "color:var(--ic-text,#0f172a)",
+    "box-shadow:0 8px 24px rgba(15,23,42,0.12)",
+    "font-size:13px",
+  ].join(";");
+  const name = String(draft.scenario?.name || "Untitled scenario");
+  const savedLabel = draft.saved_at ? formatShortTimestamp(draft.saved_at) : "earlier";
+  banner.innerHTML =
+    `<span>Unsaved draft found for <strong>${esc(name)}</strong> (saved ${esc(savedLabel)}).</span>` +
+    `<button type="button" class="ic-pill ic-pill-run" data-draft-recover>Recover unsaved draft</button>` +
+    `<button type="button" class="ic-pill" data-draft-discard>Discard</button>`;
+  banner.querySelector("[data-draft-recover]")?.addEventListener("click", () => {
+    hideDraftRecoveryBanner();
+    const scn = draft.scenario;
+    if (state.workspaceMode === "journal") setWorkspaceMode("build");
+    resetPlanProjection();
+    state.undoStack = [];
+    state.redoStack = [];
+    state.scenario = scn;
+    exitSelectGroupMode();
+    state.editingGroupId = "";
+    state.selectedNodes.clear();
+    state.selectedEdgeId = "";
+    state.nodeIssues = {};
+    state.nodeFixes = {};
+    state.lastValidation = null;
+    latestAuthoringCheck = null;
+    state.nextCompat = null;
+    state.bpNextCompat = null;
+    state.activeRun = null;
+    state.activeRunId = "";
+    state.lastRunId = "";
+    state.activeTest = null;
+    closeExecNodePopover();
+    const recoveredFp = scenarioDirtyFingerprint(scn);
+    state.cleanScenarioSnapshot = (draft.clean_snapshot && draft.clean_snapshot !== recoveredFp)
+      ? draft.clean_snapshot
+      : "recovered-draft";
+    syncDirtyIndicator();
+    renderInventory();
+    renderCanvas();
+    fitPlan();
+    void validateCurrentScenario(true);
+    toast(`Recovered unsaved draft "${scn.name || "Untitled scenario"}".`);
+  });
+  banner.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
+    hideDraftRecoveryBanner();
+    clearSavedDraft();
+    toast("Unsaved draft discarded.");
+  });
+  host.appendChild(banner);
+}
 
 function getStoredReviewer() {
   try {
@@ -215,6 +360,10 @@ function syncDirtyIndicator() {
   if (dot) dot.hidden = !dirty;
   const baseTitle = state.canvasTabTitle || "PUMA Canvas";
   document.title = dirty ? `• ${baseTitle}` : baseTitle;
+  if (draftBootComplete) {
+    if (dirty) scheduleDraftAutosave();
+    else clearSavedDraft();
+  }
 }
 
 function markScenarioClean() {
@@ -259,6 +408,7 @@ function confirmUnsavedScenarioChanges(onProceed, onCancel = null) {
   };
   $("#unsaved-discard-btn").onclick = () => {
     dlg._onCancelCallback = null;
+    clearSavedDraft();
     dlg.close();
     void onProceed();
   };
@@ -2144,13 +2294,8 @@ function openEvolutionModal() {
   $("#aux-dialog-body").innerHTML = `
     <p class="ic-muted">Evolutionary scenario generation and workspace control-flow status.</p>
     <section class="ic-form-section">
-      <h3>Control-flow blocks (unavailable)</h3>
-      <p class="ic-capability-note" style="margin-bottom:8px;">Loop, Condition, and Parallel blocks cannot be executed in this experimental alpha and are disabled. Use per-action <strong>Repeat</strong> overrides, <strong>Run ×N</strong>, or conditional edges (<code>on_success</code> / <code>on_failure</code>) instead.</p>
-      <div class="ic-chip-pool">
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="loop" disabled aria-disabled="true" title="Loop blocks cannot be executed in this alpha; use action Repeat overrides or Run ×N.">Loop</button>
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="condition" disabled aria-disabled="true" title="Condition blocks cannot be executed in this alpha; use edge conditions on connections.">Condition</button>
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="parallel" disabled aria-disabled="true" title="Parallel blocks cannot be executed in this alpha.">Parallel</button>
-      </div>
+      <h3>Loops, parallel stages, and branching</h3>
+      <p class="ic-capability-note">To repeat steps, use per-action <strong>Repeat</strong> or scenario <strong>Run ×N</strong>. To run phones side by side, place steps in <strong>Phone Lanes</strong> parallel stages. To branch after a step, set <strong>Edge Conditions</strong> (<code>on_success</code>, <code>on_failure</code>, or <code>if_contains:</code>) on the connector.</p>
     </section>
     <section class="ic-form-section">
       <h3>Evolutionary generation</h3>
@@ -2192,6 +2337,9 @@ function setupEvents() {
   });
 
   window.addEventListener("beforeunload", (e) => {
+    if (draftBootComplete && isScenarioDirty()) {
+      saveUnsavedDraftNow();
+    }
     const hasUnsavedDev = Boolean($("#device-config-modal")?.open) && devModal.mode === "device" && devModal.dirty;
     if (isScenarioDirty() || isNodeCardDirty() || hasUnsavedDev) {
       e.preventDefault();
@@ -2312,8 +2460,22 @@ function setupEvents() {
         return;
       }
     }
-    if (inJournal || ($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || e.target.closest(`input,textarea,select,${toolbarPopupSelector}`)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    const targetEditable = Boolean(
+      e.target?.isContentEditable ||
+      e.target?.closest?.(`input,textarea,select,[contenteditable='true'],[contenteditable=''],${toolbarPopupSelector}`)
+    );
+    if (inJournal || ($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || targetEditable) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "c") {
+      if (state.selectedNodes.size && !(window.getSelection?.()?.toString())) {
+        e.preventDefault();
+        copySelected();
+      }
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      if (state.nodeClipboard?.nodes?.length) {
+        e.preventDefault();
+        pasteClipboard();
+      }
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
@@ -2444,6 +2606,74 @@ function deleteSelected() {
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();
+}
+
+function makeUniqueId(prefix, usedIds) {
+  let candidate = "";
+  do {
+    candidate = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+  } while (usedIds.has(candidate));
+  usedIds.add(candidate);
+  return candidate;
+}
+
+function copySelected() {
+  if (!state.selectedNodes.size) return 0;
+  const selectedIds = new Set(state.selectedNodes);
+  const nodes = (state.scenario.nodes || [])
+    .filter((n) => selectedIds.has(n.id))
+    .map((n) => {
+      const cloned = structuredClone(n);
+      delete cloned.operator_notes;
+      return cloned;
+    });
+  if (!nodes.length) return 0;
+  const copiedIds = new Set(nodes.map((n) => n.id));
+  const edges = (state.scenario.edges || [])
+    .filter((e) => copiedIds.has(e.from) && copiedIds.has(e.to))
+    .map((e) => structuredClone(e));
+  state.nodeClipboard = { nodes, edges, pasteCount: 0 };
+  toast(`Copied ${nodes.length} ${nodes.length === 1 ? "step" : "steps"}.`);
+  return nodes.length;
+}
+
+function pasteClipboard() {
+  const clip = state.nodeClipboard;
+  if (!clip?.nodes?.length) return 0;
+  if (guardMatchingRunOverlayEdit("paste steps")) return 0;
+  clip.pasteCount = (clip.pasteCount || 0) + 1;
+  const offset = 40 * clip.pasteCount;
+  snapshotHistory();
+  const usedNodeIds = new Set((state.scenario.nodes || []).map((n) => n.id));
+  const usedEdgeIds = new Set((state.scenario.edges || []).map((e) => e.id));
+  const remap = {};
+  const newSel = new Set();
+  for (const orig of clip.nodes) {
+    const copy = structuredClone(orig);
+    const prefix = orig.kind === "blueprint" ? "bp" : "n";
+    copy.id = makeUniqueId(prefix, usedNodeIds);
+    copy.x = Math.round((Number(orig.x) || 0) + offset);
+    copy.y = Math.round((Number(orig.y) || 0) + offset);
+    remap[orig.id] = copy.id;
+    newSel.add(copy.id);
+    state.scenario.nodes.push(copy);
+  }
+  for (const edge of clip.edges || []) {
+    if (remap[edge.from] && remap[edge.to]) {
+      const edgeCopy = structuredClone(edge);
+      edgeCopy.id = makeUniqueId("e", usedEdgeIds);
+      edgeCopy.from = remap[edge.from];
+      edgeCopy.to = remap[edge.to];
+      state.scenario.edges.push(edgeCopy);
+    }
+  }
+  state.selectedNodes = newSel;
+  state.selectedEdgeId = "";
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  toast(`Pasted ${newSel.size} ${newSel.size === 1 ? "step" : "steps"}.`);
+  return newSel.size;
 }
 
 function duplicateSelected() {
@@ -2690,6 +2920,16 @@ async function boot() {
           toast("Reconnected to active execution.");
         }
       } catch { /* ignore stale active run reconnection failure */ }
+    }
+    const recoverableDraft = loadRecoverableDraft();
+    draftBootComplete = true;
+    if (recoverableDraft) {
+      const activeFp = scenarioDirtyFingerprint(state.scenario);
+      if (scenarioDirtyFingerprint(recoverableDraft.scenario) !== activeFp) {
+        showDraftRecoveryBanner(recoverableDraft);
+      } else {
+        clearSavedDraft();
+      }
     }
     if (state.config.preview) {
       const pBadge = $("#preview-mode-badge");

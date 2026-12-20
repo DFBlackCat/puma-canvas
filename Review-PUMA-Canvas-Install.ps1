@@ -103,6 +103,7 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/modules/node-draft-and-variables.js','canvas/ui/modules/workbench-settings.js','canvas/ui/modules/run-overlay.js',
         'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js',
         'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
+        'canvas/puma_canvas/device_provider.py',
         'canvas/journal_store.py','canvas/journal_query.py','canvas/ui/modules/journal-workspace.js',
         'canvas/ui/modules/journal-where.js','canvas/ui/modules/journal-evidence.js',
         'canvas/ui/journal/journal-ui-contract.json','canvas/ui/journal/tokens.css',
@@ -110,7 +111,7 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/journal/grid.js','canvas/ui/journal/row.js','canvas/ui/journal/batch-bar.js',
         'canvas/ui/journal/session-tree.js','canvas/ui/journal/session-bind.js',
         'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
-        'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js',
+        'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
         'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
 }
 if ($evidence.canvas_source_receipt_scope -ceq 'source_manifest_all_canvas_files') {

@@ -95,6 +95,7 @@ export function renderShellSkeleton(mount) {
   mount.innerHTML = `
     <div class="ov-bar-1" id="ov-bar-1" role="region" aria-label="Journal toolbar"></div>
     <div class="ov-bar-2" id="ov-bar-2" hidden role="region" aria-label="Journal filters and views"></div>
+    <div class="ov-quick-record" id="ov-quick-record" hidden role="region" aria-label="Quick manual activity recorder"></div>
     <div class="ov-gtd-overview" id="ov-gtd-overview" hidden aria-hidden="true" role="region" aria-label="Dataset overview"></div>
     <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor"></div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>

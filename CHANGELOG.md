@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0-beta.1 — 2026-12-20
+
+Focused **Canvas & Journal** stabilisation release delivering independent manual recording, immutable historical device snapshots, filter-aware transparent exports, Canvas authoring upgrades, the flagship `OPERATION WEAR` demo blueprint, and the pre-Farm `DeviceProvider` seam.
+
+### PUMA Journal, Integrity & Exports
+- **Immutable historical device snapshots:** Records phone alias, model, manufacturer, Android version, clock offset, timezone, and measurement timestamp inside each entry's immutable `parameters_json` (no v13 schema bump; append-only triggers remain intact). Renaming a phone or changing its clock offset later no longer rewrites older Journal rows.
+- **Quick Record bar & direct screenshot capture:** Toggle with **Record activity** (`Shift+M`) to log manual or retrospective entries without Appium, remembering the last phone and app, offering 6 quick activity chips, preserving distinct `occurred_at` vs `recorded_at`, flagging retrospective entries, and capturing authorised connected Android screenshots via `POST /api/journal/capture-screenshot` with SHA-256 verification.
+- **Spreadsheet ergonomics:** Added `Ctrl+C`/`Cmd+C` TSV copy of selected or focused rows matching visible columns, plus double-click / button inline Notes editing routed cleanly through revisioned `amend_entry`.
+- **Transparent `"filtered"` export scope:** Export the exact active Journal search / `WHERE` / column / triage view alongside the existing 6 scopes. `manifest`, `html_dossier`, `OPEN-FIRST.html`, and the XLSX `Overview` sheet now record `scope`, `included_count`, `excluded_count`, `total_matching_dataset`, `active_filters`, `selected_devices`, `selected_sessions`, `timezone`, and `export_version`.
+
+### PUMA Canvas, Roles & Pre-Farm Boundary
+- **Cleaner control palette:** Removed disabled `Loop`, `Condition`, and `Parallel` chips from the modal and dead stub toast from `spawnControlNode`, pointing practitioners directly to **Repeat**, **Phone Lanes** parallel stages, and **Edge Conditions**.
+- **Copy & paste + crash-safe drafts:** Added in-app `Ctrl+C`/`Ctrl+V` cloning for single or multi-selected nodes (preserving internal edges and offsetting `+40, +40`), plus debounced single-slot `localStorage` draft autosave (`puma_canvas_unsaved_draft_v1`) and a calm recovery banner on reload.
+- **Consistent role colours & swapping:** Deterministic role colour palette shared across Canvas node pills, Phone Lanes headers, and Step Stack chips, plus one-click **Swap phones** for two-role plans in **Phone Roles**.
+- **Human-assisted step clarity:** Enhanced the paused intervention panel with live elapsed timer, target phone, operator note, optional evidence attachment hook, explicit **Confirm completed & resume**, **Skip step**, and **Stop scenario** controls, and clear wording that showing an instruction does not prove completion.
+- **Flagship demo & pre-Farm seam:** Added `blueprints/operation_wear_demo.yaml` (fictional **Alice** & **Bob** two-phone workflow with file-chained photo send, browser visit, human-assisted checkpoint, and deletion step) and `puma_canvas/device_provider.py` (`DeviceProvider` ABC + `LocalAdbDeviceProvider` + immutable environment snapshots + virtual/physical capability reporting).
+- **Version & CI alignment:** Aligned `VERSION` (`0.7.0-beta.1`) and `pyproject.toml` (`0.7.0b1`), added explicit Node 20 setup to the `python-windows` workflow in `.github/workflows/ci.yml`, and updated receipt allowlists in `Review-PUMA-Canvas-Install.ps1`.
+
 ## 0.6.0-beta.2 — 2026-12-20
 
 Major **PUMA Journal** and multi-phone workflow release built on the append-only SQLite v13 backend, plus nine polish cycles driven directly by live two-phone Android testing.

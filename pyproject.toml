@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "puma-canvas"
-version = "1.0.0rc2"
+version = "0.7.0b1"
 description = "Local visual experiment workbench for NFI PUMA"
 requires-python = ">=3.12"
 license = "EUPL-1.2"

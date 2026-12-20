@@ -46,6 +46,12 @@ import {
   renderInspector as renderInspectorView,
 } from "/journal/inspector.js";
 import { isEditableTarget, bindJournalShortcuts } from "/journal/shortcuts.js";
+import {
+  loadQuickRecordPrefs,
+  saveQuickRecordPrefs,
+  renderQuickRecordBar,
+  formatRowsAsTsv,
+} from "/journal/quick-record.js";
 
 const PREFS_STORAGE_KEY = "puma.journal.workspace.prefs.v1";
 
@@ -158,6 +164,7 @@ function normalizeColumnOrder(raw) {
 }
 
 const EXPORT_SCOPES = [
+  { id: "filtered", title: "Current filtered view", desc: "Entries matching active search, WHERE, phone, app, triage, and column filters." },
   { id: "phone", title: "Entire phone history", desc: "All recorded actions, directions, and reviews for one phone." },
   { id: "run", title: "Individual scenario run", desc: "Every activity and amendment belonging to one scenario run." },
   { id: "selected", title: "Selected activities", desc: "Only the entries currently ticked in the grid." },
@@ -441,12 +448,25 @@ export function createJournalWorkspace({
   const queryAll = $$ || ((sel, root = document) => Array.from(root.querySelectorAll(sel)));
 
   const localPrefs = loadLocalPrefs() || {};
+  const qrPrefs = loadQuickRecordPrefs();
   const hiddenColsInitial = Array.isArray(localPrefs.hidden_columns) ? localPrefs.hidden_columns : [];
   const colOrderInitial = normalizeColumnOrder(localPrefs.column_order);
 
   const jState = {
     viewMode: "ledger", // "ledger" | "runs" | "apps"
     exportOpen: false,
+    quickRecordOpen: false,
+    quickRecord: {
+      device_id: qrPrefs.device_id || "",
+      app_name: qrPrefs.app_name || "",
+      activity: "",
+      note: "",
+      occurred_at: "",
+      attachments: [],
+      busy: false,
+      capturing: false,
+      error: "",
+    },
     whereOpen: false,
     gtdOpen: false,
     settingsOpen: false,
@@ -639,15 +659,22 @@ export function createJournalWorkspace({
       if (wrapEl) wrapEl.dataset.verdict = cleanOutcome;
       const noteCell = rowEl.querySelector("td.ov-notes-cell");
       if (noteCell) {
-        let noteTextEl = noteCell.querySelector(".ov-notes-text");
+        const noteWrap = noteCell.querySelector(".ov-notes-wrap") || noteCell;
+        let noteTextEl = noteWrap.querySelector(".ov-notes-text");
         if (cleanNote) {
           if (!noteTextEl) {
-            noteCell.innerHTML = `<div class="ov-notes-text"></div>`;
-            noteTextEl = noteCell.querySelector(".ov-notes-text");
+            const muted = noteWrap.querySelector(".ov-muted-cell");
+            noteTextEl = document.createElement("div");
+            noteTextEl.className = "ov-notes-text";
+            if (muted) muted.replaceWith(noteTextEl);
+            else noteWrap.prepend(noteTextEl);
           }
           if (noteTextEl) noteTextEl.textContent = cleanNote;
-        } else {
-          noteCell.innerHTML = `<span class="ov-muted-cell">—</span>`;
+        } else if (noteTextEl) {
+          const muted = document.createElement("span");
+          muted.className = "ov-muted-cell";
+          muted.textContent = "—";
+          noteTextEl.replaceWith(muted);
         }
       }
     }
@@ -1535,6 +1562,41 @@ export function createJournalWorkspace({
     }
   }
 
+  function buildActiveFiltersSummaryObj() {
+    const f = jState.filters;
+    const active = {};
+    if (String(f.search || "").trim()) active.search = String(f.search).trim();
+    if (String(jState.whereApplied || "").trim() && jState.whereApplied !== "__clock_skew__") {
+      active.where_clause = String(jState.whereApplied).trim();
+    }
+    if (jState.prefs.record_scope && jState.prefs.record_scope !== "effective_only") {
+      active.record_scope = jState.prefs.record_scope;
+    }
+    const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+    if (devIds.length) active.device_ids = devIds;
+    const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+    if (appIds.length) active.app_ids = appIds;
+    if (f.session_id) active.session_id = f.session_id;
+    if (f.scenario_run_id) active.scenario_run_id = f.scenario_run_id;
+    const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+    if (outs.length) active.outcomes = outs;
+    if (f.triage) active.triage = f.triage;
+    if (f.ts_from) active.from_iso = f.ts_from;
+    if (f.ts_to) active.to_iso = f.ts_to;
+    if (f.evidence_mode) active.evidence_mode = f.evidence_mode;
+    if (f.exec_states.size) active.exec_states = Array.from(f.exec_states);
+    if (f.verdicts.size) active.verdicts = Array.from(f.verdicts);
+    if (String(f.col_text?.id || "").trim()) active.col_id = String(f.col_text.id).trim();
+    if (String(f.col_text?.activity || "").trim()) active.col_activity = String(f.col_text.activity).trim();
+    if (String(f.col_text?.notes || "").trim()) active.col_notes = String(f.col_text.notes).trim();
+    if (f.clockSkewOnly) active.clock_skew_only = true;
+    if (jState.prefs.hide_skipped) active.hide_skipped = true;
+    if (!jState.prefs.show_system_audit) active.include_system_audit = false;
+    if (!jState.prefs.show_retracted) active.include_retracted = false;
+    if (jState.prefs.hide_archived_epochs) active.include_archived_epochs = false;
+    return active;
+  }
+
   function buildExportPayload() {
     const ec = jState.exportConfig;
     const payload = {
@@ -1542,6 +1604,43 @@ export function createJournalWorkspace({
       formats: Array.from(ec.formats),
       tz_name: ec.tz_name || getDisplayTimezone(),
     };
+    if (ec.scope === "filtered") {
+      const f = jState.filters;
+      payload.record_scope = jState.prefs.record_scope || "effective_only";
+      payload.sort_mode = jState.prefs.sort_mode || "physical";
+      payload.include_system_audit = Boolean(jState.prefs.show_system_audit);
+      payload.include_retracted = Boolean(jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones");
+      payload.include_archived_epochs = !jState.prefs.hide_archived_epochs;
+      if (String(f.search || "").trim()) payload.search = String(f.search).trim();
+      if (String(jState.whereApplied || "").trim() && jState.whereApplied !== "__clock_skew__") {
+        payload.where_clause = String(jState.whereApplied).trim();
+      }
+      const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+      if (devIds.length) {
+        payload.device_ids = devIds;
+        if (devIds.length === 1) payload.device_id = devIds[0];
+      }
+      const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+      if (appIds.length) payload.app_ids = appIds;
+      if (f.session_id) payload.session_id = f.session_id;
+      if (f.scenario_run_id) payload.scenario_run_id = f.scenario_run_id;
+      const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+      if (outs.length) payload.outcomes = outs;
+      if (f.triage) payload.triage = f.triage;
+      if (f.ts_from) payload.from_iso = f.ts_from;
+      if (f.ts_to) payload.to_iso = f.ts_to;
+      payload.col_filters = {
+        id: String(f.col_text?.id || "").trim(),
+        activity: String(f.col_text?.activity || "").trim(),
+        notes: String(f.col_text?.notes || "").trim(),
+        exec_states: Array.from(f.exec_states || []),
+        verdicts: Array.from(f.verdicts || []),
+        evidence_mode: f.evidence_mode || "",
+        clock_skew_only: Boolean(f.clockSkewOnly),
+        hide_skipped: Boolean(jState.prefs.hide_skipped),
+      };
+      payload.active_filters = buildActiveFiltersSummaryObj();
+    }
     if (ec.scope === "phone") {
       const ids = Array.from(ec.device_ids || []);
       if (ids.length) {
@@ -1576,6 +1675,12 @@ export function createJournalWorkspace({
     const mySeq = ++exportCountReqSeq;
     if (ec.scope === "selected") {
       ec.matchingCount = jState.selectedIds.size;
+      ec.counting = false;
+      updateExportBadge();
+      return;
+    }
+    if (ec.scope === "filtered") {
+      ec.matchingCount = jState.entries.length;
       ec.counting = false;
       updateExportBadge();
       return;
@@ -1902,8 +2007,211 @@ export function createJournalWorkspace({
     if (gtdEl) gtdEl.hidden = true;
     const whereEl = queryOne("#ov-where-drawer", mount);
     if (whereEl) whereEl.hidden = !jState.whereOpen || jState.exportOpen;
+    const qrEl = queryOne("#ov-quick-record", mount);
+    if (qrEl) qrEl.hidden = !jState.quickRecordOpen || jState.exportOpen;
     const clockEl = queryOne("#ov-clock-banner", mount);
     if (clockEl) clockEl.hidden = !jState.clockDiscrepancies.length || jState.exportOpen;
+  }
+
+  function renderQuickRecord() {
+    const mount = getMount();
+    const el = mount ? queryOne("#ov-quick-record", mount) : null;
+    if (!el) return;
+    renderQuickRecordBar({
+      esc,
+      el,
+      open: Boolean(jState.quickRecordOpen && !jState.exportOpen),
+      devices: mergeDeviceOptions(),
+      apps: mergeAppOptions(),
+      draft: jState.quickRecord,
+      busy: Boolean(jState.quickRecord.busy),
+      capturing: Boolean(jState.quickRecord.capturing),
+      error: jState.quickRecord.error || "",
+    });
+  }
+
+  function toggleQuickRecord() {
+    jState.quickRecordOpen = !jState.quickRecordOpen;
+    if (jState.quickRecordOpen && jState.exportOpen) {
+      jState.exportOpen = false;
+    }
+    jState.quickRecord.error = "";
+    renderShellVisibility();
+    renderCtxBar();
+    renderQuickRecord();
+    if (jState.quickRecordOpen) {
+      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+    }
+  }
+
+  async function captureQuickRecordScreenshot() {
+    const qr = jState.quickRecord;
+    const did = String(qr.device_id || "").trim();
+    if (!did) {
+      qr.error = "Select a registered phone before capturing a screenshot.";
+      renderQuickRecord();
+      return;
+    }
+    qr.capturing = true;
+    qr.error = "";
+    renderQuickRecord();
+    try {
+      const att = await api("journal/capture-screenshot", { device_id: did });
+      qr.attachments = [...(qr.attachments || []), att];
+      sfx("ui", "note_logged");
+      notify(`Captured screenshot ${att.filename || "screenshot.png"}.`);
+    } catch (err) {
+      qr.error = err?.message || "Could not capture phone screenshot.";
+      notify(qr.error, true);
+    } finally {
+      qr.capturing = false;
+      renderQuickRecord();
+    }
+  }
+
+  async function saveQuickRecord() {
+    const qr = jState.quickRecord;
+    if (qr.busy) return;
+    const activity = String(qr.activity || "").trim();
+    if (!activity) {
+      qr.error = "Enter an activity description.";
+      renderQuickRecord();
+      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+      return;
+    }
+    const devId = String(qr.device_id || "").trim();
+    const dev = mergeDeviceOptions().find((d) => d.id === devId);
+    const occRaw = String(qr.occurred_at || "").trim();
+    const occIso = occRaw ? datetimeLocalToIso(occRaw) : "";
+    saveQuickRecordPrefs({ device_id: devId, app_name: qr.app_name || "" });
+    qr.busy = true;
+    qr.error = "";
+    renderQuickRecord();
+    try {
+      await api("journal/manual", {
+        activity,
+        device_id: devId,
+        device_label: dev?.label || "",
+        app_name: String(qr.app_name || "").trim(),
+        note: String(qr.note || "").trim(),
+        ...(occIso ? { occurred_at: occIso, started_at: occIso, finished_at: occIso, retrospective: true } : {}),
+        origin_class: "manual_observation",
+        evidence_refs: Array.isArray(qr.attachments) ? qr.attachments : [],
+      });
+      qr.activity = "";
+      qr.note = "";
+      qr.occurred_at = "";
+      qr.attachments = [];
+      sfx("ui", "note_logged");
+      notify(occIso ? "Retrospective activity recorded." : "Activity recorded.");
+      await loadJournal();
+      renderAll();
+      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+    } catch (err) {
+      qr.error = err?.message || "Could not save activity.";
+      notify(qr.error, true);
+    } finally {
+      qr.busy = false;
+      renderQuickRecord();
+    }
+  }
+
+  function copySelectedRowsAsTsv() {
+    const rowsToCopy = jState.selectedIds.size > 0
+      ? jState.entries.filter((e) => jState.selectedIds.has(e.id))
+      : (jState.focusedEntryId ? [findEntryById(jState.focusedEntryId)].filter(Boolean) : []);
+    if (!rowsToCopy.length) return false;
+    const cols = visibleColumns();
+    const tsv = formatRowsAsTsv(rowsToCopy, cols, {
+      displayId,
+      formatTs: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
+      activity: effActivity,
+      outcome: effOutcome,
+      note: effNote,
+      stateLabel: (entry) => statePillInfo(entry)?.label || entry?.run_outcome || "",
+    });
+    if (!tsv) return false;
+    const count = rowsToCopy.length;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(tsv)
+        .then(() => notify(`Copied ${count} ${count === 1 ? "row" : "rows"} as TSV.`))
+        .catch(() => notify("Clipboard unavailable.", true));
+    } else {
+      notify("Clipboard unavailable.", true);
+    }
+    return true;
+  }
+
+  function startInlineNoteEdit(entryId, cellEl) {
+    const entry = findEntryById(entryId);
+    if (!entry || !cellEl) return;
+    if (effRetracted(entry)) {
+      notify("Cannot edit notes on a removed entry.", true);
+      return;
+    }
+    if (cellEl.querySelector(".ov-notes-inline-input")) return;
+    const originalNote = String(effNote(entry) || "");
+    const prevHtml = cellEl.innerHTML;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "ov-notes-inline-input";
+    input.maxLength = 4000;
+    input.value = originalNote;
+    input.setAttribute("aria-label", `Edit notes for ${displayId(entry)}`);
+    cellEl.innerHTML = "";
+    cellEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const restore = () => {
+      if (cellEl.isConnected) cellEl.innerHTML = prevHtml;
+    };
+    const commit = async () => {
+      if (finished) return;
+      finished = true;
+      const nextNote = input.value.trim();
+      if (nextNote === originalNote.trim()) {
+        restore();
+        return;
+      }
+      input.disabled = true;
+      try {
+        await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/amend`, {
+          reason: "Inline notes edit",
+          practitioner_note: nextNote,
+          note: nextNote,
+          expected_revision: latestRevisionOf(entry),
+        });
+        sfx("ui", "note_logged");
+        notify(`Saved new note version for ${displayId(entry)}.`);
+        await loadJournal();
+        renderAll();
+      } catch (err) {
+        restore();
+        if (err?.status === 409) {
+          notify("Entry was updated elsewhere (revision conflict). Reloaded latest.", true);
+          await loadJournal();
+          renderAll();
+        } else {
+          notify(err?.message || "Could not update notes.", true);
+        }
+      }
+    };
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        finished = true;
+        restore();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (!finished) void commit();
+    });
   }
 
   function renderGtdPanel() {
@@ -1921,6 +2229,7 @@ export function createJournalWorkspace({
     renderCtxBar();
     renderToolbar();
     renderGtdPanel();
+    renderQuickRecord();
     renderWhereDrawer();
     renderClockBanner();
     if (jState.exportOpen) {
@@ -1957,6 +2266,7 @@ export function createJournalWorkspace({
       exportOpen: Boolean(jState.exportOpen),
       settingsOpen: Boolean(jState.settingsOpen),
       filtersOpen: Boolean(jState.filtersOpen),
+      quickRecordOpen: Boolean(jState.quickRecordOpen),
       activeFilterCount: countActiveFilters(),
       searchValue: jState.filters.search || "",
     });
@@ -2299,6 +2609,11 @@ export function createJournalWorkspace({
               ${sessions.map((s) => `<option value="${esc(s.id)}"${s.id === ec.session_id ? " selected" : ""}>${esc(s.name || s.id)}</option>`).join("")}
             </select>
           </div>
+        ` : ec.scope === "filtered" ? `
+          <div class="ov-form-field">
+            <label>Active filters applied</label>
+            <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active — exports all entries in current record scope.")}</div>
+          </div>
         ` : ec.scope === "date_range" ? `
           <div class="ov-form-grid">
             <div class="ov-form-field">
@@ -2514,6 +2829,8 @@ export function createJournalWorkspace({
       { id: "view-ledger", section: "Views", label: "Switch to Ledger view", run: () => switchViewMode("ledger") },
       { id: "view-runs", section: "Views", label: "Switch to Run-Step outline", run: () => switchViewMode("runs") },
       { id: "view-apps", section: "Views", label: "Switch to App-Grouped view", run: () => switchViewMode("apps") },
+      { id: "quick-record", section: "Actions", label: "Toggle quick record bar", hint: "Shift+M", run: () => toggleQuickRecord() },
+      { id: "copy-tsv", section: "Actions", label: "Copy selected rows as TSV", hint: "Ctrl+C", run: () => copySelectedRowsAsTsv() },
       { id: "manual", section: "Actions", label: "Add manual note…", run: () => openModal({ type: "manual" }) },
       { id: "insp", section: "Layout", label: "Toggle entry inspector", hint: "\\", run: () => toggleInspector() },
       { id: "where", section: "Layout", label: "Toggle filter query box", hint: "Ctrl+L", run: () => toggleWhereDrawer() },
@@ -3781,6 +4098,10 @@ export function createJournalWorkspace({
       if (actionBtn) {
         const act = actionBtn.dataset.ovAction;
         if (act === "open-manual") openModal({ type: "manual" });
+        else if (act === "toggle-quick-record") {
+          toggleQuickRecord();
+          return;
+        }
         else if (act === "toggle-filters-pop") {
           jState.filtersOpen = !jState.filtersOpen;
           renderFiltersPopover();
@@ -4135,6 +4456,35 @@ export function createJournalWorkspace({
         return;
       }
 
+      const qrChip = target.closest("[data-ov-qr-chip]");
+      if (qrChip) {
+        jState.quickRecord.activity = qrChip.dataset.ovQrChip || "";
+        jState.quickRecord.error = "";
+        renderQuickRecord();
+        requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+        return;
+      }
+      if (target.closest("[data-ov-qr-capture]")) {
+        void captureQuickRecordScreenshot();
+        return;
+      }
+      const qrRem = target.closest("[data-ov-qr-remove-att]");
+      if (qrRem) {
+        const idx = Number(qrRem.dataset.ovQrRemoveAtt);
+        if (Number.isInteger(idx) && idx >= 0) {
+          jState.quickRecord.attachments = (jState.quickRecord.attachments || []).filter((_, i) => i !== idx);
+          renderQuickRecord();
+        }
+        return;
+      }
+      const editNoteBtn = target.closest("[data-ov-edit-note]");
+      if (editNoteBtn) {
+        e.stopPropagation();
+        const cell = editNoteBtn.closest("td.ov-notes-cell");
+        if (cell) startInlineNoteEdit(editNoteBtn.dataset.ovEditNote, cell);
+        return;
+      }
+
       const expScope = target.closest("[data-ov-exp-scope]");
       if (expScope) {
         jState.exportConfig.scope = expScope.dataset.ovExpScope;
@@ -4211,6 +4561,12 @@ export function createJournalWorkspace({
     });
 
     mount.addEventListener("dblclick", (e) => {
+      const notesCell = e.target.closest("td.ov-notes-cell[data-ov-notes-entry]");
+      if (notesCell && !e.target.closest("input, textarea, button")) {
+        e.stopPropagation();
+        startInlineNoteEdit(notesCell.dataset.ovNotesEntry, notesCell);
+        return;
+      }
       if (e.target.closest("select, option, input, textarea, button, a, label, [data-j-ev-chip]")) return;
       const row = e.target.closest("[data-ov-row]");
       if (!row) return;
@@ -4224,7 +4580,15 @@ export function createJournalWorkspace({
 
     mount.addEventListener("change", (e) => {
       const t = e.target;
-      if (t.id === "ov-flt-device") {
+      if (t.id === "ov-qr-device") {
+        jState.quickRecord.device_id = t.value || "";
+        saveQuickRecordPrefs({ device_id: jState.quickRecord.device_id, app_name: jState.quickRecord.app_name || "" });
+        const capBtn = getMount()?.querySelector("#ov-qr-capture");
+        if (capBtn) capBtn.disabled = !jState.quickRecord.device_id || Boolean(jState.quickRecord.capturing) || Boolean(jState.quickRecord.busy);
+      } else if (t.id === "ov-qr-occurred") {
+        jState.quickRecord.occurred_at = t.value || "";
+        renderQuickRecord();
+      } else if (t.id === "ov-flt-device") {
         jState.filters.device_id = t.value || "";
         jState.exportConfig.device_id = t.value || "";
         applyClientFilters();
@@ -4346,6 +4710,19 @@ export function createJournalWorkspace({
     });
 
     mount.addEventListener("input", (e) => {
+      if (e.target.id === "ov-qr-app") {
+        jState.quickRecord.app_name = e.target.value || "";
+        saveQuickRecordPrefs({ device_id: jState.quickRecord.device_id || "", app_name: jState.quickRecord.app_name });
+        return;
+      }
+      if (e.target.id === "ov-qr-activity") {
+        jState.quickRecord.activity = e.target.value || "";
+        return;
+      }
+      if (e.target.id === "ov-qr-note") {
+        jState.quickRecord.note = e.target.value || "";
+        return;
+      }
       if (e.target.id === "ov-flt-search") {
         jState.filters.search = e.target.value || "";
         clearTimeout(searchTimer);
@@ -4360,6 +4737,11 @@ export function createJournalWorkspace({
     });
 
     mount.addEventListener("submit", (e) => {
+      if (e.target.closest("#ov-qr-form")) {
+        e.preventDefault();
+        void saveQuickRecord();
+        return;
+      }
       const form = e.target.closest("#ov-insp-review-form");
       if (form) {
         e.preventDefault();
@@ -4550,6 +4932,8 @@ export function createJournalWorkspace({
         renderCmdPalette();
       },
       toggleWhere: toggleWhereDrawer,
+      toggleQuickRecord,
+      copyRowsTsv: copySelectedRowsAsTsv,
       toggleInspector,
       stepRow: moveGridFocus,
       toggleFocusedSelection: () => {

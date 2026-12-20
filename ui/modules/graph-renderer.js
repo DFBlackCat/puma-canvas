@@ -1,6 +1,6 @@
 import { appColorFor, phoneSpectrumColor } from "/modules/app-colors.js";
 import { manualActivity } from "/modules/manual-activity.js";
-import {assignedLaneRole} from "/modules/phone-roles.js";
+import { assignedLaneRole, roleColorFor } from "/modules/phone-roles.js";
 import { blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
 import { evaluateLongRunningState, syncLongRunFloat } from "/modules/run-overlay.js";
@@ -374,13 +374,17 @@ export function createGraphRenderer({
     const rolePills = roles.map((r) => {
       const did = roleBindings[r.id] || "";
       const dev = deviceById(did);
-      const col = dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1";
       const planRole = (state.scenario.phone_roles || []).find(row => row.role_id === bp.scenario_role_ids?.[r.id]);
+      const roleColor = planRole
+        ? roleColorFor(planRole.role_id, state.scenario.phone_roles)
+        : roleColorFor(r.id, roles);
+      const col = roleColor || (dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1");
       const handset = dev ? phoneDisplayName(dev,state.devices) : "No assigned phone";
       const lbl = planRole ? `${planRole.label} · ${handset}` : dev ? handset : `Map ${r.label}`;
       const text=esc(roles.length > 1 ? `${r.label}: ${lbl}` : lbl);
       const dot=`<span class="ic-dot" style="background-color:${esc(col)}"></span>`;
-      return `<button type="button" class="ic-bp-pill ic-node-phone-picker" data-assign-blueprint-role="${esc(r.id)}" data-bp-node-id="${esc(n.id)}" aria-haspopup="menu" aria-label="${esc("Select phone for " + (planRole?.label || r.label || r.id))}" title="${esc(lbl)} · Click to select phone">${dot}<span>${text}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button>`;
+      const accentStyle = ` style="border-color:${esc(roleColor)};background:color-mix(in srgb,${esc(roleColor)} 10%,transparent);"`;
+      return `<button type="button" class="ic-bp-pill ic-node-phone-picker" data-assign-blueprint-role="${esc(r.id)}" data-bp-node-id="${esc(n.id)}" data-role-color="${esc(roleColor)}"${accentStyle} aria-haspopup="menu" aria-label="${esc("Select phone for " + (planRole?.label || r.label || r.id))}" title="${esc(lbl)} · Click to select phone">${dot}<span>${text}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button>`;
     });
     const paramValues = bp.param_values || {};
     const paramPills = (snap.exposed_params || []).slice(0, density === "technical" ? 4 : 2).map((p) => {
@@ -1355,6 +1359,7 @@ export function createGraphRenderer({
       nodeExecSig,
       edges,
       [...labels],
+      state.scenario.phone_roles || [],
       roster.map(d => [d.id, colorOfPhone(d.id), recordedPhoneStatus(d)]),
       spectrumIds,
       state.phoneLanePlacement,
@@ -1390,7 +1395,13 @@ export function createGraphRenderer({
       const other = Boolean(laneId && laneId === n.target_device_id);
       const nodePhones = projectionPhones(n);
       const primaryPhoneId = laneId || nodePhones[0] || "";
-      const phoneColor = primaryPhoneId ? colorOfPhone(primaryPhoneId) : "#94a3b8";
+      const nodeRole = other
+        ? ((state.scenario.phone_roles || []).find((r) => r.role_id === n.target_device_role_id)
+          || (laneId ? assignedLaneRole(state.scenario, laneId) : null))
+        : ((state.scenario.phone_roles || []).find((r) => r.role_id === n.device_role_id)
+          || (primaryPhoneId ? assignedLaneRole(state.scenario, primaryPhoneId) : null));
+      const roleColor = nodeRole ? roleColorFor(nodeRole.role_id, state.scenario.phone_roles) : "";
+      const phoneColor = roleColor || (primaryPhoneId ? colorOfPhone(primaryPhoneId) : "#94a3b8");
       const phones = nodePhones.map(id => labels.get(id) || id);
       const device = other ? "Receiving phone · observation not established" : phones.join(" · ") || "No phone assigned";
       const manual = manualActivity(n);
@@ -1409,9 +1420,13 @@ export function createGraphRenderer({
       const bpStepPillHtml = isBpStep
         ? `<span class="ic-bp-step-pill" title="Step inside blueprint '${esc(n._bpParentName)}'" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.01em;background:var(--ic-surface-subtle, var(--ic-surface-muted));color:var(--ic-text-secondary, var(--ic-text));border:1px solid var(--ic-border);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">BP · ${esc(shortBpName)}</span>`
         : "";
+      const roleChipHtml = nodeRole
+        ? `<span class="ic-role-chip" data-role-id="${esc(nodeRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;color:${esc(roleColor)};border:1px solid ${esc(roleColor)};background:color-mix(in srgb,${esc(roleColor)} 10%,transparent);">${esc(nodeRole.label)}</span>`
+        : "";
       const badgesHtml = `<span class="ic-projection-badges">` +
         `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
         (phoneStepNum ? `<span class="ic-phone-step-num" title="Step ${phoneStepNum} on this phone">#${phoneStepNum}</span>` : "") +
+        roleChipHtml +
         (other ? `<span class="ic-bp-step-pill is-receiving-pill" title="Target/receiving phone — action runs on the sender handset; observation on this phone is not established">Receiving</span>` : "") +
         bpStepPillHtml +
         delayHtml +
@@ -1526,7 +1541,12 @@ export function createGraphRenderer({
       const tracksHtml = orderedIds.map((id) => {
         const phone = devices.get(id);
         const name = labels.get(id) || id;
-        const color = colorOfPhone(id);
+        const laneRole = assignedLaneRole(state.scenario, id);
+        const laneRoleColor = laneRole ? roleColorFor(laneRole.role_id, state.scenario.phone_roles) : "";
+        const color = laneRoleColor || colorOfPhone(id);
+        const laneRoleChip = laneRole
+          ? `<span class="ic-role-chip" data-role-id="${esc(laneRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;color:${esc(laneRoleColor)};border:1px solid ${esc(laneRoleColor)};background:color-mix(in srgb,${esc(laneRoleColor)} 10%,transparent);">${esc(laneRole.label)}</span>`
+          : "";
         const tc = getTrackControl(id);
         const trackStateCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
         const cells = [];
@@ -1550,9 +1570,9 @@ export function createGraphRenderer({
           `<button type="button" class="ic-tl-track-ctrl ic-tl-lock-btn" data-lane-lock="${esc(id)}" aria-pressed="${Boolean(tc.locked)}" title="${tc.locked ? "Unlock phone track" : "Lock phone track (prevent edits/moves)"}" aria-label="${tc.locked ? "Unlock" : "Lock"} ${esc(name)} track">${lockIconSvg(tc.locked)}</button>` +
           `<button type="button" class="ic-tl-track-ctrl ic-tl-mute-btn" data-lane-mute="${esc(id)}" aria-pressed="${Boolean(tc.muted)}" title="${tc.muted ? "Unmute phone track" : "Mute phone track (mark skipped)"}" aria-label="${tc.muted ? "Unmute" : "Mute"} ${esc(name)} track">M</button>` +
         `</div>`;
-        return `<section class="ic-phone-lane ic-timeline-track${trackStateCls}"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${color};grid-template-columns:${colTemplate}">` +
-          `<div class="ic-phone-lane-head">` +
-            `<h3><span class="ic-phone-lane-dot" aria-hidden="true"></span><span>${esc(name)}</span></h3>` +
+        return `<section class="ic-phone-lane ic-timeline-track${trackStateCls}"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${esc(color)};grid-template-columns:${colTemplate}">` +
+          `<div class="ic-phone-lane-head"${laneRoleColor ? ` style="border-left:4px solid ${esc(laneRoleColor)};"` : ""}>` +
+            `<h3><span class="ic-phone-lane-dot" style="background:${esc(color)}" aria-hidden="true"></span><span>${esc(name)}</span>${laneRoleChip}</h3>` +
             `<span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>` +
             (tc.muted ? `<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>` : "") +
             `<div class="ic-phone-lane-actions">` +
@@ -1693,8 +1713,12 @@ export function createGraphRenderer({
       const app = state.apps[n.app_id];
       const appLabel = app ? app.name : (n.kind === "action" ? n.app_id : n.kind.toUpperCase());
       const planRole = (state.scenario.phone_roles || []).find(r => r.role_id === n.device_role_id);
+      const roleColor = planRole ? roleColorFor(planRole.role_id, state.scenario.phone_roles) : "";
       const phoneLabel = (planRole ? planRole.label+" · " : "") + (dev ? phoneDisplayName(dev, state.devices) : "No phone");
-      const devColor = dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1";
+      const devColor = roleColor || (dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1");
+      const rolePillStyle = roleColor
+        ? ` style="border-color:${esc(roleColor)};background:color-mix(in srgb,${esc(roleColor)} 10%,transparent);"`
+        : "";
       const selCls = state.selectedNodes.has(n.id) ? " ic-selected" : "";
       const snapTarget = readSnapTarget();
       const snapCls = snapTarget?.nodeId === n.id ? (snapTarget.blocked ? " ic-snap-blocked" : " ic-snap-ready") : "";
@@ -1725,7 +1749,7 @@ export function createGraphRenderer({
           data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
           `<div class="ic-node-head">${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div></div>` +
-          `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
+          `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}"${roleColor ? ` data-role-color="${esc(roleColor)}"` : ""}${rolePillStyle} aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
           trackBadgeHtml +
           opNoteBadge +
@@ -1860,7 +1884,7 @@ export function createGraphRenderer({
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
         `<div class="ic-node-head">${compactHeadIcon}${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
         `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
-        `<button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}" aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
+        `<button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}"${roleColor ? ` data-role-color="${esc(roleColor)}"` : ""}${rolePillStyle} aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
         summaryHtml +
         versionHtml +
         techHtml +

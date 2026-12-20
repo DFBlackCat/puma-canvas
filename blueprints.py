@@ -660,7 +660,8 @@ _BUILTIN_BLUEPRINT_FILES = {
     "maps-route": "bp-builtin-maps-route",
     "whatsapp-send-check": "bp-builtin-message-lifecycle",
     "display-brightness": "bp-builtin-device-settings",
-    "two-phone-multi-app-workflow": "bp-builtin-two-phone-multi-app-workflow"
+    "two-phone-multi-app-workflow": "bp-builtin-two-phone-multi-app-workflow",
+    "operation_wear_demo": "bp-demo-operation-wear"
 }
 
 
@@ -729,6 +730,14 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
         and _has_actions("open_camera", "take_picture", "take_video")
     ):
         specs.append(_load_builtin_blueprint("two-phone-multi-app-workflow"))
+
+    if (
+        _has_actions("discord", "send_message", "reply_to_message", "attach_file", "delete_message", "get_messages")
+        and _has_actions("open_camera", "take_picture")
+        and _has_actions("files_by_google", "rename_file")
+        and _has_actions("google_chrome", "visit_url_new_tab")
+    ):
+        specs.append(_load_builtin_blueprint("operation_wear_demo"))
 
     return specs
 

@@ -366,6 +366,12 @@ dialog.ov-modal * {
   border-color: var(--ov-accent-border);
   color: var(--ov-accent);
 }
+.ov-btn-primary.is-active:hover:not(:disabled),
+.ov-btn-primary[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--ov-accent-btn-bg);
+  border-color: var(--ov-accent-btn-bg);
+  color: var(--ov-accent-ink);
+}
 .ov-btn-split-close {
   background: var(--ov-red-pill-bg);
   border: 1px solid var(--ov-red-border);
@@ -4063,4 +4069,173 @@ dialog.ov-modal textarea {
 }
 .ov-ts-stack .ov-ts-clean {
   white-space: nowrap;
+}
+
+/* v0.7.0 Quick Record bar & inline Notes editing */
+.ov-quick-record {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+}
+.ov-quick-record[hidden] {
+  display: none !important;
+}
+.ov-qr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-qr-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ov-qr-title {
+  font-size: var(--ov-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ov-text-secondary);
+  white-space: nowrap;
+}
+.ov-qr-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+}
+.ov-qr-chip {
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-secondary);
+  font-size: var(--ov-text-xs);
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ov-qr-chip:hover {
+  background: var(--ov-bg-hover);
+  color: var(--ov-text-primary);
+}
+.ov-qr-chip.is-active {
+  border-color: var(--ov-accent-strong);
+  background: var(--ov-bg-hover);
+  color: var(--ov-accent);
+  font-weight: 600;
+}
+.ov-qr-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.ov-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ov-qr-field-dev {
+  flex: 0 1 160px;
+  min-width: 130px;
+}
+.ov-qr-field-app {
+  flex: 0 1 140px;
+  min-width: 115px;
+}
+.ov-qr-field-act {
+  flex: 2 1 230px;
+  min-width: 180px;
+}
+.ov-qr-field-note {
+  flex: 1 1 160px;
+  min-width: 130px;
+}
+.ov-qr-field-ts {
+  flex: 0 1 178px;
+  min-width: 162px;
+}
+.ov-qr-capture-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ov-qr-save-btn {
+  white-space: nowrap;
+}
+.ov-qr-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--ov-text-xs);
+}
+.ov-qr-chip-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.ov-qr-error {
+  color: var(--ov-bad);
+  font-weight: 500;
+}
+.ov-notes-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ov-notes-wrap .ov-notes-text,
+.ov-notes-wrap .ov-muted-cell {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ov-notes-edit-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ov-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.ov-notes-cell:hover .ov-notes-edit-btn,
+.ov-notes-cell:focus-within .ov-notes-edit-btn,
+.ov-grid-row.is-focused .ov-notes-edit-btn {
+  opacity: 0.85;
+}
+.ov-notes-edit-btn:hover {
+  opacity: 1;
+  color: var(--ov-accent);
+  border-color: var(--ov-border);
+  background: var(--ov-bg-hover);
+}
+.ov-notes-inline-input {
+  width: 100%;
+  min-width: 100px;
+  padding: 3px 6px;
+  border: 1px solid var(--ov-accent-strong);
+  border-radius: 4px;
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-primary);
+  font-family: inherit;
+  font-size: var(--ov-text-sm);
 }

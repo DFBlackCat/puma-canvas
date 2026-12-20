@@ -106,6 +106,7 @@ SERVE = {
     "/journal/lightbox.js": ("journal/lightbox.js", "text/javascript"),
     "/journal/inspector.js": ("journal/inspector.js", "text/javascript"),
     "/journal/shortcuts.js": ("journal/shortcuts.js", "text/javascript"),
+    "/journal/quick-record.js": ("journal/quick-record.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
@@ -1831,6 +1832,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(farm_domain.log_activity(str(body.get("device_id") or ""), body), 201)
         elif route == "/api/journal/manual":
             self._json(journal_store.add_manual_entry(body), 201)
+        elif route == "/api/journal/capture-screenshot":
+            if not isinstance(body, dict):
+                raise ValueError("Provide a JSON object with device_id.")
+            raw_did = body.get("device_id")
+            if not isinstance(raw_did, str) or not raw_did.strip():
+                self._json({"error": "Provide a registered device_id."}, 400)
+                return
+            try:
+                att = journal_store.capture_phone_screenshot(raw_did.strip())
+            except journal_store.ScreenshotCaptureError as err:
+                self._json({"error": str(err)}, err.status_code)
+                return
+            self._json(att, 201)
         elif route == "/api/journal/query":
             self._json(journal_store.query_entries(body), 200)
         elif route == "/api/journal/bind-session":
@@ -1884,6 +1898,26 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(f"Journal export field '{name}' must be a list of strings.")
                 return val
 
+            def _opt_bool(val: object, default: bool = True) -> bool:
+                if val is None:
+                    return default
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, (int, str)):
+                    norm = str(val).strip().lower()
+                    if norm in {"1", "true", "yes"}:
+                        return True
+                    if norm in {"0", "false", "no"}:
+                        return False
+                raise ValueError("Journal export boolean filter fields must be true or false.")
+
+            def _opt_dict(val: object, name: str) -> dict | None:
+                if val is None:
+                    return None
+                if not isinstance(val, dict):
+                    raise ValueError(f"Journal export field '{name}' must be a JSON object.")
+                return val
+
             tz_raw = (
                 body.get("tz_name") if "tz_name" in body
                 else body.get("timezone") if "timezone" in body
@@ -1891,9 +1925,12 @@ class Handler(BaseHTTPRequestHandler):
             )
             from_raw = body.get("from_iso") if "from_iso" in body else body.get("from")
             to_raw = body.get("to_iso") if "to_iso" in body else body.get("to")
+            where_raw = body.get("where_clause") if "where_clause" in body else body.get("where")
             req_srun = _opt_str(body.get("scenario_run_id"))
             req_sruns = _opt_str_list(body.get("scenario_run_ids"), "scenario_run_ids")
             req_devs = _opt_str_list(body.get("device_ids"), "device_ids")
+            req_apps = _opt_str_list(body.get("app_ids"), "app_ids")
+            req_outcomes = _opt_str_list(body.get("outcomes"), "outcomes")
             req_formats = body.get("formats")
             fname, mime, data = export.export_journal_bundle(
                 scope=_opt_str(body.get("scope")),
@@ -1907,6 +1944,23 @@ class Handler(BaseHTTPRequestHandler):
                 entry_ids=body.get("entry_ids"),
                 from_iso=_opt_str(from_raw),
                 to_iso=_opt_str(to_raw),
+                search=_opt_str(body.get("search")),
+                where_clause=_opt_str(where_raw),
+                record_scope=_opt_str(body.get("record_scope")) or "effective_only",
+                outcome=_opt_str(body.get("outcome")),
+                outcomes=req_outcomes,
+                entry_kind=_opt_str(body.get("entry_kind")),
+                origin_class=_opt_str(body.get("origin_class")),
+                has_screenshot=_opt_bool(body.get("has_screenshot"), default=False),
+                include_system_audit=_opt_bool(body.get("include_system_audit"), default=True),
+                include_retracted=_opt_bool(body.get("include_retracted"), default=True),
+                include_archived_epochs=_opt_bool(body.get("include_archived_epochs"), default=True),
+                app_id=_opt_str(body.get("app_id")),
+                app_ids=req_apps,
+                triage=_opt_str(body.get("triage")),
+                col_filters=_opt_dict(body.get("col_filters"), "col_filters"),
+                active_filters=_opt_dict(body.get("active_filters"), "active_filters"),
+                sort_mode=_opt_str(body.get("sort_mode")) or "physical",
             )
             receipt = None
             if isinstance(req_formats, list) and any(

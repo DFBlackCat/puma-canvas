@@ -38,6 +38,7 @@ export function renderBarOne({
   exportOpen = false,
   settingsOpen = false,
   filtersOpen = false,
+  quickRecordOpen = false,
   activeFilterCount = 0,
   searchValue = "",
 } = {}) {
@@ -104,7 +105,7 @@ export function renderBarOne({
     </div>
 
     <div class="ov-bar-1-right">
-      <button type="button" class="ov-btn ov-btn-primary" data-ov-action="open-manual">+ Add note</button>
+      <button type="button" class="ov-btn ov-btn-primary${quickRecordOpen ? " is-active" : ""}" id="ov-record-activity-btn" data-ov-action="toggle-quick-record" aria-pressed="${quickRecordOpen ? "true" : "false"}" title="Quick record manual activity (Shift+M)">Record activity</button>
       <button type="button" class="ov-btn${exportOpen ? " is-active" : ""}" data-ov-action="toggle-export" aria-pressed="${exportOpen ? "true" : "false"}">Export</button>
       <button type="button" class="ov-btn${inspectorOpen ? " is-active" : ""}" data-ov-action="toggle-inspector" aria-pressed="${inspectorOpen ? "true" : "false"}" title="Show or hide entry inspector (\\)">${inspectorIconSvg}<span>Inspector</span></button>
       <button type="button" class="ov-btn${settingsOpen ? " is-active" : ""}" data-ov-action="toggle-settings" aria-expanded="${settingsOpen ? "true" : "false"}" title="View, layout, and display options">${viewIconSvg}<span>View ▾</span></button>
