@@ -13,6 +13,12 @@ import threading
 from typing import Any, Iterator
 
 from puma_canvas.compatibility.diagnostics import diagnose_failure
+from puma_canvas.compatibility.matrix import (
+    ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES,
+    CHROME_124_UA_MASKING_NOTE,
+    MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES,
+    get_preparation_compatibility_entries,
+)
 
 _ADAPTER_LOCK = threading.RLock()
 
@@ -82,8 +88,16 @@ CHROME_124_COMPATIBILITY_NOTES: dict[str, Any] = {
     "eea_ad_privacy_note": (
         "Chrome 124 EEA ad-privacy dialogs expose both no_button ('No thanks') and "
         "ack_button ('Turn it on'). The runtime adapter prefers no_button ('No thanks') "
-        "over ack_button ('Turn it on') when allow_fre_dismiss or the Chrome 124 adapter is active."
+        "and never automatically clicks ack_button ('Turn it on')."
     ),
+    "ua_masking_note": CHROME_124_UA_MASKING_NOTE["summary"],
+    "ua_masked_token": CHROME_124_UA_MASKING_NOTE["masked_token"],
+}
+
+ENVIRONMENT_PREPARATION_NOTES: dict[str, dict[str, Any]] = {
+    "mediastore_scan_file": MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES,
+    "android15_contacts_empty_stdout": ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES,
+    "chrome_124_ua_masking": CHROME_124_UA_MASKING_NOTE,
 }
 
 _CHROME_FRE_INDICATORS: tuple[tuple[str, str], ...] = (
@@ -555,6 +569,7 @@ def apply_runtime_adapters(
 
 __all__ = [
     "ANDROID15_BRIGHTNESS_SLIDER_COMBINED",
+    "ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES",
     "ANDROID15_DISPLAY_ENTRY_COMBINED",
     "ANDROID15_DISPLAY_TOOLBAR_COMBINED",
     "ANDROID15_SETTINGS_SEARCH_BAR_COMBINED",
@@ -563,14 +578,18 @@ __all__ = [
     "AdapterContext",
     "CHROME_124_COMPATIBILITY_NOTES",
     "CHROME_124_TAB_OVERVIEW_XPATHS",
+    "CHROME_124_UA_MASKING_NOTE",
     "CHROME_124_VERIFIED_SELECTORS",
     "CHROME_FRE_DISMISS_XPATH",
     "CHROME_NO_BUTTON_XPATH",
+    "ENVIRONMENT_PREPARATION_NOTES",
     "GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES",
     "GOOGLE_MAPS_ENGLISH_SELECTORS",
     "GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH",
+    "MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES",
     "SETTINGS_FLOW_SELECTORS",
     "apply_runtime_adapters",
     "detect_chrome_fre",
+    "get_preparation_compatibility_entries",
     "inspect_google_maps_locale",
 ]

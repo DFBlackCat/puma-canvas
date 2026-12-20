@@ -844,6 +844,41 @@ def create_disposable_avd(
     return info
 
 
+def assert_disposable_avd_target(
+    name: str,
+    *,
+    action: str = "operation",
+    disposable: bool = True,
+    allow_non_disposable: bool = False,
+) -> str:
+    """Validate that an AVD target is disposable and never a protected host AVD.
+
+    Protected AVDs such as ``Medium_Phone_API_35`` are always hard-refused inside
+    disposable helper paths, regardless of ``allow_non_disposable``.
+    """
+    safe_name = _validate_avd_name(name, allow_protected=False)
+    if not disposable and not allow_non_disposable:
+        raise AvdSafetyError(
+            f"Refusing {action} on non-disposable AVD '{safe_name}' without explicit authorisation."
+        )
+    return safe_name
+
+
+def _should_omit_snapshot_save(
+    *,
+    disposable: bool,
+    save_snapshot: bool | None,
+    no_snapshot_save: bool | None,
+) -> bool:
+    if no_snapshot_save is not None:
+        return bool(no_snapshot_save)
+    if save_snapshot is False:
+        return True
+    if disposable and save_snapshot is not True:
+        return True
+    return False
+
+
 def build_start_command(
     name: str,
     *,
@@ -851,14 +886,22 @@ def build_start_command(
     headless: bool = True,
     gpu_mode: str = "swiftshader_indirect",
     no_snapshot_load: bool = True,
+    disposable: bool = False,
+    save_snapshot: bool | None = None,
+    no_snapshot_save: bool | None = None,
     writable_system: bool = False,
     emulator_path: str | Path | None = None,
     extra_args: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
-    """Construct the ``emulator`` command list for launching a disposable AVD."""
+    """Construct the ``emulator`` command list for launching a disposable AVD.
+
+    Always appends ``-no-snapshot-save`` by default when ``disposable=True`` or
+    ``save_snapshot=False`` so laboratory baselines are not mutated on exit.
+    """
     safe_name = _validate_avd_name(name)
     valid_port = validate_emulator_port(port)
     exe = str(emulator_path) if emulator_path else "emulator"
+    extra_list = [str(arg) for arg in (extra_args or ())]
     cmd = [
         exe,
         "-avd",
@@ -874,11 +917,47 @@ def build_start_command(
         cmd.append("-no-window")
     if no_snapshot_load:
         cmd.append("-no-snapshot-load")
+    if _should_omit_snapshot_save(
+        disposable=disposable,
+        save_snapshot=save_snapshot,
+        no_snapshot_save=no_snapshot_save,
+    ) and "-no-snapshot-save" not in extra_list:
+        cmd.append("-no-snapshot-save")
     if writable_system:
         cmd.append("-writable-system")
-    if extra_args:
-        cmd.extend(str(arg) for arg in extra_args)
+    if extra_list:
+        cmd.extend(extra_list)
     return cmd
+
+
+def build_disposable_start_command(
+    name: str,
+    *,
+    port: int = DEFAULT_EMULATOR_PORT,
+    headless: bool = True,
+    gpu_mode: str = "swiftshader_indirect",
+    no_snapshot_load: bool = True,
+    save_snapshot: bool | None = False,
+    no_snapshot_save: bool | None = None,
+    writable_system: bool = False,
+    emulator_path: str | Path | None = None,
+    extra_args: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Build a launch command for a disposable Farm AVD with ``-no-snapshot-save`` enabled."""
+    safe_name = assert_disposable_avd_target(name, action="disposable launch", disposable=True)
+    return build_start_command(
+        safe_name,
+        port=port,
+        headless=headless,
+        gpu_mode=gpu_mode,
+        no_snapshot_load=no_snapshot_load,
+        disposable=True,
+        save_snapshot=save_snapshot,
+        no_snapshot_save=no_snapshot_save,
+        writable_system=writable_system,
+        emulator_path=emulator_path,
+        extra_args=extra_args,
+    )
 
 
 def build_adb_command(
@@ -915,12 +994,30 @@ def build_snapshot_command(
     *,
     port: int = DEFAULT_EMULATOR_PORT,
     adb_path: str | Path | None = None,
+    avd_name: str = "",
+    disposable: bool | None = None,
+    authorised: bool = False,
 ) -> list[str]:
-    """Construct an ``adb emu avd snapshot <action>`` command list."""
+    """Construct an ``adb emu avd snapshot <action>`` command list.
+
+    Refuses mutating snapshot actions against protected AVDs (including
+    ``Medium_Phone_API_35``) or non-disposable targets without explicit authorisation.
+    """
     act = str(action or "").strip().lower()
     if act == "list":
         return build_adb_command(["emu", "avd", "snapshot", "list"], port=port, adb_path=adb_path)
     if act in {"save", "load", "delete"}:
+        if avd_name:
+            assert_disposable_avd_target(
+                avd_name,
+                action=f"snapshot {act}",
+                disposable=disposable is not False,
+                allow_non_disposable=authorised,
+            )
+        elif disposable is False and not authorised:
+            raise AvdSafetyError(
+                f"Refusing snapshot {act} on a non-disposable emulator without explicit authorisation."
+            )
         snap = _validate_snapshot_name(name)
         return build_adb_command(
             ["emu", "avd", "snapshot", act, snap],
@@ -1018,6 +1115,9 @@ def start_avd(
     timeout_s: float = 180.0,
     gpu_mode: str = "swiftshader_indirect",
     no_snapshot_load: bool = True,
+    disposable: bool = True,
+    save_snapshot: bool | None = None,
+    no_snapshot_save: bool | None = None,
     writable_system: bool = False,
     min_free_ram_mb: int | None = None,
     sdk_root: str | Path | None = None,
@@ -1026,7 +1126,12 @@ def start_avd(
     extra_args: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Launch a disposable AVD with isolated ``ANDROID_AVD_HOME`` and wait for boot."""
-    safe_name = _validate_avd_name(name)
+    safe_name = assert_disposable_avd_target(
+        name,
+        action="launch",
+        disposable=disposable,
+        allow_non_disposable=False,
+    )
     valid_port = validate_emulator_port(port)
     farm_dir = _ensure_isolated_avd_home(avd_home, host_avd_home=host_avd_home)
     ini_path = _resolve_contained_child(farm_dir, f"{safe_name}.ini")
@@ -1075,6 +1180,9 @@ def start_avd(
         headless=headless,
         gpu_mode=gpu_mode,
         no_snapshot_load=no_snapshot_load,
+        disposable=disposable,
+        save_snapshot=save_snapshot,
+        no_snapshot_save=no_snapshot_save,
         writable_system=writable_system,
         emulator_path=emulator_path,
         extra_args=extra_args,
@@ -1190,6 +1298,8 @@ def start_avd(
         "log_path": str(actual_log_path),
         "environment_kind": "virtual",
         "isolated": True,
+        "disposable": bool(disposable),
+        "no_snapshot_save": "-no-snapshot-save" in cmd,
     }
 
 
@@ -1352,12 +1462,23 @@ def _run_emu_snapshot(
     port: int = DEFAULT_EMULATOR_PORT,
     sdk_root: str | Path | None = None,
     timeout_s: float = 60.0,
+    avd_name: str = "",
+    disposable: bool | None = None,
+    authorised: bool = False,
 ) -> str:
     sdk_path = _resolve_sdk_path(sdk_root)
     _, adb_path, _ = _tool_paths(sdk_path)
     if adb_path is None:
         raise AvdError("Android adb executable was not found.")
-    cmd = build_snapshot_command(action, name, port=port, adb_path=adb_path)
+    cmd = build_snapshot_command(
+        action,
+        name,
+        port=port,
+        adb_path=adb_path,
+        avd_name=avd_name,
+        disposable=disposable,
+        authorised=authorised,
+    )
     proc = _run_subprocess(cmd, timeout=timeout_s)
     combined = f"{proc.stdout}\n{proc.stderr}".strip()
     if proc.returncode != 0 or any(line.strip().startswith("KO:") for line in combined.splitlines()):
@@ -1436,10 +1557,22 @@ def save_snapshot(
     *,
     sdk_root: str | Path | None = None,
     timeout_s: float = 90.0,
+    avd_name: str = "",
+    disposable: bool | None = None,
+    authorised: bool = False,
 ) -> dict[str, Any]:
     """Save a named snapshot on a running emulator instance."""
     snap = _validate_snapshot_name(name)
-    output = _run_emu_snapshot("save", snap, port=port, sdk_root=sdk_root, timeout_s=timeout_s)
+    output = _run_emu_snapshot(
+        "save",
+        snap,
+        port=port,
+        sdk_root=sdk_root,
+        timeout_s=timeout_s,
+        avd_name=avd_name,
+        disposable=disposable,
+        authorised=authorised,
+    )
     return {
         "action": "save",
         "name": snap,
@@ -1456,16 +1589,39 @@ def load_snapshot(
     sdk_root: str | Path | None = None,
     timeout_s: float = 90.0,
     clock_reader: Any = None,
+    avd_name: str = "",
+    disposable: bool | None = None,
+    authorised: bool = False,
 ) -> dict[str, Any]:
     """Restore a named snapshot on a running emulator instance and record restore timing & clock delta."""
     snap = _validate_snapshot_name(name)
+    if avd_name:
+        assert_disposable_avd_target(
+            avd_name,
+            action="snapshot load",
+            disposable=disposable is not False,
+            allow_non_disposable=authorised,
+        )
+    elif disposable is False and not authorised:
+        raise AvdSafetyError(
+            "Refusing snapshot load on a non-disposable emulator without explicit authorisation."
+        )
     before_utc = ""
     after_utc = ""
     clock_delta_s: float | None = None
     if callable(clock_reader):
         before_utc = str(clock_reader() or "")
     t0 = time.monotonic()
-    output = _run_emu_snapshot("load", snap, port=port, sdk_root=sdk_root, timeout_s=timeout_s)
+    output = _run_emu_snapshot(
+        "load",
+        snap,
+        port=port,
+        sdk_root=sdk_root,
+        timeout_s=timeout_s,
+        avd_name=avd_name,
+        disposable=disposable,
+        authorised=authorised,
+    )
     restore_ms = int(round((time.monotonic() - t0) * 1000))
     if callable(clock_reader):
         after_utc = str(clock_reader() or "")
@@ -1496,10 +1652,22 @@ def delete_snapshot(
     *,
     sdk_root: str | Path | None = None,
     timeout_s: float = 30.0,
+    avd_name: str = "",
+    disposable: bool | None = None,
+    authorised: bool = False,
 ) -> dict[str, Any]:
     """Delete a named snapshot on a running emulator instance."""
     snap = _validate_snapshot_name(name)
-    output = _run_emu_snapshot("delete", snap, port=port, sdk_root=sdk_root, timeout_s=timeout_s)
+    output = _run_emu_snapshot(
+        "delete",
+        snap,
+        port=port,
+        sdk_root=sdk_root,
+        timeout_s=timeout_s,
+        avd_name=avd_name,
+        disposable=disposable,
+        authorised=authorised,
+    )
     return {
         "action": "delete",
         "name": snap,
@@ -1758,7 +1926,9 @@ __all__ = [
     "DEFAULT_SYSTEM_IMAGE_ID",
     "FARM_MARKER_FILENAME",
     "PROTECTED_AVD_NAMES",
+    "assert_disposable_avd_target",
     "build_adb_command",
+    "build_disposable_start_command",
     "build_service_payload",
     "build_snapshot_command",
     "build_start_command",

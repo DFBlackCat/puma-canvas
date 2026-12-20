@@ -199,6 +199,200 @@ def _default_noop(_ctx: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
+def verify_journal_records(
+    ctx: dict[str, Any],
+    *,
+    expected_manifest: dict[str, Any] | Any = None,
+    expected_sha256: str = "",
+    previous_epochs: set[str] | list[str] | None = None,
+    export_manifest: dict[str, Any] | None = None,
+    check_db: bool = True,
+    require_lifecycle_events: bool = False,
+) -> dict[str, Any]:
+    """Perform genuine Journal, manifest-hash, epoch, clock, and outcome verification.
+
+    Never blindly returns ``ok: True``: fails explicitly if a referenced entry
+    is missing or failed, if an expected-outcomes manifest hash was tampered
+    with, if an ``environment_epoch_id`` was reused across restores, if a clock
+    offset was marked stale/copied, or if export synthetic counts conflict.
+    """
+    issues: list[str] = []
+    artifacts = ctx.get("artifacts") if isinstance(ctx.get("artifacts"), dict) else {}
+    sc_art = artifacts.get("execute_scenario") if isinstance(artifacts.get("execute_scenario"), dict) else {}
+    restore_art = artifacts.get("restore_baseline") if isinstance(artifacts.get("restore_baseline"), dict) else {}
+
+    entry_id = str(sc_art.get("entry_id") or ctx.get("entry_id") or "").strip()
+    run_id = str(sc_art.get("run_id") or sc_art.get("scenario_run_id") or ctx.get("run_id") or "").strip()
+    prev_ep_set = {str(e).strip() for e in (previous_epochs or ()) if str(e).strip()}
+
+    step_outcomes: dict[str, int] = {"succeeded": 0, "failed": 0, "not_attempted": 0}
+    verified_entry: dict[str, Any] | None = None
+    lifecycle_events: list[dict[str, Any]] = []
+    observed_epoch = str(
+        restore_art.get("environment_epoch_id")
+        or sc_art.get("environment_epoch_id")
+        or ctx.get("environment_epoch_id")
+        or ""
+    ).strip()
+
+    # 1. Check epoch reuse across iterations / snapshot restores.
+    if observed_epoch and observed_epoch in prev_ep_set:
+        issues.append(f"Reused environment_epoch_id {observed_epoch!r} detected after snapshot restore.")
+
+    # 2. Check stale / copied clock offset markers.
+    if restore_art.get("copied_clock_offset") is True or restore_art.get("stale_clock_offset") is True:
+        issues.append("Stale copied clock_offset_ms detected after snapshot restore.")
+
+    # 3. Verify explicit step outcome passed by execute_scenario.
+    sc_outcome = str(sc_art.get("activity_outcome") or sc_art.get("outcome") or sc_art.get("state") or "").strip().lower()
+    if sc_art.get("ok") is False or sc_outcome in {"failed", "error", "negative_control_violated"}:
+        step_outcomes["failed"] += 1
+        issues.append(f"Scenario step reported failed outcome ({sc_outcome or 'ok=False'}).")
+    elif sc_outcome in {"not_attempted", "skipped", "pending", "cancelled"} or sc_art.get("attempted") is False:
+        step_outcomes["not_attempted"] += 1
+        issues.append(f"Scenario step was not attempted ({sc_outcome or 'attempted=False'}).")
+
+    # 4. Query SQLite journal_store when requested and available.
+    if check_db and (entry_id or run_id):
+        import journal_store as js
+        import workbench as wb
+
+        if entry_id:
+            with wb.transaction() as db:
+                row = db.execute(
+                    "SELECT id, seq, run_outcome, practitioner_outcome, device_epoch_id, parameters_json "
+                    "FROM journal_entries WHERE id = ?",
+                    (entry_id,),
+                ).fetchone()
+            if row is None:
+                issues.append(f"Journal entry '{entry_id}' missing from SQLite.")
+            else:
+                row_dict = dict(row)
+                params = json.loads(row_dict.get("parameters_json") or "{}")
+                prov_dims = params.get("provenance_dimensions") if isinstance(params.get("provenance_dimensions"), dict) else {}
+                dev_snap = params.get("device_snapshot") if isinstance(params.get("device_snapshot"), dict) else {}
+                row_outcome = str(row_dict.get("run_outcome") or "").strip().lower()
+                row_env = str(
+                    prov_dims.get("device_environment")
+                    or dev_snap.get("device_environment")
+                    or params.get("device_environment")
+                    or params.get("environment_kind")
+                    or ""
+                ).strip().lower()
+                row_serial = str(
+                    params.get("device_serial")
+                    or dev_snap.get("serial")
+                    or params.get("serial")
+                    or ""
+                ).strip().lower()
+                row_epoch = str(row_dict.get("device_epoch_id") or "").strip()
+                if not observed_epoch and row_epoch:
+                    observed_epoch = row_epoch
+                    if observed_epoch in prev_ep_set:
+                        issues.append(f"Reused environment_epoch_id {observed_epoch!r} detected on Journal entry '{entry_id}'.")
+                verified_entry = {
+                    "id": str(row_dict["id"]),
+                    "seq": int(row_dict["seq"]),
+                    "run_outcome": row_outcome,
+                    "practitioner_outcome": str(row_dict.get("practitioner_outcome") or ""),
+                    "device_environment": row_env,
+                    "device_epoch_id": row_epoch,
+                }
+                if row_serial.startswith("emulator-") and row_env == "physical":
+                    issues.append(f"Journal entry '{entry_id}' mislabelled emulator serial as physical.")
+                expected_env = str(ctx.get("environment_kind") or "").strip().lower()
+                if expected_env and row_env and row_env != expected_env:
+                    issues.append(
+                        f"Journal entry '{entry_id}' device_environment {row_env!r} != expected {expected_env!r}."
+                    )
+                if row_outcome in {"failed", "error", "negative_control_violated"}:
+                    step_outcomes["failed"] += 1
+                    issues.append(f"Journal entry '{entry_id}' recorded failure (run_outcome={row_outcome!r}).")
+                elif row_outcome in {"not_attempted", "skipped", "pending", "cancelled"}:
+                    step_outcomes["not_attempted"] += 1
+                    issues.append(f"Journal entry '{entry_id}' was not attempted (run_outcome={row_outcome!r}).")
+                else:
+                    step_outcomes["succeeded"] += 1
+
+        if run_id:
+            lifecycle_events = js.list_environment_lifecycle_events(run_id=run_id)
+            if require_lifecycle_events and not lifecycle_events:
+                issues.append(f"No environment lifecycle events recorded for run '{run_id}'.")
+            restore_epochs: set[str] = set(prev_ep_set)
+            for ev in lifecycle_events:
+                if ev.get("event_type") == "snapshot_restored":
+                    ep = str(ev.get("environment_epoch_id") or "").strip()
+                    if not ep:
+                        issues.append("snapshot_restored lifecycle event missing environment_epoch_id.")
+                    elif ep in restore_epochs:
+                        issues.append(f"snapshot_restored lifecycle event reused epoch {ep!r}.")
+                    else:
+                        restore_epochs.add(ep)
+                        if not observed_epoch:
+                            observed_epoch = ep
+            if expected_manifest is None:
+                attached_eo = js.get_expected_outcomes(run_id)
+                if isinstance(attached_eo, dict) and attached_eo.get("expected_outcomes_json"):
+                    expected_manifest = attached_eo["expected_outcomes_json"]
+                    if not expected_sha256:
+                        expected_sha256 = str(attached_eo.get("manifest_sha256") or "")
+    elif not entry_id and not run_id and expected_manifest is None and export_manifest is None:
+        issues.append("No Journal entry_id, run_id, expected_manifest, or export_manifest provided for verification.")
+
+    # 5. Verify hash-locked expected outcomes manifest integrity.
+    manifest_integrity: dict[str, Any] | None = None
+    if expected_manifest is not None:
+        from puma_canvas.expected_outcomes import verify_manifest_integrity
+
+        if isinstance(expected_manifest, (str, Path)):
+            manifest_obj = json.loads(Path(expected_manifest).read_text(encoding="utf-8"))
+        elif isinstance(expected_manifest, dict):
+            manifest_obj = expected_manifest
+        elif hasattr(expected_manifest, "to_dict"):
+            manifest_obj = expected_manifest.to_dict()
+        else:
+            manifest_obj = None
+        lock_sha = str(expected_sha256 or (manifest_obj.get("manifest_sha256") if isinstance(manifest_obj, dict) else "") or "").strip()
+        manifest_integrity = verify_manifest_integrity(manifest_obj, lock_sha, raise_on_mismatch=False)
+        if not manifest_integrity.get("ok"):
+            issues.append(str(manifest_integrity.get("reason") or "Expected-outcomes manifest integrity verification failed."))
+
+    # 6. Verify exported bundle manifest synthetic entry counters if supplied.
+    export_summary: dict[str, Any] | None = None
+    if isinstance(export_manifest, dict):
+        has_syn = export_manifest.get("has_synthetic_entries")
+        syn_cnt = export_manifest.get("synthetic_entry_count")
+        if has_syn is not None and syn_cnt is not None:
+            if bool(has_syn) != (int(syn_cnt) > 0):
+                issues.append(
+                    f"Export manifest mismatch: has_synthetic_entries={has_syn!r} vs synthetic_entry_count={syn_cnt!r}."
+                )
+        export_summary = {
+            "has_synthetic_entries": bool(has_syn) if has_syn is not None else None,
+            "synthetic_entry_count": int(syn_cnt) if isinstance(syn_cnt, int) and not isinstance(syn_cnt, bool) else None,
+        }
+
+    ok = len(issues) == 0
+    result: dict[str, Any] = {
+        "ok": ok,
+        "verified": ok,
+        "reconciled": ok,
+        "issues": issues,
+        "entry_id": entry_id,
+        "run_id": run_id,
+        "environment_epoch_id": observed_epoch,
+        "lifecycle_event_count": len(lifecycle_events),
+        "step_outcomes": step_outcomes,
+        **({"entry": verified_entry} if verified_entry is not None else {}),
+        **({"manifest_integrity": manifest_integrity} if manifest_integrity is not None else {}),
+        **({"export_summary": export_summary} if export_summary is not None else {}),
+    }
+    if not ok:
+        result["error"] = "; ".join(issues)
+        result["failure_category"] = "journal_persistence_failure"
+    return result
+
+
 def _rate(numerator: int, denominator: int) -> float:
     return round(numerator / denominator, 4) if denominator > 0 else 0.0
 
@@ -822,4 +1016,5 @@ __all__ = [
     "diff_regression_reports",
     "render_markdown_report",
     "run_regression_lab",
+    "verify_journal_records",
 ]

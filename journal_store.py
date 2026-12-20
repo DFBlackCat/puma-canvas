@@ -70,6 +70,61 @@ VALID_DATASET_PURPOSES = frozenset({
     "rehearsal",
 })
 
+VALID_CONTENT_ORIGINS = frozenset({
+    "generated",
+    "user_supplied",
+    "template_derived",
+    "real_observed",
+    "unknown",
+})
+VALID_EXECUTION_METHODS = frozenset({
+    "puma_behavioural",
+    "farm_provisioned",
+    "manual_user",
+    "assisted_hybrid",
+    "service_api",
+    "not_executed",
+})
+VALID_DEVICE_ENVIRONMENTS = frozenset({
+    "physical",
+    "virtual",
+    "none",
+    "unknown",
+})
+VALID_ACTIVITY_OUTCOMES = frozenset({
+    "succeeded",
+    "failed",
+    "partial",
+    "uncertain",
+    "skipped",
+    "not_attempted",
+    "planned",
+})
+VALID_PRACTITIONER_VERDICTS = frozenset({
+    "unreviewed",
+    "confirmed",
+    "discrepancy",
+    "inconclusive",
+    "not_applicable",
+})
+VALID_LIFECYCLE_EVENT_TYPES = frozenset({
+    "snapshot_restored",
+    "epoch_started",
+    "clock_measured",
+    "provisioning_started",
+    "provisioning_verified",
+    "provisioning_removed",
+    "run_started",
+    "run_interrupted",
+    "run_completed",
+    "manual_intervention",
+    "other",
+})
+
+_VIRTUAL_SERIAL_RE = re.compile(r"^(?:emulator-\d+|avd[:_-]|virtual[:_-])", re.I)
+_VIRTUAL_MODEL_TOKENS = ("sdk_gphone", "android sdk built for", "emulator", "generic_x86", "ranchu", "goldfish")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
 RELATION_TYPES = (
     "reply_to",
     "reacts_to",
@@ -254,6 +309,35 @@ CREATE TABLE IF NOT EXISTS journal_query_history (
   state_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS environment_lifecycle_events (
+  event_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  device_serial TEXT NOT NULL DEFAULT '',
+  device_environment TEXT NOT NULL DEFAULT 'unknown',
+  event_type TEXT NOT NULL,
+  previous_epoch_id TEXT NOT NULL DEFAULT '',
+  environment_epoch_id TEXT NOT NULL DEFAULT '',
+  clock_offset_ms INTEGER,
+  device_time_utc TEXT NOT NULL DEFAULT '',
+  host_time_utc TEXT NOT NULL DEFAULT '',
+  snapshot_name TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_run ON environment_lifecycle_events(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_device ON environment_lifecycle_events(device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_epoch ON environment_lifecycle_events(environment_epoch_id);
+CREATE TABLE IF NOT EXISTS run_expected_outcomes (
+  run_id TEXT PRIMARY KEY,
+  scenario_id TEXT NOT NULL DEFAULT '',
+  manifest_sha256 TEXT NOT NULL,
+  expected_outcomes_path TEXT NOT NULL DEFAULT '',
+  expected_outcomes_json TEXT NOT NULL DEFAULT '{}',
+  negative_space_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 """
 
 _OUTBOUND_TOKENS = (
@@ -354,6 +438,29 @@ def ensure_schema(db: sqlite3.Connection) -> None:
                END"""
         )
 
+    env_triggers = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'environment_lifecycle_events'"
+        ).fetchall()
+    }
+    if "trg_env_lifecycle_no_update" not in env_triggers:
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_env_lifecycle_no_update
+               BEFORE UPDATE ON environment_lifecycle_events
+               BEGIN
+                 SELECT RAISE(ABORT, 'Environment lifecycle events are append-only.');
+               END"""
+        )
+    if "trg_env_lifecycle_no_delete" not in env_triggers:
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_env_lifecycle_no_delete
+               BEFORE DELETE ON environment_lifecycle_events
+               BEGIN
+                 SELECT RAISE(ABORT, 'Environment lifecycle events cannot be deleted.');
+               END"""
+        )
+
     has_sess = db.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'canvas_recording_sessions'"
     ).fetchone()
@@ -428,6 +535,314 @@ def _default_truth_domain(entry_kind: str) -> str:
     return "execution_reported"
 
 
+def _is_virtual_device_indicator(
+    *,
+    serial: str = "",
+    device_id: str = "",
+    transport: str = "",
+    model: str = "",
+    is_emulator: Any = None,
+) -> bool:
+    if is_emulator is True:
+        return True
+    s_clean = str(serial or "").strip()
+    d_clean = str(device_id or "").strip()
+    if s_clean and _VIRTUAL_SERIAL_RE.match(s_clean):
+        return True
+    if d_clean and _VIRTUAL_SERIAL_RE.match(d_clean):
+        return True
+    tr_low = str(transport or "").strip().lower()
+    if tr_low in {"emulator", "avd", "virtual"}:
+        return True
+    mod_low = str(model or "").strip().lower()
+    if mod_low and any(tok in mod_low for tok in _VIRTUAL_MODEL_TOKENS):
+        return True
+    return False
+
+
+def infer_device_environment(
+    *,
+    serial: str = "",
+    device_snapshot: dict[str, Any] | None = None,
+    parameters: dict[str, Any] | None = None,
+    explicit: str = "",
+    device_id: str = "",
+    transport: str = "",
+    model: str = "",
+    is_emulator: Any = None,
+) -> str:
+    """Resolve ``device_environment`` without ever classifying ``emulator-*`` serials as physical."""
+    snap = device_snapshot if isinstance(device_snapshot, dict) else {}
+    params = parameters if isinstance(parameters, dict) else {}
+
+    eff_serial = str(serial or snap.get("serial") or params.get("device_serial") or params.get("serial") or "").strip()
+    eff_transport = str(transport or snap.get("transport") or params.get("transport") or "").strip()
+    eff_model = str(model or snap.get("model") or params.get("model") or "").strip()
+    eff_is_emu = is_emulator if is_emulator is not None else (
+        snap.get("is_emulator") if "is_emulator" in snap else params.get("is_emulator")
+    )
+
+    if _is_virtual_device_indicator(
+        serial=eff_serial,
+        device_id=device_id,
+        transport=eff_transport,
+        model=eff_model,
+        is_emulator=eff_is_emu,
+    ):
+        return "virtual"
+
+    for cand in (explicit, snap.get("device_environment"), params.get("device_environment")):
+        norm = str(cand or "").strip().lower()
+        if norm in VALID_DEVICE_ENVIRONMENTS and norm != "unknown":
+            return norm
+
+    if eff_is_emu is False:
+        return "physical"
+    tr_low = eff_transport.lower()
+    if tr_low in {"usb", "physical", "hardware"}:
+        return "physical"
+
+    has_device = bool(str(device_id or "").strip() or eff_serial or snap.get("device_id"))
+    if not has_device:
+        return "none"
+    return "unknown"
+
+
+def _normalise_observed_evidence(evidence_refs: Any) -> dict[str, Any]:
+    refs = evidence_refs if isinstance(evidence_refs, list) else []
+    count = 0
+    kinds: set[str] = set()
+    has_material = False
+    for ref in refs:
+        if isinstance(ref, dict):
+            count += 1
+            kind = str(ref.get("kind") or ref.get("type") or "evidence").strip().lower()
+            if kind:
+                kinds.add(kind)
+            if any(str(ref.get(k) or "").strip() for k in ("sha256", "path", "url", "receipt_id", "absolute_path")):
+                has_material = True
+        elif ref not in (None, ""):
+            count += 1
+            kinds.add("evidence")
+    if count == 0:
+        status = "none"
+    elif has_material:
+        status = "present"
+    else:
+        status = "unverified"
+    return {
+        "count": count,
+        "types": sorted(kinds),
+        "status": status,
+    }
+
+
+def normalise_provenance_dimensions(
+    entry: dict[str, Any],
+    *,
+    raw_dimensions: dict[str, Any] | None = None,
+    device_serial: str = "",
+    device_environment_hint: str = "",
+    is_emulator_hint: Any = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Return a normalised 6-dimension provenance mapping for a journal entry."""
+    raw_in = raw_dimensions if isinstance(raw_dimensions, dict) else (
+        entry.get("provenance_dimensions") if isinstance(entry.get("provenance_dimensions"), dict) else {}
+    )
+    params = entry.get("effective_parameters") if isinstance(entry.get("effective_parameters"), dict) else (
+        entry.get("parameters") if isinstance(entry.get("parameters"), dict) else {}
+    )
+    snap = entry.get("device_snapshot") if isinstance(entry.get("device_snapshot"), dict) else None
+    entry_kind = str(entry.get("entry_kind") or "").strip().lower()
+    origin_class = str(entry.get("effective_origin_class") or entry.get("origin_class") or _default_origin_class(entry_kind)).strip().lower()
+    truth_domain = str(entry.get("effective_truth_domain") or entry.get("truth_domain") or _default_truth_domain(entry_kind)).strip().lower()
+    run_outcome = str(entry.get("run_outcome") or "").strip().lower()
+    prac_outcome = str(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed").strip().lower()
+    action_id = str(entry.get("action_id") or "").strip().lower()
+    syn_prov = entry.get("synthetic_provenance") if isinstance(entry.get("synthetic_provenance"), dict) else None
+
+    if strict:
+        for field_name, allowed in (
+            ("content_origin", VALID_CONTENT_ORIGINS),
+            ("execution_method", VALID_EXECUTION_METHODS),
+            ("device_environment", VALID_DEVICE_ENVIRONMENTS),
+            ("activity_outcome", VALID_ACTIVITY_OUTCOMES),
+            ("practitioner_verdict", VALID_PRACTITIONER_VERDICTS),
+        ):
+            val = raw_in.get(field_name)
+            if val not in (None, ""):
+                norm_v = str(val).strip().lower()
+                if norm_v not in allowed:
+                    raise ValueError(
+                        f"Invalid provenance_dimensions.{field_name}: {val!r}. "
+                        f"Choose one of: {', '.join(sorted(allowed))}."
+                    )
+
+    # 1. content_origin
+    raw_co = str(raw_in.get("content_origin") or params.get("content_origin") or "").strip().lower()
+    if raw_co in VALID_CONTENT_ORIGINS:
+        content_origin = raw_co
+    elif isinstance(syn_prov, dict) and syn_prov.get("is_synthetic") is True:
+        stage = str(syn_prov.get("provenance_stage") or "").strip().lower()
+        content_origin = "template_derived" if "template" in stage else "generated"
+    elif origin_class in {"manual_observation", "imported_artifact"} or entry_kind == "manual_activity":
+        content_origin = "user_supplied"
+    elif origin_class == "system_audit" or entry_kind == "lifecycle_event":
+        content_origin = "real_observed" if truth_domain == "observed" else "unknown"
+    elif truth_domain == "observed":
+        content_origin = "real_observed"
+    elif origin_class == "automated_synthesis" or entry_kind == "automated_action":
+        if params.get("template_id") or params.get("template_derived"):
+            content_origin = "template_derived"
+        else:
+            content_origin = "generated"
+    else:
+        content_origin = "unknown"
+
+    # 2. execution_method
+    raw_em = str(raw_in.get("execution_method") or params.get("execution_method") or "").strip().lower()
+    channel_low = str(entry.get("channel") or params.get("channel") or "").strip().lower()
+    if raw_em in VALID_EXECUTION_METHODS:
+        execution_method = raw_em
+    elif run_outcome in {"not_executed", "not executed", "not_attempted", "skipped", "cancelled", "canceled", "planned"} and entry_kind != "manual_activity":
+        execution_method = "not_executed"
+    elif channel_low == "farm" or params.get("farm_job_id") or params.get("provisioned") is True:
+        execution_method = "farm_provisioned"
+    elif channel_low == "service_api" or action_id.startswith("api_"):
+        execution_method = "service_api"
+    elif entry_kind == "manual_activity":
+        execution_method = "assisted_hybrid" if (params.get("assisted") or entry.get("scenario_run_id")) else "manual_user"
+    elif entry_kind == "automated_action":
+        execution_method = "puma_behavioural"
+    elif entry_kind == "lifecycle_event":
+        execution_method = "service_api"
+    elif entry_kind == "amendment":
+        execution_method = "manual_user"
+    else:
+        execution_method = "not_executed"
+
+    # 3. device_environment (emulator-* is ALWAYS virtual, never physical)
+    explicit_env = str(raw_in.get("device_environment") or device_environment_hint or "").strip().lower()
+    device_environment = infer_device_environment(
+        serial=device_serial,
+        device_snapshot=snap,
+        parameters=params,
+        explicit=explicit_env,
+        device_id=str(entry.get("device_id") or ""),
+        is_emulator=is_emulator_hint,
+    )
+
+    # 4. activity_outcome
+    raw_ao = str(raw_in.get("activity_outcome") or params.get("activity_outcome") or "").strip().lower()
+    if raw_ao in VALID_ACTIVITY_OUTCOMES:
+        activity_outcome = raw_ao
+    elif run_outcome in {"returned", "passed", "ok", "success", "completed", "succeeded"}:
+        activity_outcome = "succeeded"
+    elif run_outcome in {"failed", "error", "rejected"}:
+        activity_outcome = "failed"
+    elif run_outcome in {"partial", "partial_completion"}:
+        activity_outcome = "partial"
+    elif run_outcome in {"uncertain", "inconclusive", "uncertain_outcome", "needs_review"}:
+        activity_outcome = "uncertain"
+    elif run_outcome in {"skipped", "cancelled", "canceled"}:
+        activity_outcome = "skipped"
+    elif run_outcome in {"not_attempted", "not_executed", "not executed"}:
+        activity_outcome = "not_attempted"
+    elif run_outcome in {"planned", "pending", "queued"}:
+        activity_outcome = "planned"
+    elif run_outcome == "manual":
+        if prac_outcome == "confirmed":
+            activity_outcome = "succeeded"
+        elif prac_outcome == "failed":
+            activity_outcome = "failed"
+        elif prac_outcome == "partial":
+            activity_outcome = "partial"
+        else:
+            activity_outcome = "uncertain"
+    elif not run_outcome:
+        activity_outcome = "not_attempted"
+    else:
+        activity_outcome = "uncertain"
+
+    # 5. observed_evidence
+    observed_evidence = _normalise_observed_evidence(entry.get("evidence_refs"))
+
+    # 6. practitioner_verdict
+    raw_pv = str(raw_in.get("practitioner_verdict") or "").strip().lower()
+    if raw_pv in VALID_PRACTITIONER_VERDICTS and (raw_pv != "unreviewed" or prac_outcome == "unreviewed"):
+        practitioner_verdict = raw_pv
+    elif prac_outcome == "confirmed":
+        practitioner_verdict = "confirmed"
+    elif prac_outcome in {"failed", "partial"}:
+        practitioner_verdict = "discrepancy"
+    elif prac_outcome == "unable_to_confirm":
+        practitioner_verdict = "inconclusive"
+    elif entry_kind == "lifecycle_event" and prac_outcome == "unreviewed":
+        practitioner_verdict = "not_applicable"
+    else:
+        practitioner_verdict = "unreviewed"
+
+    return {
+        "content_origin": content_origin,
+        "execution_method": execution_method,
+        "device_environment": device_environment,
+        "activity_outcome": activity_outcome,
+        "observed_evidence": observed_evidence,
+        "practitioner_verdict": practitioner_verdict,
+    }
+
+
+def summarize_provenance_dimensions(entries: Any) -> dict[str, Any]:
+    """Aggregate 6-dimension provenance counts in a single streaming pass."""
+    entry_count = 0
+    synthetic_count = 0
+    entries_with_evidence = 0
+    content_origin_counts: dict[str, int] = {}
+    execution_method_counts: dict[str, int] = {}
+    device_environment_counts: dict[str, int] = {}
+    activity_outcome_counts: dict[str, int] = {}
+    practitioner_verdict_counts: dict[str, int] = {}
+    evidence_status_counts: dict[str, int] = {}
+
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        entry_count += 1
+        sp = entry.get("synthetic_provenance")
+        if isinstance(sp, dict) and sp.get("is_synthetic") is True:
+            synthetic_count += 1
+        dims = normalise_provenance_dimensions(entry)
+        co = dims["content_origin"]
+        em = dims["execution_method"]
+        de = dims["device_environment"]
+        ao = dims["activity_outcome"]
+        pv = dims["practitioner_verdict"]
+        ev = dims["observed_evidence"]
+        ev_status = str(ev.get("status") or "none")
+        content_origin_counts[co] = content_origin_counts.get(co, 0) + 1
+        execution_method_counts[em] = execution_method_counts.get(em, 0) + 1
+        device_environment_counts[de] = device_environment_counts.get(de, 0) + 1
+        activity_outcome_counts[ao] = activity_outcome_counts.get(ao, 0) + 1
+        practitioner_verdict_counts[pv] = practitioner_verdict_counts.get(pv, 0) + 1
+        evidence_status_counts[ev_status] = evidence_status_counts.get(ev_status, 0) + 1
+        if int(ev.get("count") or 0) > 0:
+            entries_with_evidence += 1
+
+    return {
+        "entry_count": entry_count,
+        "has_synthetic_entries": synthetic_count > 0,
+        "synthetic_entry_count": synthetic_count,
+        "content_origin_counts": dict(sorted(content_origin_counts.items())),
+        "execution_method_counts": dict(sorted(execution_method_counts.items())),
+        "device_environment_counts": dict(sorted(device_environment_counts.items())),
+        "activity_outcome_counts": dict(sorted(activity_outcome_counts.items())),
+        "practitioner_verdict_counts": dict(sorted(practitioner_verdict_counts.items())),
+        "observed_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
+        "entries_with_evidence_count": entries_with_evidence,
+    }
+
+
 def _short_device_id(device_id: str) -> str:
     did = str(device_id or "").strip()
     if not did:
@@ -474,7 +889,9 @@ def _normalise_run_outcome(state: str = "", execution_outcome: str = "") -> str:
         return "failed"
     if s in {"cancelled", "canceled"}:
         return "cancelled"
-    if s in {"skipped", "not_attempted"}:
+    if s == "not_attempted":
+        return "not_attempted"
+    if s == "skipped":
         return "skipped"
     if s in {"inconclusive", "uncertain", "uncertain_outcome", "needs_review"}:
         return "uncertain"
@@ -560,6 +977,37 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             params_to_store.pop("synthetic_provenance", None)
     if row.get("retrospective"):
         params_to_store["retrospective"] = True
+    raw_pd = row.get("provenance_dimensions")
+    if isinstance(raw_pd, dict) or row.get("device_environment") or row.get("device_serial"):
+        prov_probe = {
+            **row,
+            "entry_kind": entry_kind,
+            "device_snapshot": params_to_store.get("device_snapshot"),
+            "synthetic_provenance": params_to_store.get("synthetic_provenance"),
+            "parameters": params_to_store,
+            "evidence_refs": row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), []),
+        }
+        params_to_store["provenance_dimensions"] = normalise_provenance_dimensions(
+            prov_probe,
+            raw_dimensions=raw_pd if isinstance(raw_pd, dict) else None,
+            device_serial=str(row.get("device_serial") or ""),
+            device_environment_hint=str(row.get("device_environment") or ""),
+            strict=isinstance(raw_pd, dict),
+        )
+    elif isinstance(params_to_store.get("provenance_dimensions"), dict):
+        prov_probe = {
+            **row,
+            "entry_kind": entry_kind,
+            "device_snapshot": params_to_store.get("device_snapshot"),
+            "synthetic_provenance": params_to_store.get("synthetic_provenance"),
+            "parameters": params_to_store,
+            "evidence_refs": row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), []),
+        }
+        params_to_store["provenance_dimensions"] = normalise_provenance_dimensions(
+            prov_probe,
+            raw_dimensions=params_to_store["provenance_dimensions"],
+            strict=True,
+        )
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
     relations = row.get("relations") if isinstance(row.get("relations"), list) else _safe_json_loads(row.get("relations_json"), [])
     started_at = str(row.get("started_at") or "").strip()
@@ -745,6 +1193,7 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
 def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     params_text = d.pop("parameters_json", "{}")
+    pd_raw: dict[str, Any] | None = None
     if not params_text or params_text == "{}":
         d["device_snapshot"] = None
         d["synthetic_provenance"] = None
@@ -759,6 +1208,8 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["synthetic_provenance"] = (
                 dict(sp_raw) if isinstance(sp_raw, dict) and sp_raw.get("is_synthetic") is True else None
             )
+            pd_cand = raw_params.pop("provenance_dimensions", None)
+            pd_raw = dict(pd_cand) if isinstance(pd_cand, dict) else None
             retro_raw = raw_params.pop("retrospective", False)
             d["retrospective"] = bool(retro_raw)
             d["parameters"] = raw_params
@@ -781,6 +1232,7 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d["expected_artifact"] = str(d.get("expected_artifact") or "")
     d["media_descriptor"] = str(d.get("media_descriptor") or "")
     d["retraction_reason"] = str(d.get("retraction_reason") or "")
+    d["provenance_dimensions"] = normalise_provenance_dimensions(d, raw_dimensions=pd_raw)
     return d
 
 
@@ -1046,15 +1498,32 @@ def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, 
     if not did:
         return None
     try:
-        row = db.execute("SELECT id, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+        row = db.execute("SELECT id, serial, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
     except sqlite3.Error:
         return None
     if not row:
         return None
+    serial = str(row["serial"] or "").strip()
     det = _safe_json_loads(row["details"], {})
     alias = str(row["alias"] or "").strip()
     model = str(det.get("model") or "").strip()
     manufacturer = str(det.get("manufacturer") or "").strip()
+    transport = str(det.get("transport") or "").strip()
+    is_emu = _is_virtual_device_indicator(
+        serial=serial,
+        device_id=did,
+        transport=transport,
+        model=model,
+        is_emulator=det.get("is_emulator"),
+    )
+    dev_env = infer_device_environment(
+        serial=serial,
+        explicit=str(det.get("device_environment") or ""),
+        device_id=did,
+        transport=transport,
+        model=model,
+        is_emulator=det.get("is_emulator"),
+    )
     android_version = str(
         det.get("android_version") or det.get("os_version") or det.get("android") or det.get("release") or ""
     ).strip()
@@ -1090,6 +1559,8 @@ def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, 
         "model": model,
         "manufacturer": manufacturer,
         "android_version": android_version,
+        "device_environment": dev_env,
+        "is_emulator": is_emu,
         "clock_offset_ms": off_val,
         "timezone": tz_val,
         "clock_measured_at": measured_at,
@@ -1132,6 +1603,392 @@ def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]
             "offset_ms": off_val,
         }
     return clock_map
+
+
+def _device_env_map_from_known_devices(devices_list: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
+    env_map: dict[str, dict[str, Any]] = {}
+    for dev in devices_list or []:
+        did = str(dev.get("id") or "").strip()
+        if not did:
+            continue
+        serial = str(dev.get("serial") or "").strip()
+        transport = str(dev.get("transport") or "").strip()
+        model = str(dev.get("model") or "").strip()
+        is_emu = _is_virtual_device_indicator(serial=serial, device_id=did, transport=transport, model=model)
+        env = infer_device_environment(
+            serial=serial,
+            device_id=did,
+            transport=transport,
+            model=model,
+            is_emulator=is_emu if is_emu else None,
+        )
+        env_map[did] = {"serial": serial, "device_environment": env, "is_emulator": is_emu}
+    return env_map
+
+
+def _annotate_provenance_dimensions(entries: list[dict[str, Any]], env_map: dict[str, dict[str, Any]]) -> None:
+    for item in entries:
+        did = str(item.get("device_id") or "").strip()
+        info = env_map.get(did) or {}
+        existing_pd = item.get("provenance_dimensions") if isinstance(item.get("provenance_dimensions"), dict) else None
+        raw_pd = dict(existing_pd) if existing_pd else None
+        # Only pass device_environment_hint if existing snapshot/entry doesn't already pin a stronger value
+        # (infer_device_environment still enforces virtual for emulator-* serials).
+        hint = str(info.get("device_environment") or "")
+        if raw_pd and raw_pd.get("device_environment") not in (None, "", "unknown") and not info.get("is_emulator"):
+            hint = str(raw_pd.get("device_environment"))
+        item["provenance_dimensions"] = normalise_provenance_dimensions(
+            item,
+            raw_dimensions=raw_pd,
+            device_serial=str(info.get("serial") or ""),
+            device_environment_hint=hint,
+            is_emulator_hint=True if info.get("is_emulator") else None,
+        )
+
+
+def _lifecycle_row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    raw_details = d.pop("details_json", "{}")
+    d["details"] = _safe_json_loads(raw_details, {})
+    return d
+
+
+def append_environment_lifecycle_event(
+    *,
+    event_type: str,
+    run_id: str = "",
+    device_id: str = "",
+    device_serial: str = "",
+    device_environment: str = "",
+    previous_epoch_id: str = "",
+    environment_epoch_id: str = "",
+    clock_offset_ms: int | None = None,
+    device_time_utc: str = "",
+    host_time_utc: str = "",
+    snapshot_name: str = "",
+    details: dict[str, Any] | None = None,
+    event_id: str = "",
+    created_at: str = "",
+) -> dict[str, Any]:
+    """Append an immutable environment lifecycle event and guard against stale epochs/clocks."""
+    norm_type = str(event_type or "").strip().lower()
+    if norm_type not in VALID_LIFECYCLE_EVENT_TYPES:
+        raise ValueError(
+            f"Unsupported lifecycle event_type {event_type!r}. "
+            f"Choose one of: {', '.join(sorted(VALID_LIFECYCLE_EVENT_TYPES))}."
+        )
+    did = str(device_id or "").strip()
+    serial = str(device_serial or "").strip()
+    prev_ep = str(previous_epoch_id or "").strip()
+    new_ep = str(environment_epoch_id or "").strip()
+    dev_time = str(device_time_utc or "").strip()
+    host_time = str(host_time_utc or "").strip()
+    snap = str(snapshot_name or "").strip()
+    det = dict(details) if isinstance(details, dict) else {}
+
+    if clock_offset_ms is not None:
+        if isinstance(clock_offset_ms, bool) or not isinstance(clock_offset_ms, (int, float)):
+            raise ValueError("clock_offset_ms must be an integer millisecond offset or None.")
+        norm_offset: int | None = int(clock_offset_ms)
+    else:
+        norm_offset = None
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        if did and not serial:
+            drow = db.execute("SELECT serial FROM devices WHERE id = ?", (did,)).fetchone()
+            if drow and drow["serial"]:
+                serial = str(drow["serial"]).strip()
+
+        norm_env = infer_device_environment(
+            serial=serial,
+            explicit=str(device_environment or "").strip(),
+            device_id=did,
+        )
+
+        # Look up the most recent lifecycle event for this device to enforce epoch monotonicity on restore.
+        last_row = None
+        if did:
+            last_row = db.execute(
+                "SELECT * FROM environment_lifecycle_events WHERE device_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (did,),
+            ).fetchone()
+        elif serial:
+            last_row = db.execute(
+                "SELECT * FROM environment_lifecycle_events WHERE device_serial = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (serial,),
+            ).fetchone()
+
+        if norm_type == "snapshot_restored":
+            if not new_ep:
+                raise ValueError("snapshot_restored requires a new non-empty environment_epoch_id.")
+            if prev_ep and new_ep == prev_ep:
+                raise ValueError(
+                    f"snapshot_restored cannot reuse previous_epoch_id {prev_ep!r}; allocate a new epoch ID."
+                )
+            if last_row is not None:
+                last_ep = str(last_row["environment_epoch_id"] or "").strip()
+                if not prev_ep and last_ep:
+                    prev_ep = last_ep
+                if last_ep and new_ep == last_ep:
+                    raise ValueError(
+                        f"snapshot_restored cannot reuse active epoch {last_ep!r}; allocate a new epoch ID."
+                    )
+            if det.get("copied_clock_offset") is True or det.get("stale_clock_offset") is True or det.get("clock_measured_fresh") is False:
+                raise ValueError(
+                    "snapshot_restored cannot reuse a stale copied clock_offset_ms; re-measure the device clock in the new epoch."
+                )
+            if norm_offset is not None and last_row is not None and last_row["clock_offset_ms"] is not None:
+                last_off = int(last_row["clock_offset_ms"])
+                last_dev_time = str(last_row["device_time_utc"] or "").strip()
+                if (
+                    norm_offset == last_off
+                    and det.get("fresh_clock_measurement") is not True
+                    and (not dev_time or dev_time == last_dev_time)
+                ):
+                    raise ValueError(
+                        "snapshot_restored appears to copy a stale clock_offset_ms without a fresh device_time_utc measurement."
+                    )
+
+        eid = str(event_id or f"elc-{uuid.uuid4().hex[:14]}").strip()
+        ts = str(created_at or _now()).strip()
+        db.execute(
+            """INSERT INTO environment_lifecycle_events (
+                 event_id, run_id, device_id, device_serial, device_environment,
+                 event_type, previous_epoch_id, environment_epoch_id,
+                 clock_offset_ms, device_time_utc, host_time_utc,
+                 snapshot_name, details_json, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                eid,
+                str(run_id or "").strip(),
+                did,
+                serial,
+                norm_env,
+                norm_type,
+                prev_ep,
+                new_ep,
+                norm_offset,
+                dev_time,
+                host_time,
+                snap,
+                json.dumps(det, ensure_ascii=False, sort_keys=True, default=str),
+                ts,
+            ),
+        )
+        saved = db.execute("SELECT * FROM environment_lifecycle_events WHERE event_id = ?", (eid,)).fetchone()
+        out = _lifecycle_row_to_dict(saved)
+
+    _append_ledger_event("env_lifecycle", {
+        "event_id": out["event_id"],
+        "run_id": out["run_id"],
+        "device_id": out["device_id"],
+        "device_environment": out["device_environment"],
+        "event_type": out["event_type"],
+        "previous_epoch_id": out["previous_epoch_id"],
+        "environment_epoch_id": out["environment_epoch_id"],
+        "clock_offset_ms": out["clock_offset_ms"],
+        "snapshot_name": out["snapshot_name"],
+        "created_at": out["created_at"],
+    })
+    return out
+
+
+def list_environment_lifecycle_events(
+    *,
+    run_id: str = "",
+    run_ids: list[str] | None = None,
+    device_id: str = "",
+    device_serial: str = "",
+    environment_epoch_id: str = "",
+    event_type: str = "",
+    limit: int = 0,
+) -> list[dict[str, Any]]:
+    """Query the append-only environment lifecycle events ledger."""
+    clauses: list[str] = []
+    binds: list[Any] = []
+    clean_rids = [str(r).strip() for r in (run_ids or []) if str(r).strip()]
+    if run_id and str(run_id).strip():
+        clean_rids = list(dict.fromkeys([str(run_id).strip(), *clean_rids]))
+    if len(clean_rids) == 1:
+        clauses.append("run_id = ?")
+        binds.append(clean_rids[0])
+    elif len(clean_rids) > 1:
+        ph = ",".join("?" for _ in clean_rids)
+        clauses.append(f"run_id IN ({ph})")
+        binds.extend(clean_rids)
+    if device_id and str(device_id).strip():
+        clauses.append("device_id = ?")
+        binds.append(str(device_id).strip())
+    if device_serial and str(device_serial).strip():
+        clauses.append("device_serial = ?")
+        binds.append(str(device_serial).strip())
+    if environment_epoch_id and str(environment_epoch_id).strip():
+        clauses.append("environment_epoch_id = ?")
+        binds.append(str(environment_epoch_id).strip())
+    if event_type and str(event_type).strip():
+        clauses.append("event_type = ?")
+        binds.append(str(event_type).strip().lower())
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_sql = f"LIMIT {max(1, int(limit))}" if limit and int(limit) > 0 else ""
+    with wb.transaction() as db:
+        ensure_schema(db)
+        rows = db.execute(
+            f"SELECT * FROM environment_lifecycle_events {where_sql} ORDER BY created_at ASC, rowid ASC {limit_sql}",
+            binds,
+        ).fetchall()
+    return [_lifecycle_row_to_dict(r) for r in rows]
+
+
+def attach_expected_outcomes(
+    run_id: str,
+    *,
+    manifest_sha256: str,
+    scenario_id: str = "",
+    expected_outcomes_path: str = "",
+    expected_outcomes_json: dict[str, Any] | str | None = None,
+    negative_space_json: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
+    """Attach hash-locked expected-outcomes metadata to a run without bloating journal_entries."""
+    clean_run_id = str(run_id or "").strip()
+    if not clean_run_id:
+        raise ValueError("run_id must be a non-empty string.")
+    norm_sha = str(manifest_sha256 or "").strip().lower()
+    if not _HEX64_RE.fullmatch(norm_sha):
+        raise ValueError("manifest_sha256 must be a 64-character lowercase hexadecimal SHA-256 digest.")
+
+    if isinstance(expected_outcomes_json, str):
+        manifest_obj = _safe_json_loads(expected_outcomes_json, {})
+    elif isinstance(expected_outcomes_json, dict):
+        manifest_obj = dict(expected_outcomes_json)
+    else:
+        manifest_obj = {}
+    if manifest_obj:
+        from puma_canvas.expected_outcomes import verify_manifest_integrity
+        verify_manifest_integrity(manifest_obj, norm_sha, raise_on_mismatch=True)
+
+    if isinstance(negative_space_json, str):
+        neg_obj = _safe_json_loads(negative_space_json, {})
+    elif isinstance(negative_space_json, dict):
+        neg_obj = dict(negative_space_json)
+    else:
+        neg_obj = {}
+
+    now_iso = _now()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        existing = db.execute(
+            "SELECT * FROM run_expected_outcomes WHERE run_id = ?",
+            (clean_run_id,),
+        ).fetchone()
+        if existing is not None:
+            existing_sha = str(existing["manifest_sha256"] or "").strip().lower()
+            if existing_sha != norm_sha:
+                raise ConflictError(
+                    f"Run '{clean_run_id}' is already locked to expected_outcomes_manifest_sha256 {existing_sha}."
+                )
+            merged_manifest = manifest_obj if manifest_obj else _safe_json_loads(existing["expected_outcomes_json"], {})
+            merged_neg = neg_obj if neg_obj else _safe_json_loads(existing["negative_space_json"], {})
+            merged_path = str(expected_outcomes_path or existing["expected_outcomes_path"] or "").strip()
+            merged_sc = str(scenario_id or existing["scenario_id"] or "").strip()
+            db.execute(
+                """UPDATE run_expected_outcomes
+                      SET scenario_id = ?, expected_outcomes_path = ?,
+                          expected_outcomes_json = ?, negative_space_json = ?, updated_at = ?
+                    WHERE run_id = ?""",
+                (
+                    merged_sc,
+                    merged_path,
+                    json.dumps(merged_manifest, ensure_ascii=False, sort_keys=True, default=str),
+                    json.dumps(merged_neg, ensure_ascii=False, sort_keys=True, default=str),
+                    now_iso,
+                    clean_run_id,
+                ),
+            )
+        else:
+            db.execute(
+                """INSERT INTO run_expected_outcomes (
+                     run_id, scenario_id, manifest_sha256, expected_outcomes_path,
+                     expected_outcomes_json, negative_space_json, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    clean_run_id,
+                    str(scenario_id or "").strip(),
+                    norm_sha,
+                    str(expected_outcomes_path or "").strip(),
+                    json.dumps(manifest_obj, ensure_ascii=False, sort_keys=True, default=str),
+                    json.dumps(neg_obj, ensure_ascii=False, sort_keys=True, default=str),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+        saved = db.execute("SELECT * FROM run_expected_outcomes WHERE run_id = ?", (clean_run_id,)).fetchone()
+    return _expected_outcomes_row_to_dict(saved)
+
+
+def _expected_outcomes_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "run_id": str(row["run_id"] or ""),
+        "scenario_id": str(row["scenario_id"] or ""),
+        "expected_outcomes_manifest_sha256": str(row["manifest_sha256"] or ""),
+        "manifest_sha256": str(row["manifest_sha256"] or ""),
+        "expected_outcomes_path": str(row["expected_outcomes_path"] or ""),
+        "expected_outcomes_json": _safe_json_loads(row["expected_outcomes_json"], {}),
+        "negative_space_json": _safe_json_loads(row["negative_space_json"], {}),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def get_expected_outcomes(run_id: str) -> dict[str, Any] | None:
+    """Return attached hash-locked expected-outcomes metadata for ``run_id``, or None."""
+    clean_run_id = str(run_id or "").strip()
+    if not clean_run_id:
+        return None
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM run_expected_outcomes WHERE run_id = ?", (clean_run_id,)).fetchone()
+    return _expected_outcomes_row_to_dict(row) if row is not None else None
+
+
+def get_entry_inspector_metadata(entry_id: str) -> dict[str, Any]:
+    """Fetch inspector-side detail (provenance, expected outcomes, lifecycle events) for one entry."""
+    eid = str(entry_id or "").strip()
+    if not eid:
+        raise ValueError("entry_id is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        latest = _latest_for_root(db, eid)
+        root_id = str(latest["root_entry_id"] or latest["amends_entry_id"] or latest["id"])
+        lineage_rows = _fetch_lineages(db, [root_id])
+        rel_rows = _fetch_relationships_for_roots(db, [root_id])
+        devices_list, display_map, short_map = _build_device_display_maps(db)
+        clock_map = _build_device_clock_map(db)
+    hydrated = _hydrate_with_amendments(
+        lineage_rows,
+        relationships=rel_rows,
+        device_display_map=display_map,
+        device_short_map=short_map,
+    )
+    if not hydrated:
+        raise LookupError(f"Journal entry '{entry_id}' not found.")
+    _annotate_device_clock(hydrated, clock_map)
+    _annotate_provenance_dimensions(hydrated, _device_env_map_from_known_devices(devices_list))
+    entry = hydrated[0]
+    run_id = str(entry.get("scenario_run_id") or entry.get("run_id") or "").strip()
+    device_id = str(entry.get("device_id") or "").strip()
+    eo = get_expected_outcomes(run_id) if run_id else None
+    lifecycle = (
+        list_environment_lifecycle_events(run_id=run_id)
+        if run_id
+        else (list_environment_lifecycle_events(device_id=device_id) if device_id else [])
+    )
+    return {
+        "entry": entry,
+        "provenance_dimensions": entry["provenance_dimensions"],
+        "expected_outcomes": eo,
+        "environment_lifecycle_events": lifecycle,
+    }
 
 
 def _annotate_device_clock(entries: list[dict[str, Any]], clock_map: dict[str, dict[str, Any]]) -> None:
@@ -1229,6 +2086,9 @@ def record_automated_action(
     truth_domain: str = "",
     expected_artifact: str = "",
     media_descriptor: str = "",
+    provenance_dimensions: dict[str, Any] | None = None,
+    device_environment: str = "",
+    device_serial: str = "",
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = dict(parameters) if isinstance(parameters, dict) else {}
@@ -1297,6 +2157,9 @@ def record_automated_action(
             "truth_domain": truth_domain or "execution_reported",
             "expected_artifact": expected_artifact,
             "media_descriptor": media_descriptor,
+            **({"provenance_dimensions": dict(provenance_dimensions)} if isinstance(provenance_dimensions, dict) else {}),
+            **({"device_environment": device_environment} if device_environment else {}),
+            **({"device_serial": device_serial} if device_serial else {}),
         })
 
 
@@ -1477,6 +2340,9 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "expected_artifact": str(body.get("expected_artifact") or "").strip(),
             "media_descriptor": str(body.get("media_descriptor") or "").strip(),
             "relations": body.get("relations") if isinstance(body.get("relations"), list) else [],
+            **({"provenance_dimensions": dict(body["provenance_dimensions"])} if isinstance(body.get("provenance_dimensions"), dict) else {}),
+            **({"device_environment": str(body["device_environment"]).strip()} if body.get("device_environment") else {}),
+            **({"device_serial": str(body["device_serial"]).strip()} if body.get("device_serial") else {}),
         })
 
 
@@ -1602,6 +2468,15 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
         if isinstance(latest_dict.get("synthetic_provenance"), dict):
             amend_row["synthetic_provenance"] = latest_dict["synthetic_provenance"]
+        if isinstance(body.get("provenance_dimensions"), dict):
+            merged_pd = dict(latest_dict.get("provenance_dimensions") or {})
+            merged_pd.update(body["provenance_dimensions"])
+            amend_row["provenance_dimensions"] = merged_pd
+        elif isinstance(latest_dict.get("provenance_dimensions"), dict):
+            preserved_pd = dict(latest_dict["provenance_dimensions"])
+            preserved_pd.pop("practitioner_verdict", None)
+            preserved_pd.pop("observed_evidence", None)
+            amend_row["provenance_dimensions"] = preserved_pd
         return _insert_entry_row(db, amend_row)
 
 
@@ -2651,6 +3526,19 @@ def _hydrate_with_amendments(
         else:
             item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
             item["device_snapshot_used"] = False
+        base_pd = item.get("provenance_dimensions") if isinstance(item.get("provenance_dimensions"), dict) else None
+        if item.get("amendments"):
+            latest_am = item["amendments"][-1]
+            am_pd = latest_am.get("provenance_dimensions") if isinstance(latest_am.get("provenance_dimensions"), dict) else base_pd
+            # Recompute practitioner_verdict and observed_evidence against effective fields.
+            eff_pd_in = dict(am_pd or {})
+            eff_pd_in.pop("practitioner_verdict", None)
+            eff_pd_in.pop("observed_evidence", None)
+            if base_pd and eff_pd_in.get("device_environment") in (None, "", "unknown"):
+                eff_pd_in["device_environment"] = base_pd.get("device_environment")
+            item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=eff_pd_in)
+        else:
+            item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=base_pd)
     return list(originals.values())
 
 
@@ -3841,6 +4729,7 @@ def list_entries(
         timeline = analyze_causal_timeline(hydrated_page, rel_rows)
         _annotate_discrepancies(hydrated_page, timeline["discrepancies"])
         _annotate_device_clock(hydrated_page, clock_map)
+        _annotate_provenance_dimensions(hydrated_page, _device_env_map_from_known_devices(devices_list))
         order_pos = {rid: idx for idx, rid in enumerate(top_root_ids)}
         hydrated_page.sort(key=lambda r: order_pos.get(r["id"], len(order_pos)))
         page_entries = hydrated_page[: int(limit)]
@@ -4047,6 +4936,7 @@ def list_entries(
         timeline = {"causal_topological_order": [], "discrepancies": []}
         disc_list = []
     _annotate_device_clock(filtered, clock_map)
+    _annotate_provenance_dimensions(filtered, _device_env_map_from_known_devices(devices_list))
     if cf_dict.get("clock_skew_only"):
         filtered = [e for e in filtered if e.get("clock_discrepancy")]
 

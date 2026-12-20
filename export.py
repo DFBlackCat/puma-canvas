@@ -2546,6 +2546,94 @@ def _ledger_chain_summary(entries: list[dict], amendment_rows: list[dict]) -> di
     }
 
 
+_HEX_BINARY_RE = re.compile(r"^[0-9a-f]+$")
+_COMPLIANCE_DISCLAIMER = (
+    "Informative provenance metadata only; PUMA Canvas does not claim automatic "
+    "compliance with UK FSR Code v2 or ISO/IEC 17025."
+)
+
+
+def _resolve_entry_provenance_dimensions(entry: dict) -> dict:
+    import journal_store
+    return journal_store.normalise_provenance_dimensions(entry)
+
+
+def _compute_journal_manifest_counts(entries, amendment_rows) -> dict:
+    """Compute manifest summary counts in a single streaming pass with O(1) memory."""
+    entry_count = 0
+    synthetic_count = 0
+    entries_with_evidence = 0
+    content_origin_counts: dict[str, int] = {}
+    execution_method_counts: dict[str, int] = {}
+    device_environment_counts: dict[str, int] = {}
+    activity_outcome_counts: dict[str, int] = {}
+    practitioner_verdict_counts: dict[str, int] = {}
+    evidence_status_counts: dict[str, int] = {}
+    channel_counts: dict[str, int] = {}
+    outcome_counts: dict[str, int] = {}
+
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        entry_count += 1
+        sp = entry.get("synthetic_provenance")
+        if isinstance(sp, dict) and sp.get("is_synthetic") is True:
+            synthetic_count += 1
+        dims = _resolve_entry_provenance_dimensions(entry)
+        co = dims["content_origin"]
+        em = dims["execution_method"]
+        de = dims["device_environment"]
+        ao = dims["activity_outcome"]
+        pv = dims["practitioner_verdict"]
+        ev = dims["observed_evidence"]
+        ev_status = str(ev.get("status") or "none")
+        content_origin_counts[co] = content_origin_counts.get(co, 0) + 1
+        execution_method_counts[em] = execution_method_counts.get(em, 0) + 1
+        device_environment_counts[de] = device_environment_counts.get(de, 0) + 1
+        activity_outcome_counts[ao] = activity_outcome_counts.get(ao, 0) + 1
+        practitioner_verdict_counts[pv] = practitioner_verdict_counts.get(pv, 0) + 1
+        evidence_status_counts[ev_status] = evidence_status_counts.get(ev_status, 0) + 1
+        if int(ev.get("count") or 0) > 0:
+            entries_with_evidence += 1
+        params = entry.get("effective_parameters") or entry.get("parameters")
+        chan_raw = entry.get("channel") or (params.get("channel") if isinstance(params, dict) else "") or entry.get("entry_kind") or "unknown"
+        chan_key = _scrub_text(str(chan_raw).strip().lower()) or "unknown"
+        channel_counts[chan_key] = channel_counts.get(chan_key, 0) + 1
+        ro_key = _scrub_text(str(entry.get("run_outcome") or "not_attempted").strip().lower()) or "not_attempted"
+        outcome_counts[ro_key] = outcome_counts.get(ro_key, 0) + 1
+
+    amendment_count = 0
+    for am in amendment_rows or ():
+        if isinstance(am, dict):
+            amendment_count += 1
+
+    prov_summary = {
+        "has_synthetic_entries": synthetic_count > 0,
+        "synthetic_entry_count": synthetic_count,
+        "content_origin_counts": dict(sorted(content_origin_counts.items())),
+        "execution_method_counts": dict(sorted(execution_method_counts.items())),
+        "device_environment_counts": dict(sorted(device_environment_counts.items())),
+        "activity_outcome_counts": dict(sorted(activity_outcome_counts.items())),
+        "practitioner_verdict_counts": dict(sorted(practitioner_verdict_counts.items())),
+        "observed_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
+        "entries_with_evidence_count": entries_with_evidence,
+    }
+    return {
+        "entry_count": entry_count,
+        "amendment_count": amendment_count,
+        "has_synthetic_entries": synthetic_count > 0,
+        "synthetic_entry_count": synthetic_count,
+        "content_origin_counts": prov_summary["content_origin_counts"],
+        "execution_method_counts": prov_summary["execution_method_counts"],
+        "device_environment_counts": prov_summary["device_environment_counts"],
+        "activity_outcome_counts": prov_summary["activity_outcome_counts"],
+        "practitioner_verdict_counts": prov_summary["practitioner_verdict_counts"],
+        "channel_counts": dict(sorted(channel_counts.items())),
+        "outcome_counts": dict(sorted(outcome_counts.items())),
+        "provenance_summary": prov_summary,
+    }
+
+
 def _scrub_journal_entry(entry: dict) -> dict:
     clean: dict = {}
     for k, v in entry.items():
@@ -2561,6 +2649,8 @@ def _scrub_journal_entry(entry: dict) -> dict:
             clean[k] = _scrub_text(v)
         else:
             clean[k] = _scrub_json_value(v)
+    if "provenance_dimensions" not in clean:
+        clean["provenance_dimensions"] = _scrub_json_value(_resolve_entry_provenance_dimensions(entry))
     return clean
 
 
@@ -3174,6 +3264,48 @@ def _collect_journal_export_context(
         to_iso=to_utc or to_iso,
     )
     scope_label = f"Selected phones ({len(clean_dev_ids)})" if is_multi_phone else _JOURNAL_SCOPE_LABELS[scope_key]
+    entry_sruns = list(dict.fromkeys(
+        str(e.get("scenario_run_id") or e.get("run_id") or "").strip()
+        for e in raw_entries
+        if str(e.get("scenario_run_id") or e.get("run_id") or "").strip()
+    ))
+    target_eo_runs = explicit_sruns if explicit_sruns else entry_sruns
+    lifecycle_events: list[dict] = []
+    try:
+        if target_eo_runs:
+            lifecycle_events = journal_store.list_environment_lifecycle_events(run_ids=target_eo_runs)
+        elif selected_devices:
+            for sdev in selected_devices:
+                lifecycle_events.extend(journal_store.list_environment_lifecycle_events(device_id=sdev))
+    except Exception:
+        lifecycle_events = []
+
+    expected_outcomes_summary: dict | None = None
+    if target_eo_runs:
+        try:
+            from puma_canvas.expected_outcomes import summarize_expected_outcomes
+            eo_runs: dict[str, dict] = {}
+            for rid in target_eo_runs:
+                eo_row = journal_store.get_expected_outcomes(rid)
+                if not eo_row:
+                    continue
+                eo_sum = summarize_expected_outcomes(
+                    eo_row.get("expected_outcomes_json") or {"run_id": rid, "manifest_sha256": eo_row["manifest_sha256"], "steps": []},
+                    negative_space=eo_row.get("negative_space_json") or None,
+                )
+                eo_sum["manifest_sha256"] = eo_row["manifest_sha256"]
+                if eo_row.get("expected_outcomes_path"):
+                    eo_sum["expected_outcomes_path"] = _scrub_text(eo_row["expected_outcomes_path"])
+                eo_runs[rid] = eo_sum
+            if eo_runs:
+                expected_outcomes_summary = {
+                    "run_count": len(eo_runs),
+                    "runs": eo_runs,
+                    **({"manifest_sha256": next(iter(eo_runs.values()))["manifest_sha256"]} if len(eo_runs) == 1 else {}),
+                }
+        except Exception:
+            expected_outcomes_summary = None
+
     return {
         "scope": scope_key,
         "scope_label": scope_label,
@@ -3195,6 +3327,8 @@ def _collect_journal_export_context(
         "summary": summary_out,
         "phones": phones_out,
         "directions": directions_out,
+        **({"environment_lifecycle_events": lifecycle_events} if lifecycle_events else {}),
+        **({"expected_outcomes_summary": expected_outcomes_summary} if expected_outcomes_summary else {}),
     }
 
 
@@ -3270,11 +3404,19 @@ def _journal_jsonl_bytes_from_ctx(ctx: dict) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
-def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] | None = None) -> dict:
-    syn_entries = [
-        e for e in (ctx.get("entries") or [])
-        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-    ]
+def _journal_manifest_dict_from_ctx(
+    ctx: dict,
+    *,
+    packaged_evidence: list[dict] | None = None,
+    counts_override: dict | None = None,
+) -> dict:
+    counts = (
+        dict(counts_override)
+        if isinstance(counts_override, dict)
+        else _compute_journal_manifest_counts(ctx.get("entries") or (), ctx.get("amendment_rows") or ())
+    )
+    eo_summary = ctx.get("expected_outcomes_summary")
+    lifecycle_events = ctx.get("environment_lifecycle_events")
     return {
         "schema_version": "puma-canvas-journal-manifest-v1",
         "export_version": ctx.get("export_version") or str(wb.CANVAS_BUILD),
@@ -3287,17 +3429,30 @@ def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] 
         "scope_label": ctx["scope_label"],
         "scope_detail": ctx["scope_detail"],
         "scope_params": ctx["scope_params"],
-        "included_count": int(ctx.get("included_count", len(ctx.get("entries") or []))),
+        "entry_count": int(counts.get("entry_count", 0)),
+        "amendment_count": int(counts.get("amendment_count", 0)),
+        "included_count": int(ctx.get("included_count", counts.get("entry_count", 0))),
         "excluded_count": int(ctx.get("excluded_count", 0)),
-        "total_matching_dataset": int(ctx.get("total_matching_dataset", len(ctx.get("entries") or []))),
-        "has_synthetic_entries": bool(syn_entries),
-        "synthetic_entry_count": len(syn_entries),
+        "total_matching_dataset": int(ctx.get("total_matching_dataset", counts.get("entry_count", 0))),
+        "has_synthetic_entries": bool(counts.get("has_synthetic_entries", False)),
+        "synthetic_entry_count": int(counts.get("synthetic_entry_count", 0)),
+        "content_origin_counts": dict(counts.get("content_origin_counts") or {}),
+        "execution_method_counts": dict(counts.get("execution_method_counts") or {}),
+        "device_environment_counts": dict(counts.get("device_environment_counts") or {}),
+        "activity_outcome_counts": dict(counts.get("activity_outcome_counts") or {}),
+        "practitioner_verdict_counts": dict(counts.get("practitioner_verdict_counts") or {}),
+        "channel_counts": dict(counts.get("channel_counts") or {}),
+        "outcome_counts": dict(counts.get("outcome_counts") or {}),
+        "provenance_summary": dict(counts.get("provenance_summary") or {}),
+        "compliance_note": _COMPLIANCE_DISCLAIMER,
         "active_filters": dict(ctx.get("active_filters") or {}),
         "selected_devices": list(ctx.get("selected_devices") or []),
         "selected_sessions": list(ctx.get("selected_sessions") or []),
         "summary": ctx["summary"],
         "phones": _scrub_json_value(ctx["phones"]),
         "directions": _scrub_json_value(ctx["directions"]),
+        **({"expected_outcomes_summary": _scrub_json_value(eo_summary)} if eo_summary else {}),
+        **({"environment_lifecycle_events": _scrub_json_value(lifecycle_events)} if lifecycle_events else {}),
         "entries": [_scrub_journal_entry(e) for e in ctx["entries"]],
         "amendments": [_scrub_journal_entry(a) for a in ctx["amendment_rows"]],
         **({"packaged_evidence": packaged_evidence} if packaged_evidence is not None else {}),
@@ -4829,6 +4984,7 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         1 for e in entries
         if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
     )
+    counts_ld = _compute_journal_manifest_counts(entries, amendment_rows)
     dataset_node: dict = {
         "@id": dataset_uri,
         "@type": "dcat:Dataset",
@@ -4843,15 +4999,59 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         "puma:evidenceCount": len(ev_list),
         "puma:hasSyntheticEntries": bool(syn_jsonld_count),
         "puma:syntheticEntryCount": syn_jsonld_count,
+        "puma:provenanceSummary": counts_ld["provenance_summary"],
     }
+    eo_summary_ld = ctx.get("expected_outcomes_summary")
+    if isinstance(eo_summary_ld, dict) and eo_summary_ld.get("manifest_sha256"):
+        dataset_node["puma:expectedOutcomesManifestSha256"] = str(eo_summary_ld["manifest_sha256"]).lower()
+    lifecycle_ld = ctx.get("environment_lifecycle_events")
+    if isinstance(lifecycle_ld, list) and lifecycle_ld:
+        dataset_node["puma:environmentLifecycleEventCount"] = len(lifecycle_ld)
     gen_utc = _to_xsd_datetime(ctx.get("generated_at"))
     if gen_utc:
         dataset_node["prov:generatedAtTime"] = {"@type": "xsd:dateTime", "@value": gen_utc}
 
-    # --- Devices ---
+    # --- Agents / Software performers (kept distinct from MobileDevice instruments) ---
+    agent_map: dict[str, dict] = {}
+
+    def register_performer(execution_method: str, entry_kind: str = "") -> str:
+        em = str(execution_method or "").strip().lower()
+        ek = str(entry_kind or "").strip().lower()
+        if em == "not_executed":
+            return ""
+        if ek == "amendment" or em == "manual_user":
+            uri = "urn:puma:agent:practitioner"
+            types: list[str] = ["uco-core:Identity", "prov:Agent"]
+            name = "Practitioner"
+        elif em == "assisted_hybrid":
+            uri = "urn:puma:agent:practitioner-assisted"
+            types = ["uco-core:Identity", "prov:Agent"]
+            name = "Practitioner (PUMA-Assisted)"
+        elif em == "farm_provisioned":
+            uri = "urn:puma:agent:puma-farm-provisioner"
+            types = ["uco-core:Identity", "uco-observable:Software", "prov:SoftwareAgent"]
+            name = "PUMA Farm Provisioner"
+        elif em == "service_api":
+            uri = "urn:puma:agent:puma-service-api"
+            types = ["uco-core:Identity", "uco-observable:Software", "prov:SoftwareAgent"]
+            name = "PUMA Canvas Service API"
+        else:
+            uri = "urn:puma:agent:puma-canvas-automation"
+            types = ["uco-core:Identity", "uco-observable:Software", "prov:SoftwareAgent"]
+            name = "PUMA Canvas Automation"
+        if uri not in agent_map:
+            agent_map[uri] = {
+                "@id": uri,
+                "@type": types,
+                "uco-core:name": name,
+                "puma:executionMethod": em or ("manual_user" if ek == "amendment" else "puma_behavioural"),
+            }
+        return uri
+
+    # --- Devices (modelled exclusively as uco-action:instrument, never performer) ---
     device_map: dict[str, dict] = {}
 
-    def register_device(dev_id: str, dev_label: str, epoch_id: str = "") -> str:
+    def register_device(dev_id: str, dev_label: str, epoch_id: str = "", dev_env: str = "") -> str:
         clean_id = _scrub_text(str(dev_id or "").strip())
         clean_label = _scrub_text(str(dev_label or clean_id or "Unassigned").strip())
         key = clean_id or clean_label
@@ -4865,21 +5065,26 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
                 "uco-core:name": clean_label,
                 "puma:deviceId": clean_id,
                 "_epochs": set(),
+                "_envs": set(),
             }
         elif clean_label and device_map[uri]["uco-core:name"] == clean_id and clean_label != clean_id:
             device_map[uri]["uco-core:name"] = clean_label
         if epoch_id:
             device_map[uri]["_epochs"].add(_scrub_text(epoch_id))
+        if dev_env and dev_env != "unknown":
+            device_map[uri]["_envs"].add(_scrub_text(dev_env))
         return uri
 
     for p in phones:
         register_device(str(p.get("device_id") or ""), str(p.get("device_label") or ""))
     for e in entries:
+        e_dims = _resolve_entry_provenance_dimensions(e)
         if e.get("device_id") or e.get("device_label"):
             register_device(
                 str(e.get("device_id") or ""),
                 str(e.get("device_label") or ""),
                 str(e.get("device_epoch_id") or e.get("epoch_id") or ""),
+                str(e_dims.get("device_environment") or ""),
             )
         if e.get("counterparty_device_id") or e.get("counterparty_device_label"):
             register_device(
@@ -4887,15 +5092,25 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
                 str(e.get("counterparty_device_label") or ""),
             )
     for a in amendment_rows:
+        a_dims = _resolve_entry_provenance_dimensions(a)
         if a.get("device_id") or a.get("device_label"):
-            register_device(str(a.get("device_id") or ""), str(a.get("device_label") or ""))
+            register_device(
+                str(a.get("device_id") or ""),
+                str(a.get("device_label") or ""),
+                dev_env=str(a_dims.get("device_environment") or ""),
+            )
 
     device_nodes: list[dict] = []
     for uri in sorted(device_map):
         rec = dict(device_map[uri])
         epochs = sorted(rec.pop("_epochs"))
+        envs = sorted(rec.pop("_envs"))
         if epochs:
             rec["puma:epochIds"] = epochs
+        if "virtual" in envs:
+            rec["puma:deviceEnvironment"] = "virtual"
+        elif envs:
+            rec["puma:deviceEnvironment"] = envs[0]
         device_nodes.append(rec)
 
     # --- Packaged evidence uco-observable:File nodes ---
@@ -4918,7 +5133,7 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
                 "uco-observable:sizeInBytes": size_bytes,
             }
         ]
-        if digest:
+        if digest and _HEX_BINARY_RE.fullmatch(digest) and len(digest) % 2 == 0:
             facets.append({
                 "@type": "uco-observable:ContentDataFacet",
                 "uco-observable:sizeInBytes": size_bytes,
@@ -4926,7 +5141,10 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
                     {
                         "@type": "uco-types:Hash",
                         "uco-types:hashMethod": "SHA-256",
-                        "uco-types:hashValue": digest,
+                        "uco-types:hashValue": {
+                            "@type": "xsd:hexBinary",
+                            "@value": digest,
+                        },
                     }
                 ],
             })
@@ -4952,6 +5170,8 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
     for e in sorted_entries:
         eid = str(e.get("id") or f"seq-{int(e.get('seq') or 0)}").strip()
         entry_uri = f"urn:puma:journal:{_safe_urn_token(eid, fallback='entry')}"
+        dims = _resolve_entry_provenance_dimensions(e)
+        ev_meta = dims["observed_evidence"]
         node: dict = {
             "@id": entry_uri,
             "@type": ["case-investigation:InvestigativeAction", "prov:Activity"],
@@ -4967,6 +5187,12 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "puma:practitionerOutcome": _scrub_text(
                 str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed")
             ),
+            "puma:contentOrigin": dims["content_origin"],
+            "puma:executionMethod": dims["execution_method"],
+            "puma:deviceEnvironment": dims["device_environment"],
+            "puma:activityOutcome": dims["activity_outcome"],
+            "puma:observedEvidenceCount": int(ev_meta.get("count") or 0),
+            "puma:practitionerVerdict": dims["practitioner_verdict"],
             "puma:expectedArtifact": _entry_expected_artefact(e),
             "puma:mediaDescriptor": _entry_media_descriptor(e),
             "puma:retracted": bool(_entry_is_retracted(e)),
@@ -4979,11 +5205,17 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         end_utc = _to_xsd_datetime(e.get("finished_at"))
         if end_utc:
             node["uco-action:endTime"] = {"@type": "xsd:dateTime", "@value": end_utc}
+        perf_uri = register_performer(dims["execution_method"], str(e.get("entry_kind") or ""))
+        if perf_uri:
+            node["uco-action:performer"] = {"@id": perf_uri}
         dev_key = str(e.get("device_id") or e.get("device_label") or "").strip()
         if dev_key:
-            dev_uri = register_device(str(e.get("device_id") or ""), str(e.get("device_label") or ""))
+            dev_uri = register_device(
+                str(e.get("device_id") or ""),
+                str(e.get("device_label") or ""),
+                dev_env=str(dims.get("device_environment") or ""),
+            )
             if dev_uri:
-                node["uco-action:performer"] = {"@id": dev_uri}
                 node["uco-action:instrument"] = {"@id": dev_uri}
         cp_key = str(e.get("counterparty_device_id") or e.get("counterparty_device_label") or "").strip()
         if cp_key:
@@ -5032,6 +5264,8 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
     for a in sorted_amendments:
         am_id = str(a.get("id") or f"am-{int(a.get('seq') or 0)}").strip()
         amends_id = str(a.get("amends_entry_id") or "").strip()
+        a_dims = _resolve_entry_provenance_dimensions(a)
+        a_ev = a_dims["observed_evidence"]
         am_node: dict = {
             "@id": f"urn:puma:journal:{_safe_urn_token(am_id, fallback='amendment')}",
             "@type": ["case-investigation:InvestigativeAction", "prov:Activity"],
@@ -5042,6 +5276,12 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "puma:entryKind": "amendment",
             "puma:originClass": _entry_origin_class(a),
             "puma:truthDomain": _entry_truth_domain(a),
+            "puma:contentOrigin": a_dims["content_origin"],
+            "puma:executionMethod": a_dims["execution_method"],
+            "puma:deviceEnvironment": a_dims["device_environment"],
+            "puma:activityOutcome": a_dims["activity_outcome"],
+            "puma:observedEvidenceCount": int(a_ev.get("count") or 0),
+            "puma:practitionerVerdict": a_dims["practitioner_verdict"],
             "puma:amendmentReason": _scrub_text(str(a.get("amendment_reason") or "")),
             "puma:practitionerOutcome": _scrub_text(str(a.get("practitioner_outcome") or "unreviewed")),
             "puma:retracted": bool(_entry_is_retracted(a)),
@@ -5053,17 +5293,24 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         rec_utc = _to_xsd_datetime(a.get("recorded_at"))
         if rec_utc:
             am_node["uco-action:startTime"] = {"@type": "xsd:dateTime", "@value": rec_utc}
+        am_perf_uri = register_performer(a_dims["execution_method"], "amendment")
+        if am_perf_uri:
+            am_node["uco-action:performer"] = {"@id": am_perf_uri}
         dev_key = str(a.get("device_id") or a.get("device_label") or "").strip()
         if dev_key:
-            dev_uri = register_device(str(a.get("device_id") or ""), str(a.get("device_label") or ""))
+            dev_uri = register_device(
+                str(a.get("device_id") or ""),
+                str(a.get("device_label") or ""),
+                dev_env=str(a_dims.get("device_environment") or ""),
+            )
             if dev_uri:
-                am_node["uco-action:performer"] = {"@id": dev_uri}
                 am_node["uco-action:instrument"] = {"@id": dev_uri}
         note = _scrub_text(str(a.get("practitioner_note") or ""))
         if note:
             am_node["puma:note"] = note
         amendment_nodes.append(am_node)
 
+    agent_nodes = [agent_map[uri] for uri in sorted(agent_map)]
     payload = {
         "@context": {
             "case-investigation": "https://ontology.caseontology.org/case/investigation/",
@@ -5077,10 +5324,10 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "puma": "https://puma.local/ontology/gtd#",
         },
         "puma:conformanceNote": (
-            "Informative vocabulary mapping aligned with CASE, UCO, PROV, and DCAT concepts. "
-            "Formal SHACL schema validation is not claimed."
+            "Informative vocabulary mapping aligned with CASE/UCO 1.4.0, PROV, and DCAT concepts. "
+            "Formal SHACL schema validation and automatic UK FSR Code v2 or ISO/IEC 17025 compliance are not claimed."
         ),
-        "@graph": [dataset_node, *device_nodes, *action_nodes, *amendment_nodes, *file_nodes],
+        "@graph": [dataset_node, *agent_nodes, *device_nodes, *action_nodes, *amendment_nodes, *file_nodes],
     }
     return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
 
@@ -5312,9 +5559,11 @@ def export_journal_bundle(
                 man_arc = "journal-manifest.json" if single_run_parity else "manifest.json"
 
                 def _write_manifest(out) -> None:
+                    counts = _compute_journal_manifest_counts(ctx["entries"], ctx["amendment_rows"])
                     man = _journal_manifest_dict_from_ctx(
                         {**ctx, "entries": [], "amendment_rows": []},
                         packaged_evidence=evidence_items if has_pkg else None,
+                        counts_override=counts,
                     )
                     head_items = []
                     for k, v in man.items():

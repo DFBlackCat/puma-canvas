@@ -7,10 +7,43 @@ const ALLOWED_APPS = [
   { id: "google_chrome", label: "Google Chrome (visit HTML brief)" },
   { id: "open_camera", label: "Open Camera (take picture)" },
 ];
+const IMPORT_KINDS = [
+  { id: "auto", label: "Auto-detect" },
+  { id: "csv", label: "CSV (.csv)" },
+  { id: "json", label: "JSON (.json)" },
+  { id: "jsonl", label: "JSONL (.jsonl / .ndjson)" },
+  { id: "text", label: "Plain text (.txt / .md)" },
+  { id: "media", label: "Media file or folder" },
+];
+const DEFAULT_SUPPORTED_ACTIONS = {
+  settings: ["set_brightness"],
+  google_chrome: ["visit_url", "navigate", "open_url", "check_open_tab"],
+  open_camera: ["take_picture", "take_photo", "capture_photo"],
+};
 
 const SAFE_PNG_DATA_URI_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 const SAFE_PREVIEW_PATH_RE = /^\/api\/synthetic-studio\/preview\/studio_s\d+_[0-9a-f]{12}\/(?:preview\.html|case_brief\.html)$/;
 const EMULATOR_SERIAL_RE = /^emulator-\d{4,5}$/;
+
+function plural(count, singular, pluralWord = `${singular}s`) {
+  const n = Number(count || 0);
+  return `${n} ${n === 1 ? singular : pluralWord}`;
+}
+
+function humaniseSourceContext(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  const map = {
+    farm: "Farm",
+    blueprints: "Blueprints",
+    build: "Build",
+    canvas: "Canvas",
+    journal: "Journal",
+  };
+  const key = clean.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
 
 function injectStyles() {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
@@ -26,7 +59,8 @@ function injectStyles() {
   justify-content: flex-end;
 }
 .syn-drawer {
-  width: min(860px, 96vw);
+  width: min(780px, calc(100vw - 48px));
+  max-width: 100vw;
   height: 100%;
   background: var(--ic-bg, #ffffff);
   color: var(--ic-text, #18181b);
@@ -37,67 +71,120 @@ function injectStyles() {
   font-family: var(--ic-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   font-size: var(--ic-fs-md, 13px);
 }
+[data-theme="dark"] .syn-drawer {
+  background: var(--ic-bg, #151b25);
+  color: var(--ic-text, #edf3fb);
+  border-left-color: var(--ic-border-strong, #3b475a);
+}
 .syn-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--ic-border, #e4e4e7);
   background: var(--ic-surface-subtle, #fafafa);
 }
-.syn-head h2 { margin: 0; font-size: 16px; color: var(--ic-ink, #09090b); }
+.syn-head h2 { margin: 0; font-size: 15.5px; color: var(--ic-text, #09090b); }
 .syn-banner {
   padding: 6px 18px;
   font-size: 11px;
   font-weight: 600;
   background: var(--ic-warn-wash, #fff7ed);
-  color: var(--ic-warn-ink, #c2410c);
+  color: var(--ic-warn-ink, #9a3412);
   border-bottom: 1px solid var(--ic-warn-border, #fdba74);
+}
+[data-theme="dark"] .syn-banner {
+  background: rgba(217, 119, 6, 0.16);
+  color: #fcd34d;
+  border-bottom-color: rgba(245, 158, 11, 0.42);
+}
+.syn-banner.is-import {
+  background: var(--ic-info-wash, #eff6ff);
+  color: var(--ic-accent-ink, #1d4ed8);
+  border-bottom-color: var(--ic-info-border, #93c5fd);
+}
+[data-theme="dark"] .syn-banner.is-import {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  border-bottom-color: rgba(96, 165, 250, 0.42);
 }
 .syn-tabs {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 8px 18px 0;
   border-bottom: 1px solid var(--ic-border, #e4e4e7);
   background: var(--ic-surface-subtle, #fafafa);
 }
+.syn-tab-group { display: flex; gap: 4px; }
 .syn-tab {
   border: 1px solid transparent;
   border-bottom: none;
   background: transparent;
   color: var(--ic-text-muted, #52525b);
-  padding: 8px 14px;
+  padding: 7px 14px;
   border-radius: 6px 6px 0 0;
   cursor: pointer;
   font-weight: 600;
   font-size: 12px;
+  white-space: nowrap;
 }
+.syn-tab:hover { color: var(--ic-text, #18181b); }
 .syn-tab.is-active {
   background: var(--ic-bg, #ffffff);
   color: var(--ic-accent-ink, #1d4ed8);
   border-color: var(--ic-border, #e4e4e7);
   margin-bottom: -1px;
-  padding-bottom: 9px;
+  padding-bottom: 8px;
+}
+[data-theme="dark"] .syn-tab.is-active {
+  color: #93c5fd;
+}
+.syn-subnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.syn-subtab {
+  border: 1px solid var(--ic-border, #e4e4e7);
+  background: var(--ic-bg, #ffffff);
+  color: var(--ic-text-secondary, #3f3f46);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.syn-subtab.is-active {
+  background: var(--ic-accent, #1d4ed8);
+  border-color: var(--ic-accent, #1d4ed8);
+  color: #ffffff;
 }
 .syn-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 16px 18px;
+  padding: 14px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 .syn-card {
   border: 1px solid var(--ic-border, #e4e4e7);
   border-radius: var(--ic-r-md, 8px);
   padding: 12px;
   background: var(--ic-surface-subtle, #fafafa);
+  min-width: 0;
 }
-.syn-card h3 { margin: 0 0 8px; font-size: 13px; color: var(--ic-ink, #09090b); }
+.syn-card h3 { margin: 0 0 8px; font-size: 13px; color: var(--ic-text, #09090b); }
 .syn-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
   gap: 10px;
 }
 .syn-grid-2 {
@@ -105,10 +192,11 @@ function injectStyles() {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
-@media (max-width: 640px) {
+@media (max-width: 700px) {
   .syn-grid-2 { grid-template-columns: 1fr; }
 }
-.syn-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ic-text-secondary, #3f3f46); }
+.syn-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ic-text-secondary, #3f3f46); min-width: 0; }
+.syn-field-wide { grid-column: 1 / -1; }
 .syn-input, .syn-select {
   border: 1px solid var(--ic-border-control, #94a3b8);
   background: var(--ic-bg, #ffffff);
@@ -117,10 +205,13 @@ function injectStyles() {
   padding: 6px 8px;
   font-size: 12px;
   font-family: inherit;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
-.syn-checks { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; }
+.syn-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; }
 .syn-checks label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.syn-table-wrap { overflow-x: auto; }
+.syn-table-wrap { overflow-x: auto; max-width: 100%; }
 .syn-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .syn-table th, .syn-table td {
   text-align: left;
@@ -128,10 +219,10 @@ function injectStyles() {
   border-bottom: 1px solid var(--ic-border, #e4e4e7);
   vertical-align: top;
 }
-.syn-table th { background: var(--ic-surface-muted, #f4f4f5); font-weight: 600; color: var(--ic-text-secondary, #3f3f46); }
-.syn-mono { font-family: var(--ic-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11px; word-break: break-all; }
-.syn-muted { color: var(--ic-text-muted, #52525b); font-size: 11px; }
-.syn-stats { display: flex; flex-wrap: wrap; gap: 8px; }
+.syn-table th { background: var(--ic-surface-muted, #f4f4f5); font-weight: 600; color: var(--ic-text-secondary, #3f3f46); white-space: nowrap; }
+.syn-mono { font-family: var(--ic-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11px; overflow-wrap: anywhere; }
+.syn-muted { color: var(--ic-text-muted, #52525b); font-size: 11.5px; line-height: 1.4; }
+.syn-stats { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .syn-pill {
   display: inline-flex;
   align-items: center;
@@ -140,40 +231,70 @@ function injectStyles() {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   border: 1px solid var(--ic-border, #e4e4e7);
   background: var(--ic-surface-muted, #f4f4f5);
   color: var(--ic-text, #18181b);
 }
-.syn-pill.is-info { background: var(--ic-info-wash, #eff6ff); border-color: var(--ic-info-border, #bfdbfe); color: var(--ic-accent-ink, #1d4ed8); }
-.syn-pill.is-good { background: var(--ic-good-wash, #f0fdf4); border-color: var(--ic-good-border, #bbf7d0); color: var(--ic-good-ink, #166534); }
-.syn-pill.is-warn { background: var(--ic-warn-wash, #fff7ed); border-color: var(--ic-warn-border, #fdba74); color: var(--ic-warn-ink, #c2410c); }
-.syn-pill.is-bad { background: var(--ic-bad-wash, #fef2f2); border-color: var(--ic-bad-border, #fecaca); color: var(--ic-bad-ink, #991b1b); }
-.syn-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
+.syn-pill.is-info { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.syn-pill.is-good { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.syn-pill.is-warn { background: #fff7ed; border-color: #fdba74; color: #9a3412; }
+.syn-pill.is-bad { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.syn-pill.is-user { background: #f5f3ff; border-color: #c4b5fd; color: #5b21b6; }
+[data-theme="dark"] .syn-pill.is-info { background: rgba(59, 130, 246, 0.16); border-color: rgba(96, 165, 250, 0.45); color: #93c5fd; }
+[data-theme="dark"] .syn-pill.is-good { background: rgba(34, 197, 94, 0.15); border-color: rgba(74, 222, 128, 0.4); color: #86efac; }
+[data-theme="dark"] .syn-pill.is-warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(251, 191, 36, 0.42); color: #fcd34d; }
+[data-theme="dark"] .syn-pill.is-bad { background: rgba(239, 68, 68, 0.16); border-color: rgba(248, 113, 113, 0.42); color: #fca5a5; }
+[data-theme="dark"] .syn-pill.is-user { background: rgba(139, 92, 246, 0.18); border-color: rgba(196, 181, 253, 0.45); color: #ddd6fe; }
+.syn-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; }
 .syn-thumb img { width: 100%; max-width: 160px; height: auto; border-radius: 6px; border: 1px solid var(--ic-border, #e4e4e7); display: block; margin-bottom: 4px; }
 .syn-msg { padding: 8px 10px; border: 1px solid var(--ic-border, #e4e4e7); border-left: 3px solid var(--ic-accent, #1d4ed8); border-radius: 6px; background: var(--ic-bg, #ffffff); margin-bottom: 6px; }
-.syn-alert { padding: 8px 12px; border-radius: 6px; font-size: 12px; }
-.syn-alert.is-error { background: var(--ic-bad-wash, #fef2f2); border: 1px solid var(--ic-bad-border, #fecaca); color: var(--ic-bad-ink, #991b1b); }
-.syn-alert.is-ok { background: var(--ic-good-wash, #f0fdf4); border: 1px solid var(--ic-good-border, #bbf7d0); color: var(--ic-good-ink, #166534); }
+.syn-alert { padding: 8px 12px; border-radius: 6px; font-size: 12px; line-height: 1.4; }
+.syn-alert.is-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+.syn-alert.is-ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+.syn-alert.is-warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+[data-theme="dark"] .syn-alert.is-error { background: rgba(239, 68, 68, 0.16); border-color: rgba(248, 113, 113, 0.42); color: #fca5a5; }
+[data-theme="dark"] .syn-alert.is-ok { background: rgba(34, 197, 94, 0.15); border-color: rgba(74, 222, 128, 0.4); color: #86efac; }
+[data-theme="dark"] .syn-alert.is-warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(251, 191, 36, 0.42); color: #fcd34d; }
+.syn-callout-list { margin: 6px 0 0 18px; padding: 0; font-size: 11.5px; display: flex; flex-direction: column; gap: 4px; }
+.syn-undo-note {
+  font-size: 11.5px;
+  color: var(--ic-text-muted, #52525b);
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--ic-border-strong, #cbd5e1);
+  background: var(--ic-bg, #ffffff);
+}
 .syn-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--ic-border, #e4e4e7);
+  background: var(--ic-surface-subtle, #fafafa);
+}
+.syn-foot-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--ic-border, #e4e4e7);
-  background: var(--ic-surface-subtle, #fafafa);
 }
-.syn-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.syn-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .syn-btn {
   border: 1px solid var(--ic-border-strong, #d4d4d8);
   background: var(--ic-bg, #ffffff);
   color: var(--ic-text, #18181b);
   border-radius: var(--ic-r-sm, 6px);
-  padding: 7px 12px;
+  padding: 6px 11px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 .syn-btn:hover:not(:disabled) { background: var(--ic-surface-muted, #f4f4f5); }
 .syn-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -223,18 +344,38 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function normaliseSupportedMap(raw) {
+  const map = new Map();
+  const source = raw && typeof raw === "object" ? raw : DEFAULT_SUPPORTED_ACTIONS;
+  for (const [appId, actionList] of Object.entries(source)) {
+    const key = String(appId || "").trim();
+    if (!key) continue;
+    if (actionList instanceof Set) {
+      map.set(key, actionList);
+    } else if (Array.isArray(actionList)) {
+      map.set(key, new Set(actionList.map((a) => String(a || "").trim()).filter(Boolean)));
+    }
+  }
+  return map;
+}
+
 export function createSyntheticDrawer(deps = {}) {
   const esc = typeof deps.esc === "function" ? deps.esc : defaultEsc;
   const fetchJson = typeof deps.fetchJson === "function" ? deps.fetchJson : defaultFetchJson;
   const apiBase = String(deps.apiBase || "/api/synthetic-studio").replace(/\/+$/, "");
   const importUrl = String(deps.importUrl || "/api/synthetic/import-bundle");
+  const importDatasetUrl = String(deps.importDatasetUrl || "/api/synthetic/import-dataset");
   const getFarmDevices = typeof deps.getFarmDevices === "function" ? deps.getFarmDevices : () => [];
+  const getSupportedActions = typeof deps.getSupportedActions === "function" ? deps.getSupportedActions : null;
   const onScenarioImported = typeof deps.onScenarioImported === "function" ? deps.onScenarioImported : null;
+  const onInsertActions = typeof deps.onInsertActions === "function" ? deps.onInsertActions : null;
+  const onOpenFarm = typeof deps.onOpenFarm === "function" ? deps.onOpenFarm : null;
   const onClose = typeof deps.onClose === "function" ? deps.onClose : null;
 
   const state = {
     open: false,
-    tab: "configure",
+    mode: "generate", // "generate" | "import"
+    tab: "configure", // "configure" | "preview" | "provision"
     loading: false,
     error: "",
     notice: "",
@@ -250,6 +391,13 @@ export function createSyntheticDrawer(deps = {}) {
     provIncludeContentContacts: false,
     attributionLayers: {},
     sourceContext: "",
+    // User-supplied dataset import state.
+    importPath: "",
+    importKind: "auto",
+    importTargetRole: "device_a",
+    importCopyFiles: false,
+    importIncludeManualForUnsupported: true,
+    importedDataset: null,
   };
 
   let backdropEl = null;
@@ -260,6 +408,31 @@ export function createSyntheticDrawer(deps = {}) {
       ev.preventDefault();
       close();
     }
+  }
+
+  function isActionAutomated(appId, actionId) {
+    const aId = String(appId || "").trim();
+    const actId = String(actionId || "").trim();
+    if (!aId || !actId) return false;
+    const supported = normaliseSupportedMap(getSupportedActions ? getSupportedActions() : null);
+    const acts = supported.get(aId);
+    if (!acts) return false;
+    return acts.has(actId);
+  }
+
+  function analyseSuggestedActions(actions) {
+    const list = Array.isArray(actions) ? actions : [];
+    const automated = [];
+    const unsupported = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      if (isActionAutomated(item.app_id, item.action_id)) {
+        automated.push(item);
+      } else {
+        unsupported.push(item);
+      }
+    }
+    return { automated, unsupported };
   }
 
   function ensureConfig() {
@@ -349,7 +522,7 @@ export function createSyntheticDrawer(deps = {}) {
         state.attributionLayers = data.attribution_layers;
       }
     } catch (err) {
-      state.error = `Could not load studio defaults: ${err.message}`;
+      state.error = `Could not load content defaults: ${err.message}`;
       ensureConfig();
     } finally {
       state.loading = false;
@@ -406,7 +579,8 @@ export function createSyntheticDrawer(deps = {}) {
 
     return `
       <section class="syn-card">
-        <h3>Scenario Parameters</h3>
+        <h3>Deterministic Parameters <span class="syn-pill is-info" style="margin-left:6px">Generated</span></h3>
+        <p class="syn-muted" style="margin:0 0 10px">Generating content creates local offline fixtures only. It never selects, connects to, or modifies any connected device — Farm owns provisioning.</p>
         <div class="syn-grid">
           <label class="syn-field">Seed
             <input class="syn-input syn-mono" type="number" data-syn-cfg="seed" value="${esc(cfg.seed)}">
@@ -441,7 +615,7 @@ export function createSyntheticDrawer(deps = {}) {
           <label class="syn-field">Target role label
             <input class="syn-input" data-syn-role="label" value="${esc(primaryRole.label || "")}">
           </label>
-          <label class="syn-field">Optional device binding serial
+          <label class="syn-field">Optional planned role serial
             <input class="syn-input syn-mono" data-syn-role="serial" value="${esc(primaryRole.serial || "")}" placeholder="emulator-5556">
           </label>
         </div>
@@ -452,7 +626,7 @@ export function createSyntheticDrawer(deps = {}) {
       </section>
 
       <section class="syn-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
           <h3 style="margin:0">Participants (UK drama 07700 900xxx &amp; .example only)</h3>
           <button type="button" class="syn-btn syn-btn-xs" data-syn-add-p>Add participant</button>
         </div>
@@ -465,7 +639,7 @@ export function createSyntheticDrawer(deps = {}) {
       </section>
 
       <section class="syn-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
           <h3 style="margin:0">Relationships</h3>
           <button type="button" class="syn-btn syn-btn-xs" data-syn-add-r>Add edge</button>
         </div>
@@ -485,7 +659,7 @@ export function createSyntheticDrawer(deps = {}) {
       return `
         <section class="syn-card">
           <h3>No bundle generated yet</h3>
-          <p class="syn-muted">Click <strong>Generate Preview</strong> below to build deterministic fictional personas, conversations, PNG media, synthetic AVI video fixtures, documents, and an offline HTML case brief.</p>
+          <p class="syn-muted">Click <strong>Generate Preview</strong> below to build deterministic fictional personas, conversations, PNG media, synthetic AVI video fixtures, documents, and an offline HTML case brief. Connected devices are never selected or modified.</p>
         </section>`;
     }
     const counts = gen.manifest?.summary_counts || {};
@@ -493,6 +667,9 @@ export function createSyntheticDrawer(deps = {}) {
     const layers = gen.attribution_layers || state.attributionLayers || {};
     const briefHref = safePreviewHref(gen.case_brief_local_url);
     const previewHref = safePreviewHref(gen.preview_url);
+    const nodes = Array.isArray(gen.canvas_scenario?.nodes) ? gen.canvas_scenario.nodes : [];
+    const { unsupported } = analyseSuggestedActions(nodes);
+    const mediaTotal = Number(counts.images || 0) + Number(counts.videos || 0);
 
     const layerCards = Object.entries(layers).map(([key, info]) => `
       <div class="syn-card" style="background:var(--ic-bg,#ffffff)">
@@ -520,7 +697,7 @@ export function createSyntheticDrawer(deps = {}) {
     }).join("");
 
     const videoItems = (prev.videos || []).map((v) =>
-      `<li><span class="syn-mono">${esc(v.filename)}</span> (${esc(v.width)}×${esc(v.height)}, ${esc(v.frame_count)} frames, SHA-256 <span class="syn-mono">${esc(String(v.sha256 || "").slice(0, 16))}…</span>)</li>`
+      `<li><span class="syn-mono">${esc(v.filename)}</span> (${esc(v.width)}×${esc(v.height)}, ${esc(plural(v.frame_count, "frame"))}, SHA-256 <span class="syn-mono">${esc(String(v.sha256 || "").slice(0, 16))}…</span>)</li>`
     ).join("");
 
     const docItems = [...(prev.notes || []), ...(prev.documents || [])].map((d) =>
@@ -533,31 +710,43 @@ export function createSyntheticDrawer(deps = {}) {
         <div>${esc(m.body)}</div>
       </div>`).join("");
 
+    const unsupportedCallout = unsupported.length ? `
+      <div class="syn-alert is-warn">
+        <strong>${esc(plural(unsupported.length, "suggested action"))} without a matching automated app mapping</strong>
+        <ul class="syn-callout-list">
+          ${unsupported.slice(0, 6).map((a) => `<li><span class="syn-mono">${esc(a.app_id || "none")}.${esc(a.action_id || "unknown")}</span> — use a Manual checkpoint or Farm Populate instead.</li>`).join("")}
+        </ul>
+      </div>` : "";
+
     return `
       <section class="syn-card">
-        <h3>Bundle Summary</h3>
+        <h3>Bundle Summary <span class="syn-pill is-info" style="margin-left:6px">Generated</span></h3>
         <div class="syn-stats" style="margin-bottom:8px">
           <span class="syn-pill is-info">Seed ${esc(gen.manifest?.seed)}</span>
-          <span class="syn-pill">${esc(counts.participants || 0)} ${(counts.participants || 0) === 1 ? "participant" : "participants"}</span>
-          <span class="syn-pill">${esc(counts.relationships || 0)} ${(counts.relationships || 0) === 1 ? "edge" : "edges"}</span>
-          <span class="syn-pill">${esc(counts.messages || 0)} ${(counts.messages || 0) === 1 ? "message" : "messages"}</span>
-          <span class="syn-pill">${esc(counts.images || 0)} ${(counts.images || 0) === 1 ? "PNG" : "PNGs"}</span>
-          <span class="syn-pill">${esc(counts.videos || 0)} ${(counts.videos || 0) === 1 ? "video" : "videos"}</span>
-          <span class="syn-pill">${esc(counts.documents || 0)} ${(counts.documents || 0) === 1 ? "doc" : "docs"}</span>
-          <span class="syn-pill is-good">${esc((gen.canvas_scenario?.nodes || []).length)} PUMA 7.1.0 ${(gen.canvas_scenario?.nodes || []).length === 1 ? "action" : "actions"}</span>
+          <span class="syn-pill">${esc(plural(counts.participants || 0, "persona"))}</span>
+          <span class="syn-pill">${esc(plural(counts.relationships || 0, "edge"))}</span>
+          <span class="syn-pill">${esc(plural(counts.messages || 0, "message"))}</span>
+          <span class="syn-pill">${esc(plural(mediaTotal, "media item", "media items"))}</span>
+          <span class="syn-pill">${esc(plural(counts.images || 0, "PNG"))}</span>
+          <span class="syn-pill">${esc(plural(counts.videos || 0, "video"))}</span>
+          <span class="syn-pill">${esc(plural(counts.documents || 0, "doc"))}</span>
+          <span class="syn-pill is-good">${esc(plural(nodes.length, "editable action"))}</span>
         </div>
-        <div class="syn-muted">Manifest SHA-256: <span class="syn-mono">${esc(gen.manifest_sha256)}</span></div>
+        ${unsupportedCallout}
+        <div class="syn-muted" style="margin-top:6px">Manifest SHA-256: <span class="syn-mono">${esc(gen.manifest_sha256)}</span></div>
         <div class="syn-muted">AVD Loopback Brief URL: <span class="syn-mono">${esc(gen.case_brief_url)}</span></div>
         <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px">
           ${briefHref ? `<a class="syn-btn syn-btn-xs" href="${esc(briefHref)}" target="_blank" rel="noopener">Open Case Brief HTML</a>` : ""}
           ${previewHref ? `<a class="syn-btn syn-btn-xs" href="${esc(previewHref)}" target="_blank" rel="noopener">Open Full Offline Preview</a>` : ""}
+          ${onOpenFarm ? `<button type="button" class="syn-btn syn-btn-xs" data-syn-open-farm>Open Farm to Populate…</button>` : ""}
         </div>
       </section>
 
+      ${layerCards ? `
       <section class="syn-card">
         <h3>Dual Attribution Layers</h3>
         <div class="syn-grid">${layerCards}</div>
-      </section>
+      </section>` : ""}
 
       <section class="syn-card">
         <h3>Personas</h3>
@@ -605,9 +794,9 @@ export function createSyntheticDrawer(deps = {}) {
 
     return `
       <section class="syn-card">
-        <h3>Controlled Disposable Provisioning Preview</h3>
-        <p class="syn-muted">Provisioning is strictly restricted to explicitly disposable local emulators (<code>emulator-*</code>) and <code>PUMA_SYNTHETIC</code> directories. <strong>Provisioning is not forensic extraction</strong> and never conceals synthetic origin.</p>
-        ${!state.generated?.bundle_id ? `<div class="syn-alert is-error" style="margin-bottom:10px">Generate a bundle first before previewing provisioning.</div>` : ""}
+        <h3>Read-Only Provisioning Plan Preview</h3>
+        <p class="syn-muted"><strong>Farm owns device provisioning.</strong> This read-only dry-run previews paths under <code>PUMA_SYNTHETIC</code> on explicitly disposable local emulators (<code>emulator-*</code>) without running any ADB command. <strong>Provisioning is not forensic extraction.</strong></p>
+        ${!state.generated?.bundle_id ? `<div class="syn-alert is-error" style="margin-bottom:10px">Generate a bundle first before previewing a plan.</div>` : ""}
         <div class="syn-grid">
           ${devices.length ? `
           <label class="syn-field">Detected virtual emulators
@@ -629,14 +818,15 @@ export function createSyntheticDrawer(deps = {}) {
           <label><input type="checkbox" data-syn-prov-bool="provIncludeVcf" ${state.provIncludeVcf ? "checked" : ""}> Include synthetic contacts (.vcf)</label>
           <label><input type="checkbox" data-syn-prov-bool="provIncludeContentContacts" ${state.provIncludeContentContacts ? "checked" : ""}> Include contacts provider insert (opt-in)</label>
         </div>
-        <div style="margin-top:10px">
-          <button type="button" class="syn-btn syn-btn-primary" data-syn-run-prov-preview ${canPlan && !state.loading ? "" : "disabled"}>Preview Provisioning Plan (Dry-Run)</button>
+        <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button type="button" class="syn-btn syn-btn-primary" data-syn-run-prov-preview ${canPlan && !state.loading ? "" : "disabled"}>Preview Dry-Run Plan</button>
+          ${onOpenFarm ? `<button type="button" class="syn-btn" data-syn-open-farm>Open Farm Populate &amp; Prepare</button>` : ""}
         </div>
       </section>
 
       ${plan ? `
       <section class="syn-card">
-        <h3>Dry-Run Plan (${esc((plan.resources || []).length)} resources)</h3>
+        <h3>Dry-Run Plan (${esc(plural((plan.resources || []).length, "resource"))})</h3>
         <div class="syn-muted" style="margin-bottom:8px">Target: <span class="syn-mono">${esc(plan.target_environment?.serial)}</span> · Dry-run: <strong>${esc(plan.dry_run)}</strong> · Forensic extraction claim: <strong>${esc(plan.provisioning_is_forensic_extraction)}</strong></div>
         <div class="syn-table-wrap">
           <table class="syn-table">
@@ -645,6 +835,141 @@ export function createSyntheticDrawer(deps = {}) {
           </table>
         </div>
       </section>` : ""}
+    `;
+  }
+
+  function renderImportTab() {
+    const kindOpts = IMPORT_KINDS.map((k) =>
+      `<option value="${esc(k.id)}" ${k.id === state.importKind ? "selected" : ""}>${esc(k.label)}</option>`
+    ).join("");
+    const ds = state.importedDataset;
+    let resultHtml = "";
+
+    if (ds) {
+      const items = Array.isArray(ds.items) ? ds.items : (Array.isArray(ds.imported_items) ? ds.imported_items : []);
+      const suggested = Array.isArray(ds.suggested_actions) ? ds.suggested_actions : [];
+      const warnings = Array.isArray(ds.warnings) ? ds.warnings : [];
+      const msgCount = items.filter((it) => it?.record_kind === "conversation_message").length;
+      const mediaCount = items.filter((it) => it?.record_kind === "media_file").length;
+      const personaSet = new Set();
+      for (const it of items) {
+        const s = it?.normalised?.sender;
+        const r = it?.normalised?.recipient;
+        if (s) personaSet.add(String(s));
+        if (r) personaSet.add(String(r));
+      }
+      const { automated, unsupported } = analyseSuggestedActions(suggested);
+      const manifestDigest = String(ds.manifest?.content_digest_sha256 || ds.manifest_sha256 || "").trim();
+      const detectedKind = String(ds.detected_kind || ds.manifest?.metadata?.detected_kind || state.importKind || "auto");
+
+      const unsupportedItems = unsupported.map((a) => ({
+        app_id: a.app_id || "unmapped",
+        action_id: a.action_id || "unknown",
+        label: a.label || a.source_item_id || "Imported item",
+      }));
+      const hasMediaWithoutAction = mediaCount > 0 && suggested.length === 0;
+
+      const unsupportedHtml = (unsupportedItems.length || hasMediaWithoutAction) ? `
+        <div class="syn-alert is-warn" role="note" style="margin-top:8px">
+          <strong>Unsupported automated action mapping</strong>
+          <ul class="syn-callout-list">
+            ${unsupportedItems.slice(0, 8).map((u) =>
+              `<li><span class="syn-mono">${esc(u.app_id)}.${esc(u.action_id)}</span> (${esc(u.label)}) — no automated app action in Canvas; use a <strong>Manual checkpoint</strong> or <strong>Farm Populate</strong> instead.</li>`
+            ).join("")}
+            ${unsupportedItems.length > 8 ? `<li>…and ${esc(plural(unsupportedItems.length - 8, "further unmapped action"))}.</li>` : ""}
+            ${hasMediaWithoutAction ? `<li>${esc(plural(mediaCount, "media file"))} imported with origin <strong>User-supplied</strong> — no automated app action maps raw media directly; use <strong>Farm Populate</strong> to stage onto a disposable emulator.</li>` : ""}
+          </ul>
+          ${unsupportedItems.length ? `
+          <label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:11.5px;cursor:pointer">
+            <input type="checkbox" data-syn-imp-bool="importIncludeManualForUnsupported" ${state.importIncludeManualForUnsupported ? "checked" : ""}>
+            Insert unmapped items as editable Manual checkpoints (so nothing is dropped silently)
+          </label>` : ""}
+        </div>` : "";
+
+      const warningsHtml = warnings.length ? `
+        <div class="syn-alert is-warn" style="margin-top:8px">
+          <strong>${esc(plural(warnings.length, "import warning"))}</strong>
+          <ul class="syn-callout-list">
+            ${warnings.slice(0, 8).map((w) => {
+              const msg = typeof w === "string" ? w : String(w?.message || w?.code || "Warning");
+              const rowInfo = w && typeof w === "object" && w.row_index !== undefined ? ` (row ${esc(w.row_index)})` : "";
+              return `<li>${esc(msg)}${rowInfo}</li>`;
+            }).join("")}
+            ${warnings.length > 8 ? `<li>…and ${esc(plural(warnings.length - 8, "further warning"))}.</li>` : ""}
+          </ul>
+        </div>` : "";
+
+      const previewRows = items.slice(0, 12).map((it) => {
+        const norm = it?.normalised || {};
+        const detailText = it?.record_kind === "media_file"
+          ? `${it.original_filename || it.relative_path || "media"} (${it.byte_size ?? 0} bytes)`
+          : [norm.sender && norm.recipient ? `${norm.sender} → ${norm.recipient}` : "", norm.body || norm.url || JSON.stringify(it?.raw_row || {}).slice(0, 120)]
+              .filter(Boolean).join(" · ");
+        return `
+          <tr>
+            <td><span class="syn-mono">${esc(it.item_id || "—")}</span></td>
+            <td>${esc(String(it.record_kind || "record").replaceAll("_", " "))}</td>
+            <td><span class="syn-pill is-user">User-supplied</span></td>
+            <td style="max-width:340px;overflow-wrap:anywhere">${esc(String(detailText || "").slice(0, 180))}</td>
+          </tr>`;
+      }).join("");
+
+      resultHtml = `
+        <section class="syn-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <h3 style="margin:0">Imported Dataset Preview</h3>
+            <div class="syn-stats">
+              <span class="syn-pill is-user" title="User-supplied content is never relabelled as generated">Origin: User-supplied</span>
+              <span class="syn-pill">${esc(detectedKind.toUpperCase())}</span>
+            </div>
+          </div>
+          <div class="syn-stats" style="margin-bottom:6px">
+            <span class="syn-pill">${esc(plural(personaSet.size, "persona"))}</span>
+            <span class="syn-pill">${esc(plural(msgCount, "message"))}</span>
+            <span class="syn-pill">${esc(plural(mediaCount, "media file"))}</span>
+            <span class="syn-pill">${esc(plural(items.length, "item"))}</span>
+            <span class="syn-pill is-good">${esc(plural(automated.length, "mapped action"))}</span>
+            ${unsupported.length ? `<span class="syn-pill is-warn">${esc(plural(unsupported.length, "unsupported action"))}</span>` : ""}
+            ${warnings.length ? `<span class="syn-pill is-warn">${esc(plural(warnings.length, "warning"))}</span>` : ""}
+          </div>
+          ${manifestDigest ? `<div class="syn-muted">Manifest digest SHA-256: <span class="syn-mono" title="${esc(manifestDigest)}">${esc(manifestDigest.slice(0, 16))}…${esc(manifestDigest.slice(-8))}</span></div>` : ""}
+          ${unsupportedHtml}
+          ${warningsHtml}
+          ${previewRows ? `
+          <div class="syn-table-wrap" style="margin-top:10px">
+            <table class="syn-table">
+              <thead><tr><th>ID</th><th>Kind</th><th>Origin</th><th>Preview (first ${Math.min(12, items.length)} of ${esc(items.length)})</th></tr></thead>
+              <tbody>${previewRows}</tbody>
+            </table>
+          </div>` : `<div class="syn-muted" style="margin-top:8px">No records were extracted from this source.</div>`}
+        </section>
+      `;
+    }
+
+    return `
+      <section class="syn-card">
+        <h3>Import User-Supplied Dataset <span class="syn-pill is-user" style="margin-left:6px">User-supplied</span></h3>
+        <p class="syn-muted" style="margin:0 0 10px">Load a local CSV, JSON, JSONL, plain text, or media file/folder. Imported records are strictly tagged <strong>User-supplied</strong> (never <em>Generated</em>) and importing never selects or modifies connected devices.</p>
+        <div class="syn-grid-2">
+          <label class="syn-field syn-field-wide">Local file or folder path
+            <input class="syn-input syn-mono" data-syn-imp="importPath" value="${esc(state.importPath)}" placeholder="C:\\Data\\messages.csv">
+          </label>
+          <label class="syn-field">Dataset kind
+            <select class="syn-select" data-syn-imp="importKind">${kindOpts}</select>
+          </label>
+          <label class="syn-field">Target role
+            <input class="syn-input syn-mono" data-syn-imp="importTargetRole" value="${esc(state.importTargetRole)}" placeholder="device_a">
+          </label>
+        </div>
+        <div class="syn-checks" style="margin-top:10px">
+          <label><input type="checkbox" data-syn-imp-bool="importCopyFiles" ${state.importCopyFiles ? "checked" : ""}> Copy source files into dataset folder</label>
+        </div>
+        <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button type="button" class="syn-btn syn-btn-primary" data-syn-run-import-dataset ${!state.loading && state.importPath.trim() ? "" : "disabled"}>${state.loading ? "Importing…" : "Import Dataset"}</button>
+          ${onOpenFarm ? `<button type="button" class="syn-btn" data-syn-open-farm>Open Farm Populate…</button>` : ""}
+        </div>
+      </section>
+      ${resultHtml}
     `;
   }
 
@@ -667,41 +992,82 @@ export function createSyntheticDrawer(deps = {}) {
       backdropEl.addEventListener("change", handleChange);
     }
 
-    const tabContent =
-      state.tab === "preview" ? renderPreviewTab() :
-      state.tab === "provision" ? renderProvisionTab() :
-      renderConfigureTab();
+    const isImport = state.mode === "import";
+    const sourceLabel = humaniseSourceContext(state.sourceContext);
+    const bodyContent = isImport
+      ? renderImportTab()
+      : (state.tab === "preview"
+        ? renderPreviewTab()
+        : state.tab === "provision"
+          ? renderProvisionTab()
+          : renderConfigureTab());
 
-    const canImport = Boolean(state.generated?.synthetic_import_bundle && !state.loading);
+    const canImportScenario = Boolean(state.generated?.synthetic_import_bundle && !state.loading);
+    const canInsertGenerated = Boolean(onInsertActions && (state.generated?.canvas_scenario?.nodes || []).length && !state.loading);
+
+    const ds = state.importedDataset;
+    const dsSuggested = Array.isArray(ds?.suggested_actions) ? ds.suggested_actions : [];
+    const dsAnalysis = analyseSuggestedActions(dsSuggested);
+    const insertableImportedCount = dsAnalysis.automated.length + (state.importIncludeManualForUnsupported ? dsAnalysis.unsupported.length : 0);
+    const canInsertImported = Boolean(onInsertActions && insertableImportedCount > 0 && !state.loading);
+
+    const subNavHtml = isImport ? "" : `
+      <div class="syn-subnav" role="group" aria-label="Generate view">
+        <button type="button" class="syn-subtab ${state.tab === "configure" ? "is-active" : ""}" data-syn-tab="configure">Configure</button>
+        <button type="button" class="syn-subtab ${state.tab === "preview" ? "is-active" : ""}" data-syn-tab="preview">Preview${state.generated ? " ✓" : ""}</button>
+        <button type="button" class="syn-subtab ${state.tab === "provision" ? "is-active" : ""}" data-syn-tab="provision">Dry-Run Plan</button>
+      </div>`;
+
+    const footActionsHtml = isImport ? `
+      <div class="syn-actions">
+        <button type="button" class="syn-btn" data-syn-clear-import ${state.loading || !ds ? "disabled" : ""}>Clear Preview</button>
+      </div>
+      <div class="syn-actions">
+        <button type="button" class="syn-btn syn-btn-primary" data-syn-insert-imported ${canInsertImported ? "" : "disabled"}>Add ${insertableImportedCount ? `${esc(plural(insertableImportedCount, "Action"))} ` : "Actions "}to Canvas</button>
+        <button type="button" class="syn-btn" data-syn-close>Close</button>
+      </div>` : `
+      <div class="syn-actions">
+        <button type="button" class="syn-btn" data-syn-reset ${state.loading ? "disabled" : ""}>Reset Defaults</button>
+      </div>
+      <div class="syn-actions">
+        <button type="button" class="syn-btn syn-btn-primary" data-syn-generate ${state.loading ? "disabled" : ""}>${state.loading ? "Working…" : "Generate Preview"}</button>
+        ${onInsertActions ? `<button type="button" class="syn-btn" data-syn-insert-generated ${canInsertGenerated ? "" : "disabled"}>Add Actions to Plan</button>` : ""}
+        <button type="button" class="syn-btn" data-syn-import ${canImportScenario ? "" : "disabled"}>Open as New Scenario</button>
+        <button type="button" class="syn-btn" data-syn-close>Close</button>
+      </div>`;
 
     backdropEl.innerHTML = `
-      <div class="syn-drawer" role="dialog" aria-modal="true" aria-label="Synthetic Studio">
+      <div class="syn-drawer" role="dialog" aria-modal="true" aria-label="Generate or Import Content">
         <div class="syn-head">
           <div>
-            <h2>Synthetic Studio</h2>
-            <div class="syn-muted">Offline deterministic generator (zero AI, zero cloud)${state.sourceContext ? ` · Opened from ${esc(state.sourceContext)}` : ""}</div>
+            <h2>Generate / Import Content</h2>
+            <div class="syn-muted">Offline local fixtures &amp; user-supplied datasets (zero AI, zero cloud)${sourceLabel ? ` · Opened from ${esc(sourceLabel)}` : ""}</div>
           </div>
-          <button type="button" class="syn-btn syn-btn-xs" data-syn-close aria-label="Close Synthetic Studio">Close</button>
+          <button type="button" class="syn-btn syn-btn-xs" data-syn-close aria-label="Close Generate or Import drawer">Close</button>
         </div>
-        <div class="syn-banner">SYNTHETIC TEST FIXTURE — NOT REAL DATA · Provisioning is distinct from forensic extraction</div>
-        <div class="syn-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected="${state.tab === "configure"}" class="syn-tab ${state.tab === "configure" ? "is-active" : ""}" data-syn-tab="configure">Configure</button>
-          <button type="button" role="tab" aria-selected="${state.tab === "preview"}" class="syn-tab ${state.tab === "preview" ? "is-active" : ""}" data-syn-tab="preview">Preview${state.generated ? " ✓" : ""}</button>
-          <button type="button" role="tab" aria-selected="${state.tab === "provision"}" class="syn-tab ${state.tab === "provision" ? "is-active" : ""}" data-syn-tab="provision">Provision Preview</button>
+        <div class="syn-banner ${isImport ? "is-import" : ""}">
+          ${isImport
+            ? "USER-SUPPLIED DATASET · Origin: User-supplied (never relabelled as Generated) · Never modifies connected devices"
+            : "SYNTHETIC TEST FIXTURE — NOT REAL DATA · Never selects or modifies connected devices (Farm owns provisioning)"}
+        </div>
+        <div class="syn-tabs" role="tablist" aria-label="Content mode">
+          <div class="syn-tab-group">
+            <button type="button" role="tab" aria-selected="${!isImport}" class="syn-tab ${!isImport ? "is-active" : ""}" data-syn-mode="generate">Generate Content</button>
+            <button type="button" role="tab" aria-selected="${isImport}" class="syn-tab ${isImport ? "is-active" : ""}" data-syn-mode="import">Import Dataset</button>
+          </div>
+          ${subNavHtml}
         </div>
         <div class="syn-body">
           ${state.error ? `<div class="syn-alert is-error" role="alert">${esc(state.error)}</div>` : ""}
           ${state.notice ? `<div class="syn-alert is-ok" role="status">${esc(state.notice)}</div>` : ""}
-          ${tabContent}
+          ${bodyContent}
         </div>
         <div class="syn-foot">
-          <div class="syn-actions">
-            <button type="button" class="syn-btn" data-syn-reset ${state.loading ? "disabled" : ""}>Reset Defaults</button>
+          <div class="syn-undo-note">
+            <strong>Safe Undo / Redo:</strong> Adding actions inserts ordinary editable steps into your current Canvas plan. Press <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo. Opening a generated bundle as a new scenario starts a separate draft.
           </div>
-          <div class="syn-actions">
-            <button type="button" class="syn-btn syn-btn-primary" data-syn-generate ${state.loading ? "disabled" : ""}>${state.loading ? "Working…" : "Generate Preview"}</button>
-            <button type="button" class="syn-btn" data-syn-import ${canImport ? "" : "disabled"}>Import to Canvas</button>
-            <button type="button" class="syn-btn" data-syn-close>Close</button>
+          <div class="syn-foot-row">
+            ${footActionsHtml}
           </div>
         </div>
       </div>
@@ -724,10 +1090,43 @@ export function createSyntheticDrawer(deps = {}) {
       if (result?.attribution_layers) {
         state.attributionLayers = result.attribution_layers;
       }
+      state.mode = "generate";
       state.tab = "preview";
-      state.notice = `Generated deterministic bundle (${result.bundle_id || "preview ready"}).`;
+      state.notice = `Generated deterministic bundle (${result.bundle_id || "preview ready"}). No devices were selected or modified.`;
     } catch (err) {
       state.error = err.message || "Generation failed.";
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  async function runImportDataset() {
+    const inputPath = state.importPath.trim();
+    if (!inputPath) {
+      state.error = "Enter a local CSV, JSON, JSONL, text, or media path.";
+      render();
+      return;
+    }
+    state.loading = true;
+    state.error = "";
+    state.notice = "";
+    render();
+    try {
+      const result = await fetchJson(importDatasetUrl, {
+        method: "POST",
+        body: JSON.stringify({
+          input_path: inputPath,
+          kind: state.importKind || "auto",
+          copy_files: state.importCopyFiles === true,
+          target_role: state.importTargetRole.trim() || "device_a",
+        }),
+      });
+      state.importedDataset = result;
+      const items = Array.isArray(result?.items) ? result.items : (Array.isArray(result?.imported_items) ? result.imported_items : []);
+      state.notice = `Imported ${plural(items.length, "item")} with origin User-supplied. No devices were selected or modified.`;
+    } catch (err) {
+      state.error = err.message || "Dataset import failed.";
     } finally {
       state.loading = false;
       render();
@@ -745,7 +1144,6 @@ export function createSyntheticDrawer(deps = {}) {
         method: "POST",
         body: JSON.stringify(state.generated.synthetic_import_bundle),
       });
-      const importedMsg = `Imported editable scenario "${result?.scenario?.name || "Synthetic Scenario"}" into Canvas.`;
       if (onScenarioImported) {
         state.notice = "";
         state.loading = false;
@@ -753,13 +1151,59 @@ export function createSyntheticDrawer(deps = {}) {
         onScenarioImported(result);
         return;
       }
-      state.notice = importedMsg;
+      state.notice = `Opened scenario "${result?.scenario?.name || "Generated Scenario"}" in Canvas.`;
     } catch (err) {
-      state.error = err.message || "Import to Canvas failed.";
+      state.error = err.message || "Opening scenario in Canvas failed.";
     } finally {
       state.loading = false;
       render();
     }
+  }
+
+  function runInsertGeneratedActions() {
+    const nodes = Array.isArray(state.generated?.canvas_scenario?.nodes) ? state.generated.canvas_scenario.nodes : [];
+    if (!nodes.length || !onInsertActions) return;
+    const specs = nodes.map((n) => ({
+      app_id: n.app_id || "",
+      action_id: n.action_id || "",
+      label: n.label || "",
+      inputs: n.inputs && typeof n.inputs === "object" ? { ...n.inputs } : {},
+      source_item_id: n.id || "",
+      content_origin: "generated",
+      as_manual_if_unsupported: true,
+    }));
+    close();
+    onInsertActions(specs, {
+      content_origin: "generated",
+      bundle_id: state.generated?.bundle_id || "",
+    });
+  }
+
+  function runInsertImportedActions() {
+    const ds = state.importedDataset;
+    if (!ds || !onInsertActions) return;
+    const suggested = Array.isArray(ds.suggested_actions) ? ds.suggested_actions : [];
+    const { automated, unsupported } = analyseSuggestedActions(suggested);
+    const chosen = state.importIncludeManualForUnsupported ? [...automated, ...unsupported] : [...automated];
+    if (!chosen.length) {
+      state.error = "No mapped actions selected to add to Canvas. Tick the Manual checkpoint option or use Farm Populate for media files.";
+      render();
+      return;
+    }
+    const specs = chosen.map((a) => ({
+      app_id: a.app_id || "",
+      action_id: a.action_id || "",
+      label: a.label || "",
+      inputs: a.inputs && typeof a.inputs === "object" ? { ...a.inputs } : {},
+      source_item_id: a.source_item_id || a.action_intent_id || "",
+      content_origin: "user_supplied",
+      as_manual_if_unsupported: state.importIncludeManualForUnsupported,
+    }));
+    close();
+    onInsertActions(specs, {
+      content_origin: "user_supplied",
+      source_path: ds.source_path || state.importPath.trim(),
+    });
   }
 
   async function runProvisionPreview() {
@@ -785,9 +1229,9 @@ export function createSyntheticDrawer(deps = {}) {
         }),
       });
       state.provisionPlan = res.manifest || null;
-      state.notice = "Dry-run provisioning preview ready (no ADB commands were executed).";
+      state.notice = "Dry-run plan preview ready (no ADB commands were executed).";
     } catch (err) {
-      state.error = err.message || "Provision preview failed.";
+      state.error = err.message || "Plan preview failed.";
     } finally {
       state.loading = false;
       render();
@@ -801,8 +1245,22 @@ export function createSyntheticDrawer(deps = {}) {
       close();
       return;
     }
+    if (target.closest("[data-syn-open-farm]")) {
+      close();
+      onOpenFarm?.();
+      return;
+    }
+    const modeBtn = target.closest("[data-syn-mode]");
+    if (modeBtn) {
+      state.mode = modeBtn.getAttribute("data-syn-mode") === "import" ? "import" : "generate";
+      state.error = "";
+      state.notice = "";
+      render();
+      return;
+    }
     const tabBtn = target.closest("[data-syn-tab]");
     if (tabBtn) {
+      state.mode = "generate";
       state.tab = tabBtn.getAttribute("data-syn-tab") || "configure";
       render();
       return;
@@ -820,12 +1278,31 @@ export function createSyntheticDrawer(deps = {}) {
       }
       return;
     }
+    if (target.closest("[data-syn-clear-import]")) {
+      state.importedDataset = null;
+      state.error = "";
+      state.notice = "";
+      render();
+      return;
+    }
     if (target.closest("[data-syn-generate]")) {
       runGenerate();
       return;
     }
+    if (target.closest("[data-syn-run-import-dataset]")) {
+      runImportDataset();
+      return;
+    }
     if (target.closest("[data-syn-import]")) {
       runImport();
+      return;
+    }
+    if (target.closest("[data-syn-insert-generated]")) {
+      runInsertGeneratedActions();
+      return;
+    }
+    if (target.closest("[data-syn-insert-imported]")) {
+      runInsertImportedActions();
       return;
     }
     if (target.closest("[data-syn-run-prov-preview]")) {
@@ -843,7 +1320,7 @@ export function createSyntheticDrawer(deps = {}) {
         display_name: `Fixture Contact ${nextNum}`,
         handle: `@contact.${nextNum}.s${Math.abs(cfg.seed || 42)}`,
         role_label: `participant_${String(nextNum).padStart(2, "0")}`,
-        bio: "Fictional participant added in Synthetic Studio.",
+        bio: "Fictional participant added in content generator.",
         tags: ["synthetic", slot],
         phone_number: `07700 900${String((100 + nextNum) % 1000).padStart(3, "0")}`,
         email: `contact.${nextNum}@example.example`,
@@ -908,6 +1385,15 @@ export function createSyntheticDrawer(deps = {}) {
   function handleInput(ev) {
     const el = ev.target;
     if (!(el instanceof HTMLElement)) return;
+    const impKey = el.getAttribute("data-syn-imp");
+    if (impKey) {
+      state[impKey] = el.value;
+      if (impKey === "importPath") {
+        const btn = backdropEl?.querySelector("[data-syn-run-import-dataset]");
+        if (btn) btn.disabled = state.loading || !state.importPath.trim();
+      }
+      return;
+    }
     const cfg = ensureConfig();
     const cfgKey = el.getAttribute("data-syn-cfg");
     if (cfgKey) {
@@ -956,6 +1442,17 @@ export function createSyntheticDrawer(deps = {}) {
   function handleChange(ev) {
     const el = ev.target;
     if (!(el instanceof HTMLElement)) return;
+    const impKey = el.getAttribute("data-syn-imp");
+    if (impKey) {
+      state[impKey] = el.value;
+      return;
+    }
+    const impBoolKey = el.getAttribute("data-syn-imp-bool");
+    if (impBoolKey && el instanceof HTMLInputElement) {
+      state[impBoolKey] = el.checked;
+      render();
+      return;
+    }
     const cfg = ensureConfig();
     const appId = el.getAttribute("data-syn-app");
     if (appId && el instanceof HTMLInputElement) {
@@ -995,16 +1492,21 @@ export function createSyntheticDrawer(deps = {}) {
       document.addEventListener("keydown", onKeyDown);
     }
     state.open = true;
-    state.sourceContext = String(initialContext.source || "");
-    if (initialContext.serial && EMULATOR_SERIAL_RE.test(String(initialContext.serial))) {
+    // Read both sourceContext and source so callers using either key display the subtitle.
+    const rawSource = initialContext?.sourceContext ?? initialContext?.source ?? "";
+    state.sourceContext = String(rawSource).trim();
+    if (initialContext?.mode === "import" || initialContext?.mode === "generate") {
+      state.mode = initialContext.mode;
+    }
+    if (initialContext?.serial && EMULATOR_SERIAL_RE.test(String(initialContext.serial))) {
       state.provTargetSerial = String(initialContext.serial);
     }
-    if (initialContext.avd_name) {
+    if (initialContext?.avd_name) {
       state.provTargetAvd = String(initialContext.avd_name);
     }
     state.error = "";
     state.notice = "";
-    if (!state.config) {
+    if (!state.config && state.mode === "generate") {
       loadDefaults();
     } else {
       render();
@@ -1039,9 +1541,14 @@ export function createSyntheticDrawer(deps = {}) {
     isOpen: () => state.open,
     getState: () => cloneJson({
       open: state.open,
+      mode: state.mode,
       tab: state.tab,
+      sourceContext: state.sourceContext,
       config: state.config,
       bundle_id: state.generated?.bundle_id || "",
+      imported_count: Array.isArray(state.importedDataset?.items)
+        ? state.importedDataset.items.length
+        : (Array.isArray(state.importedDataset?.imported_items) ? state.importedDataset.imported_items.length : 0),
       provTargetSerial: state.provTargetSerial,
       provDisposableConfirmed: state.provDisposableConfirmed,
     }),

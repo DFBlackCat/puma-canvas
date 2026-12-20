@@ -33,7 +33,8 @@ function Test-ExcludedPath {
         'native-data', 'demo-data', 'local-data',
         '.venv', 'venv', 'node_modules',
         '.pytest_cache', '.mypy_cache', '.ruff_cache',
-        'scratch', 'tmp', 'temp'
+        'scratch', 'tmp', 'temp',
+        'research_prototypes'
     )
     $segments = $RelativePosixPath -split '/'
     foreach ($seg in $segments) {

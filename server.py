@@ -480,6 +480,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(journal_store.get_summary())
             return
 
+        m_journal_inspector = re.fullmatch(r"/api/journal/entries/([^/]+)/inspector", route)
+        if m_journal_inspector:
+            entry_id = unquote(m_journal_inspector.group(1))
+            self._json(journal_store.get_entry_inspector_metadata(entry_id))
+            return
+
+        m_journal_eo = re.fullmatch(r"/api/journal/runs/([^/]+)/expected-outcomes", route)
+        if m_journal_eo:
+            srun_id = unquote(m_journal_eo.group(1))
+            self._json({"run_id": srun_id, "expected_outcomes": journal_store.get_expected_outcomes(srun_id)})
+            return
+
+        m_journal_lc = re.fullmatch(r"/api/journal/runs/([^/]+)/lifecycle-events", route)
+        if m_journal_lc:
+            srun_id = unquote(m_journal_lc.group(1))
+            self._json({"run_id": srun_id, "events": journal_store.list_environment_lifecycle_events(run_id=srun_id)})
+            return
+
         if re.fullmatch(r"/api/journal/runs/([^/]+)/logs", route):
             srun_id = route.split("/")[4]
             self._json(journal_store.get_run_logs(srun_id))
@@ -1846,6 +1864,61 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif route == "/api/synthetic/import-bundle":
             self._json(scenario_engine.import_synthetic_bundle(body), 201)
+        elif route == "/api/synthetic/import-dataset":
+            import uuid
+            from puma_canvas import synthetic_core
+            if not isinstance(body, dict):
+                raise ValueError("Dataset import payload must be a JSON object.")
+            raw_input = body.get("input_path")
+            if not isinstance(raw_input, str) or not raw_input.strip() or "\x00" in raw_input:
+                raise ValueError("input_path must be a non-empty valid path string.")
+            raw_kind = str(body.get("kind") or "auto").strip().lower()
+            if raw_kind not in synthetic_core.SUPPORTED_KINDS:
+                raise ValueError(
+                    f"Unsupported dataset kind {raw_kind!r}; expected one of {list(synthetic_core.SUPPORTED_KINDS)}."
+                )
+            copy_files = body.get("copy_files", False)
+            if not isinstance(copy_files, bool):
+                raise ValueError("copy_files must be a boolean.")
+            raw_allowed = body.get("allowed_root")
+            allowed_root: str | None = None
+            if raw_allowed is not None and str(raw_allowed).strip():
+                if not isinstance(raw_allowed, str) or "\x00" in raw_allowed:
+                    raise ValueError("allowed_root must be a valid path string.")
+                allowed_root = raw_allowed.strip()
+            raw_out = body.get("output_dir")
+            output_dir: str | None = None
+            if raw_out is not None and str(raw_out).strip():
+                if not isinstance(raw_out, str) or "\x00" in raw_out:
+                    raise ValueError("output_dir must be a valid path string.")
+                output_dir = raw_out.strip()
+            elif copy_files:
+                output_dir = str((wb.DATA / "synthetic_imports" / f"import_{uuid.uuid4().hex[:12]}").resolve())
+            target_role = str(body.get("target_role") or "device_a").strip() or "device_a"
+            try:
+                dataset = synthetic_core.import_dataset(
+                    raw_input.strip(),
+                    output_dir=output_dir,
+                    kind=raw_kind,
+                    copy_files=copy_files,
+                    allowed_root=allowed_root,
+                    target_role=target_role,
+                )
+            except FileNotFoundError as err:
+                raise LookupError(str(err)) from err
+            self._json(
+                {
+                    "content_origin": dataset.content_origin,
+                    "detected_kind": dataset.detected_kind,
+                    "is_synthetic": False,
+                    "output_dir": dataset.output_dir,
+                    "items": list(dataset.imported_items),
+                    "suggested_actions": list(dataset.suggested_actions),
+                    "warnings": list(dataset.warnings),
+                    "manifest": dataset.manifest.to_dict() if dataset.manifest is not None else None,
+                },
+                200,
+            )
         elif route.startswith("/api/synthetic-studio/"):
             if self.server.preview and route in {"/api/synthetic-studio/provision", "/api/synthetic-studio/remove"}:
                 raise PermissionError("Controlled provisioning is disabled in demonstration mode.")

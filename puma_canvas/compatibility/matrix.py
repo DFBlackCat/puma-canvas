@@ -320,12 +320,97 @@ def summarize_classifications(entries: Iterable[dict[str, Any]]) -> dict[str, in
     return counts
 
 
+MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES: dict[str, Any] = {
+    "id": "mediastore_scan_file_api_level",
+    "title": "MediaStore scan_file indexing",
+    "primary_api_level": 29,
+    "primary_method": "content call --uri content://media --method scan_file --arg <remote_path>",
+    "fallback_method": "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://<remote_path>",
+    "verification": "Query content://media/external/file for matching _data path and confirm is_pending=0.",
+    "owner_package_caveat": (
+        "Files pushed via ADB shell typically record owner_package_name as NULL or com.android.shell "
+        "rather than the target application; MediaStore visibility does not prove app-internal DB import."
+    ),
+    "summary": (
+        "Use content call scan_file as the primary MediaStore indexer on API 29+ (including Android 15); "
+        "fall back to MEDIA_SCANNER_SCAN_FILE only when content call fails or on API < 29."
+    ),
+}
+
+ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES: dict[str, Any] = {
+    "id": "android15_contacts_empty_stdout",
+    "title": "Android 15 raw_contacts insert returns empty stdout",
+    "affected_os_major": "15",
+    "symptom": (
+        "content insert --uri content://com.android.contacts/raw_contacts exits with rc=0 "
+        "and empty stdout, omitting raw_contacts/<id>."
+    ),
+    "mitigation": (
+        "Query existing raw_contacts _id values before insert and diff after insert when stdout "
+        "lacks raw_contacts/<id>; fail explicitly if no unique new _id appears rather than guessing _id=1."
+    ),
+}
+
+CHROME_124_UA_MASKING_NOTE: dict[str, Any] = {
+    "id": "chrome_124_ua_masking",
+    "title": "Chrome 124 reduced User-Agent masking",
+    "app_version": "124.0.6367.219",
+    "masked_token": "Android 10; K",
+    "summary": (
+        "Chrome 124 emits the reduced User-Agent token 'Android 10; K' regardless of the actual OS version. "
+        "Do not infer Android version from the browser User-Agent; read ro.build.version.release and "
+        "ro.build.version.sdk via ADB instead."
+    ),
+}
+
+PREPARATION_COMPATIBILITY_ENTRIES: tuple[dict[str, Any], ...] = (
+    MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES,
+    ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES,
+    CHROME_124_UA_MASKING_NOTE,
+)
+
+
+def get_preparation_compatibility_entries(
+    *,
+    os_version: str = "",
+    api_level: int | None = None,
+    app_version: str = "",
+) -> list[dict[str, Any]]:
+    """Return concise preparation/compatibility status entries relevant to a target environment."""
+    os_raw = str(os_version or "").strip()
+    os_major = os_raw.split(".", 1)[0].strip() if os_raw else ""
+    app_raw = str(app_version or "").strip()
+    entries: list[dict[str, Any]] = []
+    for item in PREPARATION_COMPATIBILITY_ENTRIES:
+        entry = dict(item)
+        status = "advisory"
+        if entry["id"] == "mediastore_scan_file_api_level":
+            if api_level is not None:
+                status = "active_primary_scan_file" if int(api_level) >= 29 else "legacy_broadcast_fallback"
+            elif os_major.isdigit():
+                status = "active_primary_scan_file" if int(os_major) >= 10 else "legacy_broadcast_fallback"
+            else:
+                status = "active_primary_scan_file"
+        elif entry["id"] == "android15_contacts_empty_stdout":
+            status = "active_workaround" if (os_major == "15" or api_level == 35) else "advisory"
+        elif entry["id"] == "chrome_124_ua_masking":
+            status = "active_caveat" if app_raw.startswith("124.") else "advisory"
+        entry["status"] = status
+        entries.append(entry)
+    return entries
+
+
 __all__ = [
+    "ANDROID15_CONTACTS_EMPTY_STDOUT_NOTES",
     "CAPABILITY_LEVELS",
+    "CHROME_124_UA_MASKING_NOTE",
     "CLASSIFICATIONS",
     "CLASSIFICATION_META",
+    "MEDIASTORE_SCAN_FILE_COMPATIBILITY_NOTES",
+    "PREPARATION_COMPATIBILITY_ENTRIES",
     "classify_compatibility",
     "evaluate_capability_levels",
+    "get_preparation_compatibility_entries",
     "normalize_classification",
     "summarize_classifications",
     "versions_differ",

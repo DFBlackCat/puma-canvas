@@ -1,17 +1,24 @@
 """CLI runner for the PUMA Canvas autonomous virtual regression lab.
 
 Supports:
-  - ``--mode synthetic``: deterministic 10-iteration pipeline against real
-    temporary SQLite Farm + Journal persistence and JSON dataset export.
-  - ``--mode live``: repeatable iterations against a running isolated AVD
-    via ``avd_manager`` (restore snapshot -> boot check -> Appium /status ->
-    scenario action -> Journal verify -> export -> restore snapshot).
+  - ``--mode synthetic``: deterministic regression pipeline against real
+    temporary SQLite Farm + Journal persistence, hash-locked expected outcomes,
+    epoch/clock transitions, genuine ``verify_journal_records`` verification,
+    and ZIP dataset export checking real ``has_synthetic_entries`` /
+    ``synthetic_entry_count`` counts.
+  - ``--mode live``: repeatable iterations against an already-booted isolated
+    disposable AVD (never ``Medium_Phone_API_35``) executed through the
+    retained authorised ``disposable_emulator`` route (``action_runner.py`` /
+    ``scenario_engine.py``), with optional ``--persistent-appium`` reuse,
+    per-phase timings, fresh epoch/clock per snapshot restore, genuine Journal
+    verification, and streaming ZIP export verification.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib
+from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +28,7 @@ import time
 from typing import Any
 from urllib.error import URLError
 from urllib.request import urlopen
+import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -28,6 +36,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from puma_canvas import avd_manager as am
 from puma_canvas import virtual_regression_lab as vrl
+
+_PROTECTED_AVDS_FOLDED = frozenset({"medium_phone_api_35"})
 
 
 def _probe_appium(port: int) -> dict[str, Any]:
@@ -42,6 +52,70 @@ def _probe_appium(port: int) -> dict[str, Any]:
         raise RuntimeError(f"Appium /status probe failed on {url}: {exc}") from exc
 
 
+def _refuse_protected_avd(avd_name: str) -> None:
+    clean = str(avd_name or "").strip()
+    if not clean or clean.casefold() in _PROTECTED_AVDS_FOLDED or "medium_phone_api_35" in clean.casefold():
+        raise PermissionError(
+            f"Refused protected AVD {avd_name!r}: Medium_Phone_API_35 may never be targeted by the regression lab."
+        )
+
+
+def _export_and_inspect_zip(
+    *,
+    scenario_run_id: str,
+    export_dir: Path,
+    filename: str,
+) -> dict[str, Any]:
+    import export as exp
+
+    fname, ctype, raw_bytes = exp.export_journal_bundle(
+        scope="run",
+        formats=["jsonl", "manifest"],
+        scenario_run_id=scenario_run_id,
+    )
+    out_file = export_dir / (filename or fname)
+    out_file.write_bytes(raw_bytes)
+    manifest: dict[str, Any] = {}
+    if raw_bytes[:2] == b"PK" or "zip" in ctype.lower():
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+            for member in zf.namelist():
+                if member.endswith("manifest.json"):
+                    manifest = json.loads(zf.read(member).decode("utf-8"))
+                    break
+    else:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+        manifest = parsed.get("manifest") if isinstance(parsed, dict) and isinstance(parsed.get("manifest"), dict) else (
+            parsed if isinstance(parsed, dict) else {}
+        )
+    has_syn = bool(manifest.get("has_synthetic_entries", False))
+    syn_cnt = int(manifest.get("synthetic_entry_count", 0) or 0)
+    return {
+        "ok": True,
+        "export_path": str(out_file),
+        "content_type": ctype,
+        "bytes": len(raw_bytes),
+        "has_synthetic_entries": has_syn,
+        "synthetic_entry_count": syn_cnt,
+        "manifest": manifest,
+    }
+
+
+def _extract_timing_metrics(report_obj: dict[str, Any]) -> dict[str, Any]:
+    timing: dict[str, Any] = {}
+    scenarios = report_obj.get("scenarios") if isinstance(report_obj.get("scenarios"), dict) else {}
+    for row in scenarios.values():
+        if isinstance(row, dict) and isinstance(row.get("timing"), dict):
+            rt = row["timing"]
+            timing = {
+                "session_reused": bool(rt.get("session_reused", False)),
+                "new_session_ms": rt.get("new_session_ms"),
+                "action_dispatch_ms": rt.get("action_dispatch_ms"),
+                "total_step_ms": rt.get("total_step_ms"),
+            }
+            break
+    return timing
+
+
 def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
     """Run deterministic regression iterations against real temp SQLite Farm + Journal."""
     orig_env = os.environ.get("PUMA_WORKBENCH_DATA")
@@ -53,12 +127,14 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
 
         import journal_store as js
         import workbench as wb
+        from puma_canvas import expected_outcomes as eo
         from puma_canvas import farm_service as fs
 
         orig_data = wb.DATA
         orig_preview = wb.PREVIEW_ONLY
         wb.DATA = data_dir
         wb.PREVIEW_ONLY = False
+        seen_epochs: set[str] = set()
         try:
             wb.setup()
             fs.ensure_schema()
@@ -73,13 +149,36 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
                 "clock_offset_ms": 0,
             })
 
+            def _fresh_clock(offset_ms: int):
+                def _measure():
+                    now_utc = datetime.now(timezone.utc)
+                    return {
+                        "device_time_utc": now_utc.isoformat(timespec="milliseconds"),
+                        "host_time_utc": now_utc.isoformat(timespec="milliseconds"),
+                        "clock_offset_ms": offset_ms,
+                        "clock_source": "synthetic_lab_probe",
+                        "clock_measurement_error": "",
+                    }
+                return _measure
+
             def restore_baseline(ctx: dict[str, Any]) -> dict[str, Any]:
-                fs.record_device_event(
+                tr = fs.record_environment_transition(
                     dev["id"],
                     "snapshot_restored",
-                    summary=f"Restored baseline '{ctx['baseline_snapshot']}' (iter {ctx['iteration']}).",
+                    snapshot_name=ctx["baseline_snapshot"],
+                    measure_clock_fn=_fresh_clock(10 + int(ctx["iteration"])),
+                    details={"iteration": ctx["iteration"]},
                 )
-                return {"ok": True, "snapshot": ctx["baseline_snapshot"], "mode": "synthetic"}
+                return {
+                    "ok": True,
+                    "snapshot": ctx["baseline_snapshot"],
+                    "mode": "synthetic",
+                    "environment_epoch_id": tr["environment_epoch_id"],
+                    "previous_epoch_id": tr["previous_epoch_id"],
+                    "clock_offset_ms": tr["clock_offset_ms"],
+                    "device_time_utc": tr["device_time_utc"],
+                    "host_time_utc": tr["host_time_utc"],
+                }
 
             def wait_ready(ctx: dict[str, Any]) -> dict[str, Any]:
                 return {"ok": True, "sys_boot_completed": "1", "iteration": ctx["iteration"]}
@@ -88,48 +187,105 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
                 return {"ok": True, "endpoint": f"http://127.0.0.1:{ctx['appium_port'] or 4725}", "ready": True}
 
             def run_scenario(ctx: dict[str, Any]) -> dict[str, Any]:
-                entry = js.add_manual_entry({
-                    "activity": f"Virtual regression iteration {ctx['iteration']}",
-                    "note": "Synthetic regression lab reference action.",
-                    "device_id": dev["id"],
-                    "device_label": dev["friendly_name"],
-                    "app_name": "Settings",
-                    "practitioner_outcome": "confirmed",
-                    "origin_class": "system_audit",
-                    "truth_domain": "observed",
-                    "parameters": {
+                run_id = f"srun-vlab-syn-{ctx['iteration']:03d}"
+                restore = ctx["artifacts"]["restore_baseline"]
+                ep_id = restore["environment_epoch_id"]
+                manifest = eo.build_expected_outcomes_manifest(
+                    run_id,
+                    "vlab-synthetic-reference",
+                    [
+                        eo.ExpectedOutcome(
+                            step_id="step-brightness",
+                            action_id="get_brightness",
+                            label="Read brightness",
+                            check_mode="automated_state",
+                            expected_state="passed",
+                            device_id=dev["id"],
+                            app_id="settings",
+                        )
+                    ],
+                )
+                eo_path = data_dir / "runs" / run_id / "expected_outcomes.json"
+                eo.write_expected_outcomes_json(manifest, eo_path)
+                js.attach_expected_outcomes(
+                    run_id,
+                    manifest_sha256=manifest.manifest_sha256,
+                    scenario_id="vlab-synthetic-reference",
+                    expected_outcomes_path=str(eo_path),
+                    expected_outcomes_json=manifest.to_dict(),
+                )
+                js.append_environment_lifecycle_event(
+                    event_type="snapshot_restored",
+                    run_id=run_id,
+                    device_id=dev["id"],
+                    device_serial=dev["serial"],
+                    device_environment="virtual",
+                    previous_epoch_id=restore["previous_epoch_id"],
+                    environment_epoch_id=ep_id,
+                    clock_offset_ms=restore["clock_offset_ms"],
+                    device_time_utc=restore["device_time_utc"],
+                    host_time_utc=restore["host_time_utc"],
+                    snapshot_name=ctx["baseline_snapshot"],
+                    details={"fresh_clock_measurement": True},
+                )
+                t0 = time.perf_counter()
+                entry = js.record_automated_action(
+                    scenario_run_id=run_id,
+                    node_id="step-brightness",
+                    device_id=dev["id"],
+                    device_label=dev["friendly_name"],
+                    device_epoch_id=ep_id,
+                    device_serial=dev["serial"],
+                    device_environment="virtual",
+                    app_id="settings",
+                    app_name="Settings",
+                    action_id="get_brightness",
+                    action_label="Read brightness",
+                    state="passed",
+                    execution_outcome="succeeded",
+                    parameters={
                         "environment_kind": "virtual",
                         "iteration": ctx["iteration"],
                         "baseline_snapshot": ctx["baseline_snapshot"],
                     },
-                })
-                return {"ok": True, "entry_id": entry["id"], "seq": entry["seq"]}
+                )
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return {
+                    "ok": True,
+                    "run_id": run_id,
+                    "entry_id": entry["id"],
+                    "seq": entry["seq"],
+                    "environment_epoch_id": ep_id,
+                    "expected_outcomes_manifest_sha256": manifest.manifest_sha256,
+                    "expected_outcomes_path": str(eo_path),
+                    "activity_outcome": "succeeded",
+                    "session_reused": False,
+                    "new_session_ms": 0.0,
+                    "action_dispatch_ms": elapsed_ms,
+                    "total_step_ms": elapsed_ms,
+                }
 
             def verify_journal(ctx: dict[str, Any]) -> dict[str, Any]:
-                entry_id = ctx["artifacts"]["execute_scenario"]["entry_id"]
-                with wb.transaction() as db:
-                    row = db.execute(
-                        "SELECT id, seq, parameters_json FROM journal_entries WHERE id = ?",
-                        (entry_id,),
-                    ).fetchone()
-                if not row:
-                    raise RuntimeError(f"Journal entry '{entry_id}' missing from SQLite.")
-                params = json.loads(row["parameters_json"] or "{}")
-                if params.get("environment_kind") != "virtual":
-                    raise RuntimeError("Journal entry environment_kind mismatch.")
-                return {"ok": True, "entry_id": entry_id, "seq": int(row["seq"]), "reconciled": True}
+                sc = ctx["artifacts"]["execute_scenario"]
+                result = vrl.verify_journal_records(
+                    ctx,
+                    expected_manifest=sc["expected_outcomes_path"],
+                    expected_sha256=sc["expected_outcomes_manifest_sha256"],
+                    previous_epochs=seen_epochs,
+                    check_db=True,
+                    require_lifecycle_events=True,
+                )
+                if result.get("environment_epoch_id"):
+                    seen_epochs.add(result["environment_epoch_id"])
+                return result
 
             def export_dataset(ctx: dict[str, Any]) -> dict[str, Any]:
-                entry_id = ctx["artifacts"]["execute_scenario"]["entry_id"]
-                out_file = export_dir / f"iter_{ctx['iteration']:03d}.json"
-                payload = {
-                    "iteration": ctx["iteration"],
-                    "device_id": dev["id"],
-                    "entry_id": entry_id,
-                    "environment_kind": "virtual",
-                }
-                out_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-                return {"ok": True, "export_path": str(out_file), "bytes": out_file.stat().st_size}
+                sc = ctx["artifacts"]["execute_scenario"]
+                return _export_and_inspect_zip(
+                    scenario_run_id=sc["run_id"],
+                    export_dir=export_dir,
+                    filename=f"iter_{ctx['iteration']:03d}.zip",
+                )
 
             return vrl.run_regression_lab(
                 iterations=iterations,
@@ -156,32 +312,71 @@ def run_synthetic(iterations: int, output_path: Path) -> dict[str, Any]:
 
 
 def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
-    """Run live regression iterations against an already-booted disposable AVD."""
-    sdk = am.discover_sdk(probe_tools=False)
-    adb_path = sdk.get("adb_path") or "adb"
+    """Run live regression iterations through the authorised ``disposable_emulator`` route."""
+    _refuse_protected_avd(args.avd_name)
+    import action_runner
+    import journal_store as js
+    import workbench as wb
+    from puma_canvas import expected_outcomes as eo
+    from puma_canvas import farm_service as fs
+
     port = int(args.port)
     serial = f"emulator-{port}"
+    appium_url = f"http://127.0.0.1:{int(args.appium_port)}"
+    iterations = int(args.runs if args.runs is not None else args.iterations)
     export_dir = output_path.parent / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
+    run_root = output_path.parent / "live_runs"
+    run_root.mkdir(parents=True, exist_ok=True)
 
-    def _adb(cmd_args: list[str], timeout: float = 15.0) -> str:
-        proc = am._run_subprocess(am.build_adb_command(cmd_args, port=port, adb_path=adb_path), timeout=timeout)
-        if proc.returncode != 0:
-            raise RuntimeError(f"adb {' '.join(cmd_args)} failed: {proc.stderr.strip() or proc.stdout.strip()}")
-        return proc.stdout.strip()
+    wb.setup()
+    fs.ensure_schema()
+    dev_id = f"virt-live-{serial}"
+    existing_devs = {d["id"]: d for d in fs.list_devices(include_archived=True)}
+    if dev_id in existing_devs:
+        dev = existing_devs[dev_id]
+    else:
+        dev = fs.register_device({
+            "id": dev_id,
+            "friendly_name": args.avd_name,
+            "environment_kind": "virtual",
+            "serial": serial,
+            "availability": "ready",
+            "details": {"avd_name": args.avd_name, "disposable": True},
+        })
+
+    seen_epochs: set[str] = set()
+    persistent_enabled = bool(getattr(args, "persistent_appium", False))
 
     def restore_baseline(ctx: dict[str, Any]) -> dict[str, Any]:
         res = am.load_snapshot(ctx["baseline_snapshot"], port=port)
-        return {"ok": True, **res}
+        tr = fs.record_environment_transition(
+            dev["id"],
+            "snapshot_restored",
+            snapshot_name=ctx["baseline_snapshot"],
+            details={"iteration": ctx["iteration"], "avd_name": args.avd_name},
+        )
+        return {
+            "ok": True,
+            **res,
+            "environment_epoch_id": tr["environment_epoch_id"],
+            "previous_epoch_id": tr["previous_epoch_id"],
+            "clock_offset_ms": tr["clock_offset_ms"],
+            "device_time_utc": tr["device_time_utc"],
+            "host_time_utc": tr["host_time_utc"],
+        }
 
     def wait_ready(_ctx: dict[str, Any]) -> dict[str, Any]:
+        sdk = am.discover_sdk(probe_tools=False)
+        adb_path = sdk.get("adb_path") or "adb"
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
-            try:
-                if _adb(["shell", "getprop", "sys.boot_completed"], timeout=5.0) == "1":
-                    return {"ok": True, "sys_boot_completed": "1"}
-            except RuntimeError:
-                pass
+            proc = am._run_subprocess(
+                am.build_adb_command(["shell", "getprop", "sys.boot_completed"], port=port, adb_path=adb_path),
+                timeout=5.0,
+            )
+            if proc.returncode == 0 and proc.stdout.strip() == "1":
+                return {"ok": True, "sys_boot_completed": "1"}
             time.sleep(1.0)
         raise RuntimeError(f"Emulator {serial} sys.boot_completed did not return 1 within 30s.")
 
@@ -189,19 +384,182 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         return _probe_appium(int(ctx["appium_port"] or args.appium_port))
 
     def run_scenario(ctx: dict[str, Any]) -> dict[str, Any]:
-        val = _adb(["shell", "settings", "get", "system", "screen_brightness"])
-        return {"ok": True, "screen_brightness": val, "iteration": ctx["iteration"]}
+        # Compile through scenario_engine + action_runner's authorised disposable_emulator route
+        # (never direct ADB state mutations masquerading as PUMA execution).
+        import scenario_engine as se
+
+        run_id = f"srun-vlab-live-{ctx['iteration']:03d}"
+        iter_dir = run_root / run_id
+        iter_dir.mkdir(parents=True, exist_ok=True)
+        restore = ctx["artifacts"]["restore_baseline"]
+        ep_id = restore["environment_epoch_id"]
+
+        node = {
+            "id": "step-brightness",
+            "kind": "action",
+            "device_id": dev["id"],
+            "app_id": "settings",
+            "action_id": "get_brightness",
+            "label": "Read Settings brightness via PUMA",
+            "inputs": {},
+        }
+        scn = {
+            "id": "vlab-live-disposable",
+            "name": "Virtual Regression Lab Live Check",
+            "seed": 1,
+            "nodes": [node],
+            "edges": [],
+            "allow_disposable_emulator": True,
+            "disposable_emulator_authorised": True,
+            "execution_route": "disposable_emulator",
+            "avd_name": args.avd_name,
+            "disposable_avd_name": args.avd_name,
+        }
+        persist_cfg = (
+            {
+                "enabled": True,
+                "server_url": appium_url,
+                "reservation_owner": run_id,
+                "environment_epoch_id": ep_id,
+            }
+            if persistent_enabled
+            else None
+        )
+        runner_cfg = se.compile_node_config(
+            node,
+            scn,
+            {dev["id"]: dev},
+            seq=int(ctx["iteration"]),
+            allow_disposable_emulator=True,
+            disposable_emulator_authorised=True,
+            avd_name=args.avd_name,
+            disposable_avd_name=args.avd_name,
+            persistent_appium_session=persist_cfg,
+        )
+        runner_cfg["appium"] = appium_url
+        runner_cfg.setdefault("research", str(wb.RESEARCH))
+        runner_cfg["environment_epoch_id"] = ep_id
+        runner_cfg["workbench_dir"] = str(REPO_ROOT)
+
+        route_info = action_runner.validate_disposable_emulator_route(runner_cfg, serial)
+        runner_cfg.update(route_info)
+
+        manifest = eo.build_expected_outcomes_manifest(
+            run_id,
+            "vlab-live-disposable",
+            [
+                eo.ExpectedOutcome(
+                    step_id="step-brightness",
+                    action_id="get_brightness",
+                    label="Read Settings brightness via PUMA",
+                    check_mode="automated_state",
+                    expected_state="passed",
+                    device_id=dev["id"],
+                    app_id="settings",
+                )
+            ],
+        )
+        eo_path = iter_dir / "expected_outcomes.json"
+        eo.write_expected_outcomes_json(manifest, eo_path)
+        js.attach_expected_outcomes(
+            run_id,
+            manifest_sha256=manifest.manifest_sha256,
+            scenario_id="vlab-live-disposable",
+            expected_outcomes_path=str(eo_path),
+            expected_outcomes_json=manifest.to_dict(),
+        )
+        js.append_environment_lifecycle_event(
+            event_type="snapshot_restored",
+            run_id=run_id,
+            device_id=dev["id"],
+            device_serial=serial,
+            device_environment="virtual",
+            previous_epoch_id=restore["previous_epoch_id"],
+            environment_epoch_id=ep_id,
+            clock_offset_ms=restore["clock_offset_ms"],
+            device_time_utc=restore["device_time_utc"],
+            host_time_utc=restore["host_time_utc"],
+            snapshot_name=ctx["baseline_snapshot"],
+            details={"fresh_clock_measurement": restore["clock_offset_ms"] is not None},
+        )
+
+        t0 = time.perf_counter()
+        orig_argv = sys.argv
+        try:
+            sys.argv = [
+                "action_runner.py",
+                "--device", serial,
+                "--output", str(iter_dir),
+                "--confirm-synthetic",
+            ]
+            rc = action_runner.main(runner_cfg)
+        finally:
+            sys.argv = orig_argv
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        report_file = iter_dir / "results.json"
+        runner_report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.is_file() else {}
+        timing = _extract_timing_metrics(runner_report)
+        passed = (rc == 0)
+        entry = js.record_automated_action(
+            scenario_run_id=run_id,
+            node_id="step-brightness",
+            device_id=dev["id"],
+            device_label=dev["friendly_name"],
+            device_epoch_id=ep_id,
+            device_serial=serial,
+            device_environment="virtual",
+            app_id="settings",
+            app_name="Settings",
+            action_id="get_brightness",
+            action_label="Read Settings brightness via PUMA",
+            state="passed" if passed else "failed",
+            execution_outcome="succeeded" if passed else "failed",
+            exit_code=int(rc or 0),
+            parameters={
+                "environment_kind": "virtual",
+                "execution_route": "disposable_emulator",
+                "persistent_appium": persistent_enabled,
+                "timing": timing,
+            },
+        )
+        return {
+            "ok": passed,
+            "run_id": run_id,
+            "entry_id": entry["id"],
+            "environment_epoch_id": ep_id,
+            "expected_outcomes_path": str(eo_path),
+            "expected_outcomes_manifest_sha256": manifest.manifest_sha256,
+            "activity_outcome": "succeeded" if passed else "failed",
+            "session_reused": timing.get("session_reused", False),
+            "new_session_ms": timing.get("new_session_ms"),
+            "action_dispatch_ms": timing.get("action_dispatch_ms"),
+            "total_step_ms": timing.get("total_step_ms") if timing.get("total_step_ms") is not None else wall_ms,
+        }
 
     def verify_journal(ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"ok": True, "verified": True, "data": ctx["artifacts"].get("execute_scenario", {})}
+        sc = ctx["artifacts"].get("execute_scenario") or {}
+        result = vrl.verify_journal_records(
+            ctx,
+            expected_manifest=sc.get("expected_outcomes_path"),
+            expected_sha256=str(sc.get("expected_outcomes_manifest_sha256") or ""),
+            previous_epochs=seen_epochs,
+            check_db=True,
+            require_lifecycle_events=True,
+        )
+        if result.get("environment_epoch_id"):
+            seen_epochs.add(result["environment_epoch_id"])
+        return result
 
     def export_dataset(ctx: dict[str, Any]) -> dict[str, Any]:
-        out_file = export_dir / f"live_iter_{ctx['iteration']:03d}.json"
-        out_file.write_text(json.dumps(ctx["artifacts"], indent=2), encoding="utf-8")
-        return {"ok": True, "export_path": str(out_file), "bytes": out_file.stat().st_size}
+        sc = ctx["artifacts"]["execute_scenario"]
+        return _export_and_inspect_zip(
+            scenario_run_id=sc["run_id"],
+            export_dir=export_dir,
+            filename=f"live_iter_{ctx['iteration']:03d}.zip",
+        )
 
     return vrl.run_regression_lab(
-        iterations=int(args.iterations),
+        iterations=iterations,
         avd_name=args.avd_name,
         serial=serial,
         appium_port=int(args.appium_port),
@@ -221,15 +579,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("synthetic", "live"), default="synthetic")
     parser.add_argument("--iterations", type=int, default=10)
+    parser.add_argument("--runs", type=int, default=None, help="Alias overriding --iterations.")
     parser.add_argument("--avd-name", default="PUMA_Farm_Disposable_API35")
     parser.add_argument("--port", type=int, default=5556)
     parser.add_argument("--appium-port", type=int, default=4723)
     parser.add_argument("--snapshot", default="clean_baseline")
+    parser.add_argument("--persistent-appium", action="store_true", help="Reuse persistent Appium session per epoch.")
     parser.add_argument("--output", type=Path, default=Path("virtual_regression_report.json"))
     args = parser.parse_args()
 
+    effective_iterations = int(args.runs if args.runs is not None else args.iterations)
     if args.mode == "synthetic":
-        report = run_synthetic(int(args.iterations), args.output)
+        report = run_synthetic(effective_iterations, args.output)
     else:
         report = run_live(args, args.output)
 

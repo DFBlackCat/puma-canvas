@@ -16,8 +16,15 @@ from urllib.parse import unquote
 from puma_canvas import farm_service
 
 _GET_DEVICE_COMPAT_RE = re.compile(r"/api/farm/devices/([^/]+)/compatibility")
+_GET_ENV_TRANSITIONS_RE = re.compile(r"/api/farm/devices/([^/]+)/environment-transitions")
 _POST_INSTALL_APK_RE = re.compile(r"/api/farm/devices/([^/]+)/install-apk")
 _POST_RECONNECT_RE = re.compile(r"/api/farm/devices/([^/]+)/reconnect")
+_POST_ENV_TRANSITIONS_RE = re.compile(r"/api/farm/devices/([^/]+)/environment-transitions")
+_POST_POPULATE_PREVIEW_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/preview")
+_POST_POPULATE_EXECUTE_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/execute")
+_POST_POPULATE_VERIFY_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/verify")
+_POST_POPULATE_REMOVE_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/remove")
+_POST_READINESS_REFRESH_RE = re.compile(r"/api/farm/devices/([^/]+)/readiness/refresh")
 
 
 def _parse_app_ids(raw: Any) -> list[str]:
@@ -44,6 +51,15 @@ def handle_get(handler: Any, route: str, query: dict[str, Any] | None = None) ->
                 app_id=app_id,
             )
         )
+        return True
+
+    m_trans = _GET_ENV_TRANSITIONS_RE.fullmatch(route)
+    if m_trans:
+        dev_id = unquote(m_trans.group(1))
+        raw_limit = q.get("limit")
+        limit = int(raw_limit) if raw_limit is not None and str(raw_limit).strip().isdigit() else 100
+        transitions = farm_service.list_environment_transitions(dev_id, limit=limit)
+        handler._json({"device_id": dev_id, "transitions": transitions, "count": len(transitions)})
         return True
 
     if route == "/api/farm/compatibility/matrix":
@@ -162,6 +178,129 @@ def handle_post(handler: Any, route: str, body: dict[str, Any] | None = None) ->
         dev_id = unquote(m_reconnect.group(1))
         actor = str(payload.get("actor") or "practitioner")
         handler._json(farm_service.reconnect_device(dev_id, actor=actor))
+        return True
+
+    m_trans_post = _POST_ENV_TRANSITIONS_RE.fullmatch(route)
+    if m_trans_post:
+        dev_id = unquote(m_trans_post.group(1))
+        event_type = str(payload.get("event_type") or "").strip()
+        if not event_type:
+            raise ValueError("event_type is required.")
+        rec = farm_service.record_environment_transition(
+            dev_id,
+            event_type,
+            snapshot_name=str(payload.get("snapshot_name") or ""),
+            details=payload.get("details") if isinstance(payload.get("details"), dict) else None,
+            actor=str(payload.get("actor") or "practitioner"),
+        )
+        handler._json({"transition": rec}, 201)
+        return True
+
+    m_pop_prev = _POST_POPULATE_PREVIEW_RE.fullmatch(route)
+    if m_pop_prev:
+        dev_id = unquote(m_pop_prev.group(1))
+        bundle_dir = str(payload.get("bundle_dir") or "").strip()
+        if not bundle_dir:
+            raise ValueError("bundle_dir is required.")
+        handler._json(
+            farm_service.preview_synthetic_population(
+                dev_id,
+                bundle_dir,
+                include_videos=payload.get("include_videos", True) is not False,
+                include_vcf=payload.get("include_vcf", True) is not False,
+                include_content_provider_contacts=payload.get("include_content_provider_contacts") is True,
+                use_tar_stream=payload.get("use_tar_stream") is True,
+                content_origin=str(payload.get("content_origin") or ""),
+                confirm_disposable=payload.get("confirm_disposable", True) is not False,
+            )
+        )
+        return True
+
+    m_pop_exec = _POST_POPULATE_EXECUTE_RE.fullmatch(route)
+    if m_pop_exec:
+        server_obj = getattr(handler, "server", None)
+        if server_obj is not None and getattr(server_obj, "preview", False):
+            raise PermissionError("Synthetic provisioning is disabled in demonstration mode.")
+        dev_id = unquote(m_pop_exec.group(1))
+        bundle_dir = str(payload.get("bundle_dir") or "").strip()
+        if not bundle_dir:
+            raise ValueError("bundle_dir is required.")
+        raw_api = payload.get("api_level")
+        api_level = int(raw_api) if isinstance(raw_api, int) and not isinstance(raw_api, bool) else None
+        handler._json(
+            farm_service.execute_synthetic_population(
+                dev_id,
+                bundle_dir,
+                confirm_disposable=payload.get("confirm_disposable") is True,
+                include_videos=payload.get("include_videos", True) is not False,
+                include_vcf=payload.get("include_vcf", True) is not False,
+                include_content_provider_contacts=payload.get("include_content_provider_contacts") is True,
+                use_tar_stream=payload.get("use_tar_stream") is True,
+                content_origin=str(payload.get("content_origin") or ""),
+                index_media=payload.get("index_media", True) is not False,
+                api_level=api_level,
+                manifest_out_path=str(payload["manifest_out_path"]).strip() if payload.get("manifest_out_path") else None,
+                actor=str(payload.get("actor") or "practitioner"),
+            )
+        )
+        return True
+
+    m_pop_ver = _POST_POPULATE_VERIFY_RE.fullmatch(route)
+    if m_pop_ver:
+        dev_id = unquote(m_pop_ver.group(1))
+        manifest = payload.get("manifest")
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be a JSON object.")
+        raw_api = payload.get("api_level")
+        api_level = int(raw_api) if isinstance(raw_api, int) and not isinstance(raw_api, bool) else None
+        handler._json(
+            farm_service.verify_synthetic_population(
+                dev_id,
+                manifest,
+                app_package=str(payload.get("app_package") or ""),
+                observed_in_app_db=payload.get("observed_in_app_db") is True,
+                observation_evidence=str(payload.get("observation_evidence") or ""),
+                api_level=api_level,
+                actor=str(payload.get("actor") or "practitioner"),
+            )
+        )
+        return True
+
+    m_pop_rm = _POST_POPULATE_REMOVE_RE.fullmatch(route)
+    if m_pop_rm:
+        server_obj = getattr(handler, "server", None)
+        if server_obj is not None and getattr(server_obj, "preview", False):
+            raise PermissionError("Synthetic fixture removal is disabled in demonstration mode.")
+        dev_id = unquote(m_pop_rm.group(1))
+        manifest = payload.get("manifest")
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be a JSON object.")
+        raw_api = payload.get("api_level")
+        api_level = int(raw_api) if isinstance(raw_api, int) and not isinstance(raw_api, bool) else None
+        handler._json(
+            farm_service.remove_synthetic_population(
+                dev_id,
+                manifest,
+                confirm_disposable=payload.get("confirm_disposable") is True,
+                dry_run=payload.get("dry_run") is True,
+                api_level=api_level,
+                manifest_out_path=str(payload["manifest_out_path"]).strip() if payload.get("manifest_out_path") else None,
+                actor=str(payload.get("actor") or "practitioner"),
+            )
+        )
+        return True
+
+    m_refresh = _POST_READINESS_REFRESH_RE.fullmatch(route)
+    if m_refresh:
+        dev_id = unquote(m_refresh.group(1))
+        handler._json(
+            farm_service.refresh_device_readiness(
+                dev_id,
+                profile_id=str(payload.get("profile_id") or ""),
+                probe_adb=payload.get("probe_adb", True) is not False,
+                actor=str(payload.get("actor") or "practitioner"),
+            )
+        )
         return True
 
     return False

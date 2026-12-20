@@ -390,8 +390,10 @@ class FarmHttpApiTests(FarmTestBase):
         self.assertIn("#farm-workspace", body_css)
 
         root = Path(__file__).resolve().parent.parent
-        self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), "0.8.0-beta.3")
-        self.assertIn('version = "0.8.0b3"', (root / "pyproject.toml").read_text(encoding="utf-8"))
+        version = (root / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+-(?:beta|rc)\.\d+$")
+        self.assertEqual(version, "0.8.0-beta.4")
+        self.assertIn('version = "0.8.0b4"', (root / "pyproject.toml").read_text(encoding="utf-8"))
 
     def test_farm_rest_lifecycle(self) -> None:
         status, summary = self._request("GET", "/api/farm/summary")

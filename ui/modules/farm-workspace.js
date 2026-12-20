@@ -14,19 +14,93 @@ const KIND_FILTERS = [
   { id: "all", label: "All" },
   { id: "physical", label: "Physical" },
   { id: "virtual", label: "Virtual" },
+  { id: "synthetic", label: "Synthetic" },
   { id: "unknown", label: "Unknown" },
 ];
 
 const PROTECTED_AVDS = new Set(["Medium_Phone_API_35"]);
 
-function formatClockOffset(ms) {
-  if (ms === null || ms === undefined || ms === "") return "—";
+const DEFAULT_PREPARATION_NOTES = [
+  {
+    id: "mediastore_scan_file_api_level",
+    title: "MediaStore scan_file indexing",
+    status: "active_primary_scan_file",
+    summary: "Uses content call scan_file as the primary MediaStore indexer on API 29+ (including Android 15); falls back to MEDIA_SCANNER_SCAN_FILE only when content call fails or on API < 29.",
+    owner_package_caveat: "Files pushed via ADB shell typically show owner_package_name as NULL or com.android.shell rather than the target app; MediaStore visibility does not prove app-internal DB import.",
+  },
+  {
+    id: "android15_contacts_empty_stdout",
+    title: "Android 15 raw_contacts insert empty stdout",
+    status: "advisory",
+    summary: "On Android 15 (API 35), content insert into raw_contacts may exit 0 with empty stdout. PUMA diffs raw_contacts _id values before and after insert rather than guessing _id=1.",
+  },
+  {
+    id: "chrome_124_ua_masking",
+    title: "Chrome 124 reduced User-Agent masking",
+    status: "advisory",
+    summary: "Chrome 124 emits 'Android 10; K' in its reduced User-Agent regardless of actual OS version. Read ro.build.version.release and ro.build.version.sdk via ADB instead.",
+  },
+];
+
+function formatClockOffset(ms, missingLabel = "Unavailable") {
+  if (ms === null || ms === undefined || ms === "") return missingLabel;
   const num = Number(ms);
-  if (!Number.isFinite(num)) return "—";
+  if (!Number.isFinite(num)) return missingLabel;
   const abs = Math.abs(num);
   if (abs < 1000) return `${num >= 0 ? "+" : "-"}${Math.round(abs)} ms`;
   const sec = (num / 1000).toFixed(1);
   return `${num >= 0 ? "+" : ""}${sec} s`;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "0 B";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function resolveDeviceKind(devOrKind) {
+  if (typeof devOrKind === "string") {
+    const val = devOrKind.trim().toLowerCase();
+    if (val === "synthetic") return "synthetic";
+    if (val === "virtual" || val === "emulator") return "virtual";
+    if (val === "physical") return "physical";
+    return "unknown";
+  }
+  const dev = devOrKind;
+  if (!dev || typeof dev !== "object") return "unknown";
+  const details = dev.details && typeof dev.details === "object" ? dev.details : {};
+  const serial = String(dev.serial || "").trim().toLowerCase();
+  const envRaw = String(dev.device_environment || dev.environment_kind || "").trim().toLowerCase();
+  if (details.is_synthetic || dev.is_synthetic || envRaw === "synthetic") return "synthetic";
+  if (/^emulator-\d{4,5}$/.test(serial) || serial.startsWith("emulator-")) return "virtual";
+  if (envRaw === "virtual" || envRaw === "emulator") return "virtual";
+  if (envRaw === "physical") return "physical";
+  return "unknown";
+}
+
+function isDisposableEmulatorDevice(dev) {
+  if (!dev || typeof dev !== "object") return false;
+  const kind = resolveDeviceKind(dev);
+  const serial = String(dev.serial || "").trim();
+  const isProtected = PROTECTED_AVDS.has(dev.friendly_name) || PROTECTED_AVDS.has(dev.details?.avd_name) || Boolean(dev.details?.protected);
+  return kind === "virtual" && /^emulator-\d{4,5}$/i.test(serial) && !isProtected && !dev.archived;
+}
+
+function populateBlockedMessage(dev, isPreviewMode) {
+  if (!dev) return "Select a device first.";
+  if (isPreviewMode) return "Disabled in preview mode — device writes are turned off.";
+  const kind = resolveDeviceKind(dev);
+  if (kind === "physical") return "Disabled on physical phones. Populate & Prepare only runs on disposable virtual emulators.";
+  if (kind === "synthetic") return "Disabled for simulated fixtures without a live emulator serial.";
+  const isProtected = PROTECTED_AVDS.has(dev.friendly_name) || PROTECTED_AVDS.has(dev.details?.avd_name) || Boolean(dev.details?.protected);
+  if (isProtected) return "Disabled on protected baseline AVD (Medium_Phone_API_35).";
+  if (dev.archived) return "Disabled for archived devices.";
+  if (!/^emulator-\d{4,5}$/i.test(String(dev.serial || "").trim())) {
+    return "Requires an active disposable local emulator serial (emulator-XXXX).";
+  }
+  return "";
 }
 
 function formatShortIso(iso) {
@@ -43,10 +117,20 @@ function formatShortIso(iso) {
   });
 }
 
-function kindPillHtml(kind, esc) {
-  const val = String(kind || "unknown").toLowerCase();
+function originPillHtml(origin, esc) {
+  const val = String(origin || "unknown").trim().toLowerCase();
+  if (val === "generated") return `<span class="fm-pill is-accent">Generated</span>`;
+  if (val === "user_supplied") return `<span class="fm-pill is-violet">User-supplied</span>`;
+  if (val === "template_derived") return `<span class="fm-pill is-warn">Template-derived</span>`;
+  if (val === "real_observed") return `<span class="fm-pill is-good">Real observed</span>`;
+  return `<span class="fm-pill">${esc(val.replaceAll("_", " ") || "Unknown")}</span>`;
+}
+
+function kindPillHtml(devOrKind, esc) {
+  const val = resolveDeviceKind(devOrKind);
   if (val === "physical") return `<span class="fm-pill is-accent">Physical</span>`;
   if (val === "virtual") return `<span class="fm-pill is-violet">Virtual</span>`;
+  if (val === "synthetic") return `<span class="fm-pill is-warn">Synthetic</span>`;
   return `<span class="fm-pill">${esc("Unknown")}</span>`;
 }
 
@@ -229,6 +313,23 @@ export function createFarmWorkspace({
     avdSnapshots: {},
     avdCreateOpen: false,
     avdSnapInputs: {},
+    envTransitions: [],
+    prepNotes: [],
+    readinessClock: null,
+    readinessRefreshedAt: "",
+    refreshReadinessBusy: false,
+    popBundleDirs: {},
+    popContentOrigins: {},
+    popDisposableConfirmed: {},
+    popIncludeVideos: true,
+    popIncludeVcf: true,
+    popIncludeContentContacts: false,
+    popBusy: "",
+    popPreviewByDevice: {},
+    popManifestByDevice: {},
+    popVerifyByDevice: {},
+    popRemoveByDevice: {},
+    popErrorByDevice: {},
   };
 
   let themeObserver = null;
@@ -263,7 +364,7 @@ export function createFarmWorkspace({
     const q = fState.search.trim().toLowerCase();
     return fState.devices.filter((d) => {
       if (!fState.showArchived && d.archived) return false;
-      if (fState.kindFilter !== "all" && d.environment_kind !== fState.kindFilter) return false;
+      if (fState.kindFilter !== "all" && resolveDeviceKind(d) !== fState.kindFilter) return false;
       if (!q) return true;
       return [d.id, d.friendly_name, d.serial, d.model, d.manufacturer, d.android_version, d.connection_type, d.notes]
         .some((v) => String(v || "").toLowerCase().includes(q));
@@ -313,6 +414,23 @@ export function createFarmWorkspace({
     await loadInspectorData();
   }
 
+  async function loadEnvironmentTransitions(deviceId) {
+    if (!deviceId) {
+      fState.envTransitions = [];
+      return;
+    }
+    try {
+      const resp = await api(`farm/devices/${encodeURIComponent(deviceId)}/environment-transitions?limit=30`);
+      if (fState.selectedDeviceId === deviceId) {
+        fState.envTransitions = Array.isArray(resp?.transitions) ? resp.transitions : [];
+      }
+    } catch {
+      if (fState.selectedDeviceId === deviceId) {
+        fState.envTransitions = [];
+      }
+    }
+  }
+
   async function loadInspectorData() {
     const dev = selectedDevice();
     if (fState.activeTab === "avds") {
@@ -340,18 +458,26 @@ export function createFarmWorkspace({
       fState.accounts = [];
       fState.history = [];
       fState.snapshots = [];
+      fState.envTransitions = [];
       render();
       return;
     }
     try {
       if (fState.activeTab === "readiness") {
         const pid = fState.selectedProfileId || dev.prep_profile_id || fState.profiles[0]?.id || "";
+        const tasks = [loadEnvironmentTransitions(dev.id)];
         if (pid) {
           fState.selectedProfileId = pid;
-          fState.profileReport = await api(`farm/devices/${encodeURIComponent(dev.id)}/check-profile`, { profile_id: pid });
+          tasks.push(
+            api(`farm/devices/${encodeURIComponent(dev.id)}/check-profile`, { profile_id: pid })
+              .then((rep) => {
+                if (fState.selectedDeviceId === dev.id) fState.profileReport = rep;
+              })
+          );
         } else {
           fState.profileReport = null;
         }
+        await Promise.all(tasks);
       } else if (fState.activeTab === "apps") {
         let matrix = null;
         try {
@@ -368,7 +494,10 @@ export function createFarmWorkspace({
         const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`);
         fState.accounts = Array.isArray(resp?.accounts) ? resp.accounts : [];
       } else if (fState.activeTab === "history") {
-        const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/history?limit=150`);
+        const [resp] = await Promise.all([
+          api(`farm/devices/${encodeURIComponent(dev.id)}/history?limit=150`),
+          loadEnvironmentTransitions(dev.id),
+        ]);
         fState.history = Array.isArray(resp?.events) ? resp.events : [];
       } else if (fState.activeTab === "snapshots") {
         const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/snapshots`);
@@ -511,11 +640,11 @@ export function createFarmWorkspace({
       return `
         <tr class="fm-device-row${selected ? " is-selected" : ""}${d.archived ? " is-archived" : ""}" data-fm-select-device="${esc(d.id)}">
           <td>${nameCell}</td>
-          <td>${kindPillHtml(d.environment_kind, esc)}</td>
+          <td>${kindPillHtml(d, esc)}</td>
           <td>${availabilityPillHtml(d.availability, esc)}</td>
           <td>${esc(modelLine)}</td>
           <td class="fm-mono">${esc(battText)}</td>
-          <td class="fm-mono">${esc(formatClockOffset(d.clock_offset_ms))}</td>
+          <td class="fm-mono" title="${esc(d.details?.clock_measurement_error || (d.clock_offset_ms === null || d.clock_offset_ms === undefined ? "Clock offset unavailable" : "Host-to-device clock offset"))}">${esc(formatClockOffset(d.clock_offset_ms))}</td>
           <td>${leasePort}</td>
           <td>
             <div class="fm-row-actions" data-fm-stop-prop>
@@ -528,6 +657,249 @@ export function createFarmWorkspace({
           </td>
         </tr>`;
     }).join("");
+  }
+
+  function renderEpochSectionHtml(dev, transitions) {
+    const latest = Array.isArray(transitions) && transitions.length ? transitions[0] : null;
+    const epochId = String(latest?.environment_epoch_id || dev?.details?.environment_epoch_id || "").trim();
+    const clockObj = fState.readinessClock;
+    const offsetRaw = clockObj && Object.prototype.hasOwnProperty.call(clockObj, "clock_offset_ms")
+      ? clockObj.clock_offset_ms
+      : (latest ? latest.clock_offset_ms : dev?.clock_offset_ms);
+    const hasOffset = offsetRaw !== null && offsetRaw !== undefined && offsetRaw !== "" && Number.isFinite(Number(offsetRaw));
+    const offsetText = formatClockOffset(offsetRaw, "Unavailable");
+    const clockErr = String(clockObj?.clock_measurement_error || latest?.clock_measurement_error || dev?.details?.clock_measurement_error || "").trim();
+    const clockSrc = String(clockObj?.clock_source || latest?.clock_source || dev?.details?.clock_source || "").trim();
+
+    const rowsHtml = (transitions || []).slice(0, 6).map((t) => {
+      const tEpoch = String(t.environment_epoch_id || "");
+      const tOffset = formatClockOffset(t.clock_offset_ms, "Unavailable");
+      const tHasOffset = t.clock_offset_ms !== null && t.clock_offset_ms !== undefined && t.clock_offset_ms !== "" && Number.isFinite(Number(t.clock_offset_ms));
+      return `
+        <div class="fm-epoch-item">
+          <div class="fm-epoch-item-head">
+            ${eventTypePillHtml(t.event_type, esc)}
+            <span class="fm-mono" title="${esc(tEpoch)}">${esc(tEpoch ? tEpoch.slice(0, 18) : "—")}${tEpoch.length > 18 ? "…" : ""}</span>
+            <span class="fm-pill ${tHasOffset ? "is-good" : "is-warn"}" title="${esc(t.clock_measurement_error || (t.clock_source ? `Source: ${t.clock_source}` : "Clock offset status"))}">${esc(tOffset)}</span>
+          </div>
+          <div class="fm-muted">${esc(formatShortIso(t.transition_at))}${t.snapshot_name ? ` · snapshot <span class="fm-mono">${esc(t.snapshot_name)}</span>` : ""}</div>
+        </div>`;
+    }).join("");
+
+    return `
+      <div class="fm-card">
+        <div class="fm-card-head">
+          <h3>Environment Epoch &amp; Clock</h3>
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-refresh-readiness${dev.archived || fState.refreshReadinessBusy ? " disabled" : ""}>${fState.refreshReadinessBusy ? "Refreshing…" : "Refresh readiness"}</button>
+        </div>
+        <div class="fm-epoch-strip">
+          <div class="fm-epoch-chip">
+            <span class="fm-epoch-lbl">Epoch</span>
+            <span class="fm-mono" title="${esc(epochId || "No epoch transition recorded yet")}">${esc(epochId || "None recorded")}</span>
+          </div>
+          <div class="fm-epoch-chip">
+            <span class="fm-epoch-lbl">Clock offset</span>
+            <span class="fm-pill ${hasOffset ? "is-good" : "is-warn"}" title="${esc(clockErr || (clockSrc ? `Source: ${clockSrc}` : "Fresh clock offset measurement"))}">${esc(offsetText)}</span>
+          </div>
+          ${clockSrc ? `<span class="fm-muted">src: <span class="fm-mono">${esc(clockSrc)}</span></span>` : ""}
+          ${fState.readinessRefreshedAt ? `<span class="fm-muted">refreshed ${esc(formatShortIso(fState.readinessRefreshedAt))}</span>` : ""}
+        </div>
+        ${!hasOffset && clockErr ? `<p class="fm-muted">Clock probe unavailable: ${esc(clockErr)}</p>` : ""}
+        ${rowsHtml
+          ? `<details class="fm-details"><summary>Recent transitions (${esc((transitions || []).length)})</summary><div class="fm-epoch-list">${rowsHtml}</div></details>`
+          : `<p class="fm-muted">No environment transitions recorded yet for this device.</p>`}
+      </div>`;
+  }
+
+  function renderPreparationNotesDetailsHtml(dev) {
+    const notes = Array.isArray(fState.prepNotes) && fState.prepNotes.length ? fState.prepNotes : DEFAULT_PREPARATION_NOTES;
+    const osMajor = String(dev?.android_version || "").split(".")[0].trim();
+    const itemsHtml = notes.map((n) => {
+      const id = String(n.id || "");
+      const status = String(n.status || "advisory");
+      const active = status.startsWith("active") || (id === "android15_contacts_empty_stdout" && osMajor === "15");
+      const text = n.summary || n.symptom || "";
+      const mitigation = n.mitigation ? ` Mitigation: ${n.mitigation}` : "";
+      const caveat = n.owner_package_caveat ? ` ${n.owner_package_caveat}` : "";
+      return `
+        <div class="fm-note-item">
+          <div class="fm-inline-row" style="justify-content:space-between;">
+            <strong>${esc(n.title || id)}</strong>
+            <span class="fm-pill ${active ? "is-warn" : ""}">${esc(active ? "Active note" : "Advisory")}</span>
+          </div>
+          <p class="fm-muted">${esc(`${text}${mitigation}${caveat}`.trim())}</p>
+        </div>`;
+    }).join("");
+    return `
+      <details class="fm-details fm-prep-notes">
+        <summary>Compatibility &amp; preparation notes (${esc(notes.length)})</summary>
+        <div class="fm-note-list">${itemsHtml}</div>
+      </details>`;
+  }
+
+  function renderPopulatePrepareCardHtml(dev) {
+    const isPreviewMode = Boolean(state.config?.preview);
+    const blockedReason = populateBlockedMessage(dev, isPreviewMode);
+    const bundleDir = fState.popBundleDirs[dev.id] || "";
+    const contentOrigin = fState.popContentOrigins[dev.id] || "";
+    const confirmed = Boolean(fState.popDisposableConfirmed[dev.id]);
+    const preview = fState.popPreviewByDevice[dev.id] || null;
+    const manifest = fState.popManifestByDevice[dev.id] || null;
+    const verifyRes = fState.popVerifyByDevice[dev.id] || null;
+    const removeRes = fState.popRemoveByDevice[dev.id] || null;
+    const popErr = fState.popErrorByDevice[dev.id] || "";
+    const busy = fState.popBusy;
+    const canPreview = Boolean(!blockedReason && bundleDir.trim() && !busy);
+    const canExecute = Boolean(!blockedReason && bundleDir.trim() && confirmed && !busy);
+    const canVerify = Boolean(!blockedReason && manifest && !busy);
+    const canRemove = Boolean(!blockedReason && manifest && confirmed && !busy);
+
+    const previewHtml = preview ? `
+      <div class="fm-pop-status">
+        <div class="fm-inline-row" style="justify-content:space-between;">
+          <strong>Preview plan</strong>
+          ${originPillHtml(preview.content_origin, esc)}
+        </div>
+        <div class="fm-muted">${esc(preview.practitioner_summary || "")}</div>
+        <div class="fm-inline-row">
+          <span class="fm-pill">${esc(preview.file_count ?? 0)} file${(preview.file_count ?? 0) === 1 ? "" : "s"}</span>
+          <span class="fm-pill">${esc(preview.directory_count ?? 0)} dir${(preview.directory_count ?? 0) === 1 ? "" : "s"}</span>
+          <span class="fm-pill">${esc(formatBytes(preview.total_bytes || 0))}</span>
+          <span class="fm-pill is-warn">Disposable only</span>
+        </div>
+        ${Array.isArray(preview.destination_roots) && preview.destination_roots.length
+          ? `<div class="fm-muted">Targets: ${preview.destination_roots.map((r) => `<code class="fm-mono">${esc(r)}</code>`).join(" · ")}</div>`
+          : `<div class="fm-muted">Allowed roots: <code class="fm-mono">/sdcard/Download/PUMA_SYNTHETIC</code> · <code class="fm-mono">/sdcard/Pictures/PUMA_SYNTHETIC</code></div>`}
+        ${Array.isArray(preview.plan?.resources) && preview.plan.resources.length ? `
+          <details class="fm-details">
+            <summary>Planned resources (${esc(preview.plan.resources.length)})</summary>
+            <div class="fm-table-scroll" style="max-height:170px;">
+              <table class="fm-table">
+                <thead><tr><th>Type</th><th>Destination</th><th>Method</th></tr></thead>
+                <tbody>
+                  ${preview.plan.resources.slice(0, 20).map((r) => `
+                    <tr>
+                      <td>${esc(r.resource_type || "—")}</td>
+                      <td class="fm-mono" style="overflow-wrap:anywhere;">${esc(r.destination || "—")}</td>
+                      <td class="fm-mono">${esc(r.method || "—")}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </details>` : ""}
+      </div>` : "";
+
+    const manifestHtml = manifest && !removeRes ? `
+      <div class="fm-pop-status">
+        <div class="fm-inline-row" style="justify-content:space-between;">
+          <strong>Staged manifest ready</strong>
+          ${originPillHtml(manifest.content_origin, esc)}
+        </div>
+        <div class="fm-inline-row">
+          <span class="fm-pill is-good">${esc(manifest.summary_counts?.verified ?? 0)} verified</span>
+          ${(manifest.summary_counts?.mismatch || 0) > 0 ? `<span class="fm-pill is-bad">${esc(manifest.summary_counts.mismatch)} mismatch</span>` : ""}
+          ${(manifest.summary_counts?.failed || 0) > 0 ? `<span class="fm-pill is-bad">${esc(manifest.summary_counts.failed)} failed</span>` : ""}
+          <span class="fm-pill">Method: ${esc(manifest.execution_method || "farm_provisioned")}</span>
+        </div>
+      </div>` : "";
+
+    const verifyHtml = verifyRes ? (() => {
+      const tr = verifyRes.transfer || {};
+      const av = verifyRes.app_visibility || {};
+      const msSummary = tr.media_index_summary || {};
+      const msStatus = String(av.mediastore_status || "unverified").toLowerCase();
+      const msTone = msStatus === "indexed_verified" ? "is-good" : msStatus === "indexed_pending" || msStatus === "partial" ? "is-warn" : msStatus === "failed" ? "is-bad" : "";
+      const ownerRows = Array.isArray(av.items) ? av.items.slice(0, 8) : [];
+      return `
+        <div class="fm-pop-status">
+          <div class="fm-inline-row" style="justify-content:space-between;">
+            <strong>Verification report</strong>
+            <span class="fm-pill ${tr.transfer_verified ? "is-good" : "is-bad"}">${tr.transfer_verified ? "SHA-256 Verified" : "Transfer Unverified"}</span>
+          </div>
+          <div class="fm-inline-row">
+            <span class="fm-pill ${msTone}">MediaStore: ${esc(msStatus)}</span>
+            <span class="fm-pill">indexed_verified: ${esc(msSummary.indexed_verified ?? 0)}</span>
+            ${(msSummary.indexed_pending || 0) > 0 ? `<span class="fm-pill is-warn">indexed_pending: ${esc(msSummary.indexed_pending)}</span>` : ""}
+            <span class="fm-pill ${av.app_db_visibility === "observed" ? "is-good" : "is-warn"}">App DB: ${esc(av.app_db_visibility || "not_observed")}</span>
+          </div>
+          ${av.honesty_note ? `<div class="fm-pop-caveat">${esc(av.honesty_note)}</div>` : ""}
+          ${ownerRows.length ? `
+            <div class="fm-table-scroll" style="max-height:150px;">
+              <table class="fm-table">
+                <thead><tr><th>Destination</th><th>MediaStore</th><th>owner_package_name</th></tr></thead>
+                <tbody>
+                  ${ownerRows.map((it) => `
+                    <tr>
+                      <td class="fm-mono" style="overflow-wrap:anywhere;">${esc(it.destination || "—")}</td>
+                      <td>${esc(it.media_index_status || "unverified")}</td>
+                      <td class="fm-mono">${esc(it.owner_package_name || "NULL")}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : ""}
+        </div>`;
+    })() : "";
+
+    const removeHtml = removeRes ? `
+      <div class="fm-pop-status">
+        <div class="fm-inline-row" style="justify-content:space-between;">
+          <strong>Removal complete</strong>
+          <span class="fm-pill ${removeRes.removal_verified ? "is-good" : "is-warn"}">${removeRes.removal_verified ? "Removal verified" : "Review required"}</span>
+        </div>
+        <div class="fm-inline-row">
+          <span class="fm-pill">removed_count: ${esc(removeRes.removed_count ?? 0)}</span>
+          <span class="fm-pill">removed_at: ${esc(formatShortIso(removeRes.removed_at))}</span>
+          ${(removeRes.orphan_mediastore_rows || 0) > 0
+            ? `<span class="fm-pill is-warn fm-orphan-warn">Orphan MediaStore rows: ${esc(removeRes.orphan_mediastore_rows)}</span>`
+            : `<span class="fm-pill is-good">0 orphan rows</span>`}
+        </div>
+        ${(removeRes.orphan_mediastore_rows || 0) > 0
+          ? `<div class="fm-pop-caveat">Stale MediaStore rows remain after deleting files. Re-run media scan or restore the emulator baseline snapshot before the next run.</div>`
+          : ""}
+      </div>` : "";
+
+    return `
+      <div class="fm-card">
+        <div class="fm-card-head">
+          <h3>Populate &amp; Prepare</h3>
+          ${kindPillHtml(dev, esc)}
+        </div>
+        <p class="fm-muted">Stages fixtures strictly under <code class="fm-mono">/sdcard/Download/PUMA_SYNTHETIC</code> or <code class="fm-mono">/sdcard/Pictures/PUMA_SYNTHETIC</code> on disposable emulators only. Provisioning is distinct from forensic extraction.</p>
+        ${blockedReason ? `<div class="fm-banner is-warn" style="border-radius:var(--fm-radius-sm);border:1px solid var(--fm-warn-border);">${esc(blockedReason)}</div>` : ""}
+        ${popErr ? `<div class="fm-banner is-bad" style="border-radius:var(--fm-radius-sm);border:1px solid var(--fm-bad-border);">${esc(popErr)}</div>` : ""}
+        <div class="fm-pop-grid">
+          <label class="fm-field fm-field-wide">Local bundle directory
+            <input type="text" class="fm-input fm-mono" data-fm-pop-bundle value="${esc(bundleDir)}" placeholder="C:\\path\\to\\generated_or_imported_bundle"${blockedReason ? " disabled" : ""}>
+          </label>
+          <label class="fm-field">Content origin override
+            <select class="fm-select" data-fm-pop-origin${blockedReason ? " disabled" : ""}>
+              <option value=""${contentOrigin === "" ? " selected" : ""}>Auto from manifest</option>
+              <option value="generated"${contentOrigin === "generated" ? " selected" : ""}>Generated</option>
+              <option value="user_supplied"${contentOrigin === "user_supplied" ? " selected" : ""}>User-supplied</option>
+              <option value="template_derived"${contentOrigin === "template_derived" ? " selected" : ""}>Template-derived</option>
+            </select>
+          </label>
+        </div>
+        <div class="fm-inline-row" style="gap:12px;">
+          <label class="fm-toggle-label"><input type="checkbox" data-fm-pop-bool="popIncludeVideos"${fState.popIncludeVideos ? " checked" : ""}${blockedReason ? " disabled" : ""}><span>Videos</span></label>
+          <label class="fm-toggle-label"><input type="checkbox" data-fm-pop-bool="popIncludeVcf"${fState.popIncludeVcf ? " checked" : ""}${blockedReason ? " disabled" : ""}><span>.vcf contacts</span></label>
+          <label class="fm-toggle-label"><input type="checkbox" data-fm-pop-bool="popIncludeContentContacts"${fState.popIncludeContentContacts ? " checked" : ""}${blockedReason ? " disabled" : ""}><span>Contacts provider (opt-in)</span></label>
+        </div>
+        <label class="fm-toggle-label fm-pop-confirm">
+          <input type="checkbox" data-fm-pop-confirm${confirmed ? " checked" : ""}${blockedReason ? " disabled" : ""}>
+          <span>I confirm this emulator is disposable and authorised for managed fixture writes/removal.</span>
+        </label>
+        <div class="fm-inline-row">
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-pop-preview${canPreview ? "" : " disabled"}>${busy === "preview" ? "Previewing…" : "Preview"}</button>
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-pop-execute${canExecute ? "" : " disabled"}>${busy === "execute" ? "Populating…" : "Populate"}</button>
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-pop-verify${canVerify ? "" : " disabled"}>${busy === "verify" ? "Verifying…" : "Verify"}</button>
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-pop-remove${canRemove ? "" : " disabled"}>${busy === "remove" ? "Removing…" : "Remove managed files"}</button>
+        </div>
+        ${previewHtml}
+        ${manifestHtml}
+        ${verifyHtml}
+        ${removeHtml}
+      </div>`;
   }
 
   function renderReadinessTab(dev) {
@@ -551,6 +923,7 @@ export function createFarmWorkspace({
         <div class="fm-card-head">
           <h3>${esc(dev.friendly_name || dev.id)}</h3>
           <div class="fm-inline-row">
+            ${kindPillHtml(dev, esc)}
             <button type="button" class="fm-btn fm-btn-xs" data-fm-reconnect="${esc(dev.id)}"${dev.archived || !dev.serial || state.config?.preview || fState.reconnectBusyId === dev.id ? " disabled" : ""}>${fState.reconnectBusyId === dev.id ? "Reconnecting…" : "Reconnect"}</button>
             ${availabilityPillHtml(dev.availability, esc)}
           </div>
@@ -565,7 +938,11 @@ export function createFarmWorkspace({
           <div class="fm-kv"><span>Canvas role</span><span>${dev.canvas_role ? `<span class="fm-pill is-violet">${esc(dev.canvas_role)}</span>` : "Unassigned"}</span></div>
           <div class="fm-kv"><span>Scenario scope</span><span class="fm-mono">${esc(dev.canvas_role_meta?.scenario_id || "—")}</span></div>
         </div>
+        ${renderPreparationNotesDetailsHtml(dev)}
       </div>
+
+      ${renderEpochSectionHtml(dev, fState.envTransitions)}
+      ${renderPopulatePrepareCardHtml(dev)}
 
       <form id="fm-role-form" class="fm-card">
         <div class="fm-card-head">
@@ -608,9 +985,9 @@ export function createFarmWorkspace({
         <div class="fm-form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
           <label class="fm-field">Kind
             <select name="environment_kind" class="fm-select">
-              <option value="physical"${dev.environment_kind === "physical" ? " selected" : ""}>Physical</option>
-              <option value="virtual"${dev.environment_kind === "virtual" ? " selected" : ""}>Virtual</option>
-              <option value="unknown"${dev.environment_kind === "unknown" ? " selected" : ""}>Unknown</option>
+              <option value="physical"${resolveDeviceKind(dev) === "physical" ? " selected" : ""}>Physical</option>
+              <option value="virtual"${resolveDeviceKind(dev) === "virtual" ? " selected" : ""}>Virtual</option>
+              <option value="unknown"${resolveDeviceKind(dev) === "unknown" ? " selected" : ""}>Unknown</option>
             </select>
           </label>
           <label class="fm-field">Timezone
@@ -823,6 +1200,7 @@ export function createFarmWorkspace({
           </div>`).join("")
       : `<p class="fm-muted">No lifecycle events recorded for this device yet.</p>`;
     return `
+      ${renderEpochSectionHtml(dev, fState.envTransitions)}
       <div class="fm-card">
         <div class="fm-card-head">
           <h3>Device state history</h3>
@@ -1092,7 +1470,7 @@ export function createFarmWorkspace({
         </div>
         <span class="fm-status-line">${esc(renderStatusLine())}</span>
         <div class="fm-topbar-right">
-          ${onOpenSyntheticStudio ? `<button type="button" class="fm-btn" data-fm-open-synthetic>Synthetic Studio</button>` : ""}
+          ${onOpenSyntheticStudio ? `<button type="button" class="fm-btn" data-fm-open-synthetic>Generate / Import</button>` : ""}
           <button type="button" class="fm-btn" data-fm-refresh>Refresh</button>
           <button type="button" class="fm-btn fm-btn-primary" data-fm-open-register>+ Register device</button>
         </div>
@@ -1151,6 +1529,19 @@ export function createFarmWorkspace({
         fState.renameDraft = e.target.value;
         return;
       }
+      if (e.target.dataset?.fmPopBundle !== undefined) {
+        const dev = selectedDevice();
+        if (dev) {
+          fState.popBundleDirs[dev.id] = e.target.value;
+          const blocked = populateBlockedMessage(dev, Boolean(state.config?.preview));
+          const hasDir = Boolean(e.target.value.trim());
+          const prevBtn = mount.querySelector("[data-fm-pop-preview]");
+          if (prevBtn) prevBtn.disabled = Boolean(blocked || !hasDir || fState.popBusy);
+          const execBtn = mount.querySelector("[data-fm-pop-execute]");
+          if (execBtn) execBtn.disabled = Boolean(blocked || !hasDir || !fState.popDisposableConfirmed[dev.id] || fState.popBusy);
+        }
+        return;
+      }
       const avdInput = e.target.dataset?.fmAvdSnapInput;
       if (avdInput !== undefined) {
         fState.avdSnapInputs[avdInput] = e.target.value;
@@ -1166,6 +1557,23 @@ export function createFarmWorkspace({
       if (e.target.id === "fm-profile-select") {
         fState.selectedProfileId = e.target.value;
         void loadInspectorData();
+        return;
+      }
+      if (e.target.dataset?.fmPopOrigin !== undefined) {
+        const dev = selectedDevice();
+        if (dev) fState.popContentOrigins[dev.id] = e.target.value;
+        return;
+      }
+      if (e.target.dataset?.fmPopBool !== undefined) {
+        fState[e.target.dataset.fmPopBool] = Boolean(e.target.checked);
+        return;
+      }
+      if (e.target.dataset?.fmPopConfirm !== undefined) {
+        const dev = selectedDevice();
+        if (dev) {
+          fState.popDisposableConfirmed[dev.id] = Boolean(e.target.checked);
+          render();
+        }
       }
     });
 
@@ -1385,6 +1793,146 @@ export function createFarmWorkspace({
             toast?.(err.message || "Could not reconnect device.", true);
           } finally {
             fState.reconnectBusyId = "";
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmRefreshReadiness !== undefined) {
+          const dev = selectedDevice();
+          if (!dev) return;
+          fState.refreshReadinessBusy = true;
+          render();
+          try {
+            const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/readiness/refresh`, {
+              profile_id: fState.selectedProfileId || dev.prep_profile_id || "",
+              probe_adb: !state.config?.preview,
+            });
+            if (resp?.device) {
+              fState.devices = fState.devices.map((item) => item.id === dev.id ? resp.device : item);
+            }
+            if (resp?.readiness) fState.profileReport = resp.readiness;
+            fState.readinessClock = resp?.clock || null;
+            fState.prepNotes = Array.isArray(resp?.preparation_notes) ? resp.preparation_notes : fState.prepNotes;
+            fState.readinessRefreshedAt = resp?.refreshed_at || "";
+            await loadEnvironmentTransitions(dev.id);
+            const clockStr = formatClockOffset(resp?.clock?.clock_offset_ms, "Unavailable");
+            toast?.(`Readiness refreshed (clock offset: ${clockStr}).`);
+          } catch (err) {
+            toast?.(err.message || "Could not refresh device readiness.", true);
+          } finally {
+            fState.refreshReadinessBusy = false;
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmPopPreview !== undefined) {
+          const dev = selectedDevice();
+          if (!dev) return;
+          const bundleDir = String(fState.popBundleDirs[dev.id] || "").trim();
+          if (!bundleDir) return;
+          fState.popBusy = "preview";
+          fState.popErrorByDevice[dev.id] = "";
+          render();
+          try {
+            const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/populate/preview`, {
+              bundle_dir: bundleDir,
+              include_videos: fState.popIncludeVideos,
+              include_vcf: fState.popIncludeVcf,
+              include_content_provider_contacts: fState.popIncludeContentContacts,
+              content_origin: fState.popContentOrigins[dev.id] || "",
+              confirm_disposable: Boolean(fState.popDisposableConfirmed[dev.id] || isDisposableEmulatorDevice(dev)),
+            });
+            fState.popPreviewByDevice[dev.id] = resp;
+            if (Array.isArray(resp?.preparation_notes) && resp.preparation_notes.length) {
+              fState.prepNotes = resp.preparation_notes;
+            }
+            toast?.("Populate preview ready (no files transferred).");
+          } catch (err) {
+            fState.popErrorByDevice[dev.id] = err.message || "Populate preview failed.";
+          } finally {
+            fState.popBusy = "";
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmPopExecute !== undefined) {
+          const dev = selectedDevice();
+          if (!dev) return;
+          const bundleDir = String(fState.popBundleDirs[dev.id] || "").trim();
+          if (!bundleDir || !fState.popDisposableConfirmed[dev.id]) return;
+          fState.popBusy = "execute";
+          fState.popErrorByDevice[dev.id] = "";
+          render();
+          try {
+            const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/populate/execute`, {
+              bundle_dir: bundleDir,
+              confirm_disposable: true,
+              include_videos: fState.popIncludeVideos,
+              include_vcf: fState.popIncludeVcf,
+              include_content_provider_contacts: fState.popIncludeContentContacts,
+              content_origin: fState.popContentOrigins[dev.id] || "",
+            });
+            fState.popManifestByDevice[dev.id] = resp?.manifest || null;
+            fState.popVerifyByDevice[dev.id] = null;
+            fState.popRemoveByDevice[dev.id] = null;
+            await loadEnvironmentTransitions(dev.id);
+            toast?.(`Populated ${resp?.manifest?.summary_counts?.verified ?? 0} verified fixture(s).`);
+          } catch (err) {
+            fState.popErrorByDevice[dev.id] = err.message || "Populate failed.";
+          } finally {
+            fState.popBusy = "";
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmPopVerify !== undefined) {
+          const dev = selectedDevice();
+          if (!dev || !fState.popManifestByDevice[dev.id]) return;
+          fState.popBusy = "verify";
+          fState.popErrorByDevice[dev.id] = "";
+          render();
+          try {
+            const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/populate/verify`, {
+              manifest: fState.popManifestByDevice[dev.id],
+            });
+            fState.popVerifyByDevice[dev.id] = resp;
+            if (resp?.transfer?.manifest) {
+              fState.popManifestByDevice[dev.id] = resp.transfer.manifest;
+            }
+            toast?.(resp?.transfer?.transfer_verified ? "Managed fixtures verified." : "Verification reported issues.", !resp?.transfer?.transfer_verified);
+          } catch (err) {
+            fState.popErrorByDevice[dev.id] = err.message || "Verification failed.";
+          } finally {
+            fState.popBusy = "";
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmPopRemove !== undefined) {
+          const dev = selectedDevice();
+          if (!dev || !fState.popManifestByDevice[dev.id] || !fState.popDisposableConfirmed[dev.id]) return;
+          fState.popBusy = "remove";
+          fState.popErrorByDevice[dev.id] = "";
+          render();
+          try {
+            const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/populate/remove`, {
+              manifest: fState.popManifestByDevice[dev.id],
+              confirm_disposable: true,
+            });
+            fState.popRemoveByDevice[dev.id] = resp?.manifest || null;
+            if (resp?.manifest) {
+              fState.popManifestByDevice[dev.id] = resp.manifest;
+            }
+            await loadEnvironmentTransitions(dev.id);
+            const orphans = Number(resp?.manifest?.orphan_mediastore_rows || 0);
+            toast?.(
+              `Removed ${resp?.manifest?.removed_count ?? 0} managed file(s)${orphans > 0 ? ` (${orphans} orphan MediaStore row(s))` : ""}.`,
+              orphans > 0,
+            );
+          } catch (err) {
+            fState.popErrorByDevice[dev.id] = err.message || "Removal failed.";
+          } finally {
+            fState.popBusy = "";
             render();
           }
           return;
@@ -1643,6 +2191,10 @@ export function createFarmWorkspace({
           fState.accounts = [];
           fState.history = [];
           fState.snapshots = [];
+          fState.envTransitions = [];
+          fState.readinessClock = null;
+          fState.readinessRefreshedAt = "";
+          fState.prepNotes = [];
           render();
           await loadInspectorData();
         }

@@ -17,12 +17,15 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 from urllib.error import URLError
 from urllib.request import urlopen
 
 import action_catalog
+from farm_domain import classify_device_origin
+from puma_canvas import synthetic_provisioner
 from puma_canvas.compatibility import (
     CLASSIFICATION_META,
     CLASSIFICATIONS as COMPAT_CLASSIFICATIONS,
@@ -31,7 +34,16 @@ from puma_canvas.compatibility import (
     normalize_classification,
     summarize_classifications,
 )
+from puma_canvas.compatibility.matrix import get_preparation_compatibility_entries
 import workbench as wb
+
+EPOCH_MINTING_EVENTS: frozenset[str] = frozenset({
+    "snapshot_restored",
+    "epoch_reset",
+    "wipe",
+    "factory_reset",
+    "cold_boot_reset",
+})
 
 PROTECTED_AVD_NAMES: frozenset[str] = frozenset({"Medium_Phone_API_35"})
 _CAPABILITIES_REGISTER_CACHE: dict[str, Any] = {"mtime": None, "index": {}}
@@ -243,6 +255,26 @@ CREATE TABLE IF NOT EXISTS farm_app_compatibility (
 
 CREATE INDEX IF NOT EXISTS idx_farm_app_compatibility_device
     ON farm_app_compatibility (device_id, classification);
+
+CREATE TABLE IF NOT EXISTS device_environment_transitions (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    previous_epoch_id TEXT NOT NULL DEFAULT '',
+    environment_epoch_id TEXT NOT NULL,
+    snapshot_name TEXT NOT NULL DEFAULT '',
+    device_time_utc TEXT NOT NULL DEFAULT '',
+    host_time_utc TEXT NOT NULL DEFAULT '',
+    clock_offset_ms INTEGER,
+    clock_source TEXT NOT NULL DEFAULT '',
+    clock_measurement_error TEXT NOT NULL DEFAULT '',
+    transition_at TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'farm',
+    details_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_env_transitions_device
+    ON device_environment_transitions (device_id, transition_at DESC);
 """
 
 
@@ -373,30 +405,19 @@ def _normalize_packages(raw: Any) -> list[dict[str, Any]]:
 
 
 def _infer_environment_kind(raw: dict[str, Any]) -> str:
+    classified = classify_device_origin(
+        str(raw.get("serial") or ""),
+        transport=str(raw.get("transport") or raw.get("connection_type") or ""),
+        props=raw,
+        is_synthetic=bool(raw.get("is_synthetic")),
+    )
+    if classified in {"synthetic", "virtual"}:
+        return "virtual"
     explicit = str(raw.get("environment_kind") or "").strip().lower()
     if explicit in VALID_ENV_KINDS:
         return explicit
-    serial_low = str(raw.get("serial") or "").strip().casefold()
-    transport_low = str(raw.get("transport") or raw.get("connection_type") or "").strip().casefold()
     origin_low = str(raw.get("device_origin") or "").strip().casefold()
     recorded_low = str(raw.get("recorded_device_kind") or "").strip().casefold()
-    form_low = str(raw.get("form_factor") or "").strip().casefold()
-    qemu = str(raw.get("ro.kernel.qemu") or raw.get("kernel_qemu") or "").strip()
-    is_synthetic = bool(
-        raw.get("is_synthetic")
-        or origin_low == "synthetic"
-        or recorded_low == "synthetic"
-        or transport_low == "simulated fixture"
-    )
-    if (
-        serial_low.startswith("emulator-")
-        or transport_low == "emulator"
-        or recorded_low == "emulator"
-        or form_low == "virtual"
-        or is_synthetic
-        or qemu == "1"
-    ):
-        return "virtual"
     if (
         origin_low == "physical"
         or recorded_low == "physical"
@@ -569,6 +590,309 @@ def _build_snapshot_payload(device: dict[str, Any], *, reason: str, captured_at:
     })
 
 
+def _epoch_ms_to_utc_iso(epoch_ms: int) -> str:
+    return datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _mint_environment_epoch_id(db: sqlite3.Connection, previous_epoch_id: str = "") -> str:
+    for _ in range(8):
+        candidate = f"eep-{uuid.uuid4().hex[:16]}"
+        if candidate == previous_epoch_id:
+            continue
+        exists = db.execute(
+            "SELECT 1 FROM device_environment_transitions WHERE environment_epoch_id = ? LIMIT 1",
+            (candidate,),
+        ).fetchone()
+        if not exists:
+            return candidate
+    raise RuntimeError("Could not allocate a unique environment_epoch_id.")
+
+
+def _measure_live_clock_offset(
+    serial: str,
+    *,
+    measure_clock_fn: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Measure a fresh device-minus-host clock offset without reusing stale cached values."""
+    host_now_ms = int(round(time.time() * 1000))
+    host_now_iso = _epoch_ms_to_utc_iso(host_now_ms)
+
+    if callable(measure_clock_fn):
+        try:
+            raw = measure_clock_fn()
+        except Exception as exc:
+            return {
+                "device_time_utc": "",
+                "host_time_utc": host_now_iso,
+                "clock_offset_ms": None,
+                "clock_source": "injected_probe_failed",
+                "clock_measurement_error": str(exc)[:300],
+            }
+        if raw is None:
+            return {
+                "device_time_utc": "",
+                "host_time_utc": host_now_iso,
+                "clock_offset_ms": None,
+                "clock_source": "injected_probe_empty",
+                "clock_measurement_error": "Clock probe returned no value.",
+            }
+        if isinstance(raw, dict):
+            dev_iso = str(raw.get("device_time_utc") or "")
+            host_iso = str(raw.get("host_time_utc") or host_now_iso)
+            source = str(raw.get("clock_source") or "injected_probe")
+            err = str(raw.get("clock_measurement_error") or "")
+            offset_val: int | None = None
+            raw_off = raw.get("clock_offset_ms")
+            if isinstance(raw_off, (int, float)) and not isinstance(raw_off, bool):
+                offset_val = int(round(raw_off))
+            elif (
+                isinstance(raw.get("device_epoch_ms"), (int, float))
+                and isinstance(raw.get("host_epoch_ms"), (int, float))
+            ):
+                dev_ms = int(round(raw["device_epoch_ms"]))
+                h_ms = int(round(raw["host_epoch_ms"]))
+                offset_val = dev_ms - h_ms
+                dev_iso = dev_iso or _epoch_ms_to_utc_iso(dev_ms)
+                host_iso = str(raw.get("host_time_utc") or _epoch_ms_to_utc_iso(h_ms))
+            if offset_val is None and not err:
+                err = "Clock probe dictionary did not include clock_offset_ms."
+            return {
+                "device_time_utc": dev_iso,
+                "host_time_utc": host_iso,
+                "clock_offset_ms": offset_val,
+                "clock_source": source,
+                "clock_measurement_error": err[:300],
+            }
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            offset_int = int(round(raw))
+            return {
+                "device_time_utc": _epoch_ms_to_utc_iso(host_now_ms + offset_int),
+                "host_time_utc": host_now_iso,
+                "clock_offset_ms": offset_int,
+                "clock_source": "injected_probe",
+                "clock_measurement_error": "",
+            }
+        return {
+            "device_time_utc": "",
+            "host_time_utc": host_now_iso,
+            "clock_offset_ms": None,
+            "clock_source": "injected_probe_invalid",
+            "clock_measurement_error": f"Unsupported clock probe result type: {type(raw).__name__}.",
+        }
+
+    clean_serial = str(serial or "").strip()
+    if not clean_serial or wb.PREVIEW_ONLY:
+        return {
+            "device_time_utc": "",
+            "host_time_utc": host_now_iso,
+            "clock_offset_ms": None,
+            "clock_source": "unavailable",
+            "clock_measurement_error": (
+                "Clock probing disabled in demonstration mode."
+                if wb.PREVIEW_ONLY
+                else "No ADB serial configured for live clock measurement."
+            ),
+        }
+
+    try:
+        host_before_ms = int(round(time.time() * 1000))
+        raw_out = str(wb._adb("-s", clean_serial, "shell", "date", "+%s%3N", timeout=5) or "").strip()
+        host_after_ms = int(round(time.time() * 1000))
+        source = "adb_date_epoch_ms"
+        if not re.fullmatch(r"\d{12,15}", raw_out):
+            # Older toybox builds print literal '%3N'; fall back to second precision.
+            host_before_ms = int(round(time.time() * 1000))
+            raw_sec = str(wb._adb("-s", clean_serial, "shell", "date", "+%s", timeout=5) or "").strip()
+            host_after_ms = int(round(time.time() * 1000))
+            if not re.fullmatch(r"\d{9,12}", raw_sec):
+                raise ValueError(f"Unparseable device clock output: {raw_out!r}")
+            device_ms = int(raw_sec) * 1000
+            source = "adb_date_epoch_s"
+        else:
+            device_ms = int(raw_out)
+        host_mid_ms = (host_before_ms + host_after_ms) // 2
+        return {
+            "device_time_utc": _epoch_ms_to_utc_iso(device_ms),
+            "host_time_utc": _epoch_ms_to_utc_iso(host_mid_ms),
+            "clock_offset_ms": device_ms - host_mid_ms,
+            "clock_source": source,
+            "clock_measurement_error": "",
+        }
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+        return {
+            "device_time_utc": "",
+            "host_time_utc": host_now_iso,
+            "clock_offset_ms": None,
+            "clock_source": "adb_date_failed",
+            "clock_measurement_error": str(err)[:300],
+        }
+
+
+def _row_to_transition(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "device_id": str(row["device_id"]),
+        "event_type": str(row["event_type"]),
+        "previous_epoch_id": str(row["previous_epoch_id"] or ""),
+        "environment_epoch_id": str(row["environment_epoch_id"]),
+        "snapshot_name": str(row["snapshot_name"] or ""),
+        "device_time_utc": str(row["device_time_utc"] or ""),
+        "host_time_utc": str(row["host_time_utc"] or ""),
+        "clock_offset_ms": row["clock_offset_ms"],
+        "clock_source": str(row["clock_source"] or ""),
+        "clock_measurement_error": str(row["clock_measurement_error"] or ""),
+        "transition_at": str(row["transition_at"] or ""),
+        "actor": str(row["actor"] or ""),
+        "details": copy.deepcopy(json.loads(row["details_json"] or "{}")),
+    }
+
+
+def record_environment_transition(
+    device_id: str,
+    event_type: str,
+    *,
+    snapshot_name: str = "",
+    measure_clock_fn: Callable[[], Any] | None = None,
+    details: dict[str, Any] | None = None,
+    actor: str = "farm",
+) -> dict[str, Any]:
+    """Record an environment lifecycle transition with a fresh epoch ID and clock measurement.
+
+    Never reuses a prior run's stale ``clock_offset_ms``: if live clock probing fails,
+    ``clock_offset_ms`` is explicitly stored as ``None`` alongside ``clock_measurement_error``.
+    """
+    clean_event = str(event_type or "").strip().lower()
+    if not clean_event:
+        raise ValueError("event_type is required.")
+    clean_snap = str(snapshot_name or "").strip()[:120]
+    clean_actor = str(actor or "farm").strip()[:120] or "farm"
+    extra_details = copy.deepcopy(details) if isinstance(details, dict) else {}
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, device_id))
+        serial = str(device.get("serial") or "").strip()
+
+    clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
+    ts = _iso_utc()
+    trans_id = f"ftran-{uuid.uuid4().hex[:12]}"
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        previous_epoch_id = str(current["details"].get("environment_epoch_id") or "").strip()
+        if not previous_epoch_id:
+            last_row = db.execute(
+                """SELECT environment_epoch_id FROM device_environment_transitions
+                    WHERE device_id = ?
+                    ORDER BY transition_at DESC, rowid DESC LIMIT 1""",
+                (current["id"],),
+            ).fetchone()
+            if last_row:
+                previous_epoch_id = str(last_row["environment_epoch_id"] or "")
+
+        should_mint = clean_event in EPOCH_MINTING_EVENTS or not previous_epoch_id
+        epoch_id = _mint_environment_epoch_id(db, previous_epoch_id) if should_mint else previous_epoch_id
+
+        db.execute(
+            """INSERT INTO device_environment_transitions (
+                id, device_id, event_type, previous_epoch_id, environment_epoch_id,
+                snapshot_name, device_time_utc, host_time_utc, clock_offset_ms,
+                clock_source, clock_measurement_error, transition_at, actor, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                trans_id,
+                current["id"],
+                clean_event,
+                previous_epoch_id,
+                epoch_id,
+                clean_snap,
+                clock_info["device_time_utc"],
+                clock_info["host_time_utc"],
+                clock_info["clock_offset_ms"],
+                clock_info["clock_source"],
+                clock_info["clock_measurement_error"],
+                ts,
+                clean_actor,
+                _canonical_json(extra_details),
+            ),
+        )
+
+        new_details = {
+            **current["details"],
+            "environment_epoch_id": epoch_id,
+            "previous_environment_epoch_id": previous_epoch_id,
+            "last_transition_at": ts,
+            "last_transition_type": clean_event,
+            "last_snapshot_name": clean_snap,
+            "clock_source": clock_info["clock_source"],
+            "clock_measurement_error": clock_info["clock_measurement_error"],
+        }
+        # Always overwrite clock_offset_ms directly so stale values can never linger.
+        db.execute(
+            """UPDATE farm_devices
+                  SET clock_offset_ms = ?, details_json = ?, updated_at = ?
+                WHERE id = ?""",
+            (clock_info["clock_offset_ms"], _canonical_json(new_details), ts, current["id"]),
+        )
+        offset_note = (
+            f"clock offset {clock_info['clock_offset_ms']:+d} ms"
+            if clock_info["clock_offset_ms"] is not None
+            else f"clock offset unavailable ({clock_info['clock_measurement_error'] or 'probe failed'})"
+        )
+        snap_note = f" snapshot='{clean_snap}'" if clean_snap else ""
+        _record_event_locked(
+            db,
+            current["id"],
+            clean_event,
+            summary=f"Environment transition '{clean_event}'{snap_note}: epoch={epoch_id}; {offset_note}.",
+            details={
+                "transition_id": trans_id,
+                "previous_epoch_id": previous_epoch_id,
+                "environment_epoch_id": epoch_id,
+                "epoch_minted": should_mint,
+                "snapshot_name": clean_snap,
+                **clock_info,
+                **extra_details,
+            },
+            actor=clean_actor,
+            occurred_at=ts,
+        )
+
+    return {
+        "id": trans_id,
+        "device_id": device_id,
+        "event_type": clean_event,
+        "previous_epoch_id": previous_epoch_id,
+        "environment_epoch_id": epoch_id,
+        "epoch_minted": should_mint,
+        "snapshot_name": clean_snap,
+        "device_time_utc": clock_info["device_time_utc"],
+        "host_time_utc": clock_info["host_time_utc"],
+        "clock_offset_ms": clock_info["clock_offset_ms"],
+        "clock_source": clock_info["clock_source"],
+        "clock_measurement_error": clock_info["clock_measurement_error"],
+        "transition_at": ts,
+        "actor": clean_actor,
+        "details": extra_details,
+    }
+
+
+def list_environment_transitions(device_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+    bounded = max(1, min(500, int(limit or 100)))
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _require_device_row(db, device_id)
+        rows = db.execute(
+            """SELECT * FROM device_environment_transitions
+                WHERE device_id = ?
+                ORDER BY transition_at DESC, rowid DESC
+                LIMIT ?""",
+            (device_id, bounded),
+        ).fetchall()
+    return [_row_to_transition(r) for r in rows]
+
+
 def record_snapshot_restored(
     device_id: str,
     snapshot_name: str,
@@ -606,6 +930,16 @@ def record_snapshot_restored(
     with wb.transaction() as db:
         ensure_schema(db)
         row = _require_device_row(db, device_id)
+        dev = _row_to_device(row)
+        prev_epoch = str(dev["details"].get("environment_epoch_id") or "")
+        new_epoch = _mint_environment_epoch_id(db, prev_epoch)
+        details["previous_epoch_id"] = prev_epoch
+        details["environment_epoch_id"] = new_epoch
+        updated_details = {**dev["details"], "environment_epoch_id": new_epoch, "previous_environment_epoch_id": prev_epoch}
+        db.execute(
+            "UPDATE farm_devices SET details_json = ?, updated_at = ? WHERE id = ?",
+            (_canonical_json(updated_details), _iso_utc(), str(row["id"])),
+        )
         return _record_event_locked(
             db,
             str(row["id"]),
@@ -817,6 +1151,19 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             kind = str(payload.get("environment_kind") or "").strip().lower()
             if kind not in VALID_ENV_KINDS:
                 raise ValueError(f"Unsupported environment_kind: {kind!r}.")
+            effective_serial = str(payload.get("serial") if "serial" in payload else current["serial"]).strip()
+            effective_conn = str(payload.get("connection_type") if "connection_type" in payload else current["connection_type"]).strip()
+            effective_details = payload.get("details") if isinstance(payload.get("details"), dict) else current["details"]
+            origin_check = classify_device_origin(
+                effective_serial,
+                transport=effective_conn,
+                props={**current["details"], **effective_details},
+                is_synthetic=bool(effective_details.get("is_synthetic")),
+            )
+            if kind == "physical" and origin_check in {"virtual", "synthetic"}:
+                raise ValueError(
+                    f"Device '{effective_serial or device_id}' is classified as {origin_check} and cannot be marked physical."
+                )
             updates["environment_kind"] = kind
         if "availability" in payload:
             avail = str(payload.get("availability") or "").strip().lower()
@@ -1118,7 +1465,13 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                 or str(raw.get("device_origin") or "").strip().lower() == "synthetic"
                 or str(raw.get("transport") or "").strip().casefold() == "simulated fixture"
             )
-            env_kind = _infer_environment_kind(raw)
+            resolved_origin = classify_device_origin(
+                serial,
+                transport=str(raw.get("transport") or ""),
+                props=raw,
+                is_synthetic=is_synthetic,
+            )
+            env_kind = _infer_environment_kind({**raw, "serial": serial})
             if existing and existing["environment_kind"] != "unknown" and env_kind == "unknown":
                 env_kind = existing["environment_kind"]
 
@@ -1188,7 +1541,7 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
             details = {
                 **(existing["details"] if existing else {}),
                 "last_state": state,
-                "device_origin": str(raw.get("device_origin") or ""),
+                "device_origin": resolved_origin if resolved_origin in {"synthetic", "virtual"} else str(raw.get("device_origin") or ""),
                 "recorded_device_kind": str(raw.get("recorded_device_kind") or ""),
                 "is_synthetic": is_synthetic,
                 "origin_provenance": str(raw.get("origin_provenance") or ""),
@@ -3508,6 +3861,309 @@ def reconnect_device(device_id: str, *, actor: str = "practitioner") -> dict[str
         "command": "adb " + " ".join(cmd_args),
         "output": reconnect_output or reconnect_error,
         "checked_at": ts,
+    }
+
+
+def _build_provision_target(device: dict[str, Any], *, confirm_disposable: bool = False) -> dict[str, Any]:
+    details = device.get("details") if isinstance(device.get("details"), dict) else {}
+    serial = str(device.get("serial") or "").strip()
+    origin = classify_device_origin(
+        serial,
+        transport=str(device.get("connection_type") or ""),
+        props=details,
+        is_synthetic=bool(details.get("is_synthetic")),
+    )
+    avd_name = str(details.get("avd_name") or device.get("friendly_name") or "").strip()
+    is_protected = _is_protected_device(device)
+    is_physical = device.get("environment_kind") == "physical" or origin == "physical"
+    return {
+        "serial": serial,
+        "avd_name": avd_name,
+        "disposable": bool(confirm_disposable or details.get("disposable") is True),
+        "protected": is_protected,
+        "is_physical": is_physical,
+        "environment_kind": str(device.get("environment_kind") or ("virtual" if origin in {"virtual", "synthetic"} else "unknown")),
+    }
+
+
+def preview_synthetic_population(
+    device_id: str,
+    bundle_dir: str,
+    *,
+    include_videos: bool = True,
+    include_vcf: bool = True,
+    include_content_provider_contacts: bool = False,
+    use_tar_stream: bool = False,
+    content_origin: str = "",
+    confirm_disposable: bool = True,
+) -> dict[str, Any]:
+    """Build a read-only Populate/Prepare preview plan for a disposable Farm emulator."""
+    device = get_device(device_id)
+    target = _build_provision_target(device, confirm_disposable=confirm_disposable)
+    result = synthetic_provisioner.preview_provisioning_plan(
+        bundle_dir,
+        target,
+        include_videos=include_videos,
+        include_vcf=include_vcf,
+        include_content_provider_contacts=include_content_provider_contacts,
+        use_tar_stream=use_tar_stream,
+        content_origin=content_origin,
+    )
+    result["device_id"] = device["id"]
+    result["preparation_notes"] = get_preparation_compatibility_entries(
+        os_version=device.get("android_version", ""),
+    )
+    return result
+
+
+def execute_synthetic_population(
+    device_id: str,
+    bundle_dir: str,
+    *,
+    confirm_disposable: bool = False,
+    include_videos: bool = True,
+    include_vcf: bool = True,
+    include_content_provider_contacts: bool = False,
+    use_tar_stream: bool = False,
+    content_origin: str = "",
+    index_media: bool = True,
+    api_level: int | None = None,
+    adb_runner: synthetic_provisioner.AdbRunner | None = None,
+    tar_stream_runner: synthetic_provisioner.TarStreamRunner | None = None,
+    manifest_out_path: str | None = None,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Execute controlled synthetic fixture provisioning against a disposable Farm emulator."""
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("Synthetic provisioning is disabled in demonstration mode.")
+    if not confirm_disposable:
+        raise PermissionError(
+            "Explicit confirm_disposable=True confirmation is required before populating a device."
+        )
+    device = get_device(device_id)
+    target = _build_provision_target(device, confirm_disposable=True)
+    manifest = synthetic_provisioner.provision_studio_bundle(
+        bundle_dir,
+        target,
+        adb_runner=adb_runner,
+        tar_stream_runner=tar_stream_runner,
+        use_tar_stream=use_tar_stream,
+        index_media=index_media,
+        api_level=api_level,
+        content_origin=content_origin,
+        dry_run=False,
+        include_videos=include_videos,
+        include_vcf=include_vcf,
+        include_content_provider_contacts=include_content_provider_contacts,
+        manifest_out_path=manifest_out_path,
+    )
+    ts = _iso_utc()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _record_event_locked(
+            db,
+            device["id"],
+            "synthetic_population_executed",
+            summary=(
+                f"Provisioned {manifest['summary_counts']['verified']} verified fixture(s) "
+                f"({manifest['content_origin']}) via {manifest['execution_method']}."
+            ),
+            details={
+                "execution_method": manifest["execution_method"],
+                "content_origin": manifest["content_origin"],
+                "summary_counts": manifest["summary_counts"],
+                "media_index_summary": manifest.get("media_index_summary") or {},
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+    return {"device_id": device["id"], "manifest": manifest}
+
+
+def verify_synthetic_population(
+    device_id: str,
+    manifest: dict[str, Any],
+    *,
+    app_package: str = "",
+    observed_in_app_db: bool = False,
+    observation_evidence: str = "",
+    api_level: int | None = None,
+    adb_runner: synthetic_provisioner.AdbRunner | None = None,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Verify staged fixture integrity, MediaStore indexing, and honest app-visibility status."""
+    device = get_device(device_id)
+    transfer = synthetic_provisioner.verify_transfer(
+        manifest,
+        adb_runner=adb_runner,
+        api_level=api_level,
+        check_mediastore=True,
+    )
+    visibility = synthetic_provisioner.verify_app_visibility(
+        transfer["manifest"],
+        app_package=app_package,
+        observed_in_app_db=observed_in_app_db,
+        observation_evidence=observation_evidence,
+        adb_runner=adb_runner,
+        probe_mediastore=False,
+    )
+    ts = _iso_utc()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _record_event_locked(
+            db,
+            device["id"],
+            "synthetic_population_verified",
+            summary=(
+                f"Verified staged fixtures: transfer_verified={transfer['transfer_verified']}, "
+                f"mediastore={visibility['mediastore_status']}, app_db={visibility['app_db_visibility']}."
+            ),
+            details={
+                "transfer_verified": transfer["transfer_verified"],
+                "media_index_summary": transfer["media_index_summary"],
+                "app_db_visibility": visibility["app_db_visibility"],
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+    return {"device_id": device["id"], "transfer": transfer, "app_visibility": visibility}
+
+
+def remove_synthetic_population(
+    device_id: str,
+    manifest: dict[str, Any],
+    *,
+    confirm_disposable: bool = False,
+    dry_run: bool = False,
+    api_level: int | None = None,
+    adb_runner: synthetic_provisioner.AdbRunner | None = None,
+    manifest_out_path: str | None = None,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Remove manifested synthetic fixtures strictly within ``PUMA_SYNTHETIC`` roots."""
+    if not dry_run and wb.PREVIEW_ONLY:
+        raise PermissionError("Synthetic fixture removal is disabled in demonstration mode.")
+    if not dry_run and not confirm_disposable:
+        raise PermissionError(
+            "Explicit confirm_disposable=True confirmation is required before removing fixtures."
+        )
+    device = get_device(device_id)
+    updated_manifest = synthetic_provisioner.remove_provisioned_resources(
+        manifest,
+        adb_runner=adb_runner,
+        api_level=api_level,
+        dry_run=dry_run,
+        manifest_out_path=manifest_out_path,
+    )
+    if not dry_run:
+        ts = _iso_utc()
+        with wb.transaction() as db:
+            ensure_schema(db)
+            _record_event_locked(
+                db,
+                device["id"],
+                "synthetic_population_removed",
+                summary=(
+                    f"Removed {updated_manifest['removed_count']} fixture(s); "
+                    f"orphan MediaStore rows={updated_manifest['orphan_mediastore_rows']}, "
+                    f"removal_verified={updated_manifest['removal_verified']}."
+                ),
+                details={
+                    "removed_count": updated_manifest["removed_count"],
+                    "removal_failed_count": updated_manifest["removal_failed_count"],
+                    "orphan_mediastore_rows": updated_manifest["orphan_mediastore_rows"],
+                    "removal_verified": updated_manifest["removal_verified"],
+                    "removed_at": updated_manifest["removed_at"],
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+    return {"device_id": device["id"], "manifest": updated_manifest}
+
+
+def refresh_device_readiness(
+    device_id: str,
+    *,
+    profile_id: str = "",
+    probe_adb: bool = True,
+    measure_clock_fn: Callable[[], Any] | None = None,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Refresh live device telemetry (including fresh clock offset) and evaluate readiness."""
+    device = get_device(device_id)
+    serial = str(device.get("serial") or "").strip()
+    details = dict(device.get("details") or {})
+    is_synthetic = bool(details.get("is_synthetic"))
+    clock_info: dict[str, Any] = {
+        "device_time_utc": "",
+        "host_time_utc": _iso_utc(),
+        "clock_offset_ms": None,
+        "clock_source": "skipped",
+        "clock_measurement_error": "",
+    }
+    updates: dict[str, Any] = {}
+    ts = _iso_utc()
+
+    if probe_adb and serial and not is_synthetic and not wb.PREVIEW_ONLY:
+        batt = _probe_battery(serial)
+        if batt["battery_pct"] is not None:
+            updates["battery_pct"] = batt["battery_pct"]
+        if batt["charging"] is not None:
+            updates["charging"] = 1 if batt["charging"] else 0
+        free_mb = _probe_storage_free_mb(serial)
+        if free_mb is not None:
+            updates["storage_free_mb"] = free_mb
+        res = _probe_resolution(serial)
+        if res:
+            updates["resolution"] = res
+        clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
+        # Explicitly overwrite clock_offset_ms (None on failure) so stale offsets never persist.
+        updates["clock_offset_ms"] = clock_info["clock_offset_ms"]
+        details["clock_source"] = clock_info["clock_source"]
+        details["clock_measurement_error"] = clock_info["clock_measurement_error"]
+        updates["details_json"] = _canonical_json(details)
+        updates["last_seen_at"] = ts
+    elif callable(measure_clock_fn):
+        clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
+        updates["clock_offset_ms"] = clock_info["clock_offset_ms"]
+        details["clock_source"] = clock_info["clock_source"]
+        details["clock_measurement_error"] = clock_info["clock_measurement_error"]
+        updates["details_json"] = _canonical_json(details)
+
+    if updates:
+        updates["updated_at"] = ts
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        with wb.transaction() as db:
+            ensure_schema(db)
+            db.execute(
+                f"UPDATE farm_devices SET {cols} WHERE id = ?",
+                [*updates.values(), device["id"]],
+            )
+            _record_event_locked(
+                db,
+                device["id"],
+                "readiness_refreshed",
+                summary="Refreshed device readiness telemetry and clock offset.",
+                details={
+                    "clock_offset_ms": clock_info["clock_offset_ms"],
+                    "clock_source": clock_info["clock_source"],
+                    "clock_measurement_error": clock_info["clock_measurement_error"],
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+
+    refreshed_device = get_device(device["id"])
+    readiness = evaluate_prep_profile(device["id"], profile_id)
+    prep_notes = get_preparation_compatibility_entries(
+        os_version=refreshed_device.get("android_version", ""),
+    )
+    return {
+        "device": refreshed_device,
+        "readiness": readiness,
+        "clock": clock_info,
+        "preparation_notes": prep_notes,
+        "refreshed_at": ts,
     }
 
 

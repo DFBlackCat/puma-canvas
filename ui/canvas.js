@@ -1394,6 +1394,112 @@ function appIdByPackage(pkg) {
   return "";
 }
 
+function isVirtualOrEmulatorDevice(d) {
+  if (!d || typeof d !== "object") return false;
+  const env = String(d.device_environment || d.environment_kind || "").trim().toLowerCase();
+  const recKind = String(d.recorded_device_kind || "").trim().toLowerCase();
+  const serial = String(d.serial || "").trim().toLowerCase();
+  return env === "virtual" || recKind === "emulator" || /^emulator-\d{4,5}$/.test(serial) || serial.startsWith("emulator-");
+}
+
+function insertEditableActionsFromContent(actionSpecs, meta = {}) {
+  const list = Array.isArray(actionSpecs) ? actionSpecs : [];
+  if (!list.length) return;
+  if (guardMatchingRunOverlayEdit("insert actions")) return;
+  if (!state.scenario) return;
+  if (!Array.isArray(state.scenario.nodes)) state.scenario.nodes = [];
+  if (!Array.isArray(state.scenario.edges)) state.scenario.edges = [];
+
+  snapshotHistory();
+
+  const origin = String(meta.content_origin || list[0]?.content_origin || "user_supplied").trim().toLowerCase();
+  const existingNodes = state.scenario.nodes;
+  let baseX = 120;
+  let baseY = 140;
+  if (existingNodes.length) {
+    baseX = Math.max(...existingNodes.map((n) => Number(n.x || 0))) + 340;
+    baseY = Number(existingNodes[0]?.y || 140);
+  }
+  const createdIds = [];
+  let prevId = "";
+  list.forEach((spec, idx) => {
+    const appId = String(spec?.app_id || "").trim();
+    const actionId = String(spec?.action_id || "").trim();
+    const app = appId ? state.apps?.[appId] : null;
+    const matchedAction = app?.actions?.find((a) => a.id === actionId) || null;
+    const useManual = !matchedAction && Boolean(spec?.as_manual_if_unsupported !== false);
+    if (!matchedAction && !useManual) return;
+
+    const nid = "n-" + Math.random().toString(36).slice(2, 8) + idx.toString(36);
+    const isManual = !matchedAction;
+    const inputs = {};
+    if (isManual) {
+      inputs.application = app?.name || appId || "Imported item";
+      inputs.activity = String(spec?.label || `${appId || "item"}.${actionId || "review"}`).slice(0, 140);
+      const rawInputs = spec?.inputs && typeof spec.inputs === "object" ? spec.inputs : {};
+      const detailParts = Object.entries(rawInputs)
+        .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "")
+        .map(([k, v]) => `${k}: ${String(v).slice(0, 120)}`);
+      if (detailParts.length) inputs.details = detailParts.join("; ");
+    } else if (spec?.inputs && typeof spec.inputs === "object") {
+      Object.assign(inputs, spec.inputs);
+    }
+
+    const node = {
+      id: nid,
+      kind: "action",
+      app_id: isManual ? "" : appId,
+      action_id: isManual ? "manual_checkpoint" : actionId,
+      label: isManual ? String(spec?.label || "Review imported item") : (matchedAction.label || spec?.label || actionId),
+      device_id: isManual ? "" : (state.defaultDeviceId || ""),
+      target_device_id: "",
+      x: Math.round(baseX + idx * 320),
+      y: Math.round(baseY),
+      inputs,
+      session_inputs: {},
+      overrides: [],
+      timing: { delay_before_ms: state.scenario.defaults?.delay_before_ms ?? 0, timeout_s: state.scenario.defaults?.timeout_s ?? 120 },
+      preconditions: { require_app_version: state.scenario.defaults?.require_app_version ?? true, require_logged_in: false },
+      assertions: { check: "manual", target: "", expected: "" },
+      retry: { max_attempts: state.scenario.defaults?.max_attempts ?? 1, backoff_ms: state.scenario.defaults?.backoff_ms ?? 500 },
+      repeat: { count: 1, delay_ms: 0 },
+      on_failure: state.scenario.defaults?.on_failure || "stop",
+      ground_truth: { capture_screenshot: state.scenario.defaults?.capture_screenshot ?? true, record_gtl: state.scenario.defaults?.record_gtl ?? true, tag: "" },
+      advanced: {
+        content_origin: origin,
+        ...(spec?.source_item_id ? { source_item_id: String(spec.source_item_id) } : {}),
+      },
+    };
+    state.scenario.nodes.push(node);
+    if (prevId) {
+      state.scenario.edges.push({
+        id: "e-" + Math.random().toString(36).slice(2, 7) + idx.toString(36),
+        from: prevId,
+        to: nid,
+        condition: "always",
+      });
+    }
+    prevId = nid;
+    createdIds.push(nid);
+  });
+
+  if (!createdIds.length) {
+    state.undoStack.pop();
+    toast("No compatible actions were added to the Canvas plan.", true);
+    return;
+  }
+
+  state.selectedNodes = new Set(createdIds);
+  state.selectedEdgeId = "";
+  renderCanvas();
+  fitPlan();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  const originLabel = origin === "generated" ? "Generated" : "User-supplied";
+  const noun = createdIds.length === 1 ? "editable action" : "editable actions";
+  toast(`Added ${createdIds.length} ${noun} (${originLabel}). Press Ctrl+Z to undo.`);
+}
+
 async function refreshDevicesAndReconciliations() {
   try {
     const [devs, personas, recs] = await Promise.all([
@@ -1405,7 +1511,7 @@ async function refreshDevicesAndReconciliations() {
     state.personas = Array.isArray(personas) ? personas : [];
     state.pendingReconciliations = Array.isArray(recs) ? recs : [];
     const onlinePhysicalCount = state.devices.filter((d) =>
-      d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && d.recorded_device_kind !== "emulator"
+      d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && !isVirtualOrEmulatorDevice(d)
     ).length;
     if (prevOnlinePhysicalCount !== null) {
       if (onlinePhysicalCount > prevOnlinePhysicalCount) playSound("devices", "connected");
@@ -1524,7 +1630,7 @@ function renderDeviceControl() {
         : isNewly
           ? `<span class="ic-dev-badge ic-dev-badge-warn">Newly discovered</span>`
           : isOnline
-            ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(d.recorded_device_kind === "emulator" ? "Emulator" : d.transport || "Transport not recorded")}</span>`
+            ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(isVirtualOrEmulatorDevice(d) ? "Virtual (Emulator)" : d.transport || "Transport not recorded")}</span>`
             : `<span class="ic-dev-badge ic-dev-badge-offline">Offline${d.last_seen ? ` · Last seen ${esc(formatShortTimestamp(d.last_seen))}` : ""} · unavailable for execution</span>`;
     const persona = personaForDevice(d);
     const personaBadge = persona
@@ -2230,6 +2336,22 @@ const syntheticDrawer = createSyntheticDrawer({
     if (Array.isArray(farmDevs) && farmDevs.length) return farmDevs;
     return state.devices || [];
   },
+  getSupportedActions: () => {
+    const map = {};
+    for (const [appId, app] of Object.entries(state.apps || {})) {
+      if (Array.isArray(app?.actions)) {
+        map[appId] = app.actions.map((a) => a.id).filter(Boolean);
+      }
+    }
+    return map;
+  },
+  onInsertActions: (specs, meta) => {
+    insertEditableActionsFromContent(specs, meta);
+  },
+  onOpenFarm: () => {
+    setWorkspaceMode("farm");
+    void farmWorkspace?.open?.();
+  },
   onScenarioImported: async (result) => {
     try {
       const list = await api("scenarios");
@@ -2239,7 +2361,7 @@ const syntheticDrawer = createSyntheticDrawer({
     if (result?.scenario && (!isScenarioDirty() || confirmUnsavedScenarioChanges())) {
       applyLoadedScenario(result.scenario);
     }
-    toast?.(`Synthetic scenario "${result?.scenario?.name || "Synthetic Scenario"}" imported.`);
+    toast?.(`Opened generated scenario "${result?.scenario?.name || "Generated Scenario"}" in Canvas.`);
   },
 });
 

@@ -36,8 +36,37 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-OPENLY_SYNTHETIC_TAG = "OPENLY_SYNTHETIC"
-STUDIO_VERSION = "0.8.0-b3"
+from puma_canvas.synthetic_core import (
+    ALLOWED_RELATION_TYPES,
+    BANNER_TEXT,
+    CORE_VERSION,
+    DRAMA_PHONE_PREFIX,
+    OPENLY_SYNTHETIC_TAG,
+    PROVENANCE_DIMENSIONS,
+    GenerationSpec,
+    canonical_compact_sha256 as _canonical_compact_sha256,
+    canonical_json_bytes as _core_canonical_json_bytes,
+    derive_rng as _derive_rng,
+    format_utc as _format_utc,
+    generate_bmp,
+    generate_conversations as _core_generate_conversations,
+    generate_csv_document,
+    generate_jsonl_document,
+    generate_personas as _core_generate_personas,
+    generate_png as _core_generate_png,
+    generate_relationships as _core_generate_relationships,
+    generate_svg,
+    generate_text_document,
+    generate_wav,
+    import_dataset,
+    parse_utc as _parse_utc,
+    reject_secret_keys as _reject_secret_keys,
+    sha256_bytes as _sha256_bytes,
+)
+
+STUDIO_VERSION = "0.8.0-b4"
+STUDIO_SOURCE = "puma_canvas.synthetic_studio"
+STUDIO_SOURCE_CONTEXT = f"Synthetic Core {CORE_VERSION} (offline deterministic generator)"
 STUDIO_SCHEMA = "puma-synthetic-studio-config-v1"
 MANIFEST_SCHEMA = "puma-synthetic-ground-truth-v1"
 MANIFEST_FILENAME = "synthetic_ground_truth_manifest.json"
@@ -56,9 +85,7 @@ DEFAULT_BASE_UTC = "2026-06-15T09:00:00Z"
 DEFAULT_BRIGHTNESS_PCT = 55
 DEFAULT_CHROME_TAB_INDEX = 1
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-BANNER_TEXT = "SYNTHETIC TEST FIXTURE \u2014 NOT REAL DATA"
 
-DRAMA_PHONE_PREFIX = "07700 900"
 DRAMA_PHONE_RE = re.compile(r"^07700 900\d{3}$")
 EXAMPLE_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.example$")
 ZZ99_POSTCODE_RE = re.compile(r"^ZZ99 \d[A-Z]{2}$")
@@ -66,14 +93,6 @@ SAFE_BUNDLE_ID_RE = re.compile(r"^studio_s\d+_[0-9a-f]{12}$")
 SAFE_ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ALLOWED_BRIEF_URL_RE = re.compile(
     r"^(?:http://(?:10\.0\.2\.2|127\.0\.0\.1):\d{1,5}/[^\s\"'<>]+|https://example\.org/[^\s\"'<>]+)$"
-)
-
-ALLOWED_RELATION_TYPES: tuple[str, ...] = (
-    "colleague",
-    "neighbour",
-    "friend",
-    "contact",
-    "household",
 )
 
 ALLOWED_APPLICATIONS: tuple[str, ...] = (
@@ -230,127 +249,21 @@ _FOLLOW_UP_REPLIES = (
 )
 
 
-def _derive_rng(seed: int, domain: str) -> random.Random:
-    digest = hashlib.sha256(f"{seed}:{domain}".encode("utf-8")).digest()
-    return random.Random(int.from_bytes(digest[:8], "big"))
-
-
 def _slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", ".", value.strip().lower()).strip(".") or "persona"
 
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _canonical_compact_sha256(payload: dict[str, Any]) -> str:
-    """Match scenario_engine.import_synthetic_bundle() canonical manifest digest."""
-    raw = json.dumps(
-        payload,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    return _sha256_bytes(raw)
-
-
 def _canonical_json_bytes(payload: dict[str, Any]) -> bytes:
-    return (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("utf-8")
-
-
-def _parse_utc(value: str) -> datetime:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"UTC timestamp must be a non-empty string, got {value!r}")
-    norm = value.strip()
-    if norm.endswith("Z"):
-        norm = norm[:-1] + "+00:00"
-    dt = datetime.fromisoformat(norm)
-    if dt.tzinfo is None:
-        raise ValueError(f"UTC timestamp must include timezone offset or trailing 'Z': {value!r}")
-    return dt.astimezone(timezone.utc)
-
-
-def _format_utc(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _reject_secret_keys(payload: Any, *, path: str = "") -> None:
-    if isinstance(payload, dict):
-        for key, value in payload.items():
-            ks = str(key).strip()
-            if ks != "vault_reference" and _FORBIDDEN_SECRET_KEY_RE.match(ks):
-                raise ValueError(
-                    f"Config field '{path + ks}' cannot hold credentials or secrets; use vault_reference: null only."
-                )
-            _reject_secret_keys(value, path=f"{path}{ks}.")
-    elif isinstance(payload, list):
-        for idx, item in enumerate(payload):
-            _reject_secret_keys(item, path=f"{path}[{idx}].")
+    return _core_canonical_json_bytes(payload, indent=2, ensure_ascii=True, trailing_newline=True)
 
 
 def _generate_default_participants(seed: int, count: int = 4) -> list[dict[str, Any]]:
-    rng = _derive_rng(seed, "studio_personas")
-    used_phones: set[int] = set()
-    used_names: set[tuple[str, str]] = set()
-    participants: list[dict[str, Any]] = []
-
-    for index in range(count):
-        if index == 0:
-            first_name, slot = "Alice", "alice"
-        elif index == 1:
-            first_name, slot = "Bob", "bob"
-        else:
-            first_name = rng.choice([n for n in _FIRST_NAMES if n not in ("Alice", "Bob")])
-            slot = f"contact_{index + 1:02d}"
-
-        surname = rng.choice(_SURNAMES)
-        while (first_name, surname) in used_names:
-            surname = rng.choice(_SURNAMES)
-        used_names.add((first_name, surname))
-
-        suffix = rng.randrange(0, 1000)
-        while suffix in used_phones:
-            suffix = rng.randrange(0, 1000)
-        used_phones.add(suffix)
-
-        phone_number = f"{DRAMA_PHONE_PREFIX}{suffix:03d}"
-        org_name, org_domain = rng.choice(_ORGANISATIONS)
-        street_num = rng.randint(1, 98)
-        street = rng.choice(_STREETS)
-        town = rng.choice(_TOWNS)
-        postcode = f"ZZ99 {rng.randint(1, 9)}{''.join(rng.choice('ABCDEFGHJKLMNPRSTUVWXYZ') for _ in range(2))}"
-
-        display_name = f"{first_name} {surname}"
-        slug = _slugify(display_name)
-        handle = f"@{slug}.{slot}.s{abs(seed)}" if index >= 2 else f"@{slug}.s{abs(seed)}"
-        email = f"{slug}.{index + 1:02d}@{org_domain}"
-        role_label = _ROLE_LABELS[index] if index < len(_ROLE_LABELS) else f"participant_{index + 1:02d}"
-
-        participants.append(
-            {
-                "persona_id": f"p_{index + 1:02d}",
-                "blueprint_slot": slot,
-                "display_name": display_name,
-                "handle": handle,
-                "role_label": role_label,
-                "bio": f"Fictional {role_label.replace('_', ' ')} profile at {org_name} (seed {seed}).",
-                "tags": ["synthetic", slot],
-                "phone_number": phone_number,
-                "email": email,
-                "organisation": org_name,
-                "address": {
-                    "line1": f"{street_num} {street}",
-                    "town": town,
-                    "postcode": postcode,
-                    "country": "United Kingdom (Fictional)",
-                },
-                "vault_reference": None,
-                "synthetic": True,
-                "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
-            }
-        )
-    return participants
+    spec = GenerationSpec(
+        seed=seed,
+        persona_count=count,
+        reference_time_utc=DEFAULT_BASE_UTC,
+    )
+    return _core_generate_personas(spec)
 
 
 def _generate_default_relationships(
@@ -359,39 +272,12 @@ def _generate_default_relationships(
     *,
     base_utc: str = DEFAULT_BASE_UTC,
 ) -> list[dict[str, Any]]:
-    rng = _derive_rng(seed, "studio_relationships")
-    count = len(participants)
-    edge_pairs: list[tuple[int, int]] = [(0, 1)]
-    for idx in range(2, count):
-        edge_pairs.append((0 if idx % 2 == 0 else 1, idx))
-    if count >= 4:
-        edge_pairs.append((2, 3))
-
-    relationships: list[dict[str, Any]] = []
-    for edge_index, (src_idx, dst_idx) in enumerate(edge_pairs, start=1):
-        src, dst = participants[src_idx], participants[dst_idx]
-        if edge_index == 1:
-            relation_type = "colleague"
-        elif edge_index - 1 < len(ALLOWED_RELATION_TYPES):
-            relation_type = ALLOWED_RELATION_TYPES[edge_index - 1]
-        else:
-            relation_type = rng.choice(ALLOWED_RELATION_TYPES)
-        offset_s = -rng.randint(86400, 86400 * 90)
-        relationships.append(
-            {
-                "edge_id": f"edge_{edge_index:02d}",
-                "source_id": src["persona_id"],
-                "target_id": dst["persona_id"],
-                "relation_type": relation_type,
-                "established_offset_s": offset_s,
-                "established_utc": _format_utc(_parse_utc(base_utc) + timedelta(seconds=offset_s)),
-                "notes": _RELATION_NOTES[relation_type],
-                "exact_display_name": dst["display_name"],
-                "synthetic": True,
-                "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
-            }
-        )
-    return relationships
+    spec = GenerationSpec(
+        seed=seed,
+        persona_count=max(2, len(participants)),
+        reference_time_utc=base_utc,
+    )
+    return _core_generate_relationships(spec, participants)
 
 
 def default_studio_config(*, seed: int = 42) -> dict[str, Any]:
@@ -825,68 +711,22 @@ def render_placeholder_png(
     height: int = 120,
 ) -> tuple[bytes, dict[str, Any]]:
     """Render a deterministic stdlib PNG tagged with ``OPENLY_SYNTHETIC`` metadata."""
-    rng = _derive_rng(seed, f"studio_media:{asset_index}")
-    primary = (rng.randint(32, 110), rng.randint(80, 170), rng.randint(130, 220))
-    accent = (rng.randint(180, 238), rng.randint(110, 185), rng.randint(45, 115))
-    bg = (242, 245, 248)
-    ink = (24, 34, 48)
-
-    buf = bytearray(width * height * 3)
-    for y in range(height):
-        for x in range(width):
-            if x < 4 or x >= width - 4 or y < 4 or y >= height - 4 or y < 26:
-                rgb = primary
-            elif y >= height - 22:
-                rgb = accent if ((x + y) // 8) % 2 == 0 else primary
-            elif (x // 16 + y // 16) % 2 == 0:
-                rgb = bg
-            else:
-                rgb = (bg[0] - 10, bg[1] - 10, bg[2] - 8)
-            idx = (y * width + x) * 3
-            buf[idx] = rgb[0]
-            buf[idx + 1] = rgb[1]
-            buf[idx + 2] = rgb[2]
-
-    label = f"S{abs(seed) % 10000:04d}-{asset_index:02d}"
-    _draw_bitmap_label(buf, width, height, "SYNTHETIC", 12, 8, 2, (255, 255, 255))
-    _draw_bitmap_label(buf, width, height, label, 14, 52, 2, ink)
-
-    rgb_bytes = bytes(buf)
-    pixel_sha = _sha256_bytes(rgb_bytes)
-    metadata = {
-        "Classification": OPENLY_SYNTHETIC_TAG,
-        "Generator": f"puma_canvas.synthetic_studio/{STUDIO_VERSION}",
-        "Synthetic-Asset-ID": asset_id,
-        "Synthetic-Pixel-SHA256": pixel_sha,
-        "Synthetic-Scenario-Time": represented_scenario_time,
-        "Synthetic-Seed": str(seed),
-    }
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw_scanlines = bytearray()
-    stride = width * 3
-    for y in range(height):
-        raw_scanlines.append(0)
-        start = y * stride
-        raw_scanlines.extend(rgb_bytes[start : start + stride])
-    compressed = zlib.compress(bytes(raw_scanlines), level=9)
-
-    parts = [PNG_SIGNATURE, _png_chunk(b"IHDR", ihdr)]
-    for key in sorted(metadata):
-        parts.append(_text_chunk(key, metadata[key]))
-    parts.append(_png_chunk(b"IDAT", compressed))
-    parts.append(_png_chunk(b"IEND", b""))
-    png_bytes = b"".join(parts)
-
+    png_bytes, core_meta = _core_generate_png(
+        seed,
+        asset_id=asset_id,
+        index=asset_index,
+        width=width,
+        height=height,
+        watermark_text=OPENLY_SYNTHETIC_TAG,
+        reference_time_utc=represented_scenario_time,
+    )
     return png_bytes, {
+        **core_meta,
         "asset_id": asset_id,
         "width": width,
         "height": height,
-        "backend_used": "stdlib",
-        "accent_rgb": list(accent),
-        "pixel_sha256": pixel_sha,
-        "sha256": _sha256_bytes(png_bytes),
-        "size_bytes": len(png_bytes),
+        "backend_used": core_meta.get("backend", "stdlib"),
+        "size_bytes": core_meta["byte_size"],
         "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
         "attribution_category": "synthetic_content",
         "synthetic": True,
@@ -1045,98 +885,29 @@ def _generate_conversations(
     staged_media_filename: str,
     sample_url: str,
 ) -> dict[str, Any]:
-    seed = cfg["seed"]
-    theme = cfg["conversation_theme"]
-    message_count = cfg["message_count"]
-    timeline_hours = cfg["relative_timeline_hours"]
-    base_dt = _parse_utc(cfg["base_utc"])
-    rng = _derive_rng(seed, f"studio_conversations:{theme}:{message_count}:{timeline_hours}")
-
-    by_id = {p["persona_id"]: p for p in cfg["participants"]}
-    relationships = cfg["relationships"]
-    total_span_s = max(60, timeline_hours * 3600)
-    step_s = max(15, total_span_s // max(message_count, 1))
-
-    threads_map: dict[str, dict[str, Any]] = {}
-    for tidx, edge in enumerate(relationships, start=1):
-        thread_id = f"thread_{tidx:02d}"
-        threads_map[thread_id] = {
-            "thread_id": thread_id,
-            "edge_id": edge["edge_id"],
-            "participant_ids": [edge["source_id"], edge["target_id"]],
-            "topic": theme if tidx == 1 else f"{theme} ({edge['relation_type']})",
-            "messages": [],
-            "synthetic": True,
-            "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
-        }
-
-    min_delta: int | None = None
-    max_delta: int | None = None
-    current_delta = 60
-
-    for msg_global in range(message_count):
-        edge_idx = msg_global % len(relationships)
-        edge = relationships[edge_idx]
-        thread_id = f"thread_{edge_idx + 1:02d}"
-        thread = threads_map[thread_id]
-        src = by_id[edge["source_id"]]
-        dst = by_id[edge["target_id"]]
-        local_idx = len(thread["messages"])
-        sender, recipient = (src, dst) if local_idx % 2 == 0 else (dst, src)
-        code = f"REF-{abs(seed) % 997:03d}-{edge_idx + 1:02d}"
-
-        if msg_global == 0:
-            body = (
-                f"[SYNTHETIC {code}] Hi {recipient['display_name'].split()[0]}, "
-                f"please check the fictional {theme} summary at {sample_url} "
-                f"and match it against placeholder file {staged_media_filename}."
-            )
-        elif msg_global == 1:
-            body = (
-                f"[SYNTHETIC {code}] Thanks {recipient['display_name'].split()[0]}, "
-                f"received {staged_media_filename} for {theme} and opened the example reference. "
-                "Logging this against the dry-run sheet."
-            )
-        else:
-            tmpl = _FOLLOW_UP_PROMPTS if local_idx % 2 == 0 else _FOLLOW_UP_REPLIES
-            body = f"[SYNTHETIC {code}] " + rng.choice(tmpl).format(code=code, theme=theme)
-
-        if msg_global > 0:
-            jitter = rng.randint(0, max(1, step_s // 4))
-            current_delta = min(total_span_s, current_delta + step_s + jitter)
-        min_delta = current_delta if min_delta is None else min(min_delta, current_delta)
-        max_delta = current_delta if max_delta is None else max(max_delta, current_delta)
-
-        thread["messages"].append(
-            {
-                "message_id": f"{thread_id}_m{local_idx + 1:02d}",
-                "sender_id": sender["persona_id"],
-                "recipient_id": recipient["persona_id"],
-                "body": body,
-                "delta_s": current_delta,
-                "timestamp_utc": _format_utc(base_dt + timedelta(seconds=current_delta)),
-                "attribution_category": "synthetic_content",
-                "synthetic": True,
-                "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
-            }
-        )
-
-    active_threads = [t for t in threads_map.values() if t["messages"]]
-    assert min_delta is not None and max_delta is not None
+    spec = GenerationSpec(
+        seed=cfg["seed"],
+        persona_count=max(2, len(cfg["participants"])),
+        message_count=cfg["message_count"],
+        timeline_hours=cfg["relative_timeline_hours"],
+        reference_time_utc=cfg["base_utc"],
+        theme=cfg["conversation_theme"],
+    )
+    bundle = _core_generate_conversations(
+        spec,
+        cfg["participants"],
+        cfg["relationships"],
+        referenced_media=staged_media_filename,
+        sample_url=sample_url,
+    )
+    for thread in bundle.get("threads", []):
+        for msg in thread.get("messages", []):
+            msg.setdefault("attribution_category", "synthetic_content")
     return {
+        **bundle,
         "schema_version": "puma-synthetic-conversations-v1",
-        "seed": seed,
-        "theme": theme,
-        "base_utc": _format_utc(base_dt),
-        "earliest_delta_s": min_delta,
-        "latest_delta_s": max_delta,
-        "earliest_event_utc": _format_utc(base_dt + timedelta(seconds=min_delta)),
-        "latest_event_utc": _format_utc(base_dt + timedelta(seconds=max_delta)),
-        "relative_timeline_hours": timeline_hours,
-        "sample_url": sample_url,
-        "threads": active_threads,
-        "synthetic": True,
-        "openly_synthetic_tag": OPENLY_SYNTHETIC_TAG,
+        "base_utc": bundle["reference_time_utc"],
+        "relative_timeline_hours": cfg["relative_timeline_hours"],
     }
 
 
@@ -2058,6 +1829,9 @@ def generate_studio_bundle(
 
     return {
         "output_dir": str(out_root),
+        "source": STUDIO_SOURCE,
+        "sourceContext": STUDIO_SOURCE_CONTEXT,
+        "core_version": CORE_VERSION,
         "config": studio_config_payload,
         "warnings": cfg["validation_warnings"],
         "manifest": manifest,
@@ -2139,6 +1913,10 @@ def handle_synthetic_studio_route(
             return (
                 200,
                 {
+                    "source": STUDIO_SOURCE,
+                    "sourceContext": STUDIO_SOURCE_CONTEXT,
+                    "core_version": CORE_VERSION,
+                    "provenance_dimensions": dict(PROVENANCE_DIMENSIONS),
                     "config": default_studio_config(),
                     "allowed_relation_types": list(ALLOWED_RELATION_TYPES),
                     "allowed_applications": list(ALLOWED_APPLICATIONS),
@@ -2172,7 +1950,11 @@ def handle_synthetic_studio_route(
                             "case_brief_local_url": f"/api/synthetic-studio/preview/{child.name}/case_brief.html",
                         }
                     )
-            return 200, {"bundles": bundles}, "application/json"
+            return 200, {
+                "source": STUDIO_SOURCE,
+                "sourceContext": STUDIO_SOURCE_CONTEXT,
+                "bundles": bundles,
+            }, "application/json"
 
         m_prev = re.fullmatch(r"/api/synthetic-studio/preview/([^/]+)/(preview\.html|case_brief\.html)", clean_route)
         if upper_method == "GET" and m_prev:
@@ -2237,7 +2019,12 @@ def handle_synthetic_studio_route(
                 import scenario_engine
                 import_fn = scenario_engine.import_synthetic_bundle
             imported = import_fn(import_payload)
-            return 201, {**imported, "bundle_id": bundle_id}, "application/json"
+            return 201, {
+                **imported,
+                "bundle_id": bundle_id,
+                "source": STUDIO_SOURCE,
+                "sourceContext": STUDIO_SOURCE_CONTEXT,
+            }, "application/json"
 
         if upper_method == "POST" and clean_route == "/api/synthetic-studio/provision-preview":
             from puma_canvas.synthetic_provisioner import plan_provisioning
