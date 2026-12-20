@@ -17,7 +17,7 @@
 PUMA Canvas is an open-source visual workbench built on the Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) runtime (`pumapy`). Design multi-app and multi-phone flows visually in **Build**, run them on connected Android handsets, and review or export every step, screenshot, and log inside **PUMA Journal**.
 
 <p align="center">
-  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas authoring view showing a blueprint and action with stage badges, original SVG icons, and inline phone selectors" width="900" />
+  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build view showing the neutral Two-phone multi-app workflow blueprint and Quick Setup drawer" width="900" />
 </p>
 
 ---
@@ -32,6 +32,10 @@ PUMA Canvas is an open-source visual workbench built on the Netherlands Forensic
 - **Shared Blueprint Quick Setup:** Drop a multi-phone blueprint onto a blank canvas, click **Auto-assign connected phones** (or **Swap phones**), confirm logins inline if needed, and keep optional settings tucked neatly away until you want them.
 - **Quick Run on Android:** Connect an authorised Android phone over USB or Wireless ADB, start Appium on `127.0.0.1:4723`, save your plan, and click **Run**. Canvas refreshes connected phones automatically, uses cooperative device locks, keeps an always-visible **Stop** button, notes any teardown issues without locking up standard Quick Run workflows, and recovers cleanly in Phase 1 if an app is parked on an unrecognised screen before an action begins.
 
+<p align="center">
+  <img src="docs/media/02_phone_lanes_stages.png" alt="Phone Lanes timeline showing an 18-stage expanded two-phone blueprint with Receiving cards and cross-track connectors" width="900" />
+</p>
+
 ### PUMA Journal — calm review, evidence, and exports
 - **Clean Sheet default (one pane):** Opens like a calm, readable spreadsheet with `Date & Time`, `Phone`, `App`, `Activity`, `Evidence`, `Status`, and `Notes`. Switch anytime to **Detailed** or **Technical**, reorder or resize columns, filter per column, toggle Light/Dark mode, and open the **Inspector** or **Runs & Sessions** tree only when you need them.
 - **Clear execution vs verdict states:** See at a glance whether a step was `Not run (skipped)`, `Attempted · failed`, `Ran · awaiting review`, `Ran · passed`, or a `Manual entry` — independently of your practitioner verdict (`Confirmed`, `Partial`, `Failed`, `Unable`, `Unreviewed`).
@@ -40,7 +44,11 @@ PUMA Canvas is an open-source visual workbench built on the Netherlands Forensic
 - **Multi-phone Export Hub:** Select one or more phones or runs and export beautified **Excel (`.xlsx`)**, **CSV (`.csv`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, or a complete **`.zip`** bundle with `OPEN-FIRST.html` and `SHA256SUMS.txt`. Pick any of 419 offline IANA timezones (default **UK `Europe/London`**, day-first dates).
 
 <p align="center">
-  <img src="docs/media/02_step_stack_stages.png" alt="Step Stack view grouped by execution stage with phone indicators and Return to Canvas button" width="900" />
+  <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing app icons, phone indicators, evidence chip, and verdict selectors" width="900" />
+</p>
+
+<p align="center">
+  <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal in Dark mode with Split View showing a sample Android chat capture, SHA-256 verification, and auto-saved review controls" width="900" />
 </p>
 
 ---
@@ -79,7 +87,7 @@ For offline or air-gapped setup with a pre-staged NFI PUMA `7.1.0` Git bundle an
 | Automated checks | 218 Python tests + 60 JS syntax checks |
 
 <p align="center">
-  <img src="docs/media/03_help_guide.png" alt="Built-in offline PUMA Canvas Help Guide" width="900" />
+  <img src="docs/media/05_help_guide.png" alt="Built-in offline PUMA Canvas Help Guide" width="900" />
 </p>
 
 ---
