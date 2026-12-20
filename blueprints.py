@@ -793,7 +793,8 @@ def ensure_builtin_books_and_blueprints() -> None:
             )
         for raw_spec in _builtin_blueprint_specs():
             if any(
-                not any(a["id"] == step.get("action_id") for a in defs.get(step.get("app_id"), {}).get("actions", []))
+                not (step.get("app_id") == "manual" and step.get("action_id") == "manual_checkpoint")
+                and not any(a["id"] == step.get("action_id") for a in defs.get(step.get("app_id"), {}).get("actions", []))
                 for step in raw_spec["steps"]
             ):
                 continue

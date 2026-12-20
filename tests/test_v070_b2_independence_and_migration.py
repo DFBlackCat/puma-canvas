@@ -287,6 +287,25 @@ class TestStandaloneNativeStartupGuard(unittest.TestCase):
             finally:
                 wb.RESEARCH = orig_research
 
+    def test_operation_wear_native_seeds_with_manual_checkpoint(self) -> None:
+        if not (STAGING_INSTALL / "puma").is_dir():
+            self.skipTest(f"Staging install not present: {STAGING_INSTALL}")
+        with tempfile.TemporaryDirectory(prefix="puma-w2-seed-") as tmp:
+            orig_research, orig_data = wb.RESEARCH, wb.DATA
+            try:
+                wb.RESEARCH = STAGING_INSTALL
+                wb.DATA = Path(tmp)
+                action_catalog.clear_cache()
+                blueprints._BUILTIN_SEEDED_CACHE.clear()
+                wb.setup()
+                lib = blueprints.list_books_and_blueprints()
+                ids = {row["id"] for row in lib["blueprints"]}
+                self.assertIn("bp-demo-operation-wear-native", ids)
+            finally:
+                wb.RESEARCH, wb.DATA = orig_research, orig_data
+                action_catalog.clear_cache()
+                blueprints._BUILTIN_SEEDED_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
