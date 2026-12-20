@@ -1455,15 +1455,37 @@ def load_snapshot(
     *,
     sdk_root: str | Path | None = None,
     timeout_s: float = 90.0,
+    clock_reader: Any = None,
 ) -> dict[str, Any]:
-    """Restore a named snapshot on a running emulator instance."""
+    """Restore a named snapshot on a running emulator instance and record restore timing & clock delta."""
     snap = _validate_snapshot_name(name)
+    before_utc = ""
+    after_utc = ""
+    clock_delta_s: float | None = None
+    if callable(clock_reader):
+        before_utc = str(clock_reader() or "")
+    t0 = time.monotonic()
     output = _run_emu_snapshot("load", snap, port=port, sdk_root=sdk_root, timeout_s=timeout_s)
+    restore_ms = int(round((time.monotonic() - t0) * 1000))
+    if callable(clock_reader):
+        after_utc = str(clock_reader() or "")
+        if before_utc and after_utc:
+            try:
+                from datetime import datetime
+                b_dt = datetime.fromisoformat(before_utc.replace("Z", "+00:00"))
+                a_dt = datetime.fromisoformat(after_utc.replace("Z", "+00:00"))
+                clock_delta_s = round((a_dt - b_dt).total_seconds(), 3)
+            except ValueError:
+                clock_delta_s = None
     return {
         "action": "load",
         "name": snap,
         "port": validate_emulator_port(port),
         "output": output,
+        "restore_ms": restore_ms,
+        "clock_before_utc": before_utc,
+        "clock_after_utc": after_utc,
+        "clock_delta_s": clock_delta_s,
         "environment_kind": "virtual",
     }
 

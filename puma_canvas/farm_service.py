@@ -569,6 +569,53 @@ def _build_snapshot_payload(device: dict[str, Any], *, reason: str, captured_at:
     })
 
 
+def record_snapshot_restored(
+    device_id: str,
+    snapshot_name: str,
+    *,
+    restore_ms: int = 0,
+    clock_before_utc: str = "",
+    clock_after_utc: str = "",
+    clock_delta_s: float | None = None,
+    disk_bytes: int | None = None,
+    avd_config: dict[str, Any] | None = None,
+    prep_steps: list[str] | None = None,
+    provenance: str = "",
+    actor: str = "farm",
+) -> dict[str, Any]:
+    """Record an environment snapshot restoration and any resulting guest clock delta."""
+    clean_snap = str(snapshot_name or "").strip()
+    if not clean_snap:
+        raise ValueError("snapshot_name is required.")
+    delta_note = (
+        f" (clock delta {clock_delta_s:+.1f}s)"
+        if isinstance(clock_delta_s, (int, float))
+        else ""
+    )
+    details: dict[str, Any] = {
+        "snapshot_name": clean_snap,
+        "restore_ms": max(0, int(restore_ms or 0)),
+        "clock_before_utc": str(clock_before_utc or ""),
+        "clock_after_utc": str(clock_after_utc or ""),
+        "clock_delta_s": clock_delta_s,
+        "disk_bytes": int(disk_bytes) if disk_bytes is not None else None,
+        "avd_config": copy.deepcopy(avd_config or {}),
+        "prep_steps": [str(s) for s in (prep_steps or [])],
+        "provenance": str(provenance or ""),
+    }
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = _require_device_row(db, device_id)
+        return _record_event_locked(
+            db,
+            str(row["id"]),
+            "snapshot_restored",
+            summary=f"Restored snapshot '{clean_snap}' in {details['restore_ms']} ms{delta_note}.",
+            details=details,
+            actor=actor,
+        )
+
+
 def _insert_snapshot_locked(db: sqlite3.Connection, device: dict[str, Any], *, reason: str) -> dict[str, Any]:
     snap_id = f"fsnap-{uuid.uuid4().hex[:12]}"
     captured_at = _iso_utc()
@@ -2577,12 +2624,21 @@ def _row_to_compatibility(row: sqlite3.Row) -> dict[str, Any]:
         if isinstance(entry, dict) and str(entry.get("status") or "").lower() in {"pass", "passed", "ok", "demonstrated"}
     )
     tested_count = len(tested_actions) if isinstance(tested_actions, dict) else 0
+    installed_ver = str(row["installed_version"] or "")
+    saved_caps = last_cfg.get("capability_levels") if isinstance(last_cfg, dict) and isinstance(last_cfg.get("capability_levels"), dict) else {}
+    from puma_canvas.compatibility.matrix import evaluate_capability_levels
+    cap_levels = evaluate_capability_levels(
+        declared=bool(saved_caps.get("declared", bool(supported_actions))),
+        available=bool(saved_caps.get("available", classification != "unavailable" and bool(installed_ver))),
+        operational=bool(saved_caps.get("operational", classification in {"demonstrated_compatible", "partially_compatible"})),
+        demonstrated=bool(saved_caps.get("demonstrated", passed_count > 0)),
+    )
     return {
         "id": str(row["id"]),
         "device_id": str(row["device_id"]),
         "app_id": str(row["app_id"]),
         "package_name": str(row["package_name"] or ""),
-        "installed_version": str(row["installed_version"] or ""),
+        "installed_version": installed_ver,
         "reference_version": str(row["reference_version"] or ""),
         "android_version": str(row["android_version"] or ""),
         "manufacturer": str(row["manufacturer"] or ""),
@@ -2594,6 +2650,7 @@ def _row_to_compatibility(row: sqlite3.Row) -> dict[str, Any]:
         "supported_action_count": len(supported_actions),
         "tested_action_count": tested_count,
         "passed_action_count": passed_count,
+        "capability_levels": cap_levels,
         "last_tested_config": copy.deepcopy(last_cfg),
         "success_count": int(row["success_count"] or 0),
         "failure_count": int(row["failure_count"] or 0),

@@ -111,6 +111,7 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/modules/synthetic-drawer.js',
         'canvas/docs/upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md',
         'canvas/docs/upstream_contributions/nfi_puma_android15_settings_search_bar.patch',
+        'canvas/docs/research_notes/android_brightness_gamma_mapping.md',
         'canvas/journal_store.py','canvas/journal_query.py','canvas/ui/modules/journal-workspace.js',
         'canvas/ui/modules/journal-where.js','canvas/ui/modules/journal-evidence.js',
         'canvas/ui/journal/journal-ui-contract.json','canvas/ui/journal/tokens.css',

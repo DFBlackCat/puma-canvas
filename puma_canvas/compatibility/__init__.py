@@ -12,6 +12,7 @@ from puma_canvas.compatibility.adapters import (
     CHROME_124_VERIFIED_SELECTORS,
     CHROME_FRE_DISMISS_XPATH,
     CHROME_NO_BUTTON_XPATH,
+    CONSENT_OPT_IN_LABELS,
     GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES,
     GOOGLE_MAPS_ENGLISH_SELECTORS,
     GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH,
@@ -20,6 +21,7 @@ from puma_canvas.compatibility.adapters import (
     apply_runtime_adapters,
     detect_chrome_fre,
     inspect_google_maps_locale,
+    is_consent_opt_in_label,
 )
 from puma_canvas.compatibility.diagnostics import (
     DIAGNOSTIC_CATEGORIES,
@@ -27,9 +29,11 @@ from puma_canvas.compatibility.diagnostics import (
     diagnose_failure,
 )
 from puma_canvas.compatibility.matrix import (
+    CAPABILITY_LEVELS,
     CLASSIFICATION_META,
     CLASSIFICATIONS,
     classify_compatibility,
+    evaluate_capability_levels,
     normalize_classification,
     summarize_classifications,
     versions_differ,
@@ -42,6 +46,7 @@ __all__ = [
     "ANDROID15_SETTINGS_SEARCH_BAR_COMBINED",
     "ANDROID15_SETTINGS_SEARCH_BAR_ID",
     "ANDROID16_SETTINGS_SEARCH_BAR",
+    "CAPABILITY_LEVELS",
     "CHROME_124_COMPATIBILITY_NOTES",
     "CHROME_124_TAB_OVERVIEW_XPATHS",
     "CHROME_124_VERIFIED_SELECTORS",
@@ -49,6 +54,7 @@ __all__ = [
     "CHROME_NO_BUTTON_XPATH",
     "CLASSIFICATION_META",
     "CLASSIFICATIONS",
+    "CONSENT_OPT_IN_LABELS",
     "DIAGNOSTIC_CATEGORIES",
     "GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES",
     "GOOGLE_MAPS_ENGLISH_SELECTORS",
@@ -60,6 +66,8 @@ __all__ = [
     "classify_compatibility",
     "detect_chrome_fre",
     "diagnose_failure",
+    "evaluate_capability_levels",
+    "is_consent_opt_in_label",
     "inspect_google_maps_locale",
     "normalize_classification",
     "summarize_classifications",

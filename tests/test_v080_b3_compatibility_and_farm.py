@@ -622,5 +622,88 @@ class UpstreamContributionArtifactsTests(unittest.TestCase):
         self.assertIn("search_bar_title", patch_text)
 
 
+class CapabilityBasedReadinessAddendumTests(unittest.TestCase):
+    def test_four_level_capability_model_camera_declared_not_available(self) -> None:
+        caps = compat.evaluate_capability_levels(
+            declared=True,
+            available=False,
+            operational=False,
+            demonstrated=False,
+        )
+        self.assertTrue(caps["declared"])
+        self.assertFalse(caps["available"])
+        self.assertFalse(caps["operational"])
+        self.assertFalse(caps["demonstrated"])
+        self.assertEqual(caps["highest_level"], "declared")
+        self.assertTrue(any("unavailable" in n.lower() for n in caps["notes"]))
+
+    def test_semantic_consent_guard_refuses_ack_button_turn_it_on(self) -> None:
+        from puma_canvas.compatibility.adapters import _make_prefer_no_thanks_handler_cls
+
+        class _BaseHandler:
+            def __init__(self, dismiss_xpaths):
+                self.dismiss_xpaths = dismiss_xpaths
+
+            def dismiss_popup(self, driver):
+                driver.click(self.dismiss_xpaths[0])
+
+        class _TurnItOnDriver:
+            def __init__(self):
+                self.clicked = []
+
+            def is_present(self, xp):
+                return "ack_button" in xp
+
+            def get_element(self, xp):
+                elem = mock.Mock()
+                elem.text = "Turn it on"
+                return elem
+
+            def click(self, xp):
+                self.clicked.append(xp)
+
+        self.assertTrue(compat.is_consent_opt_in_label("Turn it on"))
+        self.assertFalse(compat.is_consent_opt_in_label("No thanks"))
+        handler_cls = _make_prefer_no_thanks_handler_cls(_BaseHandler)
+        handler = handler_cls(['//*[@resource-id="com.android.chrome:id/ack_button"]'])
+        driver = _TurnItOnDriver()
+        with self.assertRaises(PermissionError):
+            handler.dismiss_popup(driver)
+        self.assertEqual(driver.clicked, [])
+
+    def test_snapshot_restored_event_records_clock_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orig = wb.DATA
+            wb.DATA = Path(tmp)
+            try:
+                wb.setup()
+                fs.ensure_schema()
+                dev = fs.register_device({
+                    "friendly_name": "Disposable Clock Test",
+                    "environment_kind": "virtual",
+                    "serial": "emulator-5590",
+                    "availability": "ready",
+                })
+                ev = fs.record_snapshot_restored(
+                    dev["id"],
+                    "c4_chrome_prepped",
+                    restore_ms=4530,
+                    clock_before_utc="2026-12-20T15:10:00+00:00",
+                    clock_after_utc="2026-12-20T15:02:00+00:00",
+                    clock_delta_s=-480.0,
+                    disk_bytes=1050130000,
+                    prep_steps=["dismiss_chrome_fre", "decline_eea_ad_privacy"],
+                    provenance="disposable_avd_prep",
+                )
+                self.assertEqual(ev["event_type"], "snapshot_restored")
+                self.assertEqual(ev["details"]["clock_delta_s"], -480.0)
+                self.assertEqual(ev["details"]["restore_ms"], 4530)
+                self.assertIn("-480.0s", ev["summary"])
+                hist = fs.list_device_events(dev["id"])
+                self.assertTrue(any(e["event_type"] == "snapshot_restored" for e in hist))
+            finally:
+                wb.DATA = orig
+
+
 if __name__ == "__main__":
     unittest.main()

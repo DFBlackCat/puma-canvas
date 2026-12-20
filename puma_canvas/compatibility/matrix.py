@@ -259,6 +259,55 @@ def classify_compatibility(
     }
 
 
+CAPABILITY_LEVELS: tuple[str, ...] = (
+    "declared",
+    "available",
+    "operational",
+    "demonstrated",
+)
+
+
+def evaluate_capability_levels(
+    *,
+    declared: bool = False,
+    available: bool = False,
+    operational: bool = False,
+    demonstrated: bool = False,
+    notes: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate the 4-level capability distinction without conflating levels.
+
+    Levels:
+    1. ``declared`` — Android or an application advertises support.
+    2. ``available`` — Underlying hardware/resource actually exists.
+    3. ``operational`` — Application can open and access it without crash or setup block.
+    4. ``demonstrated`` — Intended automated action succeeded under this configuration.
+    """
+    flags = {
+        "declared": bool(declared),
+        "available": bool(available),
+        "operational": bool(operational),
+        "demonstrated": bool(demonstrated),
+    }
+    highest = "none"
+    for level in CAPABILITY_LEVELS:
+        if flags[level]:
+            highest = level
+    level_notes = [str(n).strip() for n in (notes or ()) if str(n).strip()]
+    if flags["declared"] and not flags["available"]:
+        level_notes.append("Declared by platform metadata, but the underlying resource is unavailable.")
+    if flags["available"] and not flags["operational"]:
+        level_notes.append("Resource exists, but the application cannot yet operate it cleanly.")
+    if flags["demonstrated"] and not (flags["available"] and flags["operational"]):
+        level_notes.append("Demonstrated flag recorded while lower capability level is unconfirmed.")
+    return {
+        **flags,
+        "levels": list(CAPABILITY_LEVELS),
+        "highest_level": highest,
+        "notes": level_notes,
+    }
+
+
 def summarize_classifications(entries: Iterable[dict[str, Any]]) -> dict[str, int]:
     """Return a complete 7-key count dictionary across compatibility entries."""
     counts = {key: 0 for key in CLASSIFICATIONS}
@@ -272,9 +321,11 @@ def summarize_classifications(entries: Iterable[dict[str, Any]]) -> dict[str, in
 
 
 __all__ = [
+    "CAPABILITY_LEVELS",
     "CLASSIFICATIONS",
     "CLASSIFICATION_META",
     "classify_compatibility",
+    "evaluate_capability_levels",
     "normalize_classification",
     "summarize_classifications",
     "versions_differ",

@@ -215,8 +215,52 @@ def _is_chrome_124(app_version: str) -> bool:
     return str(app_version or "").strip().startswith("124.")
 
 
+CONSENT_OPT_IN_LABELS: frozenset[str] = frozenset({
+    "turn it on",
+    "accept",
+    "accept all",
+    "yes, i'm in",
+    "yes i'm in",
+    "agree",
+    "allow",
+    "enable",
+    "continue with account",
+    "add account to device",
+    "sign in",
+})
+
+
+def is_consent_opt_in_label(label: str) -> bool:
+    """Return True when a control label represents privacy, consent, account, or security opt-in."""
+    cleaned = " ".join(str(label or "").strip().casefold().split())
+    return cleaned in CONSENT_OPT_IN_LABELS
+
+
+def _element_label(driver: Any, xpath: str) -> str:
+    """Best-effort read of an element's visible text/content-desc without clicking it."""
+    if not hasattr(driver, "get_element"):
+        return ""
+    try:
+        elem = driver.get_element(xpath)
+    except Exception:
+        return ""
+    for attr in ("text",):
+        val = getattr(elem, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    if hasattr(elem, "get_attribute"):
+        for attr in ("text", "content-desc"):
+            try:
+                val = elem.get_attribute(attr)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+            except Exception:
+                continue
+    return ""
+
+
 def _make_prefer_no_thanks_handler_cls(base_cls: type[Any]) -> type[Any]:
-    """Return a PopUpHandler subclass that prefers no_button ('No thanks') over ack_button ('Turn it on')."""
+    """Return a PopUpHandler subclass that prefers explicit decline and refuses consent opt-in."""
 
     class _PreferNoThanksPopUpHandler(base_cls):  # type: ignore[misc,valid-type]
         def dismiss_popup(self, driver: Any) -> Any:
@@ -224,15 +268,20 @@ def _make_prefer_no_thanks_handler_cls(base_cls: type[Any]) -> type[Any]:
             if any("ack_button" in str(xp) for xp in dismiss_xps):
                 gtl = getattr(driver, "gtl_logger", None)
                 if gtl is not None and hasattr(gtl, "info"):
-                    gtl.info("Dismissing EEA ad-privacy pop-up preferring no_button ('No thanks') over ack_button")
+                    gtl.info("Dismissing EEA ad-privacy pop-up preferring no_button ('No thanks'); refusing opt-in ack_button")
                 for xp in dismiss_xps:
                     if "ack_button" in str(xp):
                         if hasattr(driver, "is_present") and driver.is_present(CHROME_NO_BUTTON_XPATH):
                             driver.click(CHROME_NO_BUTTON_XPATH)
-                        elif hasattr(driver, "is_present") and driver.is_present(xp):
-                            driver.click(xp)
-                        else:
-                            driver.click(CHROME_NO_BUTTON_XPATH)
+                            continue
+                        label = _element_label(driver, str(xp))
+                        if is_consent_opt_in_label(label) or not label:
+                            raise PermissionError(
+                                f"Refused to automatically click privacy/consent control '{xp}'"
+                                + (f" labelled '{label}'." if label else " (unverified semantic label).")
+                                + " Complete initial setup manually or use an explicit decline button."
+                            )
+                        driver.click(xp)
                     else:
                         driver.click(xp)
                 return None
