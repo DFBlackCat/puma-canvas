@@ -21,9 +21,11 @@ import time
 import uuid
 from typing import Any, Callable
 from urllib.error import URLError
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 import action_catalog
+import farm_domain
 from farm_domain import classify_device_origin
 from puma_canvas import synthetic_provisioner
 from puma_canvas.compatibility import (
@@ -55,7 +57,97 @@ MANAGED_APPIUM_PORT_END = 4799
 DEFAULT_LEASE_TTL_SECONDS = 900
 VALID_ENV_KINDS = ("physical", "virtual", "unknown")
 VALID_AVAILABILITIES = ("ready", "busy", "offline", "archived", "needs_prep")
-VALID_ACCOUNT_STATUSES = ("unprepared", "pending", "ready", "needs_attention")
+VALID_ACCOUNT_STATUSES = ("unprepared", "pending", "ready", "needs_attention", "archived")
+VALID_PROFILE_PLATFORMS = ("android", "ios", "virtual")
+VALID_PRIMARY_ACCOUNT_TYPES = ("google", "apple", "other")
+VALID_HOST_STATUSES = ("planned", "offline", "online")
+VALID_HOST_URL_SCHEMES = ("http", "https", "ssh", "tcp")
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_EMAIL_REDACT_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+VOLATILE_SNAPSHOT_FIELDS: frozenset[str] = frozenset({
+    "battery_pct",
+    "charging",
+    "storage_free_mb",
+    "clock_offset_ms",
+    "last_seen_at",
+    "updated_at",
+    "captured_at",
+    "reason",
+})
+
+# Profile field registry: key -> (label, kind)
+PROFILE_FIELD_SPECS: dict[str, tuple[str, str]] = {
+    # Phone Information
+    "make": ("Make", "str"),
+    "model_variant": ("Model variant", "str"),
+    "order_number": ("Order number", "str"),
+    "ram_gb": ("RAM (GB)", "float"),
+    "storage_total_gb": ("Total storage (GB)", "float"),
+    "storage_free_mb": ("Free storage (MB)", "int"),
+    "carrier": ("Carrier (SIM 1)", "str"),
+    "carrier_2": ("Carrier (SIM 2)", "str"),
+    "phone_number": ("Phone number (SIM 1)", "str"),
+    "phone_number_2": ("Phone number (SIM 2)", "str"),
+    "imei": ("IMEI (SIM 1)", "str"),
+    "imei_2": ("IMEI (SIM 2)", "str"),
+    "hardware_serial": ("Hardware serial", "str"),
+    "wifi_mac": ("Wi-Fi MAC", "str"),
+    "bt_mac": ("Bluetooth MAC", "str"),
+    "architecture": ("CPU architecture", "str"),
+    "bootloader_state": ("Bootloader state", "str"),
+    "root_status": ("Root status", "str"),
+    # OS Version Information
+    "platform": ("Platform", "platform"),
+    "os_version": ("OS version", "str"),
+    "os_build": ("OS build", "str"),
+    "security_patch": ("Security patch", "str"),
+    "screen_lock_type": ("Screen lock type", "str"),
+    "vault_reference": ("Vault reference", "str"),
+    "os_updated_at": ("OS updated at", "str"),
+    # Primary Device Account
+    "primary_account_type": ("Primary account type", "account_type"),
+    "primary_account_email": ("Primary account email", "str"),
+    "primary_account_display_name": ("Primary account display name", "str"),
+    "primary_account_added_at": ("Primary account added at", "str"),
+    # Generation tracking
+    "generation_number": ("Generation number", "gen_int"),
+    "generation_label": ("Generation label", "str"),
+    "reset_count": ("Reset count", "nonneg_int"),
+}
+
+_VERSION_PROFILE_FIELDS: frozenset[str] = frozenset({"os_version", "os_build", "security_patch"})
+_PROFILE_ACCOUNT_CLEAR_FIELDS: tuple[str, ...] = (
+    "carrier",
+    "carrier_2",
+    "phone_number",
+    "phone_number_2",
+    "primary_account_type",
+    "primary_account_email",
+    "primary_account_display_name",
+    "primary_account_added_at",
+)
+
+PACKAGE_METADATA_FIELDS: dict[str, str] = {
+    "manual_install_at": "Manual install timestamp",
+    "account_username": "Account username",
+    "account_display_name": "Account display name",
+    "account_email": "Account email",
+    "notes": "Notes",
+}
+
+_ACCOUNT_ALIAS_DIFF_FIELDS: dict[str, str] = {
+    "app_name": "App name",
+    "username": "Username",
+    "display_name": "Display name",
+    "email": "Email",
+    "added_at": "Added at",
+    "status": "Status",
+    "notes": "Notes",
+}
+
+_DEFAULT_LOCAL_HOST_CAPS: tuple[str, ...] = ("android_adb", "appium", "avd")
 
 _BUILTIN_PROFILES: tuple[dict[str, Any], ...] = (
     {
@@ -207,9 +299,14 @@ CREATE TABLE IF NOT EXISTS farm_account_aliases (
     id TEXT PRIMARY KEY,
     device_id TEXT NOT NULL,
     app_id TEXT NOT NULL,
+    app_name TEXT NOT NULL DEFAULT '',
     account_alias TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'unprepared'
-        CHECK (status IN ('unprepared', 'pending', 'ready', 'needs_attention')),
+        CHECK (status IN ('unprepared', 'pending', 'ready', 'needs_attention', 'archived')),
     notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     UNIQUE(device_id, app_id, account_alias)
@@ -217,6 +314,33 @@ CREATE TABLE IF NOT EXISTS farm_account_aliases (
 
 CREATE INDEX IF NOT EXISTS idx_farm_account_aliases_device
     ON farm_account_aliases (device_id, app_id, account_alias);
+
+CREATE TABLE IF NOT EXISTS farm_screenshots (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    content_type TEXT NOT NULL DEFAULT 'image/png',
+    captured_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_farm_screenshots_device
+    ON farm_screenshots (device_id, captured_at DESC);
+
+CREATE TABLE IF NOT EXISTS farm_hosts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'windows',
+    endpoint_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'planned'
+        CHECK (status IN ('online', 'offline', 'planned')),
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    builtin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS farm_app_compatibility (
     id TEXT PRIMARY KEY,
@@ -322,11 +446,65 @@ def _open_db(db: sqlite3.Connection | None = None) -> tuple[sqlite3.Connection, 
     return conn, True
 
 
+def _migrate_account_aliases_locked(db: sqlite3.Connection) -> None:
+    """Idempotently upgrade legacy farm_account_aliases CHECK constraint and columns."""
+    tbl = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'farm_account_aliases'"
+    ).fetchone()
+    if not tbl:
+        return
+    ddl = str(tbl["sql"] or "")
+    cols = {str(r["name"]) for r in db.execute("PRAGMA table_info(farm_account_aliases)").fetchall()}
+    required_new_cols = ("app_name", "username", "display_name", "email", "added_at")
+    has_archived = "'archived'" in ddl.lower()
+    missing_cols = [c for c in required_new_cols if c not in cols]
+    if has_archived and not missing_cols:
+        return
+
+    db.execute("DROP TABLE IF EXISTS farm_account_aliases_new")
+    db.execute(
+        """CREATE TABLE farm_account_aliases_new (
+            id TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            app_id TEXT NOT NULL,
+            app_name TEXT NOT NULL DEFAULT '',
+            account_alias TEXT NOT NULL,
+            username TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            added_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'unprepared'
+                CHECK (status IN ('unprepared', 'pending', 'ready', 'needs_attention', 'archived')),
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(device_id, app_id, account_alias)
+        )"""
+    )
+    sel_app_name = "app_name" if "app_name" in cols else "''"
+    sel_username = "username" if "username" in cols else "''"
+    sel_display = "display_name" if "display_name" in cols else "''"
+    sel_email = "email" if "email" in cols else "''"
+    sel_added = "added_at" if "added_at" in cols else "''"
+    db.execute(
+        f"""INSERT INTO farm_account_aliases_new
+            (id, device_id, app_id, app_name, account_alias, username, display_name, email, added_at, status, notes, updated_at)
+            SELECT id, device_id, app_id, {sel_app_name}, account_alias, {sel_username}, {sel_display}, {sel_email}, {sel_added}, status, notes, updated_at
+            FROM farm_account_aliases"""
+    )
+    db.execute("DROP TABLE farm_account_aliases")
+    db.execute("ALTER TABLE farm_account_aliases_new RENAME TO farm_account_aliases")
+    db.execute(
+        """CREATE INDEX IF NOT EXISTS idx_farm_account_aliases_device
+           ON farm_account_aliases (device_id, app_id, account_alias)"""
+    )
+
+
 def ensure_schema(db: sqlite3.Connection | None = None) -> None:
-    """Create all ``farm_*`` tables and seed built-in prep profiles idempotently."""
+    """Create all ``farm_*`` tables, run idempotent migrations, and seed defaults."""
     conn, owns = _open_db(db)
     try:
         conn.executescript(_SCHEMA_SQL)
+        _migrate_account_aliases_locked(conn)
         ts = _iso_utc()
         for profile in _BUILTIN_PROFILES:
             conn.execute(
@@ -342,6 +520,12 @@ def ensure_schema(db: sqlite3.Connection | None = None) -> None:
                     ts,
                 ),
             )
+        conn.execute(
+            """INSERT OR IGNORE INTO farm_hosts
+               (id, name, platform, endpoint_url, status, capabilities_json, notes, builtin, created_at, updated_at)
+               VALUES ('local', 'Local Workbench Host', 'windows', '', 'online', ?, 'Primary local control host.', 1, ?, ?)""",
+            (_canonical_json(list(_DEFAULT_LOCAL_HOST_CAPS)), ts, ts),
+        )
         if owns:
             conn.commit()
     finally:
@@ -380,6 +564,114 @@ def _safe_bool_int(value: Any) -> int | None:
     raise ValueError("Expected a boolean value.")
 
 
+def _safe_float(value: Any, *, field: str, minimum: float | None = None, maximum: float | None = None) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a number.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"{field} must be a number.") from err
+    if num != num or num in (float("inf"), float("-inf")):
+        raise ValueError(f"{field} must be a finite number.")
+    if minimum is not None and num < minimum:
+        raise ValueError(f"{field} must be at least {minimum}.")
+    if maximum is not None and num > maximum:
+        raise ValueError(f"{field} must be at most {maximum}.")
+    return round(num, 2)
+
+
+def _normalize_profile_value(field: str, value: Any) -> Any:
+    _, kind = PROFILE_FIELD_SPECS[field]
+    if kind == "int":
+        return _safe_int(value, field=field, minimum=0)
+    if kind == "nonneg_int":
+        parsed = _safe_int(value, field=field, minimum=0)
+        return 0 if parsed is None else parsed
+    if kind == "gen_int":
+        parsed = _safe_int(value, field=field, minimum=1)
+        return 1 if parsed is None else parsed
+    if kind == "float":
+        return _safe_float(value, field=field, minimum=0.0)
+    if kind == "platform":
+        raw = str(value or "").strip().lower()
+        if not raw:
+            return ""
+        if raw not in VALID_PROFILE_PLATFORMS:
+            raise ValueError(f"Unsupported platform {raw!r}. Choose one of: {', '.join(VALID_PROFILE_PLATFORMS)}.")
+        return raw
+    if kind == "account_type":
+        raw = str(value or "").strip().lower()
+        if not raw:
+            return ""
+        if raw not in VALID_PRIMARY_ACCOUNT_TYPES:
+            raise ValueError(
+                f"Unsupported primary_account_type {raw!r}. Choose one of: {', '.join(VALID_PRIMARY_ACCOUNT_TYPES)}."
+            )
+        return raw
+    return str(value or "").strip()[:300]
+
+
+def _default_profile_for_device(
+    *,
+    environment_kind: str = "unknown",
+    manufacturer: str = "",
+    android_version: str = "",
+    storage_free_mb: int | None = None,
+    raw_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    src = raw_profile if isinstance(raw_profile, dict) else {}
+    out: dict[str, Any] = {}
+    for key, (_, kind) in PROFILE_FIELD_SPECS.items():
+        if key in src and src[key] is not None:
+            if kind in {"int", "float"}:
+                out[key] = src[key]
+            elif kind == "gen_int":
+                try:
+                    out[key] = max(1, int(src[key]))
+                except (TypeError, ValueError):
+                    out[key] = 1
+            elif kind == "nonneg_int":
+                try:
+                    out[key] = max(0, int(src[key]))
+                except (TypeError, ValueError):
+                    out[key] = 0
+            else:
+                out[key] = str(src[key]).strip()
+        elif kind in {"int", "float"}:
+            out[key] = None
+        elif kind == "gen_int":
+            out[key] = 1
+        elif kind == "nonneg_int":
+            out[key] = 0
+        else:
+            out[key] = ""
+
+    if not out["make"] and manufacturer and "make" not in src:
+        out["make"] = str(manufacturer).strip()
+    if not out["os_version"] and android_version and "os_version" not in src:
+        out["os_version"] = str(android_version).strip()
+    if out["storage_free_mb"] is None and storage_free_mb is not None and "storage_free_mb" not in src:
+        out["storage_free_mb"] = storage_free_mb
+    if not out["platform"]:
+        out["platform"] = "virtual" if environment_kind == "virtual" else "android"
+    if not out["generation_label"]:
+        out["generation_label"] = f"Generation {out['generation_number']}"
+
+    raw_overrides = src.get("manual_overrides")
+    if isinstance(raw_overrides, (list, tuple, set)):
+        overrides = sorted({str(k).strip() for k in raw_overrides if str(k).strip() in PROFILE_FIELD_SPECS})
+    else:
+        overrides = []
+    out["manual_overrides"] = overrides
+    return out
+
+
+def _is_epoch_1970(ts: str) -> bool:
+    return str(ts or "").strip().startswith("1970")
+
+
 def _normalize_packages(raw: Any) -> list[dict[str, Any]]:
     if not raw:
         return []
@@ -400,6 +692,17 @@ def _normalize_packages(raw: Any) -> list[dict[str, Any]]:
         }
         if item.get("kind") is not None:
             entry["kind"] = str(item.get("kind") or "")
+        first_inst = str(item.get("first_install_at") or item.get("installed_at") or "").strip()
+        if first_inst and not _is_epoch_1970(first_inst):
+            entry["first_install_at"] = first_inst
+        last_upd = str(item.get("last_update_at") or item.get("updated_at") or "").strip()
+        if last_upd and not _is_epoch_1970(last_upd):
+            entry["last_update_at"] = last_upd
+        for mkey in PACKAGE_METADATA_FIELDS:
+            if mkey in item and item[mkey] is not None:
+                mval = str(item[mkey]).strip()[:1000 if mkey == "notes" else 200]
+                if mval:
+                    entry[mkey] = mval
         out.append(entry)
     return out
 
@@ -433,20 +736,32 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
     charging_val = row["charging"]
     role_meta = details.get("canvas_role_meta") if isinstance(details.get("canvas_role_meta"), dict) else None
     canvas_role = str(details.get("canvas_role") or (role_meta.get("role") if role_meta else "") or "")
+    env_kind = str(row["environment_kind"] or "unknown")
+    manufacturer = str(row["manufacturer"] or "")
+    android_ver = str(row["android_version"] or "")
+    storage_free = row["storage_free_mb"]
+    raw_profile = details.get("profile") if isinstance(details.get("profile"), dict) else None
+    profile = _default_profile_for_device(
+        environment_kind=env_kind,
+        manufacturer=manufacturer,
+        android_version=android_ver,
+        storage_free_mb=storage_free,
+        raw_profile=raw_profile,
+    )
     return {
         "id": str(row["id"]),
         "friendly_name": str(row["friendly_name"] or ""),
-        "environment_kind": str(row["environment_kind"] or "unknown"),
+        "environment_kind": env_kind,
         "serial": str(row["serial"] or ""),
-        "manufacturer": str(row["manufacturer"] or ""),
+        "manufacturer": manufacturer,
         "model": str(row["model"] or ""),
-        "android_version": str(row["android_version"] or ""),
+        "android_version": android_ver,
         "build_fingerprint": str(row["build_fingerprint"] or ""),
         "connection_type": str(row["connection_type"] or ""),
         "availability": str(row["availability"] or "offline"),
         "battery_pct": row["battery_pct"],
         "charging": None if charging_val is None else bool(charging_val),
-        "storage_free_mb": row["storage_free_mb"],
+        "storage_free_mb": storage_free,
         "resolution": str(row["resolution"] or ""),
         "locale": str(row["locale"] or ""),
         "timezone": str(row["timezone"] or ""),
@@ -460,6 +775,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "notes": str(row["notes"] or ""),
         "archived": bool(row["archived"]),
         "packages": copy.deepcopy(packages),
+        "profile": copy.deepcopy(profile),
         "details": copy.deepcopy(details),
         "created_at": str(row["created_at"] or ""),
         "updated_at": str(row["updated_at"] or ""),
@@ -479,11 +795,17 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _row_to_account_alias(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": str(row["id"]),
         "device_id": str(row["device_id"]),
         "app_id": str(row["app_id"]),
+        "app_name": str(row["app_name"] or "") if "app_name" in keys else "",
         "account_alias": str(row["account_alias"]),
+        "username": str(row["username"] or "") if "username" in keys else "",
+        "display_name": str(row["display_name"] or "") if "display_name" in keys else "",
+        "email": str(row["email"] or "") if "email" in keys else "",
+        "added_at": str(row["added_at"] or "") if "added_at" in keys else "",
         "status": str(row["status"] or "unprepared"),
         "notes": str(row["notes"] or ""),
         "updated_at": str(row["updated_at"] or ""),
@@ -560,8 +882,14 @@ def _row_to_snapshot(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _build_snapshot_payload(device: dict[str, Any], *, reason: str, captured_at: str) -> dict[str, Any]:
-    return copy.deepcopy({
+def _build_snapshot_payload(
+    device: dict[str, Any],
+    *,
+    reason: str,
+    captured_at: str,
+    extra_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "device_id": device["id"],
         "friendly_name": device["friendly_name"],
         "environment_kind": device["environment_kind"],
@@ -585,9 +913,43 @@ def _build_snapshot_payload(device: dict[str, Any], *, reason: str, captured_at:
         "last_seen_at": device["last_seen_at"],
         "archived": device["archived"],
         "packages": device["packages"],
+        "profile": device.get("profile") or _default_profile_for_device(
+            environment_kind=device["environment_kind"],
+            manufacturer=device["manufacturer"],
+            android_version=device["android_version"],
+            storage_free_mb=device["storage_free_mb"],
+        ),
         "reason": reason,
         "captured_at": captured_at,
-    })
+    }
+    if isinstance(extra_payload, dict):
+        for k, v in extra_payload.items():
+            if k not in {"reason", "captured_at", "device_id"}:
+                payload[k] = v
+    return copy.deepcopy(payload)
+
+
+def _meaningful_state_digest_from_payload(payload: dict[str, Any]) -> str:
+    cleaned: dict[str, Any] = {}
+    for k, v in (payload or {}).items():
+        if k in VOLATILE_SNAPSHOT_FIELDS:
+            continue
+        if k == "profile" and isinstance(v, dict):
+            cleaned[k] = {pk: pv for pk, pv in v.items() if pk not in VOLATILE_SNAPSHOT_FIELDS}
+        elif k == "packages" and isinstance(v, list):
+            cleaned[k] = sorted(
+                (p for p in v if isinstance(p, dict)),
+                key=lambda item: str(item.get("package") or ""),
+            )
+        else:
+            cleaned[k] = v
+    return hashlib.sha256(_canonical_json(cleaned).encode("utf-8")).hexdigest()
+
+
+def _meaningful_state_digest_from_device(device: dict[str, Any]) -> str:
+    return _meaningful_state_digest_from_payload(
+        _build_snapshot_payload(device, reason="", captured_at="")
+    )
 
 
 def _epoch_ms_to_utc_iso(epoch_ms: int) -> str:
@@ -950,10 +1312,37 @@ def record_snapshot_restored(
         )
 
 
-def _insert_snapshot_locked(db: sqlite3.Connection, device: dict[str, Any], *, reason: str) -> dict[str, Any]:
+def _insert_snapshot_locked(
+    db: sqlite3.Connection,
+    device: dict[str, Any],
+    *,
+    reason: str,
+    force: bool = True,
+    extra_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not force:
+        latest_row = db.execute(
+            """SELECT * FROM farm_env_snapshots
+                WHERE device_id = ?
+                ORDER BY captured_at DESC, rowid DESC
+                LIMIT 1""",
+            (device["id"],),
+        ).fetchone()
+        if latest_row:
+            try:
+                prev_payload = json.loads(latest_row["snapshot_json"] or "{}")
+            except ValueError:
+                prev_payload = {}
+            prev_digest = _meaningful_state_digest_from_payload(prev_payload)
+            curr_digest = _meaningful_state_digest_from_device(device)
+            if prev_digest == curr_digest:
+                snap = _row_to_snapshot(latest_row)
+                snap["deduplicated"] = True
+                return snap
+
     snap_id = f"fsnap-{uuid.uuid4().hex[:12]}"
     captured_at = _iso_utc()
-    payload = _build_snapshot_payload(device, reason=reason, captured_at=captured_at)
+    payload = _build_snapshot_payload(device, reason=reason, captured_at=captured_at, extra_payload=extra_payload)
     canonical = _canonical_json(payload)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     db.execute(
@@ -977,6 +1366,7 @@ def _insert_snapshot_locked(db: sqlite3.Connection, device: dict[str, Any], *, r
         "captured_at": captured_at,
         "sha256": digest,
         "snapshot": copy.deepcopy(payload),
+        "deduplicated": False,
     }
 
 
@@ -1039,8 +1429,354 @@ def list_devices(
                 needle in str(d.get(k) or "").casefold()
                 for k in ("id", "friendly_name", "serial", "manufacturer", "model", "android_version", "connection_type", "notes")
             )
+            or any(
+                needle in str((d.get("profile") or {}).get(pk) or "").casefold()
+                for pk in ("make", "model_variant", "hardware_serial", "carrier", "carrier_2", "order_number")
+            )
         ]
     return items
+
+
+def get_device_profile(device_id: str) -> dict[str, Any]:
+    """Return the persistent device profile, keeping wireless ADB endpoint distinct from hardware_serial."""
+    device = get_device(device_id)
+    serial = str(device.get("serial") or "")
+    return {
+        "device_id": device["id"],
+        "serial": serial,
+        "adb_endpoint": serial if ":" in serial else "",
+        "device": device,
+        "profile": copy.deepcopy(device["profile"]),
+    }
+
+
+def update_device_profile(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Update persistent device profile fields with secret rejection, manual override protection, and diff logging."""
+    if not isinstance(payload, dict):
+        raise ValueError("Profile payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
+
+    source: dict[str, Any] = {}
+    if isinstance(payload.get("profile"), dict):
+        source.update(payload["profile"])
+    for k, v in payload.items():
+        if k != "profile":
+            source[k] = v
+
+    raw_clear = source.get("clear_overrides")
+    actor = str(source.get("actor") or "practitioner").strip()[:120] or "practitioner"
+
+    provided_fields: dict[str, Any] = {}
+    for key in PROFILE_FIELD_SPECS:
+        if key in source:
+            provided_fields[key] = _normalize_profile_value(key, source[key])
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        profile = copy.deepcopy(current["profile"])
+        overrides: set[str] = {k for k in (profile.get("manual_overrides") or []) if k in PROFILE_FIELD_SPECS}
+
+        cleared_overrides: list[str] = []
+        clear_set: set[str] = set()
+        if raw_clear is True or (isinstance(raw_clear, str) and raw_clear.strip().lower() == "all"):
+            clear_set = set(overrides)
+        elif isinstance(raw_clear, (list, tuple, set)):
+            clear_set = {str(k).strip() for k in raw_clear if str(k).strip() in PROFILE_FIELD_SPECS}
+        elif isinstance(raw_clear, str) and raw_clear.strip():
+            clear_set = {part.strip() for part in raw_clear.split(",") if part.strip() in PROFILE_FIELD_SPECS}
+
+        for key in sorted(clear_set):
+            if key in overrides and key not in provided_fields:
+                overrides.discard(key)
+                cleared_overrides.append(key)
+
+        changes: list[dict[str, Any]] = []
+        for key, new_val in provided_fields.items():
+            old_val = profile.get(key)
+            if old_val != new_val:
+                is_ver = key in _VERSION_PROFILE_FIELDS
+                changes.append({
+                    "field": key,
+                    "label": PROFILE_FIELD_SPECS[key][0],
+                    "old_value": old_val,
+                    "new_value": new_val,
+                    "version_from": "" if not is_ver else str(old_val or ""),
+                    "version_to": "" if not is_ver else str(new_val or ""),
+                })
+            profile[key] = new_val
+            overrides.add(key)
+
+        if "generation_number" in provided_fields and "generation_label" not in provided_fields:
+            new_label = f"Generation {profile['generation_number']}"
+            if profile.get("generation_label") != new_label:
+                changes.append({
+                    "field": "generation_label",
+                    "label": PROFILE_FIELD_SPECS["generation_label"][0],
+                    "old_value": profile.get("generation_label"),
+                    "new_value": new_label,
+                    "version_from": "",
+                    "version_to": "",
+                })
+                profile["generation_label"] = new_label
+
+        profile["manual_overrides"] = sorted(overrides)
+        new_details = {**current["details"], "profile": profile}
+
+        col_updates: dict[str, Any] = {"details_json": _canonical_json(new_details)}
+        if "make" in provided_fields:
+            col_updates["manufacturer"] = str(profile["make"] or "")[:80]
+        if "os_version" in provided_fields:
+            col_updates["android_version"] = str(profile["os_version"] or "")[:40]
+        if "storage_free_mb" in provided_fields:
+            col_updates["storage_free_mb"] = profile["storage_free_mb"]
+
+        ts = _iso_utc()
+        if changes or cleared_overrides or provided_fields:
+            col_updates["updated_at"] = ts
+            cols_sql = ", ".join(f"{col} = ?" for col in col_updates)
+            db.execute(
+                f"UPDATE farm_devices SET {cols_sql} WHERE id = ?",
+                [*col_updates.values(), current["id"]],
+            )
+
+        updated = _row_to_device(_require_device_row(db, current["id"]))
+        event: dict[str, Any] | None = None
+        if changes or cleared_overrides:
+            parts: list[str] = []
+            if changes:
+                field_labels = [c["label"] for c in changes[:4]]
+                suffix = f" (+{len(changes) - 4} more)" if len(changes) > 4 else ""
+                parts.append(f"Updated profile fields: {', '.join(field_labels)}{suffix}")
+            if cleared_overrides:
+                parts.append(f"cleared manual override(s): {', '.join(cleared_overrides)}")
+            event = _record_event_locked(
+                db,
+                current["id"],
+                "profile_updated",
+                summary="; ".join(parts) + ".",
+                details={
+                    "changes": changes,
+                    "manual_overrides": list(profile["manual_overrides"]),
+                    "cleared_overrides": cleared_overrides,
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+
+    return {
+        "device": updated,
+        "profile": copy.deepcopy(updated["profile"]),
+        "changes": changes,
+        "cleared_overrides": cleared_overrides,
+        "event": event,
+    }
+
+
+def update_package_metadata(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Update per-app manual metadata for an installed package and log field-level diffs."""
+    if not isinstance(payload, dict):
+        raise ValueError("Package metadata payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
+
+    pkg_name = str(payload.get("package") or "").strip()
+    if not pkg_name:
+        raise ValueError("package is required.")
+    actor = str(payload.get("actor") or "practitioner").strip()[:120] or "practitioner"
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        packages = copy.deepcopy(current["packages"])
+        target_idx: int | None = None
+        for idx, item in enumerate(packages):
+            if str(item.get("package") or "").strip() == pkg_name:
+                target_idx = idx
+                break
+        if target_idx is None:
+            raise LookupError(f"Package '{pkg_name}' is not installed on device '{current['id']}'.")
+
+        target = packages[target_idx]
+        changes: list[dict[str, Any]] = []
+        for field, label in PACKAGE_METADATA_FIELDS.items():
+            if field not in payload:
+                continue
+            max_len = 1000 if field == "notes" else 200
+            new_val = "" if payload[field] is None else str(payload[field]).strip()[:max_len]
+            old_val = str(target.get(field) or "")
+            if new_val != old_val:
+                changes.append({
+                    "field": field,
+                    "label": label,
+                    "old_value": old_val,
+                    "new_value": new_val,
+                })
+            if new_val:
+                target[field] = new_val
+            else:
+                target.pop(field, None)
+
+        ts = _iso_utc()
+        event: dict[str, Any] | None = None
+        if changes:
+            db.execute(
+                "UPDATE farm_devices SET packages_json = ?, updated_at = ? WHERE id = ?",
+                (_canonical_json(packages), ts, current["id"]),
+            )
+            labels = ", ".join(c["label"] for c in changes)
+            event = _record_event_locked(
+                db,
+                current["id"],
+                "package_metadata_updated",
+                summary=f"Updated metadata for '{target.get('name') or pkg_name}' ({pkg_name}): {labels}.",
+                details={
+                    "package": pkg_name,
+                    "package_name": str(target.get("name") or pkg_name),
+                    "changes": changes,
+                },
+                actor=actor,
+                occurred_at=ts,
+            )
+
+    return {
+        "device_id": current["id"],
+        "package": copy.deepcopy(target),
+        "changes": changes,
+        "event": event,
+    }
+
+
+def reset_device_generation(
+    device_id: str,
+    *,
+    clear_accounts: bool = False,
+    reason: str = "",
+    notes: str = "",
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Perform a software-only generation reset after capturing an immutable pre-reset JSON snapshot.
+
+    Never executes any wipe, factory reset, or destructive command against a physical device.
+    """
+    clean_reason = str(reason or "").strip()[:240]
+    clean_notes = str(notes or "").strip()[:1000]
+    clean_actor = str(actor or "practitioner").strip()[:120] or "practitioner"
+    clear_flag = bool(clear_accounts)
+    ts = _iso_utc()
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        acct_rows = db.execute(
+            """SELECT * FROM farm_account_aliases
+                WHERE device_id = ?
+                ORDER BY app_id ASC, account_alias ASC""",
+            (current["id"],),
+        ).fetchall()
+        accounts = [_row_to_account_alias(r) for r in acct_rows]
+        config = {
+            "friendly_name": current["friendly_name"],
+            "environment_kind": current["environment_kind"],
+            "availability": current["availability"],
+            "locale": current["locale"],
+            "timezone": current["timezone"],
+            "resolution": current["resolution"],
+            "connection_type": current["connection_type"],
+            "prep_profile_id": current["prep_profile_id"],
+            "canvas_role": current["canvas_role"],
+            "canvas_role_meta": copy.deepcopy(current["canvas_role_meta"]),
+            "notes": current["notes"],
+            "archived": current["archived"],
+        }
+        snap = _insert_snapshot_locked(
+            db,
+            current,
+            reason="pre_reset_generation",
+            force=True,
+            extra_payload={
+                "profile": copy.deepcopy(current["profile"]),
+                "packages": copy.deepcopy(current["packages"]),
+                "accounts": copy.deepcopy(accounts),
+                "config": config,
+                "software_only": True,
+                "reset_reason": clean_reason,
+                "reset_notes": clean_notes,
+            },
+        )
+
+        new_profile = copy.deepcopy(current["profile"])
+        old_gen = max(1, int(new_profile.get("generation_number") or 1))
+        new_gen = old_gen + 1
+        new_label = f"Generation {new_gen}"
+        new_reset_count = max(0, int(new_profile.get("reset_count") or 0)) + 1
+        new_profile["generation_number"] = new_gen
+        new_profile["generation_label"] = new_label
+        new_profile["reset_count"] = new_reset_count
+
+        new_packages = copy.deepcopy(current["packages"])
+        cleared_account_rows = 0
+        if clear_flag:
+            cur = db.execute("DELETE FROM farm_account_aliases WHERE device_id = ?", (current["id"],))
+            cleared_account_rows = int(cur.rowcount or 0)
+            overrides = set(new_profile.get("manual_overrides") or [])
+            for fkey in _PROFILE_ACCOUNT_CLEAR_FIELDS:
+                new_profile[fkey] = ""
+                overrides.discard(fkey)
+            new_profile["manual_overrides"] = sorted(overrides)
+            for pkg in new_packages:
+                for apk_key in ("account_username", "account_display_name", "account_email"):
+                    pkg.pop(apk_key, None)
+
+        new_details = {
+            **current["details"],
+            "profile": new_profile,
+            "last_reset_at": ts,
+            "last_reset_snapshot_id": snap["id"],
+        }
+        db.execute(
+            """UPDATE farm_devices
+                  SET packages_json = ?, details_json = ?, updated_at = ?
+                WHERE id = ?""",
+            (_canonical_json(new_packages), _canonical_json(new_details), ts, current["id"]),
+        )
+        updated = _row_to_device(_require_device_row(db, current["id"]))
+        acct_note = f"; cleared {cleared_account_rows} account row(s)" if clear_flag else "; accounts retained"
+        event = _record_event_locked(
+            db,
+            current["id"],
+            "generation_reset",
+            summary=f"Software generation reset to {new_label} (pre-reset snapshot {snap['id']}{acct_note}).",
+            details={
+                "snapshot_id": snap["id"],
+                "snapshot_sha256": snap["sha256"],
+                "previous_generation_number": old_gen,
+                "generation_number": new_gen,
+                "generation_label": new_label,
+                "reset_count": new_reset_count,
+                "clear_accounts": clear_flag,
+                "cleared_account_rows": cleared_account_rows,
+                "software_only": True,
+                "reason": clean_reason,
+                "notes": clean_notes,
+            },
+            actor=clean_actor,
+            occurred_at=ts,
+        )
+
+    return {
+        "device": updated,
+        "profile": copy.deepcopy(updated["profile"]),
+        "snapshot": snap,
+        "snapshot_id": snap["id"],
+        "snapshot_sha256": snap["sha256"],
+        "generation_number": new_gen,
+        "generation_label": new_label,
+        "reset_count": new_reset_count,
+        "clear_accounts": clear_flag,
+        "cleared_account_rows": cleared_account_rows,
+        "software_only": True,
+        "event": event,
+    }
 
 
 def get_device(device_id: str) -> dict[str, Any]:
@@ -1357,19 +2093,135 @@ def _parse_dumpsys_battery(text: str) -> dict[str, Any]:
     return {"battery_pct": level, "charging": charging}
 
 
-def _parse_df_free_mb(text: str) -> int | None:
+def _parse_df_stats(text: str) -> dict[str, Any]:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if len(lines) < 2:
-        return None
+        return {"storage_free_mb": None, "storage_total_gb": None}
     header = lines[0].lower()
     row = lines[-1].split()
     if len(row) < 4:
+        return {"storage_free_mb": None, "storage_total_gb": None}
+    is_kb = "1k-blocks" in header or "1024-blocks" in header
+    free_digits = re.sub(r"[^0-9]", "", row[3])
+    total_digits = re.sub(r"[^0-9]", "", row[1])
+    free_mb: int | None = None
+    total_gb: float | None = None
+    if free_digits:
+        divisor = 1024 if is_kb else 1
+        free_mb = max(0, int(free_digits) // divisor)
+    if total_digits:
+        total_val = int(total_digits)
+        total_gb = round(total_val / (1024.0 * 1024.0), 2) if is_kb else round(total_val / 1024.0, 2)
+    return {"storage_free_mb": free_mb, "storage_total_gb": total_gb}
+
+
+def _parse_df_free_mb(text: str) -> int | None:
+    return _parse_df_stats(text)["storage_free_mb"]
+
+
+def _parse_meminfo_ram_gb(text: str) -> float | None:
+    match = re.search(r"(?im)^MemTotal:\s*(\d+)\s*kB\b", text or "")
+    if not match:
         return None
-    divisor = 1024 if ("1k-blocks" in header or "1024-blocks" in header) else 1
-    digits = re.sub(r"[^0-9]", "", row[3])
-    if not digits:
+    kb = int(match.group(1))
+    if kb <= 0:
         return None
-    return max(0, int(digits) // divisor)
+    return round(kb / (1024.0 * 1024.0), 2)
+
+
+def _parse_dumpsys_package_timestamps(text: str) -> dict[str, dict[str, str]]:
+    """Parse active Package [...] blocks for firstInstallTime and lastUpdateTime.
+
+    Ignores 1970-* sentinel values and excludes everything under 'Hidden system packages:'.
+    """
+    if not text:
+        return {}
+    active_section = re.split(r"(?m)^[ \t]*Hidden system packages:[ \t]*$", text, maxsplit=1)[0]
+    parts = re.split(r"(?m)^[ \t]*Package \[([A-Za-z0-9_.\-]+)\][^\r\n]*", active_section)
+    out: dict[str, dict[str, str]] = {}
+    for pkg_name, body in zip(parts[1::2], parts[2::2]):
+        pkg = str(pkg_name or "").strip()
+        if not pkg:
+            continue
+        entry = out.setdefault(pkg, {})
+        for out_key, raw_key in (("first_install_at", "firstInstallTime"), ("last_update_at", "lastUpdateTime")):
+            if entry.get(out_key):
+                continue
+            found = re.search(
+                rf"(?m)^[ \t]*{raw_key}=(\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}})",
+                body,
+            )
+            if found:
+                stamp = found.group(1).strip()
+                if not _is_epoch_1970(stamp):
+                    entry[out_key] = stamp
+    return {k: v for k, v in out.items() if v}
+
+
+def _probe_hardware_profile(serial: str) -> dict[str, Any]:
+    """Probe hardware, OS build, carrier, RAM, and /data capacity over ADB safely."""
+    result: dict[str, Any] = {}
+    if not serial:
+        return result
+    generic_serials = {str(s).casefold() for s in getattr(wb, "GENERIC_SERIALS", ())}
+    prop_map = (
+        ("ro.serialno", "hardware_serial"),
+        ("ro.product.cpu.abi", "architecture"),
+        ("ro.build.display.id", "os_build"),
+        ("ro.build.version.security_patch", "security_patch"),
+        ("ro.boot.verifiedbootstate", "bootloader_state"),
+        ("gsm.sim.operator.alpha", "_sim_operators"),
+    )
+    for prop, key in prop_map:
+        try:
+            raw_val = str(wb._adb("-s", serial, "shell", "getprop", prop, timeout=5) or "").strip()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            continue
+        if not raw_val:
+            continue
+        if key == "hardware_serial":
+            if raw_val.casefold() in generic_serials:
+                continue
+            result[key] = raw_val[:120]
+        elif key == "_sim_operators":
+            sims = [s.strip() for s in raw_val.split(",")]
+            if len(sims) >= 1 and sims[0]:
+                result["carrier"] = sims[0][:120]
+            if len(sims) >= 2 and sims[1]:
+                result["carrier_2"] = sims[1][:120]
+        else:
+            result[key] = raw_val[:200]
+
+    try:
+        mem_out = str(wb._adb("-s", serial, "shell", "cat", "/proc/meminfo", timeout=5) or "")
+        ram_gb = _parse_meminfo_ram_gb(mem_out)
+        if ram_gb is not None:
+            result["ram_gb"] = ram_gb
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+
+    try:
+        df_out = str(wb._adb("-s", serial, "shell", "df", "-k", "/data", timeout=5) or "")
+        df_stats = _parse_df_stats(df_out)
+        if df_stats["storage_free_mb"] is not None:
+            result["storage_free_mb"] = df_stats["storage_free_mb"]
+        if df_stats["storage_total_gb"] is not None:
+            result["storage_total_gb"] = df_stats["storage_total_gb"]
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+
+    return result
+
+
+def _probe_package_timestamps(serial: str) -> dict[str, dict[str, str]]:
+    """Run ONE batched ``dumpsys package`` call to capture install/update timestamps."""
+    if not serial:
+        return {}
+    try:
+        output = str(wb._adb("-s", serial, "shell", "dumpsys", "package", timeout=30) or "")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {}
+    return _parse_dumpsys_package_timestamps(output)
 
 
 def _probe_battery(serial: str) -> dict[str, Any]:
@@ -1482,24 +2334,35 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
             if isinstance(battery_val, int) and 0 <= battery_val <= 100:
                 battery_pct = battery_val
 
+            existing_profile = copy.deepcopy(existing["profile"]) if existing else _default_profile_for_device(
+                environment_kind=env_kind,
+            )
+            manual_overrides = set(existing_profile.get("manual_overrides") or [])
+
             charging_val = existing["charging"] if existing else None
             storage_free_mb = existing["storage_free_mb"] if existing else None
             resolution = existing["resolution"] if existing else ""
             probed_fp = ""
+            hw_probe: dict[str, Any] = {}
+            pkg_timestamps: dict[str, dict[str, str]] = {}
             if adb_probed and is_online and serial and not is_synthetic:
                 batt_probe = _probe_battery(serial)
                 if batt_probe["battery_pct"] is not None:
                     battery_pct = batt_probe["battery_pct"]
                 if batt_probe["charging"] is not None:
                     charging_val = batt_probe["charging"]
-                probed_storage = _probe_storage_free_mb(serial)
-                if probed_storage is not None:
+                hw_probe = _probe_hardware_profile(serial) or {}
+                probed_storage = hw_probe.get("storage_free_mb")
+                if probed_storage is None:
+                    probed_storage = _probe_storage_free_mb(serial)
+                if probed_storage is not None and "storage_free_mb" not in manual_overrides:
                     storage_free_mb = probed_storage
                 probed_res = _probe_resolution(serial)
                 if probed_res:
                     resolution = probed_res
                 if not raw.get("build_fingerprint"):
                     probed_fp = _probe_build_fingerprint(serial)
+                pkg_timestamps = _probe_package_timestamps(serial) or {}
 
             raw_offset = raw.get("manual_clock_offset_ms")
             if raw_offset is None:
@@ -1515,9 +2378,36 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                 or (existing["timezone"] if existing else "")
             ).strip()
             locale_val = str(raw.get("locale") or (existing["locale"] if existing else "")).strip()
-            packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else (
+
+            existing_pkgs_by_name = {
+                str(p.get("package") or "").strip(): p
+                for p in (existing["packages"] if existing else [])
+                if str(p.get("package") or "").strip()
+            }
+            base_packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else copy.deepcopy(
                 existing["packages"] if existing else []
             )
+            packages: list[dict[str, Any]] = []
+            for pkg_entry in base_packages:
+                pkg_key = str(pkg_entry.get("package") or "").strip()
+                prev_pkg = existing_pkgs_by_name.get(pkg_key) or {}
+                merged_pkg = dict(pkg_entry)
+                # Preserve prior observed timestamps if not present in the latest raw entry.
+                for ts_key in ("first_install_at", "last_update_at"):
+                    if not merged_pkg.get(ts_key) and prev_pkg.get(ts_key) and not _is_epoch_1970(prev_pkg[ts_key]):
+                        merged_pkg[ts_key] = str(prev_pkg[ts_key])
+                # Merge fresh single-shot dumpsys package timestamps (ignoring 1970-*).
+                probed_ts = pkg_timestamps.get(pkg_key) or {}
+                for ts_key in ("first_install_at", "last_update_at"):
+                    fresh_ts = str(probed_ts.get(ts_key) or "").strip()
+                    if fresh_ts and not _is_epoch_1970(fresh_ts):
+                        merged_pkg[ts_key] = fresh_ts
+                # Always preserve per-app manual metadata fields across refreshes.
+                for mkey in PACKAGE_METADATA_FIELDS:
+                    if not merged_pkg.get(mkey) and prev_pkg.get(mkey):
+                        merged_pkg[mkey] = str(prev_pkg[mkey])
+                packages.append(merged_pkg)
+
             friendly_name = (
                 existing["friendly_name"]
                 if existing and existing["friendly_name"]
@@ -1538,6 +2428,57 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
             else:
                 availability = "offline"
 
+            build_fp = str(
+                raw.get("build_fingerprint")
+                or probed_fp
+                or raw.get("android_build")
+                or raw.get("os_build")
+                or (existing["build_fingerprint"] if existing else "")
+            ).strip()
+            manufacturer_val = (
+                existing["manufacturer"]
+                if existing and "make" in manual_overrides
+                else str(raw.get("manufacturer") or (existing["manufacturer"] if existing else "")).strip()
+            )
+            android_ver = (
+                existing["android_version"]
+                if existing and "os_version" in manual_overrides
+                else str(
+                    raw.get("android")
+                    or raw.get("os_version")
+                    or (existing["android_version"] if existing else "")
+                ).strip()
+            )
+
+            # Update persistent profile while strictly honoring manual_overrides.
+            # Note: hardware_serial (ro.serialno) stays strictly distinct from device["serial"].
+            profile_updates: dict[str, Any] = dict(hw_probe)
+            if manufacturer_val:
+                profile_updates.setdefault("make", manufacturer_val)
+            if android_ver:
+                profile_updates.setdefault("os_version", android_ver)
+            if storage_free_mb is not None:
+                profile_updates["storage_free_mb"] = storage_free_mb
+            raw_os_build = str(raw.get("android_build") or raw.get("os_build") or "").strip()
+            if raw_os_build and "os_build" not in profile_updates:
+                profile_updates["os_build"] = raw_os_build
+            raw_sec_patch = str(raw.get("security_patch") or "").strip()
+            if raw_sec_patch and "security_patch" not in profile_updates:
+                profile_updates["security_patch"] = raw_sec_patch
+            raw_hw_serial = str(raw.get("hardware_serial") or "").strip()
+            if raw_hw_serial and "hardware_serial" not in profile_updates:
+                profile_updates["hardware_serial"] = raw_hw_serial
+
+            merged_profile = copy.deepcopy(existing_profile)
+            for pkey, pval in profile_updates.items():
+                if pkey not in PROFILE_FIELD_SPECS or pkey in manual_overrides:
+                    continue
+                if pval is not None and pval != "":
+                    merged_profile[pkey] = pval
+            if "platform" not in manual_overrides and not merged_profile.get("platform"):
+                merged_profile["platform"] = "virtual" if env_kind == "virtual" else "android"
+            merged_profile["manual_overrides"] = sorted(manual_overrides)
+
             details = {
                 **(existing["details"] if existing else {}),
                 "last_state": state,
@@ -1546,19 +2487,8 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                 "is_synthetic": is_synthetic,
                 "origin_provenance": str(raw.get("origin_provenance") or ""),
                 "source": "workbench_sync",
+                "profile": merged_profile,
             }
-            build_fp = str(
-                raw.get("build_fingerprint")
-                or probed_fp
-                or raw.get("android_build")
-                or raw.get("os_build")
-                or (existing["build_fingerprint"] if existing else "")
-            ).strip()
-            android_ver = str(
-                raw.get("android")
-                or raw.get("os_version")
-                or (existing["android_version"] if existing else "")
-            ).strip()
             connection_type = str(
                 raw.get("transport") or (existing["connection_type"] if existing else "")
             ).strip()
@@ -1577,7 +2507,7 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                         friendly_name,
                         env_kind,
                         serial,
-                        str(raw.get("manufacturer") or existing["manufacturer"]).strip(),
+                        manufacturer_val,
                         str(raw.get("model") or existing["model"]).strip(),
                         android_ver,
                         build_fp,
@@ -1612,7 +2542,7 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                         friendly_name,
                         env_kind,
                         serial,
-                        str(raw.get("manufacturer") or "").strip(),
+                        manufacturer_val,
                         str(raw.get("model") or "").strip(),
                         android_ver,
                         build_fp,
@@ -1655,7 +2585,7 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                 )
             if create_snapshots:
                 updated_dev = _row_to_device(_require_device_row(db, did))
-                _insert_snapshot_locked(db, updated_dev, reason="refresh")
+                _insert_snapshot_locked(db, updated_dev, reason="refresh", force=False)
 
         # Mark previously workbench-synced devices offline if ADB discovery ran and did not return them.
         if adb_probed:
@@ -1680,7 +2610,7 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                     )
                     if create_snapshots:
                         updated_dev = _row_to_device(_require_device_row(db, did))
-                        _insert_snapshot_locked(db, updated_dev, reason="refresh")
+                        _insert_snapshot_locked(db, updated_dev, reason="refresh", force=False)
 
     return {
         "devices": list_devices(include_archived=True),
@@ -2661,12 +3591,12 @@ def release_lease(lease_id: str, *, reason: str = "released") -> dict[str, Any]:
     return _row_to_lease(updated)
 
 
-def capture_snapshot(device_id: str, *, reason: str = "manual") -> dict[str, Any]:
+def capture_snapshot(device_id: str, *, reason: str = "manual", force: bool = True) -> dict[str, Any]:
     clean_reason = str(reason or "manual").strip()[:60] or "manual"
     with wb.transaction() as db:
         ensure_schema(db)
         device = _row_to_device(_require_device_row(db, device_id))
-        return _insert_snapshot_locked(db, device, reason=clean_reason)
+        return _insert_snapshot_locked(db, device, reason=clean_reason, force=bool(force))
 
 
 def list_snapshots(device_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -2760,55 +3690,145 @@ def list_account_aliases(device_id: str) -> list[dict[str, Any]]:
 
 
 def upsert_account_alias(device_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Create or update a per-device account alias and preparation status."""
+    """Create or update a per-device account alias, supporting archive status and diff logging."""
     if not isinstance(payload, dict):
         raise ValueError("Account alias payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
     app_id = str(payload.get("app_id") or "").strip()[:120]
     account_alias = str(payload.get("account_alias") or "").strip()[:120]
-    status = str(payload.get("status") or "unprepared").strip().lower()
-    notes = str(payload.get("notes") or "").strip()[:1000]
     if not app_id:
         raise ValueError("app_id is required.")
     if not account_alias:
         raise ValueError("account_alias is required.")
-    if status not in VALID_ACCOUNT_STATUSES:
-        raise ValueError(
-            f"Unsupported account status {status!r}. Choose one of: {', '.join(VALID_ACCOUNT_STATUSES)}."
-        )
+    if "status" in payload and payload.get("status") is not None:
+        req_status = str(payload.get("status") or "").strip().lower()
+        if req_status not in VALID_ACCOUNT_STATUSES:
+            raise ValueError(
+                f"Unsupported account status {req_status!r}. Choose one of: {', '.join(VALID_ACCOUNT_STATUSES)}."
+            )
+    else:
+        req_status = None
+    actor = str(payload.get("actor") or "").strip()[:120]
+
     ts = _iso_utc()
     with wb.transaction() as db:
         ensure_schema(db)
         _require_device_row(db, device_id)
         existing = db.execute(
-            """SELECT id FROM farm_account_aliases
+            """SELECT * FROM farm_account_aliases
                 WHERE device_id = ? AND app_id = ? AND account_alias = ?""",
             (device_id, app_id, account_alias),
         ).fetchone()
+        prev = _row_to_account_alias(existing) if existing else None
+
+        new_vals = {
+            "app_name": (
+                str(payload.get("app_name") or "").strip()[:160]
+                if "app_name" in payload
+                else (prev["app_name"] if prev else "")
+            ),
+            "username": (
+                str(payload.get("username") or "").strip()[:200]
+                if "username" in payload
+                else (prev["username"] if prev else "")
+            ),
+            "display_name": (
+                str(payload.get("display_name") or "").strip()[:200]
+                if "display_name" in payload
+                else (prev["display_name"] if prev else "")
+            ),
+            "email": (
+                str(payload.get("email") or "").strip()[:200]
+                if "email" in payload
+                else (prev["email"] if prev else "")
+            ),
+            "added_at": (
+                str(payload.get("added_at") or "").strip()[:80]
+                if "added_at" in payload
+                else (prev["added_at"] if prev else "")
+            ),
+            "status": (
+                req_status
+                if req_status is not None
+                else (prev["status"] if prev else "unprepared")
+            ),
+            "notes": (
+                str(payload.get("notes") or "").strip()[:1000]
+                if "notes" in payload
+                else (prev["notes"] if prev else "")
+            ),
+        }
+
         if existing:
             rec_id = str(existing["id"])
             db.execute(
                 """UPDATE farm_account_aliases
-                      SET status = ?, notes = ?, updated_at = ?
+                      SET app_name = ?, username = ?, display_name = ?, email = ?, added_at = ?,
+                          status = ?, notes = ?, updated_at = ?
                     WHERE id = ?""",
-                (status, notes, ts, rec_id),
+                (
+                    new_vals["app_name"],
+                    new_vals["username"],
+                    new_vals["display_name"],
+                    new_vals["email"],
+                    new_vals["added_at"],
+                    new_vals["status"],
+                    new_vals["notes"],
+                    ts,
+                    rec_id,
+                ),
             )
             created = False
         else:
             rec_id = f"facct-{uuid.uuid4().hex[:12]}"
             db.execute(
                 """INSERT INTO farm_account_aliases
-                   (id, device_id, app_id, account_alias, status, notes, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (rec_id, device_id, app_id, account_alias, status, notes, ts),
+                   (id, device_id, app_id, app_name, account_alias, username, display_name, email, added_at, status, notes, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rec_id,
+                    device_id,
+                    app_id,
+                    new_vals["app_name"],
+                    account_alias,
+                    new_vals["username"],
+                    new_vals["display_name"],
+                    new_vals["email"],
+                    new_vals["added_at"],
+                    new_vals["status"],
+                    new_vals["notes"],
+                    ts,
+                ),
             )
             created = True
+
+        changes: list[dict[str, Any]] = []
+        for field, label in _ACCOUNT_ALIAS_DIFF_FIELDS.items():
+            old_val = "" if prev is None else str(prev.get(field) or "")
+            new_val = str(new_vals[field] or "")
+            if old_val != new_val:
+                changes.append({
+                    "field": field,
+                    "label": label,
+                    "old_value": old_val,
+                    "new_value": new_val,
+                })
+
         row = db.execute("SELECT * FROM farm_account_aliases WHERE id = ?", (rec_id,)).fetchone()
         _record_event_locked(
             db,
             device_id,
             "account_updated",
-            summary=f"Account '{account_alias}' for '{app_id}' marked {status}.",
-            details={"app_id": app_id, "account_alias": account_alias, "status": status, "created": created},
+            summary=f"Account '{account_alias}' for '{new_vals['app_name'] or app_id}' marked {new_vals['status']}.",
+            details={
+                "app_id": app_id,
+                "app_name": new_vals["app_name"],
+                "account_alias": account_alias,
+                "status": new_vals["status"],
+                "created": created,
+                "changes": changes,
+            },
+            actor=actor,
             occurred_at=ts,
         )
     return _row_to_account_alias(row), created
@@ -3298,6 +4318,141 @@ def record_compatibility_result(
     return _row_to_compatibility(row), created
 
 
+def _compare_versions(installed: str, reference: str) -> str:
+    """Compare two version strings numerically by dot-separated segments."""
+    inst = str(installed or "").strip()
+    ref = str(reference or "").strip()
+    if not inst or not ref:
+        return "unknown"
+    inst_norm = inst[1:] if inst[:1].lower() == "v" else inst
+    ref_norm = ref[1:] if ref[:1].lower() == "v" else ref
+    if inst_norm == ref_norm:
+        return "match"
+    m_inst = re.match(r"^(\d+(?:\.\d+)*)(.*)$", inst_norm)
+    m_ref = re.match(r"^(\d+(?:\.\d+)*)(.*)$", ref_norm)
+    if not m_inst or not m_ref:
+        return "unknown"
+    a_nums = [int(p) for p in m_inst.group(1).split(".")]
+    b_nums = [int(p) for p in m_ref.group(1).split(".")]
+    width = max(len(a_nums), len(b_nums))
+    a_pad = a_nums + [0] * (width - len(a_nums))
+    b_pad = b_nums + [0] * (width - len(b_nums))
+    if a_pad < b_pad:
+        return "older"
+    if a_pad > b_pad:
+        return "newer"
+    if m_inst.group(2).strip() == m_ref.group(2).strip():
+        return "match"
+    return "unknown"
+
+
+def _strip_known_pii(text: str, device: dict[str, Any] | None = None) -> str:
+    cleaned = _EMAIL_REDACT_RE.sub("[redacted-email]", str(text or ""))
+    if device:
+        prof = device.get("profile") if isinstance(device.get("profile"), dict) else {}
+        candidates = [
+            device.get("serial"),
+            prof.get("imei"),
+            prof.get("imei_2"),
+            prof.get("phone_number"),
+            prof.get("phone_number_2"),
+            prof.get("primary_account_email"),
+            prof.get("primary_account_display_name"),
+            prof.get("vault_reference"),
+            prof.get("hardware_serial"),
+            prof.get("wifi_mac"),
+            prof.get("bt_mac"),
+            prof.get("order_number"),
+        ]
+        for secret_val in sorted({str(v or "").strip() for v in candidates if len(str(v or "").strip()) >= 3}, key=len, reverse=True):
+            cleaned = cleaned.replace(secret_val, "[redacted]")
+    return cleaned
+
+
+def _enrich_compatibility_drift_and_issue(
+    item: dict[str, Any],
+    *,
+    device: dict[str, Any] | None = None,
+) -> None:
+    inst_ver = str(item.get("installed_version") or "").strip()
+    ref_ver = str(item.get("reference_version") or "").strip()
+    direction = _compare_versions(inst_ver, ref_ver)
+    if direction == "older":
+        message = f"Older version — consider updating. PUMA supports {ref_ver}."
+    elif direction == "newer":
+        message = f"Newer than PUMA supports ({ref_ver}). App updates may break actions."
+    elif direction == "match":
+        message = f"Matches PUMA supported version ({ref_ver})."
+    elif inst_ver and ref_ver:
+        message = f"Version comparison unavailable (installed {inst_ver}, reference {ref_ver})."
+    else:
+        message = ""
+
+    app_name = str(item.get("name") or item.get("app_id") or "App")
+    app_id = str(item.get("app_id") or "")
+    pkg_name = str(item.get("package_name") or "")
+    android_ver = str(item.get("android_version") or (device.get("android_version") if device else "") or "").strip()
+    manufacturer = str(item.get("manufacturer") or (device.get("manufacturer") if device else "") or "").strip()
+    model = str(item.get("model") or (device.get("model") if device else "") or "").strip()
+    env_kind = str(item.get("environment_kind") or (device.get("environment_kind") if device else "") or "unknown").strip()
+    locale = str(item.get("locale") or (device.get("locale") if device else "") or "").strip()
+    cls_id = str(item.get("classification") or "untested")
+    cls_label = str(item.get("classification_label") or cls_id.replace("_", " ").title())
+    prof = (device.get("profile") if device and isinstance(device.get("profile"), dict) else {}) or {}
+
+    if direction in {"older", "newer"}:
+        raw_title = f"[{app_name}] Version compatibility: {inst_ver} vs PUMA supported {ref_ver} (Android {android_ver or 'unknown'})"
+    else:
+        raw_title = f"[{app_name}] Compatibility report: {cls_label} (Android {android_ver or 'unknown'})"
+
+    tested_actions = item.get("tested_actions") if isinstance(item.get("tested_actions"), dict) else {}
+    failed_actions = sorted(
+        k for k, v in tested_actions.items()
+        if isinstance(v, dict) and str(v.get("status") or "").lower() == "fail"
+    )
+    lines = [
+        "### Application",
+        f"- Name: {app_name}",
+        f"- App ID: {app_id}",
+        f"- Package: {pkg_name or 'unknown'}",
+        f"- Installed version: {inst_ver or 'not recorded'}",
+        f"- PUMA supported version: {ref_ver or 'not declared'}",
+        f"- Version drift direction: {direction}",
+        f"- Classification: {cls_label} ({cls_id})",
+        "",
+        "### Device Environment (PII excluded)",
+        f"- Environment kind: {env_kind}",
+        f"- Make / Model: {' '.join(x for x in (manufacturer, model) if x) or 'unknown'}",
+        f"- Android version: {android_ver or 'unknown'}",
+    ]
+    if prof.get("os_build"):
+        lines.append(f"- OS build: {prof['os_build']}")
+    if prof.get("security_patch"):
+        lines.append(f"- Security patch: {prof['security_patch']}")
+    if prof.get("architecture"):
+        lines.append(f"- CPU architecture: {prof['architecture']}")
+    lines.append(f"- Locale: {locale or 'unknown'}")
+    lines.extend([
+        "",
+        "### Test Summary",
+        f"- Supported actions: {int(item.get('supported_action_count') or 0)}",
+        f"- Tested actions: {int(item.get('tested_action_count') or 0)}",
+        f"- Passed actions: {int(item.get('passed_action_count') or 0)}",
+    ])
+    if failed_actions:
+        lines.append(f"- Failed actions: {', '.join(failed_actions)}")
+    if message:
+        lines.extend(["", "### Notes", message])
+    diag_summary = str(item.get("last_diagnostic_summary") or "").strip()
+    if diag_summary:
+        lines.append(f"Diagnostic summary: {diag_summary}")
+
+    item["version_drift_direction"] = direction
+    item["version_drift_message"] = message
+    item["upstream_issue_title"] = _strip_known_pii(raw_title, device)
+    item["upstream_issue_body"] = _strip_known_pii("\n".join(lines), device)
+
+
 def list_compatibility_matrix(
     device_id: str = "",
     *,
@@ -3325,7 +4480,13 @@ def list_compatibility_matrix(
                 f"SELECT * FROM farm_app_compatibility {where_sql} ORDER BY app_id ASC, device_id ASC",
                 params,
             ).fetchall()
+            dev_map = {
+                str(r["id"]): _row_to_device(r)
+                for r in db.execute("SELECT * FROM farm_devices").fetchall()
+            }
         entries = [_row_to_compatibility(r) for r in rows]
+        for entry in entries:
+            _enrich_compatibility_drift_and_issue(entry, device=dev_map.get(entry["device_id"]))
         return {
             "device_id": "",
             "checked_at": _iso_utc(),
@@ -3456,6 +4617,7 @@ def list_compatibility_matrix(
                 "in_inventory": installed is not None,
                 "updated_at": "",
             }
+        _enrich_compatibility_drift_and_issue(item, device=device)
         entries.append(item)
 
     full_summary = summarize_classifications(entries)
@@ -4164,6 +5326,348 @@ def refresh_device_readiness(
         "clock": clock_info,
         "preparation_notes": prep_notes,
         "refreshed_at": ts,
+    }
+
+
+def _screenshots_root():
+    from pathlib import Path
+
+    return (Path(wb.DATA) / "farm-screenshots").resolve()
+
+
+def _safe_path_segment(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "").strip()).strip("._")
+    if not cleaned or cleaned in {".", ".."}:
+        return "device"
+    return cleaned[:80]
+
+
+def _is_valid_png(data: bytes) -> bool:
+    return isinstance(data, (bytes, bytearray)) and data.startswith(_PNG_SIGNATURE) and len(data) > len(_PNG_SIGNATURE)
+
+
+def _row_to_screenshot(row: sqlite3.Row) -> dict[str, Any]:
+    shot_id = str(row["id"])
+    return {
+        "id": shot_id,
+        "device_id": str(row["device_id"]),
+        "file_path": str(row["file_path"]),
+        "sha256": str(row["sha256"]),
+        "byte_size": int(row["byte_size"] or 0),
+        "content_type": str(row["content_type"] or "image/png"),
+        "captured_at": str(row["captured_at"] or ""),
+        "url": f"/api/farm/screenshots/{shot_id}",
+    }
+
+
+def capture_device_screenshot(
+    device_id: str,
+    *,
+    save: bool = False,
+    preview_mode: bool = False,
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Passively capture a PNG screenshot via ``adb -s <serial> exec-out screencap -p``."""
+    device = get_device(device_id)
+    if wb.PREVIEW_ONLY or preview_mode:
+        return {
+            "available": False,
+            "reason": "preview_mode",
+            "message": "Live screenshots are disabled in demonstration mode.",
+            "device_id": device["id"],
+        }
+    if device["archived"]:
+        return {
+            "available": False,
+            "reason": "archived",
+            "message": "Device is archived; restore it before capturing a screenshot.",
+            "device_id": device["id"],
+        }
+    if device["details"].get("is_synthetic"):
+        return {
+            "available": False,
+            "reason": "synthetic",
+            "message": "Live screenshots are not available for synthetic fixtures.",
+            "device_id": device["id"],
+        }
+    serial = str(device.get("serial") or "").strip()
+    if not serial:
+        return {
+            "available": False,
+            "reason": "no_serial",
+            "message": "Device has no ADB serial configured.",
+            "device_id": device["id"],
+        }
+    if device["availability"] == "offline":
+        return {
+            "available": False,
+            "reason": "offline",
+            "message": "Device is offline; reconnect before capturing a screenshot.",
+            "device_id": device["id"],
+        }
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        return {
+            "available": False,
+            "reason": "adb_unavailable",
+            "message": "ADB was not found on PATH.",
+            "device_id": device["id"],
+        }
+    try:
+        proc = subprocess.run(
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        return {
+            "available": False,
+            "reason": "offline",
+            "message": f"Screenshot capture failed: {err}",
+            "device_id": device["id"],
+        }
+    if proc.returncode != 0:
+        return {
+            "available": False,
+            "reason": "capture_failed",
+            "message": "ADB screencap returned a non-zero exit status.",
+            "device_id": device["id"],
+        }
+    png_bytes = bytes(proc.stdout or b"")
+    if not _is_valid_png(png_bytes):
+        return {
+            "available": False,
+            "reason": "invalid_png",
+            "message": "Captured output was not a valid PNG image.",
+            "device_id": device["id"],
+        }
+
+    digest = hashlib.sha256(png_bytes).hexdigest()
+    byte_size = len(png_bytes)
+    ts = _iso_utc()
+    if not save:
+        return {
+            "available": True,
+            "device_id": device["id"],
+            "saved": False,
+            "screenshot_id": "",
+            "sha256": digest,
+            "byte_size": byte_size,
+            "content_type": "image/png",
+            "captured_at": ts,
+            "png_bytes": png_bytes,
+        }
+
+    shot_id = f"fshot-{uuid.uuid4().hex[:12]}"
+    safe_id = _safe_path_segment(device["id"])
+    root = _screenshots_root()
+    device_dir = (root / safe_id).resolve()
+    try:
+        device_dir.relative_to(root)
+    except ValueError as err:
+        raise PermissionError("Invalid screenshot directory path.") from err
+    device_dir.mkdir(parents=True, exist_ok=True)
+    target = (device_dir / f"{shot_id}.png").resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as err:
+        raise PermissionError("Invalid screenshot target path.") from err
+    target.write_bytes(png_bytes)
+    rel_path = f"{safe_id}/{shot_id}.png"
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        db.execute(
+            """INSERT INTO farm_screenshots
+               (id, device_id, file_path, sha256, byte_size, content_type, captured_at)
+               VALUES (?, ?, ?, ?, ?, 'image/png', ?)""",
+            (shot_id, device["id"], rel_path, digest, byte_size, ts),
+        )
+        _record_event_locked(
+            db,
+            device["id"],
+            "screenshot_captured",
+            summary=f"Captured screenshot {shot_id} ({byte_size} bytes, SHA-256 {digest[:12]}).",
+            details={
+                "screenshot_id": shot_id,
+                "sha256": digest,
+                "byte_size": byte_size,
+                "saved": True,
+            },
+            actor=actor,
+            occurred_at=ts,
+        )
+
+    return {
+        "available": True,
+        "device_id": device["id"],
+        "saved": True,
+        "screenshot_id": shot_id,
+        "sha256": digest,
+        "byte_size": byte_size,
+        "content_type": "image/png",
+        "captured_at": ts,
+        "url": f"/api/farm/screenshots/{shot_id}",
+        "png_bytes": png_bytes,
+    }
+
+
+def list_device_screenshots(device_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    bounded = max(1, min(200, int(limit or 50)))
+    with wb.transaction() as db:
+        ensure_schema(db)
+        _require_device_row(db, device_id)
+        rows = db.execute(
+            """SELECT * FROM farm_screenshots
+                WHERE device_id = ?
+                ORDER BY captured_at DESC, rowid DESC
+                LIMIT ?""",
+            (device_id, bounded),
+        ).fetchall()
+    return [_row_to_screenshot(r) for r in rows]
+
+
+def get_screenshot_file(shot_id: str) -> tuple[dict[str, Any], bytes]:
+    sid = str(shot_id or "").strip()
+    if not sid:
+        raise ValueError("Screenshot ID is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM farm_screenshots WHERE id = ?", (sid,)).fetchone()
+    if not row:
+        raise LookupError(f"Screenshot '{sid}' was not found.")
+    meta = _row_to_screenshot(row)
+    root = _screenshots_root()
+    candidate = (root / meta["file_path"]).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as err:
+        raise PermissionError("Screenshot path escapes storage root.") from err
+    if not candidate.is_file():
+        raise LookupError(f"Screenshot file for '{sid}' is missing on disk.")
+    return meta, candidate.read_bytes()
+
+
+def _row_to_host(row: sqlite3.Row) -> dict[str, Any]:
+    caps = json.loads(row["capabilities_json"] or "[]")
+    return {
+        "id": str(row["id"]),
+        "name": str(row["name"]),
+        "platform": str(row["platform"] or "windows"),
+        "endpoint_url": str(row["endpoint_url"] or ""),
+        "status": str(row["status"] or "planned"),
+        "capabilities": list(caps) if isinstance(caps, list) else [],
+        "notes": str(row["notes"] or ""),
+        "builtin": bool(row["builtin"]),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _validate_host_endpoint_url(raw_url: str) -> str:
+    url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    if len(url) > 300:
+        raise ValueError("endpoint_url must be 300 characters or fewer.")
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in VALID_HOST_URL_SCHEMES:
+        raise ValueError(
+            f"Unsupported endpoint_url scheme {scheme!r}. Allowed schemes: {', '.join(VALID_HOST_URL_SCHEMES)}."
+        )
+    if not parsed.netloc:
+        raise ValueError("endpoint_url must include a host.")
+    return url
+
+
+def list_hosts() -> list[dict[str, Any]]:
+    with wb.transaction() as db:
+        ensure_schema(db)
+        rows = db.execute("SELECT * FROM farm_hosts ORDER BY builtin DESC, name ASC").fetchall()
+    return [_row_to_host(r) for r in rows]
+
+
+def upsert_host(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    if not isinstance(payload, dict):
+        raise ValueError("Host payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
+
+    raw_id = str(payload.get("id") or "").strip()
+    host_id = raw_id or f"host-{uuid.uuid4().hex[:12]}"
+    if len(host_id) > 80 or not re.fullmatch(r"[A-Za-z0-9._:-]+", host_id):
+        raise ValueError("Host ID must contain only letters, numbers, '.', '_', ':', or '-'.")
+    name = str(payload.get("name") or "").strip()[:120]
+    if not name:
+        raise ValueError("name is required.")
+    platform = str(payload.get("platform") or "windows").strip().lower()[:40]
+    if not platform:
+        raise ValueError("platform is required.")
+    status = str(payload.get("status") or "planned").strip().lower()
+    if status not in VALID_HOST_STATUSES:
+        raise ValueError(f"Unsupported host status {status!r}. Choose one of: {', '.join(VALID_HOST_STATUSES)}.")
+    endpoint_url = _validate_host_endpoint_url(str(payload.get("endpoint_url") or ""))
+    raw_caps = payload.get("capabilities")
+    if raw_caps is None:
+        caps: list[str] = []
+    elif isinstance(raw_caps, list):
+        caps = sorted({str(c).strip()[:60] for c in raw_caps if str(c).strip()})
+    else:
+        raise ValueError("capabilities must be a list of strings.")
+    notes = str(payload.get("notes") or "").strip()[:1000]
+    ts = _iso_utc()
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        existing = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (host_id,)).fetchone()
+        if existing:
+            db.execute(
+                """UPDATE farm_hosts
+                      SET name = ?, platform = ?, endpoint_url = ?, status = ?,
+                          capabilities_json = ?, notes = ?, updated_at = ?
+                    WHERE id = ?""",
+                (name, platform, endpoint_url, status, _canonical_json(caps), notes, ts, host_id),
+            )
+            created = False
+        else:
+            db.execute(
+                """INSERT INTO farm_hosts
+                   (id, name, platform, endpoint_url, status, capabilities_json, notes, builtin, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                (host_id, name, platform, endpoint_url, status, _canonical_json(caps), notes, ts, ts),
+            )
+            created = True
+        row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (host_id,)).fetchone()
+    return _row_to_host(row), created
+
+
+def list_farm_timezones() -> dict[str, Any]:
+    """Return offline-safe IANA timezone list using ``puma_canvas.timezones``."""
+    fallback = [
+        {"id": "Europe/London", "label": "Europe/London (UK — GMT/BST)", "group": "Common"},
+        {"id": "UTC", "label": "UTC (Coordinated Universal Time)", "group": "Common"},
+    ]
+    default_tz = "Europe/London"
+    source = "offline_fallback"
+    items: list[dict[str, str]]
+    try:
+        from puma_canvas import timezones as canvas_tz
+
+        default_tz = str(getattr(canvas_tz, "DEFAULT_TIMEZONE", "Europe/London") or "Europe/London")
+        loaded = list(canvas_tz.list_timezones() or [])
+        if loaded:
+            items = loaded
+            source = "puma_canvas.timezones"
+        else:
+            items = fallback
+    except Exception:
+        items = fallback
+    return {
+        "default": default_tz,
+        "source": source,
+        "count": len(items),
+        "timezones": items,
     }
 
 

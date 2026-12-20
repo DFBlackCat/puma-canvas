@@ -121,8 +121,8 @@ const PRACTITIONER_VERDICT_DIM_META = {
 };
 
 const LIFECYCLE_EVENT_LABELS = {
-  snapshot_restored: "Snapshot restored",
-  epoch_started: "Epoch started",
+  snapshot_restored: "Phone state restored",
+  epoch_started: "Baseline started",
   clock_measured: "Clock measured",
   provisioning_started: "Provisioning started",
   provisioning_verified: "Provisioning verified",
@@ -302,7 +302,7 @@ function renderLifecycleChainHtml(events, esc, formatTs) {
       <div class="ov-chain-item" style="padding:6px 8px;display:flex;flex-direction:column;gap:3px;">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span class="ov-pill is-${tone}">${esc(label)}</span>
-          ${epochId ? `<span class="ov-hash-mono" style="font-size:11px;" title="Epoch: ${esc(epochId)}">${esc(epochId.slice(0, 14))}${epochId.length > 14 ? "…" : ""}</span>` : ""}
+          ${epochId ? `<span class="ov-hash-mono" style="font-size:11px;" title="Phone baseline: ${esc(epochId)}">${esc(epochId.slice(0, 14))}${epochId.length > 14 ? "…" : ""}</span>` : ""}
           <span class="ov-pill is-${hasOff ? "good" : "warn"}" title="${esc(hasOff ? "Host-to-device clock offset" : (ev?.clock_measurement_error || "Clock offset unavailable"))}">${esc(offText)}</span>
         </div>
         ${tsLabel ? `<div class="ov-kv-muted" style="font-size:11px;">${esc(tsLabel)}</div>` : ""}
@@ -383,18 +383,63 @@ function bindInspectorDelegatedEvents(el) {
     const target = ev.target;
     if (!target || typeof target.closest !== "function") return;
     const copyBtn = target.closest("[data-ov-copy-sha]");
-    if (!copyBtn) return;
-    const fullSha = String(copyBtn.getAttribute("data-ov-copy-sha") || "").trim();
-    if (!fullSha) return;
-    const done = () => {
-      const prev = copyBtn.textContent;
-      copyBtn.textContent = "Copied";
-      setTimeout(() => {
-        if (copyBtn.textContent === "Copied") copyBtn.textContent = prev || "Copy";
-      }, 1200);
-    };
-    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      navigator.clipboard.writeText(fullSha).then(done).catch(() => {});
+    if (copyBtn) {
+      const fullSha = String(copyBtn.getAttribute("data-ov-copy-sha") || "").trim();
+      if (!fullSha) return;
+      const done = () => {
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copyBtn.textContent === "Copied") copyBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(fullSha).then(done).catch(() => {});
+      }
+      return;
+    }
+
+    const prettyBtn = target.closest("[data-ov-pretty-json]");
+    if (prettyBtn) {
+      const viewer = prettyBtn.closest("[data-ov-value-viewer]") || el;
+      const pre = viewer && typeof viewer.querySelector === "function" ? viewer.querySelector("#ov-insp-json") : null;
+      if (!pre) return;
+      const rawText = String(pre.textContent || "");
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return;
+      }
+      const mode = String(pre.getAttribute("data-ov-json-mode") || "pretty");
+      if (mode === "compact") {
+        pre.textContent = JSON.stringify(parsed, null, 2);
+        pre.setAttribute("data-ov-json-mode", "pretty");
+        prettyBtn.setAttribute("aria-pressed", "true");
+      } else {
+        pre.textContent = JSON.stringify(parsed);
+        pre.setAttribute("data-ov-json-mode", "compact");
+        prettyBtn.setAttribute("aria-pressed", "false");
+      }
+      return;
+    }
+
+    const copyJsonBtn = target.closest("[data-ov-copy-json]");
+    if (copyJsonBtn) {
+      const viewer = copyJsonBtn.closest("[data-ov-value-viewer]") || el;
+      const pre = viewer && typeof viewer.querySelector === "function" ? viewer.querySelector("#ov-insp-json") : null;
+      const payload = String(pre?.textContent || "");
+      if (!payload) return;
+      const done = () => {
+        const prev = copyJsonBtn.textContent;
+        copyJsonBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copyJsonBtn.textContent === "Copied") copyJsonBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(payload).then(done).catch(() => {});
+      }
     }
   });
 }
@@ -802,6 +847,25 @@ function originChipFromKey(originKey) {
 
 function renderNull(text = "null", esc = fallbackEsc) {
   return `<span class="ov-null-val">${esc(text)}</span>`;
+}
+
+export function formatInspectorParamValue(v, esc = fallbackEsc) {
+  if (v === null || v === undefined) {
+    return renderNull("<NULL>", esc);
+  }
+  if (v === "") {
+    return `<span class="ov-empty-str" data-ov-empty-str="1" style="color:var(--ov-text-muted);font-family:var(--ov-font-mono);font-size:11.5px;">${esc('"" (empty string, 0 bytes)')}</span>`;
+  }
+  if (typeof v === "boolean") {
+    return `<span class="ov-bool-val">${v ? "true" : "false"}</span>`;
+  }
+  if (typeof v === "number") {
+    return `<span class="ov-num-val">${esc(String(v))}</span>`;
+  }
+  if (typeof v === "object") {
+    return esc(JSON.stringify(v));
+  }
+  return esc(String(v));
 }
 
 function renderRelationButton({ esc, rel, directionArrow, entriesById, deviceLabelById, eff }) {
@@ -1420,19 +1484,19 @@ export function renderInspector(opts = {}) {
           <span class="ov-kv-section-title">Current parameters</span>
         </div>
         ${keys.length ? keys.map((k) => {
-          const v = params[k];
-          const valHtml = (v === null || v === undefined || v === "")
-            ? renderNull("null", esc)
-            : esc(typeof v === "object" ? JSON.stringify(v) : String(v));
+          const valHtml = formatInspectorParamValue(params[k], esc);
           return `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
         }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`}
       </section>
-      <section class="ov-kv-section">
+      <section class="ov-kv-section" data-ov-value-viewer="1">
         <div class="ov-kv-section-head">
           <span class="ov-kv-section-title">Read-only JSON data</span>
-          <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1">Copy JSON</button>
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            <button type="button" class="ov-btn ov-btn-xs" data-ov-pretty-json="1" aria-pressed="true" title="Toggle formatted or compact JSON">Pretty JSON</button>
+            <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1" title="Copy JSON payload">Copy</button>
+          </span>
         </div>
-        <pre class="ov-json-pre" id="ov-insp-json">${esc(prettyJson)}</pre>
+        <pre class="ov-json-pre" id="ov-insp-json" data-ov-json-mode="pretty">${esc(prettyJson)}</pre>
       </section>
     `;
   } else if (activeTab === "lineage") {

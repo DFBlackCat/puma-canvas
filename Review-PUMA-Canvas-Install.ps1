@@ -134,7 +134,9 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/journal/session-tree.js','canvas/ui/journal/session-bind.js',
         'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
         'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
-        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
+        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html',
+        'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',
+        'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 if ($evidence.canvas_source_receipt_scope -ceq 'source_manifest_all_canvas_files') {
     $runtime += 'docs/puma_app_capabilities.json'

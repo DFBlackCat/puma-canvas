@@ -6,6 +6,7 @@ import { createRunOverlay } from "/modules/run-overlay.js";
 import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
 import { createJournalWorkspace } from "/modules/journal-workspace.js";
 import { createFarmWorkspace } from "/modules/farm-workspace.js";
+import { createHomeLaunchpad, readShowHomePreference } from "/modules/home-launchpad.js";
 import { createSyntheticDrawer } from "/modules/synthetic-drawer.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
 import { createRecorderControls } from "/modules/recorder-controls.js";
@@ -267,6 +268,7 @@ const stoppedRunIds = new Set();
 const announcedBlueprintComplete = new Set();
 let enterSelectGroupMode = () => {};
 let exitSelectGroupMode = () => {};
+let homeLaunchpad = null;
 const reviewValidationSnapshots = new WeakMap();
 let latestAuthoringCheck = null;
 
@@ -377,7 +379,7 @@ function showDraftRecoveryBanner(draft) {
   banner.querySelector("[data-draft-recover]")?.addEventListener("click", () => {
     hideDraftRecoveryBanner();
     const scn = draft.scenario;
-    if (state.workspaceMode === "journal") setWorkspaceMode("build");
+    if (state.workspaceMode !== "build") setWorkspaceMode("build");
     resetPlanProjection();
     state.undoStack = [];
     state.redoStack = [];
@@ -1213,8 +1215,29 @@ function syncJournalChrome() {
   try { journalWorkspace?.syncChrome?.(); } catch {}
 }
 
+function normalizeWorkspaceMode(mode) {
+  const raw = String(mode || "").trim().toLowerCase();
+  if (raw === "home") return "home";
+  if (raw === "journal") return "journal";
+  if (raw === "farm") return "farm";
+  return "build";
+}
+
+function resolveInitialWorkspaceMode() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const raw = String(params.get("mode") || "").trim().toLowerCase();
+    if (raw === "home") return "home";
+    if (raw === "farm") return "farm";
+    if (raw === "journal") return "journal";
+    if (raw === "build" || raw === "canvas") return "build";
+  } catch { /* ignore URL parsing errors */ }
+  return readShowHomePreference() ? "home" : "build";
+}
+
 function setWorkspaceMode(mode) {
-  const target = mode === "journal" ? "journal" : mode === "farm" ? "farm" : "build";
+  const target = normalizeWorkspaceMode(mode);
+  const isHome = target === "home";
   const isBuild = target === "build";
   const isJournal = target === "journal";
   const isFarm = target === "farm";
@@ -1223,11 +1246,17 @@ function setWorkspaceMode(mode) {
   const buildWorkspace = $(".ic-workspace");
   const scenarioBar = $("#scenario-top-controls") || $(".ic-top-controls");
   const boardTools = $("#board-tools") || $(".ic-board-tools");
+  const homeMount = $("#home-workspace");
   const journalMount = $("#journal-workspace");
   const farmMount = $("#farm-workspace");
   if (buildWorkspace) buildWorkspace.hidden = !isBuild;
   if (scenarioBar) scenarioBar.hidden = !isBuild;
   if (boardTools) boardTools.hidden = !isBuild;
+  if (homeMount) {
+    if (!isHome) homeLaunchpad?.close?.();
+    homeMount.hidden = !isHome;
+    if (isHome) homeLaunchpad?.syncTheme?.();
+  }
   if (journalMount) {
     if (!isJournal) journalWorkspace?.close?.();
     journalMount.hidden = !isJournal;
@@ -1239,18 +1268,20 @@ function setWorkspaceMode(mode) {
   }
   const brandMark = $("#masthead-brand-mark");
   const farmMark = $("#masthead-farm-mark");
+  const homeMark = $("#masthead-home-mark");
   const brandName = $("#masthead-brand-name");
   if (brandMark) {
-    brandMark.hidden = isFarm;
-    if (!isFarm) {
+    brandMark.hidden = isFarm || isHome;
+    if (!isFarm && !isHome) {
       brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
       brandMark.setAttribute("width", isJournal ? "1590" : "745");
       brandMark.setAttribute("height", isJournal ? "666" : "401");
     }
   }
   if (farmMark) farmMark.toggleAttribute("hidden", !isFarm);
+  if (homeMark) homeMark.toggleAttribute("hidden", !isHome);
   if (brandName) {
-    brandName.textContent = isJournal ? "PUMA Journal" : isFarm ? "PUMA Farm" : "PUMA Canvas";
+    brandName.textContent = isHome ? "PUMA Home" : isJournal ? "PUMA Journal" : isFarm ? "PUMA Farm" : "PUMA Canvas";
   }
   for (const btn of $$("[data-workspace-mode]")) {
     const active = btn.dataset.workspaceMode === target;
@@ -1268,6 +1299,15 @@ function setWorkspaceMode(mode) {
       renderCanvas();
     });
   }
+}
+
+function openWorkspaceMode(mode, opts = {}) {
+  const target = normalizeWorkspaceMode(mode);
+  setWorkspaceMode(target);
+  if (target === "home") void homeLaunchpad?.open?.(opts);
+  else if (target === "journal") void journalWorkspace?.open?.(opts);
+  else if (target === "farm") void farmWorkspace?.open?.(opts);
+  return target;
 }
 
 function matchesOrigin(app) {
@@ -2207,7 +2247,7 @@ const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, register
 });
 
 function applyLoadedScenario(scn, {draft = false} = {}) {
-  if (state.workspaceMode === "journal") setWorkspaceMode("build");
+  if (state.workspaceMode !== "build") setWorkspaceMode("build");
   rememberView();
   resetPlanProjection();
   // Undo belongs to one draft. Never insert a prior scenario into this ID.
@@ -2307,6 +2347,18 @@ const farmWorkspace = createFarmWorkspace({
     }
     if (typeof renderCanvas === "function") renderCanvas();
   },
+});
+
+homeLaunchpad = createHomeLaunchpad({
+  $,
+  state,
+  api,
+  esc,
+  onOpenWorkspace: (mode, opts) => openWorkspaceMode(mode, opts),
+  onOpenFarmTab: (tab) => openWorkspaceMode("farm", tab ? { tab } : {}),
+  onOpenCanvas: () => openWorkspaceMode("build"),
+  onOpenJournal: (opts) => openWorkspaceMode("journal", opts),
+  onOpenSettings: () => openAboutModal(),
 });
 
 const syntheticDrawer = createSyntheticDrawer({
@@ -2689,7 +2741,7 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
-    const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm";
+    const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm" || state.workspaceMode === "home";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
       if (inJournal) return;
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
@@ -2864,11 +2916,7 @@ function setupEvents() {
       const modeBtn = e.target.closest("[data-suite-mode]");
       if (modeBtn) {
         suitePopup.dismiss(false);
-        const rawMode = modeBtn.dataset.suiteMode;
-        const mode = rawMode === "journal" ? "journal" : rawMode === "farm" ? "farm" : "build";
-        setWorkspaceMode(mode);
-        if (mode === "journal") void journalWorkspace?.open?.();
-        if (mode === "farm") void farmWorkspace?.open?.();
+        openWorkspaceMode(modeBtn.dataset.suiteMode);
         return;
       }
       const settingsBtn = e.target.closest("[data-open-settings-tab]");
@@ -2884,16 +2932,11 @@ function setupEvents() {
   }
   for (const modeBtn of $$("#workspace-mode-switch [data-workspace-mode]")) {
     modeBtn.addEventListener("click", () => {
-      const rawMode = modeBtn.dataset.workspaceMode;
-      const mode = rawMode === "journal" ? "journal" : rawMode === "farm" ? "farm" : "build";
-      setWorkspaceMode(mode);
-      if (mode === "journal") void journalWorkspace?.open?.();
-      if (mode === "farm") void farmWorkspace?.open?.();
+      openWorkspaceMode(modeBtn.dataset.workspaceMode);
     });
   }
   $("#build-rec-chip")?.addEventListener("click", () => {
-    setWorkspaceMode("journal");
-    void journalWorkspace?.open?.({ tab: "sessions" });
+    openWorkspaceMode("journal", { tab: "sessions" });
   });
   window.addEventListener("storage", (e) => {
     if (e.key === STACK_LINKS_KEY) renderSuiteSwitcherLinks();
@@ -3250,7 +3293,7 @@ async function boot() {
     bindRecorder();
     bindSoundControls();
     renderSuiteSwitcherLinks();
-    setWorkspaceMode("build");
+    openWorkspaceMode(resolveInitialWorkspaceMode());
     const legacyRunsBadge = $("#runs-review-badge");
     if (legacyRunsBadge && typeof MutationObserver === "function") {
       new MutationObserver(() => syncJournalChrome()).observe(legacyRunsBadge, {

@@ -32,7 +32,7 @@ import {
 } from "/journal/shell.js";
 import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
 import { computeVisibleColumns, getMinColWidth, renderGrid as renderGridView } from "/journal/grid.js";
-import { renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
+import { neutralizeFormulaCell, renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
 import { renderSessionTree } from "/journal/session-tree.js";
 import {
   buildStartSessionModalHtml,
@@ -700,20 +700,21 @@ export function createJournalWorkspace({
 
   function buildCopySummaryText(entry) {
     if (!entry) return "";
+    const safeCell = (v) => neutralizeFormulaCell(v);
     const parts = [
-      `${displayId(entry)} — ${effActivity(entry) || entry.action_label || "Activity"}`,
-      `Phone: ${entry.device_display_label || entry.device_label || entry.device_id || "Unknown"}`,
-      `App: ${entry.app_name || entry.app_id || "None"}`,
+      `${safeCell(displayId(entry))} — ${safeCell(effActivity(entry) || entry.action_label || "Activity")}`,
+      `Phone: ${safeCell(entry.device_display_label || entry.device_label || entry.device_id || "Unknown")}`,
+      `App: ${safeCell(entry.app_name || entry.app_id || "None")}`,
       `Date & time (Journal): ${formatPractitionerTimestamp(entry.started_at || entry.recorded_at, getDisplayTimezone())}`,
     ];
     if (entry.device_reported_at) {
-      parts.push(`Phone date & time: ${entry.device_reported_at}${entry.device_timezone ? ` (${entry.device_timezone})` : ""}`);
+      parts.push(`Phone date & time: ${safeCell(entry.device_reported_at)}${entry.device_timezone ? ` (${safeCell(entry.device_timezone)})` : ""}`);
     }
-    parts.push(`Execution: ${entry.run_outcome || "unknown"} | Verdict: ${OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry)}`);
+    parts.push(`Execution: ${safeCell(entry.run_outcome || "unknown")} | Verdict: ${safeCell(OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry))}`);
     const note = effNote(entry);
-    if (note) parts.push(`Note: ${note}`);
+    if (note) parts.push(`Note: ${safeCell(note)}`);
     const files = (Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [])
-      .map((r) => r?.filename || (r?.path ? fileBasename(r.path) : ""))
+      .map((r) => safeCell(r?.filename || (r?.path ? fileBasename(r.path) : "")))
       .filter(Boolean);
     if (files.length) parts.push(`Evidence: ${files.join(", ")}`);
     return parts.join("\n");
@@ -2319,9 +2320,13 @@ export function createJournalWorkspace({
       stateLabel: (entry) => statePillInfo(entry)?.label || entry?.run_outcome || "",
     });
     if (!tsv) return false;
+    const safeTsv = tsv
+      .split("\n")
+      .map((line) => line.split("\t").map((cell) => neutralizeFormulaCell(cell, { stripControlWhitespace: true })).join("\t"))
+      .join("\n");
     const count = rowsToCopy.length;
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(tsv)
+      navigator.clipboard.writeText(safeTsv)
         .then(() => notify(`Copied ${count} ${count === 1 ? "row" : "rows"} as TSV.`))
         .catch(() => notify("Clipboard unavailable.", true));
     } else {

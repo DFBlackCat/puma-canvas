@@ -43,77 +43,77 @@ dialog.ov-modal,
 dialog.ov-modal[data-journal-theme="light"] {
   color-scheme: light;
 
-  /* Core Surfaces (exact from journal-ui-contract.json) */
-  --ov-bg-base: #f4f6f9;
-  --ov-bg-surface: #ffffff;
-  --ov-bg-elevated: #f8fafc;
-  --ov-bg-subtle: #eef2f6;
-  --ov-bg-hover: #e6ecf3;
-  --ov-bg-active: #dce5f0;
-  --ov-bg-selected: #e8f1fb;
-  --ov-bg-input: #ffffff;
-  --ov-bg-scrim: rgba(15, 23, 42, 0.56);
-  --ov-bg-paper: #ffffff;
+  /* Core Surfaces (harmonised with --puma-* Sanzo Wada + IDE-neutral tokens) */
+  --ov-bg-base: var(--puma-bg-base, #f4f6f8);
+  --ov-bg-surface: var(--puma-bg-surface, #ffffff);
+  --ov-bg-elevated: var(--puma-bg-elevated, #f8f9fb);
+  --ov-bg-subtle: var(--puma-bg-subtle, #edf0f3);
+  --ov-bg-hover: var(--puma-bg-hover, #e5eaef);
+  --ov-bg-active: var(--puma-bg-active, #dce3ea);
+  --ov-bg-selected: var(--puma-bg-selected, #e8f1fb);
+  --ov-bg-input: var(--puma-bg-input, #ffffff);
+  --ov-bg-scrim: var(--puma-bg-scrim, rgba(26, 36, 43, 0.50));
+  --ov-bg-paper: var(--puma-bg-paper, #ffffff);
 
   /* Borders */
-  --ov-border: #d0d7de;
-  --ov-border-strong: #9aa5b4;
-  --ov-border-control: #8b98a8;
-  --ov-focus-ring: #1d4ed8;
+  --ov-border: var(--puma-border, #d2dae1);
+  --ov-border-strong: var(--puma-border-strong, #aebbc6);
+  --ov-border-control: var(--puma-border-control, #75828c);
+  --ov-focus-ring: var(--puma-focus-ring, #0057ba);
 
-  /* Typography Ink (WCAG AA >= 4.5:1 on #ffffff / #f8fafc) */
-  --ov-text-primary: #17202a;
-  --ov-text-secondary: #334155;
-  --ov-text-muted: #4f5d70;
-  --ov-text-muted-selected: #283f5e;
-  --ov-text-disabled: #576577;
+  /* Typography Ink (WCAG AA >= 4.5:1 on #ffffff / #f8f9fb) */
+  --ov-text-primary: var(--puma-text-primary, #1a242b);
+  --ov-text-secondary: var(--puma-text-secondary, #34454c);
+  --ov-text-muted: var(--puma-text-muted, #4d5f66);
+  --ov-text-muted-selected: var(--puma-text-muted-selected, #223d5a);
+  --ov-text-disabled: var(--puma-text-disabled, #52636b);
 
-  /* Semantic Accents (exact from journal-ui-contract.json) */
-  --ov-accent: #1d4ed8;
-  --ov-accent-strong: #2563eb;
-  --ov-accent-btn-bg: #1d4ed8;
-  --ov-accent-strong-hover: #1e40af;
-  --ov-accent-ink: #ffffff;
-  --ov-accent-soft: rgba(29, 78, 216, 0.12);
-  --ov-accent-pill-bg: #eff6ff;
-  --ov-accent-border: #93c5fd;
+  /* Semantic Accents (Sanzo Wada Helvetia Blue + Salvia Blue) */
+  --ov-accent: var(--puma-accent, #0057ba);
+  --ov-accent-strong: var(--puma-accent-strong, #0057ba);
+  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #0057ba);
+  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #004596);
+  --ov-accent-ink: var(--puma-accent-ink, #ffffff);
+  --ov-accent-soft: var(--puma-accent-soft, rgba(0, 87, 186, 0.11));
+  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #edf4fc);
+  --ov-accent-border: var(--puma-accent-border, #96bfe6);
 
-  --ov-good: #166534;
-  --ov-green: #166534;
-  --ov-green-bg: rgba(22, 101, 52, 0.10);
-  --ov-green-pill-bg: #f0fdf4;
-  --ov-green-border: #86efac;
+  --ov-good: var(--puma-good, #184e3d);
+  --ov-green: var(--puma-good, #184e3d);
+  --ov-green-bg: var(--puma-good-bg, rgba(65, 119, 119, 0.12));
+  --ov-green-pill-bg: var(--puma-good-pill-bg, #edf5f1);
+  --ov-green-border: var(--puma-good-border, #9fc2b2);
 
-  --ov-warn: #92400e;
-  --ov-amber: #92400e;
-  --ov-amber-bg: rgba(146, 64, 14, 0.10);
-  --ov-amber-pill-bg: #fffbeb;
-  --ov-amber-border: #fcd34d;
+  --ov-warn: var(--puma-warn, #7a4a06);
+  --ov-amber: var(--puma-warn, #7a4a06);
+  --ov-amber-bg: var(--puma-warn-bg, rgba(122, 74, 6, 0.10));
+  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #fdf5e6);
+  --ov-amber-border: var(--puma-warn-border, #d9b06a);
 
-  --ov-bad: #b91c1c;
-  --ov-red: #b91c1c;
-  --ov-red-bg: rgba(185, 28, 28, 0.10);
-  --ov-red-pill-bg: #fef2f2;
-  --ov-red-border: #fca5a5;
+  --ov-bad: var(--puma-bad, #9b1c26);
+  --ov-red: var(--puma-bad, #9b1c26);
+  --ov-red-bg: var(--puma-bad-bg, rgba(155, 28, 38, 0.10));
+  --ov-red-pill-bg: var(--puma-bad-pill-bg, #fdf0f0);
+  --ov-red-border: var(--puma-bad-border, #dba0a4);
 
-  --ov-violet: #6d28d9;
-  --ov-violet-bg: rgba(109, 40, 217, 0.10);
-  --ov-violet-pill-bg: #f5f3ff;
-  --ov-violet-border: #c4b5fd;
+  --ov-violet: var(--puma-violet, #5a3a7a);
+  --ov-violet-bg: var(--puma-violet-bg, rgba(90, 58, 122, 0.10));
+  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #f4f0f8);
+  --ov-violet-border: var(--puma-violet-border, #c2b2d4);
 
-  --ov-slate: #334155;
-  --ov-slate-bg: rgba(51, 65, 85, 0.08);
-  --ov-slate-pill-bg: #f1f5f9;
-  --ov-slate-border: #cbd5e1;
+  --ov-slate: var(--puma-slate, #34454c);
+  --ov-slate-bg: var(--puma-slate-bg, rgba(52, 69, 76, 0.08));
+  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #edf0f3);
+  --ov-slate-border: var(--puma-slate-border, #b5d1cc);
 
   /* Shadows */
-  --ov-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.07);
-  --ov-shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
-  --ov-shadow-lg: 0 20px 52px rgba(15, 23, 42, 0.20);
+  --ov-shadow-sm: var(--puma-shadow-sm, 0 2px 6px rgba(26, 36, 43, 0.07));
+  --ov-shadow-md: var(--puma-shadow-md, 0 10px 26px rgba(26, 36, 43, 0.12));
+  --ov-shadow-lg: var(--puma-shadow-lg, 0 18px 46px rgba(26, 36, 43, 0.18));
 
   /* Fonts */
-  --ov-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --ov-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ov-font-sans: var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
+  --ov-font-mono: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
 
   /* Bumped Readable Typography Scale */
   --ov-text-base: 13px;
@@ -178,72 +178,72 @@ dialog.ov-modal[data-journal-theme="light"] {
 dialog.ov-modal[data-journal-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Surfaces (exact from journal-ui-contract.json) */
-  --ov-bg-base: #0d1117;
-  --ov-bg-surface: #151b23;
-  --ov-bg-elevated: #1c2430;
-  --ov-bg-subtle: #11161d;
-  --ov-bg-hover: #232d3b;
-  --ov-bg-active: #2a3646;
-  --ov-bg-selected: #192d47;
-  --ov-bg-input: #0f141b;
-  --ov-bg-scrim: rgba(4, 7, 12, 0.76);
-  --ov-bg-paper: #171e28;
+  /* Core Surfaces (harmonised with --puma-* IDE-neutral charcoal + Sanzo Wada) */
+  --ov-bg-base: var(--puma-bg-base, #181a1f);
+  --ov-bg-surface: var(--puma-bg-surface, #1e2127);
+  --ov-bg-elevated: var(--puma-bg-elevated, #252931);
+  --ov-bg-subtle: var(--puma-bg-subtle, #1b1e24);
+  --ov-bg-hover: var(--puma-bg-hover, #2c313b);
+  --ov-bg-active: var(--puma-bg-active, #343a46);
+  --ov-bg-selected: var(--puma-bg-selected, #0d2b52);
+  --ov-bg-input: var(--puma-bg-input, #17191e);
+  --ov-bg-scrim: var(--puma-bg-scrim, rgba(10, 12, 16, 0.72));
+  --ov-bg-paper: var(--puma-bg-paper, #20242b);
 
   /* Borders */
-  --ov-border: #2d3748;
-  --ov-border-strong: #435066;
-  --ov-border-control: #526178;
-  --ov-focus-ring: #79b8ff;
+  --ov-border: var(--puma-border, #323741);
+  --ov-border-strong: var(--puma-border-strong, #464e5b);
+  --ov-border-control: var(--puma-border-control, #6b7687);
+  --ov-focus-ring: var(--puma-focus-ring, #4f8fe6);
 
-  /* Typography Ink (WCAG AA >= 4.5:1 on #151b23 / #1c2430) */
-  --ov-text-primary: #f0f4f8;
-  --ov-text-secondary: #c3cedc;
-  --ov-text-muted: #9aa8ba;
-  --ov-text-muted-selected: #d3e1f2;
-  --ov-text-disabled: #7d8ca0;
+  /* Typography Ink (WCAG AA >= 4.5:1 on #1e2127 / #252931) */
+  --ov-text-primary: var(--puma-text-primary, #e5e9f0);
+  --ov-text-secondary: var(--puma-text-secondary, #c5cdd8);
+  --ov-text-muted: var(--puma-text-muted, #9aa3af);
+  --ov-text-muted-selected: var(--puma-text-muted-selected, #c5d7ec);
+  --ov-text-disabled: var(--puma-text-disabled, #8590a0);
 
-  /* Semantic Accents (exact from journal-ui-contract.json) */
-  --ov-accent: #79b8ff;
-  --ov-accent-strong: #3b82f6;
-  --ov-accent-btn-bg: #2563eb;
-  --ov-accent-strong-hover: #1d4ed8;
-  --ov-accent-ink: #ffffff;
-  --ov-accent-soft: rgba(121, 184, 255, 0.16);
-  --ov-accent-pill-bg: #132235;
-  --ov-accent-border: #3d6ea3;
+  /* Semantic Accents (Sanzo Wada Helvetia / Olympic / Salvia Blue + Deep Slate Green) */
+  --ov-accent: var(--puma-accent, #96bfe6);
+  --ov-accent-strong: var(--puma-accent-strong, #4f8fe6);
+  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #0057ba);
+  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #0064d6);
+  --ov-accent-ink: var(--puma-accent-ink, #ffffff);
+  --ov-accent-soft: var(--puma-accent-soft, rgba(150, 191, 230, 0.14));
+  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #0d2b52);
+  --ov-accent-border: var(--puma-accent-border, #4f8fe6);
 
-  --ov-good: #56d364;
-  --ov-green: #56d364;
-  --ov-green-bg: rgba(86, 211, 100, 0.14);
-  --ov-green-pill-bg: #10261a;
-  --ov-green-border: #2e7d46;
+  --ov-good: var(--puma-good, #9fc2b2);
+  --ov-green: var(--puma-good, #9fc2b2);
+  --ov-green-bg: var(--puma-good-bg, rgba(65, 119, 119, 0.18));
+  --ov-green-pill-bg: var(--puma-good-pill-bg, #0f261f);
+  --ov-green-border: var(--puma-good-border, #417777);
 
-  --ov-warn: #e3b341;
-  --ov-amber: #e3b341;
-  --ov-amber-bg: rgba(227, 179, 65, 0.15);
-  --ov-amber-pill-bg: #281f0e;
-  --ov-amber-border: #8c6d23;
+  --ov-warn: var(--puma-warn, #e5be78);
+  --ov-amber: var(--puma-warn, #e5be78);
+  --ov-amber-bg: var(--puma-warn-bg, rgba(229, 190, 120, 0.14));
+  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #2a2112);
+  --ov-amber-border: var(--puma-warn-border, #8b6930);
 
-  --ov-bad: #ff7b72;
-  --ov-red: #ff7b72;
-  --ov-red-bg: rgba(255, 123, 114, 0.15);
-  --ov-red-pill-bg: #2c1518;
-  --ov-red-border: #9e3f3b;
+  --ov-bad: var(--puma-bad, #f29b9b);
+  --ov-red: var(--puma-bad, #f29b9b);
+  --ov-red-bg: var(--puma-bad-bg, rgba(242, 155, 155, 0.14));
+  --ov-red-pill-bg: var(--puma-bad-pill-bg, #2d181b);
+  --ov-red-border: var(--puma-bad-border, #8e4449);
 
-  --ov-violet: #d2a8ff;
-  --ov-violet-bg: rgba(210, 168, 255, 0.15);
-  --ov-violet-pill-bg: #211833;
-  --ov-violet-border: #7250a3;
+  --ov-violet: var(--puma-violet, #c8b6df);
+  --ov-violet-bg: var(--puma-violet-bg, rgba(200, 182, 223, 0.14));
+  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #241f2e);
+  --ov-violet-border: var(--puma-violet-border, #6b5b82);
 
-  --ov-slate: #c3cedc;
-  --ov-slate-bg: rgba(195, 206, 220, 0.12);
-  --ov-slate-pill-bg: #1a222d;
-  --ov-slate-border: #435066;
+  --ov-slate: var(--puma-slate, #c5cdd8);
+  --ov-slate-bg: var(--puma-slate-bg, rgba(197, 205, 216, 0.10));
+  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #22262e);
+  --ov-slate-border: var(--puma-slate-border, #464e5b);
 
-  --ov-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.30);
-  --ov-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.46);
-  --ov-shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.62);
+  --ov-shadow-sm: var(--puma-shadow-sm, 0 2px 6px rgba(0, 0, 0, 0.28));
+  --ov-shadow-md: var(--puma-shadow-md, 0 10px 26px rgba(0, 0, 0, 0.44));
+  --ov-shadow-lg: var(--puma-shadow-lg, 0 18px 46px rgba(0, 0, 0, 0.58));
 }
 
 /* ---- Row Density Variants ---- */
@@ -386,7 +386,7 @@ dialog.ov-modal * {
 }
 #journal-workspace[data-journal-theme="dark"] .ov-btn-split-close,
 .ov-journal-root[data-journal-theme="dark"] .ov-btn-split-close {
-  color: #ff9b93;
+  color: var(--puma-bad, #f29b9b);
 }
 .ov-btn-reset {
   height: 26px;
@@ -521,7 +521,7 @@ dialog.ov-modal * {
 .ov-lightbox-backdrop[data-journal-theme="dark"] .ov-pill.is-bad,
 .ov-lightbox-backdrop[data-journal-theme="dark"] .ov-verdict-btn[aria-pressed="true"][data-tone="bad"],
 #journal-workspace[data-journal-theme="dark"] .ov-verdict-btn[aria-pressed="true"][data-tone="bad"] {
-  color: #ff9b93;
+  color: var(--puma-bad, #f29b9b);
 }
 .ov-pill.is-mono {
   font-family: var(--ov-font-mono);
@@ -700,8 +700,8 @@ dialog.ov-modal * {
   flex: 0 0 7px;
 }
 @keyframes ov-live-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 123, 114, 0.55); }
-  50% { box-shadow: 0 0 0 4px rgba(255, 123, 114, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(242, 155, 155, 0.45); }
+  50% { box-shadow: 0 0 0 4px rgba(242, 155, 155, 0); }
 }
 
 .ov-triage-btn {
@@ -2981,57 +2981,57 @@ dialog.ov-modal {
    Dark Masthead Seam Integration (R2-10)
    ========================================================================== */
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead {
-  background: #151b23;
-  border-bottom: 1px solid #2d3748;
-  color: #f0f4f8;
+  background: var(--puma-bg-surface, #1e2127);
+  border-bottom: 1px solid var(--puma-border, #323741);
+  color: var(--puma-text-primary, #e5e9f0);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-brand-name,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-grid-ico,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-caret,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-build-label {
-  color: #f0f4f8;
+  color: var(--puma-text-primary, #e5e9f0);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn:hover,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-suite-switcher-btn[aria-expanded="true"] {
-  background: #232d3b;
-  border-color: #435066;
+  background: var(--puma-bg-hover, #2c313b);
+  border-color: var(--puma-border-strong, #464e5b);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch {
-  background: #0d1117;
-  border-color: #2d3748;
+  background: var(--puma-bg-base, #181a1f);
+  border-color: var(--puma-border, #323741);
   border-radius: 8px;
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button {
-  color: #c3cedc;
+  color: var(--puma-text-secondary, #c5cdd8);
   border-radius: 6px;
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button:hover:not([aria-pressed="true"]) {
-  background: #232d3b;
-  color: #f0f4f8;
+  background: var(--puma-bg-hover, #2c313b);
+  color: var(--puma-text-primary, #e5e9f0);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button[aria-pressed="true"],
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-workspace-switch button.is-active {
-  background: #2563eb;
-  border-color: #3b82f6;
-  color: #ffffff;
+  background: var(--puma-accent-btn-bg, #0057ba);
+  border-color: var(--puma-accent-border, #4f8fe6);
+  color: var(--puma-accent-ink, #ffffff);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-pill,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-preview-badge {
-  background: #1c2430;
-  border-color: #2d3748;
-  color: #f0f4f8;
+  background: var(--puma-bg-elevated, #252931);
+  border-color: var(--puma-border, #323741);
+  color: var(--puma-text-primary, #e5e9f0);
   border-radius: 8px;
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-pill:hover,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill:hover,
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead #device-pill[aria-expanded="true"] {
-  background: #232d3b;
-  border-color: #435066;
+  background: var(--puma-bg-hover, #2c313b);
+  border-color: var(--puma-border-strong, #464e5b);
 }
 #app:has(#journal-workspace[data-journal-theme="dark"]:not([hidden])) .ic-masthead .ic-muted {
-  color: #9aa8ba;
+  color: var(--puma-text-muted, #9aa3af);
 }
 
 /* ==========================================================================

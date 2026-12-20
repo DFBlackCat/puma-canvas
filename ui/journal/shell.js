@@ -85,6 +85,256 @@ function isHiddenColumn(hiddenColumns, colId) {
   return false;
 }
 
+export const RECENT_FILTERS_STORAGE_KEY = "puma_journal_recent_filters";
+export const MAX_RECENT_FILTERS = 5;
+
+const shellEnhancedMounts = new WeakSet();
+let recentFilterDocBound = false;
+
+function getSafeStorage(storage) {
+  if (storage && typeof storage.getItem === "function" && typeof storage.setItem === "function") {
+    return storage;
+  }
+  try {
+    const s = globalThis.localStorage;
+    if (s && typeof s.getItem === "function" && typeof s.setItem === "function") {
+      return s;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Load up to 5 most recent valid filter expressions from localStorage.
+ */
+export function loadRecentFilters(storage) {
+  const s = getSafeStorage(storage);
+  if (!s) return [];
+  try {
+    const raw = s.getItem(RECENT_FILTERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of parsed) {
+      const q = String(item ?? "").trim();
+      if (!q || q === "__clock_skew__" || seen.has(q)) continue;
+      seen.add(q);
+      out.push(q);
+      if (out.length >= MAX_RECENT_FILTERS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Save a valid filter expression to the MRU list (capped at 5 entries).
+ */
+export function recordRecentFilter(query, storage) {
+  const clean = String(query ?? "").trim();
+  const current = loadRecentFilters(storage);
+  if (!clean || clean === "__clock_skew__") return current;
+  const next = [clean, ...current.filter((item) => item !== clean)].slice(0, MAX_RECENT_FILTERS);
+  const s = getSafeStorage(storage);
+  if (s) {
+    try {
+      s.setItem(RECENT_FILTERS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+  return next;
+}
+
+export function getLastValidFilter(storage) {
+  const list = loadRecentFilters(storage);
+  return list.length ? list[0] : "";
+}
+
+/**
+ * Render the `.ov-where-error` banner with an inline `Restore last valid filter` action.
+ * Returns an empty string at rest (when no parse error is present).
+ */
+export function renderWhereErrorHtml({
+  esc = defaultEsc,
+  error = null,
+  lastValidFilter = "",
+} = {}) {
+  if (!error) return "";
+  const msg = typeof error === "string" ? error : String(error.message || "Filter could not be parsed.");
+  const pos = (typeof error === "object" && error !== null && error.position !== undefined && error.position !== null)
+    ? ` (pos ${esc(error.position)})`
+    : "";
+  const hint = (typeof error === "object" && error !== null && error.hint)
+    ? ` — ${esc(error.hint)}`
+    : "";
+  const last = String(lastValidFilter || "").trim();
+  const restoreBtn = last
+    ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-restore-last" data-ov-last-filter="${esc(last)}" title="Restore last valid filter: ${esc(last)}" style="margin-left:8px;">Restore last valid filter</button>`
+    : "";
+  return `<div class="ov-where-error" role="alert"><span class="ov-where-error-text">${esc(msg)}${pos}${hint}</span>${restoreBtn}</div>`;
+}
+
+function bindShellFilterEnhancements(mount) {
+  if (!mount || typeof mount.addEventListener !== "function" || shellEnhancedMounts.has(mount)) return;
+  shellEnhancedMounts.add(mount);
+
+  let lastValid = getLastValidFilter();
+  let prevValid = lastValid;
+  let lastCommitted = "";
+  let prevRecentSnapshot = null;
+  let pendingCandidate = "";
+  let pendingTimer = null;
+
+  const clearPending = () => {
+    if (pendingTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(pendingTimer);
+    }
+    pendingTimer = null;
+    pendingCandidate = "";
+  };
+
+  const rollbackServerRejected = () => {
+    if (!lastCommitted) return;
+    const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+    const currentInput = String(input?.value || "").trim();
+    if (currentInput && currentInput !== lastCommitted) return;
+    lastValid = prevValid;
+    if (Array.isArray(prevRecentSnapshot)) {
+      const s = getSafeStorage();
+      if (s) {
+        try {
+          s.setItem(RECENT_FILTERS_STORAGE_KEY, JSON.stringify(prevRecentSnapshot));
+        } catch {
+          // Ignore storage quota or privacy-mode errors.
+        }
+      }
+    }
+    lastCommitted = "";
+    prevRecentSnapshot = null;
+  };
+
+  const injectRestoreButton = () => {
+    if (typeof mount.querySelector !== "function" || typeof document === "undefined") return;
+    const errEl = mount.querySelector("#ov-where-drawer .ov-where-error");
+    if (!errEl) return;
+    if (pendingCandidate) {
+      clearPending();
+    } else {
+      rollbackServerRejected();
+    }
+    if (!lastValid || errEl.querySelector('[data-ov-action="where-restore-last"]')) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ov-btn ov-btn-xs";
+    btn.setAttribute("data-ov-action", "where-restore-last");
+    btn.setAttribute("data-ov-last-filter", lastValid);
+    btn.title = `Restore last valid filter: ${lastValid}`;
+    btn.style.marginLeft = "8px";
+    btn.textContent = "Restore last valid filter";
+    errEl.appendChild(btn);
+  };
+
+  const scheduleCommitIfValid = (rawExpr) => {
+    const clean = String(rawExpr || "").trim();
+    if (!clean || clean === "__clock_skew__") return;
+    clearPending();
+    pendingCandidate = clean;
+    if (typeof setTimeout === "function") {
+      pendingTimer = setTimeout(() => {
+        const candidate = pendingCandidate;
+        pendingTimer = null;
+        pendingCandidate = "";
+        const errEl = typeof mount.querySelector === "function"
+          ? mount.querySelector("#ov-where-drawer .ov-where-error")
+          : null;
+        if (!errEl && candidate) {
+          prevValid = lastValid;
+          prevRecentSnapshot = loadRecentFilters();
+          lastValid = candidate;
+          lastCommitted = candidate;
+          recordRecentFilter(candidate);
+        }
+      }, 0);
+    }
+  };
+
+  mount.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const restoreBtn = target.closest('[data-ov-action="where-restore-last"]');
+    if (restoreBtn) {
+      const expr = String(restoreBtn.getAttribute("data-ov-last-filter") || lastValid || "").trim();
+      if (!expr) return;
+      const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+      const applyBtn = typeof mount.querySelector === "function" ? mount.querySelector('[data-ov-action="where-apply"]') : null;
+      if (input) input.value = expr;
+      if (applyBtn && typeof applyBtn.click === "function") {
+        applyBtn.click();
+      }
+      return;
+    }
+    if (target.closest('[data-ov-action="where-apply"]')) {
+      const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+      if (input) scheduleCommitIfValid(input.value);
+      return;
+    }
+    const presetBtn = target.closest("#ov-where-drawer [data-ov-preset]");
+    if (presetBtn) {
+      scheduleCommitIfValid(presetBtn.dataset?.ovPreset || "");
+    }
+  });
+
+  mount.addEventListener("keydown", (ev) => {
+    if (ev.target?.id === "ov-where-input" && ev.key === "Enter" && !ev.shiftKey) {
+      scheduleCommitIfValid(ev.target.value || "");
+    }
+  });
+
+  const whereDrawer = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-drawer") : null;
+  if (whereDrawer && typeof MutationObserver === "function") {
+    const observer = new MutationObserver(() => {
+      injectRestoreButton();
+    });
+    observer.observe(whereDrawer, { childList: true, subtree: true });
+    injectRestoreButton();
+  }
+
+  if (!recentFilterDocBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    recentFilterDocBound = true;
+    document.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const recentBtn = target.closest("[data-ov-fp-recent]");
+      if (!recentBtn) return;
+      const expr = String(recentBtn.getAttribute("data-ov-fp-recent") || "").trim();
+      if (!expr) return;
+      const pop = recentBtn.closest(".ov-filters-pop");
+      const root = document.querySelector("#journal-workspace");
+      if (!root) return;
+      const drawer = root.querySelector("#ov-where-drawer");
+      if (pop) {
+        if (drawer && drawer.hidden) {
+          pop.querySelector('[data-ov-fp-act="where"]')?.click?.();
+        } else {
+          pop.querySelector('[data-ov-fp-act="done"]')?.click?.();
+        }
+      }
+      const input = root.querySelector("#ov-where-input");
+      const applyBtn = root.querySelector('[data-ov-action="where-apply"]');
+      if (input) input.value = expr;
+      if (applyBtn && typeof applyBtn.click === "function") {
+        applyBtn.click();
+      }
+    });
+  }
+}
+
 /**
  * Mount the single-bar OpenVAL journal skeleton into the workspace container.
  * #ov-bar-2 and inline #ov-gtd-overview remain hidden so maximum vertical space goes to the grid.
@@ -113,6 +363,7 @@ export function renderShellSkeleton(mount) {
     <div id="ov-modal-root" class="ov-modal-root" aria-live="polite"></div>
     <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
+  bindShellFilterEnhancements(mount);
   return mount;
 }
 
@@ -601,7 +852,7 @@ export function renderPaginationBar({
   const prevDisabled = loading || Boolean(errMsg) || pageN <= 1;
   const nextDisabled = loading || Boolean(errMsg) || pageN >= totalPages;
   const snapTitle = snapshotMaxSeq !== null && snapshotMaxSeq !== undefined
-    ? `Snapshot pinned at seq #${snapshotMaxSeq} for duplicate-free paging. Click Refresh to include newer entries.`
+    ? `View frozen at entry #${snapshotMaxSeq} to prevent duplicates. Select Refresh for newer entries.`
     : "Reload latest entries from database.";
 
   el.innerHTML = `

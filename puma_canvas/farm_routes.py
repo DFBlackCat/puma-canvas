@@ -15,8 +15,15 @@ from urllib.parse import unquote
 
 from puma_canvas import farm_service
 
+_GET_DEVICE_PROFILE_RE = re.compile(r"/api/farm/devices/([^/]+)/profile")
 _GET_DEVICE_COMPAT_RE = re.compile(r"/api/farm/devices/([^/]+)/compatibility")
 _GET_ENV_TRANSITIONS_RE = re.compile(r"/api/farm/devices/([^/]+)/environment-transitions")
+_GET_DEVICE_SCREENSHOTS_RE = re.compile(r"/api/farm/devices/([^/]+)/screenshots")
+_GET_DEVICE_SCREENSHOT_RE = re.compile(r"/api/farm/devices/([^/]+)/screenshot")
+_GET_SCREENSHOT_BY_ID_RE = re.compile(r"/api/farm/screenshots/([^/]+)")
+_POST_DEVICE_PROFILE_RE = re.compile(r"/api/farm/devices/([^/]+)/profile")
+_POST_PACKAGE_METADATA_RE = re.compile(r"/api/farm/devices/([^/]+)/packages/metadata")
+_POST_RESET_GENERATION_RE = re.compile(r"/api/farm/devices/([^/]+)/reset-generation")
 _POST_INSTALL_APK_RE = re.compile(r"/api/farm/devices/([^/]+)/install-apk")
 _POST_RECONNECT_RE = re.compile(r"/api/farm/devices/([^/]+)/reconnect")
 _POST_ENV_TRANSITIONS_RE = re.compile(r"/api/farm/devices/([^/]+)/environment-transitions")
@@ -35,9 +42,70 @@ def _parse_app_ids(raw: Any) -> list[str]:
     return []
 
 
+def _is_truthy(val: Any) -> bool:
+    return str(val or "").strip().lower() in {"1", "true", "yes"}
+
+
 def handle_get(handler: Any, route: str, query: dict[str, Any] | None = None) -> bool:
-    """Handle Farm compatibility GET routes. Returns True when matched."""
+    """Handle Farm profile, compatibility, live ops, and screenshot GET routes. Returns True when matched."""
     q = query if isinstance(query, dict) else {}
+
+    m_prof = _GET_DEVICE_PROFILE_RE.fullmatch(route)
+    if m_prof:
+        dev_id = unquote(m_prof.group(1))
+        handler._json(farm_service.get_device_profile(dev_id))
+        return True
+
+    m_shots = _GET_DEVICE_SCREENSHOTS_RE.fullmatch(route)
+    if m_shots:
+        dev_id = unquote(m_shots.group(1))
+        raw_limit = q.get("limit")
+        limit = int(raw_limit) if raw_limit is not None and str(raw_limit).strip().isdigit() else 50
+        shots = farm_service.list_device_screenshots(dev_id, limit=limit)
+        handler._json({"device_id": dev_id, "screenshots": shots, "count": len(shots)})
+        return True
+
+    m_shot = _GET_DEVICE_SCREENSHOT_RE.fullmatch(route)
+    if m_shot:
+        dev_id = unquote(m_shot.group(1))
+        save_flag = _is_truthy(q.get("save"))
+        meta_flag = _is_truthy(q.get("meta"))
+        server_obj = getattr(handler, "server", None)
+        preview_flag = bool(server_obj is not None and getattr(server_obj, "preview", False))
+        res = farm_service.capture_device_screenshot(
+            dev_id,
+            save=save_flag,
+            preview_mode=preview_flag,
+            actor=str(q.get("actor") or "practitioner"),
+        )
+        if not res.get("available"):
+            handler._json(res, 200)
+            return True
+        if meta_flag:
+            meta_payload = {k: v for k, v in res.items() if k != "png_bytes"}
+            handler._json(meta_payload, 200)
+            return True
+        handler._send(res["png_bytes"], "image/png", 200)
+        return True
+
+    m_shot_id = _GET_SCREENSHOT_BY_ID_RE.fullmatch(route)
+    if m_shot_id:
+        shot_id = unquote(m_shot_id.group(1))
+        meta, png_bytes = farm_service.get_screenshot_file(shot_id)
+        if _is_truthy(q.get("meta")):
+            handler._json(meta, 200)
+            return True
+        handler._send(png_bytes, meta.get("content_type") or "image/png", 200)
+        return True
+
+    if route == "/api/farm/hosts":
+        hosts = farm_service.list_hosts()
+        handler._json({"hosts": hosts, "count": len(hosts)})
+        return True
+
+    if route == "/api/farm/timezones":
+        handler._json(farm_service.list_farm_timezones())
+        return True
 
     m_compat = _GET_DEVICE_COMPAT_RE.fullmatch(route)
     if m_compat:
@@ -87,8 +155,42 @@ def handle_get(handler: Any, route: str, query: dict[str, Any] | None = None) ->
 
 
 def handle_post(handler: Any, route: str, body: dict[str, Any] | None = None) -> bool:
-    """Handle Farm compatibility, APK install, and reconnect POST routes. Returns True when matched."""
+    """Handle Farm profile, metadata, reset, host, compatibility, APK install, and reconnect POST routes."""
     payload = body if isinstance(body, dict) else {}
+
+    m_prof_post = _POST_DEVICE_PROFILE_RE.fullmatch(route)
+    if m_prof_post:
+        dev_id = unquote(m_prof_post.group(1))
+        handler._json(farm_service.update_device_profile(dev_id, payload))
+        return True
+
+    m_pkg_meta = _POST_PACKAGE_METADATA_RE.fullmatch(route)
+    if m_pkg_meta:
+        dev_id = unquote(m_pkg_meta.group(1))
+        handler._json(farm_service.update_package_metadata(dev_id, payload))
+        return True
+
+    m_reset = _POST_RESET_GENERATION_RE.fullmatch(route)
+    if m_reset:
+        import farm_domain
+
+        farm_domain.reject_secrets(payload)
+        dev_id = unquote(m_reset.group(1))
+        handler._json(
+            farm_service.reset_device_generation(
+                dev_id,
+                clear_accounts=payload.get("clear_accounts") is True,
+                reason=str(payload.get("reason") or ""),
+                notes=str(payload.get("notes") or ""),
+                actor=str(payload.get("actor") or "practitioner"),
+            )
+        )
+        return True
+
+    if route == "/api/farm/hosts":
+        rec, created = farm_service.upsert_host(payload)
+        handler._json({"host": rec, "created": created}, 201 if created else 200)
+        return True
 
     if route == "/api/farm/compatibility/record":
         dev_id = str(payload.get("device_id") or "").strip()

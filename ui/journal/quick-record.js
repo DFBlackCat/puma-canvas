@@ -3,6 +3,8 @@
  * Pure ESM module with zero side effects on import.
  */
 
+import { neutralizeFormulaCell } from "./batch-bar.js";
+
 export const QUICK_RECORD_PREFS_KEY = "puma.journal.quickRecord.v1";
 
 export const QUICK_ACTIVITY_CHIPS = [
@@ -235,7 +237,7 @@ export function formatRowsAsTsv(rows = [], cols = [], helpers = {}) {
     : (e) => String(e?.run_outcome || "");
 
   const headerLine = dataCols
-    .map((c) => cleanTsvCell(DEFAULT_TSV_LABELS[c.id] || c.label || c.id))
+    .map((c) => neutralizeFormulaCell(cleanTsvCell(DEFAULT_TSV_LABELS[c.id] || c.label || c.id), { stripControlWhitespace: true }))
     .join("\t");
 
   const lines = [headerLine];
@@ -274,7 +276,7 @@ export function formatRowsAsTsv(rows = [], cols = [], helpers = {}) {
           return "";
       }
     });
-    lines.push(vals.map(cleanTsvCell).join("\t"));
+    lines.push(vals.map((v) => neutralizeFormulaCell(cleanTsvCell(v), { stripControlWhitespace: true })).join("\t"));
   }
   return lines.join("\n");
 }

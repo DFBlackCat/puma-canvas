@@ -5,6 +5,8 @@
  * Pure ESM module with zero side effects on import.
  */
 
+import { loadRecentFilters, MAX_RECENT_FILTERS } from "./shell.js";
+
 function asArray(val) {
   return Array.isArray(val) ? val : [];
 }
@@ -186,6 +188,7 @@ export function renderFiltersPopoverHtml({
   selectedOutcomes,
   selectedOutcome = "",
   outcome = "",
+  recentFilters,
   devColorFor = () => "#3b82f6",
 } = {}) {
   const flt = filters || {};
@@ -221,6 +224,16 @@ export function renderFiltersPopoverHtml({
   const allDevsChecked = devSet.size === 0;
   const allAppsChecked = appSet.size === 0;
   const allOutcomesChecked = outcomeSet.size === 0;
+  const rawRecent = recentFilters !== undefined ? asArray(recentFilters) : loadRecentFilters();
+  const recentList = [];
+  const seenRecent = new Set();
+  for (const item of rawRecent) {
+    const q = String(item ?? "").trim();
+    if (!q || q === "__clock_skew__" || seenRecent.has(q)) continue;
+    seenRecent.add(q);
+    recentList.push(q);
+    if (recentList.length >= MAX_RECENT_FILTERS) break;
+  }
 
   return `
     <div class="ov-multi-pop-head ov-filters-pop-head">
@@ -294,6 +307,20 @@ export function renderFiltersPopoverHtml({
           }).join("")}
         </div>
       </div>
+
+      ${recentList.length ? `
+      <div class="ov-filters-sec" id="ov-fp-recent" role="group" aria-label="Recent filters">
+        <div class="ov-filters-group-head">
+          <span class="ov-filters-sec-title ov-settings-title">Recent filters</span>
+          <span class="ov-filters-group-count">${recentList.length}</span>
+        </div>
+        <div class="ov-filters-chips ov-filters-triage-grid">
+          ${recentList.map((q) => {
+            const shortLabel = q.length > 34 ? `${q.slice(0, 33)}…` : q;
+            return `<button type="button" class="ov-filters-triage-pill ov-btn ov-btn-xs" data-ov-fp-recent="${esc(q)}" title="${esc(q)}">${esc(shortLabel)}</button>`;
+          }).join("")}
+        </div>
+      </div>` : ""}
 
       <div class="ov-filters-sec">
         <button type="button" class="ov-btn ov-btn-xs" data-ov-fp-act="where">Advanced filter query (WHERE)…</button>

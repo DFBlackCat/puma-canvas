@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PUMA Canvas</title>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/design-tokens.css">
   <link rel="stylesheet" href="/canvas.css">
   <link rel="stylesheet" href="/concept-shell.css">
   <link rel="stylesheet" href="/journal/tokens.css">
   <link rel="stylesheet" href="/farm/farm.css">
+  <link rel="stylesheet" href="/home/home.css">
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/pickers.js"></script>
   <script src="/upstream-updates.js" defer></script>
@@ -29,6 +31,11 @@
                 <circle cx="3" cy="8" r="1.45"></circle><circle cx="8" cy="8" r="1.45"></circle><circle cx="13" cy="8" r="1.45"></circle>
                 <circle cx="3" cy="13" r="1.45"></circle><circle cx="8" cy="13" r="1.45"></circle><circle cx="13" cy="13" r="1.45"></circle>
               </svg>
+              <svg id="masthead-home-mark" class="ic-brand-mark" hidden viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 12.2 14 4.5l9.5 7.7"></path>
+                <path d="M7.5 10.6v12.4h13V10.6"></path>
+                <path d="M11.6 23v-6.2h4.8V23"></path>
+              </svg>
               <img id="masthead-brand-mark" class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
               <svg id="masthead-farm-mark" class="ic-brand-mark" hidden viewBox="0 0 36 28" width="36" height="28" fill="none" aria-hidden="true">
                 <rect x="2" y="3" width="14" height="22" rx="3" stroke="#2563eb" stroke-width="2" fill="rgba(37,99,235,0.12)"/>
@@ -41,6 +48,17 @@
             </button>
             <div id="suite-switcher-pop" class="ic-popover ic-suite-switcher-pop" hidden role="menu" aria-label="PUMA Suite">
               <div class="ic-pop-head" role="presentation"><strong>PUMA Suite</strong></div>
+              <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="home" aria-current="false">
+                <svg class="ic-suite-item-thumb ic-suite-item-home-thumb" viewBox="0 0 34 26" width="34" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 12.2 17 4.8l9 7.4"></path>
+                  <path d="M10.5 10.6v11h13v-11"></path>
+                  <path d="M14.8 21.6v-5.6h4.4v5.6"></path>
+                </svg>
+                <span class="ic-suite-item-copy">
+                  <strong>PUMA Home</strong>
+                  <span class="ic-muted">Launchpad and optional setup</span>
+                </span>
+              </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="build" aria-current="true">
                 <img class="ic-suite-item-thumb" src="/assets/canvas-mark.png" alt="" width="745" height="401">
                 <span class="ic-suite-item-copy">
@@ -64,7 +82,7 @@
                 </svg>
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Farm</strong>
-                  <span class="ic-muted">Device inventory, prep profiles, leases &amp; AVDs</span>
+                  <span class="ic-muted">Devices, setup, and virtual phones</span>
                 </span>
               </button>
               <div class="ic-menu-sep" role="separator"></div>
@@ -73,12 +91,6 @@
             </div>
           </div>
           <span id="canvas-build-label" class="ic-build-label" hidden></span>
-        </div>
-
-        <div id="workspace-mode-switch" class="ic-workspace-switch" role="group" aria-label="Workspace">
-          <button type="button" data-workspace-mode="build" aria-pressed="true">Build</button>
-          <button type="button" data-workspace-mode="journal" aria-pressed="false">Journal <span id="journal-live-dot" class="ic-journal-dot" hidden aria-hidden="true"></span><span id="journal-review-badge" class="ic-runs-badge" hidden>0</span></button>
-          <button type="button" data-workspace-mode="farm" aria-pressed="false">Farm <span id="farm-count-badge" class="ic-runs-badge" hidden>0</span></button>
         </div>
 
         <div class="ic-mast-utilities">
@@ -503,6 +515,7 @@
 
     </aside>
     </div>
+    <section id="home-workspace" class="ic-home-workspace" hidden aria-label="PUMA Home"></section>
     <section id="journal-workspace" class="ic-journal-workspace" hidden aria-label="PUMA Journal"></section>
     <section id="farm-workspace" class="ic-farm-workspace" hidden aria-label="PUMA Farm"></section>
     <footer id="board-tools" class="ic-board-tools" aria-label="Board controls">
@@ -544,6 +557,14 @@
       </div>
 
     </footer>
+    <nav id="workspace-switcher-bar" class="ic-workspace-switcher-bar" aria-label="Workspace navigation">
+      <div id="workspace-mode-switch" class="ic-workspace-switch" role="group" aria-label="Workspace">
+        <button type="button" data-workspace-mode="home" aria-pressed="false">Home</button>
+        <button type="button" data-workspace-mode="build" aria-pressed="true">Build</button>
+        <button type="button" data-workspace-mode="journal" aria-pressed="false">Journal <span id="journal-live-dot" class="ic-journal-dot" hidden aria-hidden="true"></span><span id="journal-review-badge" class="ic-runs-badge" hidden>0</span></button>
+        <button type="button" data-workspace-mode="farm" aria-pressed="false">Farm <span id="farm-count-badge" class="ic-runs-badge" hidden>0</span></button>
+      </div>
+    </nav>
   </div>
 
   <!-- On-Demand Execution Logs / History / Validation / Evolution Modal -->

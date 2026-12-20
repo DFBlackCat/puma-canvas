@@ -50,6 +50,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 SOFT_SOUND_NAME = re.compile(r"[a-z0-9-]{1,48}\.(?:mp3|ogg)")
+DEVICE_SVG_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\.svg")
 GTL_LOG_NAMES = frozenset({"puma_gtl.log", "puma_native_gtl.log"})
 CAPTURE_MAX_BYTES = 24 * 1024 * 1024
 
@@ -57,6 +58,7 @@ SERVE = {
     "/": ("canvas.html", "text/html"),
     "/help.html": ("help.html", "text/html"),
     "/help": ("help.html", "text/html"),
+    "/design-tokens.css": ("design-tokens.css", "text/css"),
     "/canvas.css": ("canvas.css", "text/css"),
     "/concept-shell.css": ("concept-shell.css", "text/css"),
     "/canvas.js": ("canvas.js", "text/javascript"),
@@ -98,6 +100,8 @@ SERVE = {
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
     "/modules/farm-workspace.js": ("modules/farm-workspace.js", "text/javascript"),
+    "/modules/home-launchpad.js": ("modules/home-launchpad.js", "text/javascript"),
+    "/home/home.css": ("home/home.css", "text/css"),
     "/farm/farm.css": ("farm/farm.css", "text/css"),
     "/journal/tokens.css": ("journal/tokens.css", "text/css"),
     "/journal/journal-ui-contract.json": ("journal/journal-ui-contract.json", "application/json"),
@@ -311,6 +315,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             media = "audio/ogg" if name.endswith(".ogg") else "audio/mpeg"
             self._send(file_path.read_bytes(), media, cache="private, max-age=300")
+            return
+        if route.startswith("/assets/devices/"):
+            # Local-only device silhouette SVG assets: whitelisted filenames, zero path traversal.
+            name = route[len("/assets/devices/"):]
+            if not DEVICE_SVG_NAME.fullmatch(name) or ".." in name:
+                self._json({"error": "Asset not found."}, 404)
+                return
+            devices_root = (STATIC / "assets" / "devices").resolve()
+            file_path = (devices_root / name).resolve()
+            if file_path.parent != devices_root or not file_path.is_file():
+                self._json({"error": "Asset not found."}, 404)
+                return
+            self._send(file_path.read_bytes(), "image/svg+xml", cache="private, max-age=300")
             return
         if route in SERVE:
             filename, media = SERVE[route]

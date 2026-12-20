@@ -354,7 +354,9 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/journal/session-tree.js','canvas/ui/journal/session-bind.js',
         'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
         'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
-        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
+        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html',
+        'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',
+        'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {
     [ordered]@{ file = $_; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Destination $_)).Hash.ToLowerInvariant() }
