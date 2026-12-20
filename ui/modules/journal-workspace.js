@@ -459,10 +459,12 @@ export function createJournalWorkspace({
     quickRecord: {
       device_id: qrPrefs.device_id || "",
       app_name: qrPrefs.app_name || "",
+      session_id: qrPrefs.session_id || "",
       activity: "",
       note: "",
       occurred_at: "",
       attachments: [],
+      lastSubmitted: null,
       busy: false,
       capturing: false,
       error: "",
@@ -2013,6 +2015,24 @@ export function createJournalWorkspace({
     if (clockEl) clockEl.hidden = !jState.clockDiscrepancies.length || jState.exportOpen;
   }
 
+  function focusQuickRecordActivity() {
+    const applyFocus = () => {
+      const inp = getMount()?.querySelector("#ov-qr-activity");
+      if (!inp || inp.disabled) return;
+      inp.focus();
+      try {
+        const len = inp.value.length;
+        inp.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection errors on unsupported input types.
+      }
+    };
+    applyFocus();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(applyFocus);
+    }
+  }
+
   function renderQuickRecord() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-quick-record", mount) : null;
@@ -2023,11 +2043,29 @@ export function createJournalWorkspace({
       open: Boolean(jState.quickRecordOpen && !jState.exportOpen),
       devices: mergeDeviceOptions(),
       apps: mergeAppOptions(),
+      sessions: mergeSessionOptions(),
       draft: jState.quickRecord,
       busy: Boolean(jState.quickRecord.busy),
       capturing: Boolean(jState.quickRecord.capturing),
       error: jState.quickRecord.error || "",
     });
+  }
+
+  function duplicatePreviousQuickRecord() {
+    const qr = jState.quickRecord;
+    const prev = qr.lastSubmitted;
+    if (!prev || !String(prev.activity || "").trim()) return;
+    qr.activity = String(prev.activity || "");
+    qr.device_id = String(prev.device_id || "");
+    qr.app_name = String(prev.app_name || "");
+    qr.error = "";
+    saveQuickRecordPrefs({
+      device_id: qr.device_id,
+      app_name: qr.app_name,
+      session_id: qr.session_id || "",
+    });
+    renderQuickRecord();
+    focusQuickRecordActivity();
   }
 
   function toggleQuickRecord() {
@@ -2040,7 +2078,7 @@ export function createJournalWorkspace({
     renderCtxBar();
     renderQuickRecord();
     if (jState.quickRecordOpen) {
-      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+      focusQuickRecordActivity();
     }
   }
 
@@ -2076,14 +2114,17 @@ export function createJournalWorkspace({
     if (!activity) {
       qr.error = "Enter an activity description.";
       renderQuickRecord();
-      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+      focusQuickRecordActivity();
       return;
     }
     const devId = String(qr.device_id || "").trim();
+    const appName = String(qr.app_name || "").trim();
+    const sessId = String(qr.session_id || "").trim();
     const dev = mergeDeviceOptions().find((d) => d.id === devId);
+    const sess = sessId ? mergeSessionOptions().find((s) => s.id === sessId) : null;
     const occRaw = String(qr.occurred_at || "").trim();
     const occIso = occRaw ? datetimeLocalToIso(occRaw) : "";
-    saveQuickRecordPrefs({ device_id: devId, app_name: qr.app_name || "" });
+    saveQuickRecordPrefs({ device_id: devId, app_name: appName, session_id: sessId });
     qr.busy = true;
     qr.error = "";
     renderQuickRecord();
@@ -2092,27 +2133,41 @@ export function createJournalWorkspace({
         activity,
         device_id: devId,
         device_label: dev?.label || "",
-        app_name: String(qr.app_name || "").trim(),
+        app_name: appName,
+        session_id: sessId,
+        ...(sess?.name ? { session_name: sess.name } : {}),
+        ...(sessId ? {} : { unassign_session: true }),
         note: String(qr.note || "").trim(),
         ...(occIso ? { occurred_at: occIso, started_at: occIso, finished_at: occIso, retrospective: true } : {}),
         origin_class: "manual_observation",
         evidence_refs: Array.isArray(qr.attachments) ? qr.attachments : [],
       });
+      qr.lastSubmitted = {
+        activity,
+        device_id: devId,
+        app_name: appName,
+        session_id: sessId,
+      };
       qr.activity = "";
       qr.note = "";
       qr.occurred_at = "";
       qr.attachments = [];
+      qr.busy = false;
       sfx("ui", "note_logged");
       notify(occIso ? "Retrospective activity recorded." : "Activity recorded.");
       await loadJournal();
-      renderAll();
-      requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+      focusQuickRecordActivity();
     } catch (err) {
       qr.error = err?.message || "Could not save activity.";
-      notify(qr.error, true);
-    } finally {
       qr.busy = false;
       renderQuickRecord();
+      notify(qr.error, true);
+      focusQuickRecordActivity();
+    } finally {
+      if (qr.busy) {
+        qr.busy = false;
+        renderQuickRecord();
+      }
     }
   }
 
@@ -4456,12 +4511,16 @@ export function createJournalWorkspace({
         return;
       }
 
+      if (target.closest("[data-ov-qr-dup]")) {
+        duplicatePreviousQuickRecord();
+        return;
+      }
       const qrChip = target.closest("[data-ov-qr-chip]");
       if (qrChip) {
         jState.quickRecord.activity = qrChip.dataset.ovQrChip || "";
         jState.quickRecord.error = "";
         renderQuickRecord();
-        requestAnimationFrame(() => getMount()?.querySelector("#ov-qr-activity")?.focus());
+        focusQuickRecordActivity();
         return;
       }
       if (target.closest("[data-ov-qr-capture]")) {
@@ -4580,9 +4639,20 @@ export function createJournalWorkspace({
 
     mount.addEventListener("change", (e) => {
       const t = e.target;
-      if (t.id === "ov-qr-device") {
+      if (t.id === "ov-qr-session") {
+        jState.quickRecord.session_id = t.value || "";
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id || "",
+          app_name: jState.quickRecord.app_name || "",
+          session_id: jState.quickRecord.session_id,
+        });
+      } else if (t.id === "ov-qr-device") {
         jState.quickRecord.device_id = t.value || "";
-        saveQuickRecordPrefs({ device_id: jState.quickRecord.device_id, app_name: jState.quickRecord.app_name || "" });
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id,
+          app_name: jState.quickRecord.app_name || "",
+          session_id: jState.quickRecord.session_id || "",
+        });
         const capBtn = getMount()?.querySelector("#ov-qr-capture");
         if (capBtn) capBtn.disabled = !jState.quickRecord.device_id || Boolean(jState.quickRecord.capturing) || Boolean(jState.quickRecord.busy);
       } else if (t.id === "ov-qr-occurred") {
@@ -4712,7 +4782,11 @@ export function createJournalWorkspace({
     mount.addEventListener("input", (e) => {
       if (e.target.id === "ov-qr-app") {
         jState.quickRecord.app_name = e.target.value || "";
-        saveQuickRecordPrefs({ device_id: jState.quickRecord.device_id || "", app_name: jState.quickRecord.app_name });
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id || "",
+          app_name: jState.quickRecord.app_name,
+          session_id: jState.quickRecord.session_id || "",
+        });
         return;
       }
       if (e.target.id === "ov-qr-activity") {

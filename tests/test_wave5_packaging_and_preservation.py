@@ -150,7 +150,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
 
     def test_version_and_normal_mode_gates(self) -> None:
         version = VERSION_FILE.read_text(encoding="utf-8").strip()
-        self.assertEqual(version, "0.7.0-beta.1")
+        self.assertEqual(version, "0.7.0-beta.2")
         self.assertRegex(version, r"^\d+\.\d+\.\d+-(?:beta|rc)\.\d+$")
 
         install_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
@@ -204,7 +204,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertIn("outside SourceDir", res_inside.stderr + res_inside.stdout)
         self.assertFalse(inside.exists())
 
-        # Reject stage mismatch (offline_v1 against 0.7.0-beta.1).
+        # Reject stage mismatch (offline_v1 against 0.7.0-beta.2).
         out_root = self._make_temp_dir("puma-w5-review-")
         nonexistent_out = out_root / "never-created"
         res_stage = _run_ps1(
@@ -231,7 +231,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         summary = json.loads(res_ok.stdout)
         self.assertEqual(summary["status"], "review_only")
         self.assertTrue(REQUIRED_SUMMARY_KEYS.issubset(summary.keys()))
-        self.assertEqual(summary["version"], "0.7.0-beta.1")
+        self.assertEqual(summary["version"], "0.7.0-beta.2")
         self.assertEqual(summary["stage"], "public_beta")
         self.assertRegex(summary["source_git_commit"], r"^[a-f0-9]{40}$")
         self.assertRegex(summary["source_git_tree"], r"^[a-f0-9]{40}$")
@@ -286,7 +286,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertEqual(list(manifest.keys()), EXPECTED_MANIFEST_KEYS)
         self.assertEqual(manifest["format"], "canvas-native-source-manifest-v1")
         self.assertEqual(manifest["stage"], "public_beta")
-        self.assertEqual(manifest["version"], "0.7.0-beta.1")
+        self.assertEqual(manifest["version"], "0.7.0-beta.2")
         self.assertEqual(manifest["source_git_commit"], sum_a["source_git_commit"])
         self.assertEqual(manifest["archive_sha256"], sum_a["archive_sha256"])
         self.assertEqual(manifest["archive_bytes"], arch_a.stat().st_size)
@@ -347,7 +347,7 @@ class TestWave5PackagingAndPreservation(unittest.TestCase):
         self.assertEqual(review_out["input_type"], "archive")
         self.assertTrue(review_out["canvas_archive_sha256_matched"])
         self.assertTrue(review_out["source_manifest_sha256_verified"])
-        self.assertEqual(review_out["canvas_version"], "0.7.0-beta.1")
+        self.assertEqual(review_out["canvas_version"], "0.7.0-beta.2")
         self.assertEqual(review_out["source_git_commit"], sum_a["source_git_commit"])
         self.assertEqual(review_out["install_mode"], "offline_if_later_installed")
         self.assertEqual(review_out["expected_puma_version"], "7.1.0")

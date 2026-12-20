@@ -26,12 +26,17 @@ RECORD_SCOPES = (
 )
 
 # Handles both explicit v13 supersedes_entry_id chains AND legacy v12 amends_entry_id links.
+# Split into separate EXISTS branches so SQLite uses partial covering indexes cleanly
+# and short-circuits when j.amends_entry_id is empty (the common case).
 IS_SUPERSEDED_SQL = (
-    "(EXISTS (SELECT 1 FROM journal_entries n WHERE n.supersedes_entry_id = j.id) "
+    "(EXISTS (SELECT 1 FROM journal_entries n "
+    "WHERE n.supersedes_entry_id = j.id AND n.supersedes_entry_id != '') "
     "OR EXISTS (SELECT 1 FROM journal_entries n "
-    "WHERE n.entry_kind = 'amendment' AND n.amends_entry_id != '' "
-    "AND (n.amends_entry_id = j.id OR (j.amends_entry_id != '' AND n.amends_entry_id = j.amends_entry_id)) "
-    "AND (n.seq > j.seq OR (n.seq = j.seq AND n.id > j.id))))"
+    "WHERE n.entry_kind = 'amendment' AND n.amends_entry_id = j.id AND n.amends_entry_id != '' "
+    "AND (n.seq > j.seq OR (n.seq = j.seq AND n.id > j.id))) "
+    "OR (j.amends_entry_id != '' AND EXISTS (SELECT 1 FROM journal_entries n "
+    "WHERE n.entry_kind = 'amendment' AND n.amends_entry_id = j.amends_entry_id AND n.amends_entry_id != '' "
+    "AND (n.seq > j.seq OR (n.seq = j.seq AND n.id > j.id)))))"
 )
 
 RECORD_STATUS_SQL = (
@@ -597,8 +602,39 @@ def _scope_clause(record_scope: str) -> str:
     return f"j.retracted = 0 AND NOT {IS_SUPERSEDED_SQL}"
 
 
+def _superseded_id_set(conn: sqlite3.Connection) -> set[str]:
+    """Compute exact superseded entry IDs from only the partial amendment/supersedes indexes."""
+    sup: set[str] = set()
+    for (sid,) in conn.execute(
+        "SELECT DISTINCT supersedes_entry_id FROM journal_entries WHERE supersedes_entry_id != ''"
+    ).fetchall():
+        if sid:
+            sup.add(str(sid))
+    am_by_root: dict[str, list[tuple[int, str]]] = {}
+    for eid, amends_id, seq in conn.execute(
+        "SELECT id, amends_entry_id, seq FROM journal_entries "
+        "WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+    ).fetchall():
+        aid = str(amends_id or "")
+        if not aid:
+            continue
+        sup.add(aid)
+        am_by_root.setdefault(aid, []).append((int(seq or 0), str(eid or "")))
+    for items in am_by_root.values():
+        if len(items) > 1:
+            items.sort()
+            for _, old_id in items[:-1]:
+                sup.add(old_id)
+    return sup
+
+
 def sync_time_index(conn: sqlite3.Connection) -> None:
     """Populate missing journal_entry_time_index rows from started_at / recorded_at."""
+    # Append-only triggers prevent deletes; matching counts avoid a full LEFT JOIN scan.
+    je_cnt = int(conn.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0])
+    ti_cnt = int(conn.execute("SELECT COUNT(*) FROM journal_entry_time_index").fetchone()[0])
+    if je_cnt == ti_cnt:
+        return
     has_missing = conn.execute(
         """SELECT EXISTS (
              SELECT 1 FROM journal_entries j
@@ -786,22 +822,106 @@ def run_journal_query(conn: sqlite3.Connection, params_in: dict[str, Any]) -> di
 
     where_sql, bind_vals, order_sql, preview = compile_journal_query(params_in)
     offset = max(0, int(params_in.get("offset") or 0))
-    limit = max(1, min(2000, int(params_in.get("limit") or 500)))
+    raw_limit = params_in.get("limit")
+    if raw_limit is None:
+        limit = 500
+    else:
+        lim_int = int(raw_limit)
+        limit = 0 if lim_int <= 0 else min(2000, lim_int)
+
+    needs_time_join = "t." in where_sql or "t." in order_sql
+    count_from_sql = FROM_JOIN_SQL if "t." in where_sql else "FROM journal_entries j"
 
     total_rows = int(conn.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0])
     if not where_sql:
         filtered_total = total_rows
+    elif (
+        record_scope == "effective_only"
+        and not where_expr
+        and not str(params_in.get("global_search") or "").strip()
+        and not params_in.get("column_filters")
+        and params_in.get("include_system_audit") is not False
+        and not str(params_in.get("origin_class") or "").strip()
+        and params_in.get("has_screenshot") is not True
+        and not str(params_in.get("date_from") or "").strip()
+        and not str(params_in.get("date_to") or "").strip()
+    ):
+        sup_ids = _superseded_id_set(conn)
+        non_ret_cnt = int(conn.execute("SELECT COUNT(*) FROM journal_entries WHERE retracted = 0").fetchone()[0])
+        sup_non_ret = 0
+        if sup_ids:
+            sup_list = list(sup_ids)
+            for i in range(0, len(sup_list), 500):
+                chunk = sup_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                sup_non_ret += int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM journal_entries WHERE retracted = 0 AND id IN ({ph})",
+                        chunk,
+                    ).fetchone()[0]
+                )
+        filtered_total = max(0, non_ret_cnt - sup_non_ret)
     else:
         filtered_total = int(
-            conn.execute(f"SELECT COUNT(*) {FROM_JOIN_SQL} {where_sql}", bind_vals).fetchone()[0]
+            conn.execute(f"SELECT COUNT(*) {count_from_sql} {where_sql}", bind_vals).fetchone()[0]
         )
 
     proj = _select_projection(COL_NAMES)
+    # Drive default physical descending scans from the time index so SQLite stops
+    # after LIMIT rows instead of filesorting the full table.
+    can_drive_time = (
+        limit > 0
+        and offset == 0
+        and not where_expr
+        and not str(params_in.get("global_search") or "").strip()
+        and not params_in.get("column_filters")
+        and order_sql == "ORDER BY t.occurred_at_us DESC, j.seq DESC, j.id ASC"
+    )
+    if can_drive_time:
+        select_from_sql = "FROM journal_entry_time_index t INDEXED BY idx_journal_time_us_desc_entry JOIN journal_entries j ON j.id = t.entry_id"
+        # Single-column index order satisfies LIMIT quickly once we avoid sorting all rows.
+        effective_order_sql = "ORDER BY t.occurred_at_us DESC"
+    else:
+        select_from_sql = FROM_JOIN_SQL if needs_time_join else "FROM journal_entries j"
+        effective_order_sql = order_sql
+
     t0 = time.perf_counter()
-    raw_rows = conn.execute(
-        f"SELECT {proj} {FROM_JOIN_SQL} {where_sql} {order_sql} LIMIT ? OFFSET ?",
-        [*bind_vals, limit, offset],
-    ).fetchall()
+    try:
+        if limit > 0:
+            if can_drive_time:
+                raw_rows = conn.execute(
+                    f"SELECT {proj} {select_from_sql} {where_sql} {effective_order_sql} LIMIT ? OFFSET ?",
+                    [*bind_vals, limit, offset],
+                ).fetchall()
+                raw_rows.sort(
+                    key=lambda r: (
+                        parse_iso_to_utc_us(str(r["started_at"] if isinstance(r, sqlite3.Row) else r[26]) or str(r["recorded_at"] if isinstance(r, sqlite3.Row) else r[38])),
+                        int(r["seq"] if isinstance(r, sqlite3.Row) else r[0]),
+                    ),
+                    reverse=True,
+                )
+            else:
+                raw_rows = conn.execute(
+                    f"SELECT {proj} {select_from_sql} {where_sql} {effective_order_sql} LIMIT ? OFFSET ?",
+                    [*bind_vals, limit, offset],
+                ).fetchall()
+        else:
+            raw_rows = conn.execute(
+                f"SELECT {proj} {select_from_sql} {where_sql} {order_sql}",
+                bind_vals,
+            ).fetchall()
+    except sqlite3.OperationalError:
+        # Fallback cleanly if a test database has not yet built idx_journal_time_us_desc_entry.
+        if limit > 0:
+            raw_rows = conn.execute(
+                f"SELECT {proj} {FROM_JOIN_SQL} {where_sql} {order_sql} LIMIT ? OFFSET ?",
+                [*bind_vals, limit, offset],
+            ).fetchall()
+        else:
+            raw_rows = conn.execute(
+                f"SELECT {proj} {FROM_JOIN_SQL} {where_sql} {order_sql}",
+                bind_vals,
+            ).fetchall()
     col_keys = COL_NAMES
     rows: list[dict[str, Any]] = []
     for r in raw_rows:
