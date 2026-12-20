@@ -537,17 +537,48 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
         )
 
         t0 = time.perf_counter()
-        orig_argv = sys.argv
-        try:
-            sys.argv = [
-                "action_runner.py",
-                "--device", serial,
-                "--output", str(iter_dir),
-                "--confirm-synthetic",
-            ]
-            rc = action_runner.main(runner_cfg)
-        finally:
-            sys.argv = orig_argv
+        if (
+            getattr(action_runner.main, "__module__", "") == "action_runner"
+            and hasattr(action_runner.main, "__code__")
+        ):
+            # Isolate each live iteration in a fresh Python process so puma_gtl's
+            # module-level driver cache never reuses a closed session from iter N-1.
+            cfg_path = iter_dir / "runner_cfg.json"
+            cfg_path.write_text(json.dumps(runner_cfg, default=str), encoding="utf-8")
+            child_env = os.environ.copy()
+            child_env["PUMA_RESEARCH_ROOT"] = str(runner_cfg.get("research") or wb.RESEARCH)
+            child_env["PUMA_CANVAS_DATA_DIR"] = str(wb.DATA)
+            child_code = (
+                "import json, sys; from pathlib import Path; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "import action_runner; "
+                "cfg = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8')); "
+                "sys.argv = ['action_runner.py', '--device', sys.argv[3], '--output', sys.argv[4], '--confirm-synthetic']; "
+                "raise SystemExit(int(action_runner.main(cfg) or 0))"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", child_code, str(runner_cfg["workbench_dir"]), str(cfg_path), serial, str(iter_dir)],
+                cwd=str(runner_cfg["workbench_dir"]),
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            rc = proc.returncode
+            (iter_dir / "runner_stdout.log").write_text(proc.stdout or "", encoding="utf-8")
+            (iter_dir / "runner_stderr.log").write_text(proc.stderr or "", encoding="utf-8")
+        else:
+            orig_argv = sys.argv
+            try:
+                sys.argv = [
+                    "action_runner.py",
+                    "--device", serial,
+                    "--output", str(iter_dir),
+                    "--confirm-synthetic",
+                ]
+                rc = action_runner.main(runner_cfg)
+            finally:
+                sys.argv = orig_argv
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         report_file = _find_runner_results_file(iter_dir)
         runner_report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.is_file() else {}
