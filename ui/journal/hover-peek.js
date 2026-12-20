@@ -215,8 +215,7 @@ function injectPeekStylesOnce() {
   min-width: 0;
 }
 :where(.ov-peek-title) {
-  font-weight: 600;
-  font-size: 12px;
+  font: 600 12px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -236,7 +235,7 @@ function injectPeekStylesOnce() {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
-  font-size: 11.5px;
+  font: 500 11.5px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   color: var(--ov-text-muted, #9aa8ba);
 }
 :where(.ov-peek-pill) {
@@ -303,7 +302,7 @@ function injectPeekStylesOnce() {
 :where(.ov-peek-status) {
   padding: 18px 12px;
   color: var(--ov-text-muted, #9aa8ba);
-  font-size: 12px;
+  font: 500 12px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   text-align: center;
 }
 :where(.ov-peek-foot) {
@@ -311,7 +310,7 @@ function injectPeekStylesOnce() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font: 500 11px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   color: var(--ov-text-muted, #9aa8ba);
   border-top: 1px solid var(--ov-border, #2d3748);
   padding-top: 6px;
@@ -328,6 +327,9 @@ function injectPeekStylesOnce() {
 }
 :where(.ov-peek-vbtn) {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 22px;
   padding: 0 7px;
   border-radius: 999px;

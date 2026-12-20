@@ -21,6 +21,32 @@ export function icon(name, cls = "pf-icon") {
   return `<svg class="${cls}" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true">${body}</svg>`;
 }
 
+const PLATFORM_SVGS = {
+  android: (px) =>
+    `<svg class="ic-plat-svg ic-plat-svg-android" viewBox="0 0 16 16" width="${px}" height="${px}" fill="none" aria-hidden="true">` +
+    `<path d="M5.1 4.2 3.8 2.1M10.9 4.2l1.3-2.1" stroke="#3ddc84" stroke-width="1.3" stroke-linecap="round"/>` +
+    `<path d="M2.5 9.1A5.5 5.1 0 0 1 13.5 9.1v.9H2.5v-.9Z" fill="#3ddc84"/>` +
+    `<circle cx="5.9" cy="7.2" r="0.85" fill="#0f172a"/>` +
+    `<circle cx="10.1" cy="7.2" r="0.85" fill="#0f172a"/>` +
+    `<rect x="2.5" y="10.9" width="11" height="2.7" rx="1.2" fill="#3ddc84" opacity="0.82"/>` +
+    `</svg>`,
+  ios: (px) =>
+    `<svg class="ic-plat-svg ic-plat-svg-ios" viewBox="0 0 16 16" width="${px}" height="${px}" fill="currentColor" aria-hidden="true">` +
+    `<path d="M10.8 1.2c.06.95-.28 1.88-.84 2.53-.58.68-1.52 1.2-2.44 1.13-.09-.92.34-1.88.88-2.48.59-.66 1.58-1.15 2.4-1.18Z"/>` +
+    `<path d="M13.28 11.44c-.26.6-.57 1.15-.94 1.66-.5.7-.91 1.18-1.22 1.44-.48.44-1 .67-1.55.68-.4 0-.88-.11-1.43-.34-.56-.23-1.07-.34-1.54-.34-.49 0-1.02.11-1.58.34-.57.23-1.03.35-1.38.36-.53.02-1.06-.21-1.59-.7-.34-.3-.77-.8-1.28-1.51-.55-.77-1-1.66-1.35-2.68C.95 9.25.75 8.21.75 7.22c0-1.13.28-2.1.84-2.92a4.08 4.08 0 0 1 1.43-1.3 3.92 3.92 0 0 1 1.94-.5c.46 0 1.07.14 1.83.42.75.28 1.23.42 1.44.42.16 0 .7-.17 1.61-.5.86-.3 1.59-.43 2.18-.38 1.61.13 2.82.77 3.62 1.92-1.44.87-2.15 2.09-2.14 3.66.01 1.22.46 2.24 1.33 3.04.4.38.84.67 1.33.88-.11.31-.22.61-.35.9Z" transform="translate(0.5 0.3) scale(0.92)"/>` +
+    `</svg>`,
+};
+
+/** Crisp inline platform logo markup (default 14x14) for "android" or "ios". */
+export function platformLogo(platform, size = 14) {
+  const key = String(platform || "").trim().toLowerCase().replace(/^platform\./, "");
+  const px = Math.max(10, Math.round(Number(size) || 14));
+  if (key === "android" || key === "ios") {
+    return PLATFORM_SVGS[key](px);
+  }
+  return icon("devices", "ic-plat-svg");
+}
+
 
 // ---- Application icon registry -------------------------------------------------------------
 // One registry: Android package id or iOS bundle id -> local artwork (/assets/app-icons/registry.json).
@@ -263,7 +289,12 @@ export function appLogo(id, size = 16, label = "") {
     const [bg, fg, bd] = monogramPalette(pkg);
     return `<span class="ic-app-logo ic-app-logo-fallback" data-app-icon="canvas-purpose" data-purpose="${purpose}" data-app-id="${escAttr(key)}" style="width:${px}px;height:${px}px;background:${bg};color:${fg};border:1px solid ${bd}" title="${escAttr(label || registry.appNames[integrationId] || key)}"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${PURPOSE_PATH[purpose]}</svg></span>`;
   }
-  const letters = key === "platform.android" ? "A" : key === "platform.ios" ? "i" : inferAppMonogram(key, label);
+  if (key === "platform.android" || key === "platform.ios") {
+    const plat = key === "platform.ios" ? "ios" : "android";
+    const platTitle = label || (plat === "ios" ? "iOS" : "Android");
+    return `<span class="ic-app-logo ic-platform-logo" data-app-icon="${escAttr(key)}" data-app-id="${escAttr(key)}" style="width:${px}px;height:${px}px" title="${escAttr(platTitle)}">${platformLogo(plat, px)}</span>`;
+  }
+  const letters = inferAppMonogram(key, label);
   const [bg, fg, bd] = monogramPalette(String(resolvePackage(key) || key || label || letters));
   return `<span class="ic-app-logo ic-app-logo-fallback" data-app-icon="generic" data-app-id="${escAttr(key)}" style="width:${px}px;height:${px}px;background:${bg};color:${fg};border:1px solid ${bd}" title="${escAttr(label || key)}">${letters}</span>`;
 }

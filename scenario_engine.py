@@ -838,13 +838,8 @@ def _recording_evidence(diag: dict | None, shot_path: str, run_id: str) -> tuple
     evidence = []
     if shot_path:
         evidence.append({"kind": "screenshot", "path": shot_path})
-    if run_id:
-        evidence.append({"kind": "run", "run_id": run_id})
     if diag.get("gtl_log_url"):
         evidence.append({"kind": "gtl", "url": diag.get("gtl_log_url")})
-    ledger = diag.get("ledger_integrity") or {}
-    if isinstance(ledger, dict) and ledger.get("present"):
-        evidence.append({"kind": "ledger", "head": ledger.get("head_sha256", ""), "valid": bool(ledger.get("valid"))})
     from session_recorder import parameter_description
     detail = parameter_description(diag.get("parameters") or {})
     return evidence, detail, str(diag.get("app_version") or ""), str(diag.get("supported_version") or "")
@@ -873,6 +868,11 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
             db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
                           WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
     finally:
+        try:
+            import journal_store
+            journal_store.sync_from_existing_history()
+        except Exception:
+            pass
         with _SCENARIO_LOCK:
             _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
         owner.close()

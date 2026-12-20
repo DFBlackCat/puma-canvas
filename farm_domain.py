@@ -1587,6 +1587,197 @@ def configured_recipient(db, package, sender, target_device_id, value):
     return selected[0]
 
 
+def search_accounts_across_phones(package: str, query: str = "") -> list[dict]:
+    """Search saved accounts and contact_bindings across ALL connected and registered phones for a package."""
+    pkg = str(package or "").strip()
+    if not pkg:
+        raise ValueError("search_app package is required.")
+    q_low = str(query or "").strip().casefold()
+    results: list[dict] = []
+    with wb.transaction() as db:
+        dev_aliases = {
+            str(r["id"]): str(r["alias"] or r["id"])
+            for r in db.execute("SELECT id, alias FROM devices").fetchall()
+        }
+        acct_rows = db.execute(
+            """SELECT a.id, a.device_id, a.epoch_id, a.app_package, a.display_name,
+                      a.login_identifier, a.status, COALESCE(d.alias, a.device_id) AS device_alias
+                 FROM accounts a
+                 LEFT JOIN devices d ON d.id = a.device_id
+                WHERE a.app_package = ? AND a.status NOT IN ('retired', 'locked')
+                ORDER BY device_alias, a.display_name, a.id""",
+            (pkg,),
+        ).fetchall()
+        for r in acct_rows:
+            did = str(r["device_id"] or "")
+            alias = str(r["device_alias"] or dev_aliases.get(did) or did)
+            dname = str(r["display_name"] or "")
+            ident = str(r["login_identifier"] or "")
+            if q_low and q_low not in f"{alias} {dname} {ident} {did}".casefold():
+                continue
+            results.append({
+                "source": "account",
+                "device_id": did,
+                "device_alias": alias,
+                "display_name": dname,
+                "identifier": ident,
+                "target_device_id": "",
+                "account_id": str(r["id"] or ""),
+                "app_package": pkg,
+                "status": str(r["status"] or ""),
+                "epoch_id": str(r["epoch_id"] or ""),
+            })
+        cb_rows = db.execute(
+            """SELECT c.id, c.owner_account_id, c.target_account_id, c.target_device_id,
+                      c.app_package, c.exact_display_name, c.target_identifier,
+                      COALESCE(a.device_id, '') AS owner_device_id,
+                      COALESCE(d.alias, a.device_id, '') AS owner_alias
+                 FROM contact_bindings c
+                 LEFT JOIN accounts a ON a.id = c.owner_account_id
+                 LEFT JOIN devices d ON d.id = a.device_id
+                WHERE c.app_package = ?
+                ORDER BY c.exact_display_name, c.id""",
+            (pkg,),
+        ).fetchall()
+        for r in cb_rows:
+            owner_did = str(r["owner_device_id"] or "")
+            target_did = str(r["target_device_id"] or "")
+            alias = str(r["owner_alias"] or dev_aliases.get(owner_did) or owner_did)
+            dname = str(r["exact_display_name"] or "")
+            ident = str(r["target_identifier"] or "")
+            target_alias = dev_aliases.get(target_did, target_did) if target_did else ""
+            if q_low and q_low not in f"{alias} {target_alias} {dname} {ident} {owner_did} {target_did}".casefold():
+                continue
+            results.append({
+                "source": "contact_binding",
+                "device_id": owner_did,
+                "device_alias": alias,
+                "display_name": dname,
+                "identifier": ident,
+                "target_device_id": target_did,
+                "target_account_id": str(r["target_account_id"] or ""),
+                "account_id": str(r["target_account_id"] or ""),
+                "app_package": pkg,
+                "binding_id": str(r["id"] or ""),
+                "owner_account_id": str(r["owner_account_id"] or ""),
+            })
+    return results
+
+
+def add_account_contact(owner_account_id: str, body: dict) -> dict:
+    """Create/save a contact binding on an owner account, optionally creating a counterpart account on a linked phone."""
+    reject_secrets(body)
+    owner_id = str(owner_account_id or "").strip()
+    if not owner_id:
+        raise ValueError("Owner account ID is required.")
+    if not isinstance(body, dict):
+        raise ValueError("Contact payload must be a JSON object.")
+    exact_name = str(body.get("exact_display_name") or "").strip()
+    if not exact_name:
+        raise ValueError("Enter the exact display name shown in the app.")
+    target_ident = str(body.get("target_identifier") or "").strip()
+    target_dev = str(body.get("target_device_id") or "").strip()
+    target_acct = str(body.get("target_account_id") or "").strip()
+    create_target = body.get("create_target_account") is True
+    created_target_account = False
+    ts = wb.now()
+    bid = str(body.get("id") or f"cb-{uuid.uuid4().hex[:12]}")
+    with wb.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        owner = db.execute("SELECT * FROM accounts WHERE id = ?", (owner_id,)).fetchone()
+        if not owner:
+            raise LookupError("Owner account not found.")
+        app_pkg = str(body.get("app_package") or owner["app_package"] or "").strip()
+        target_persona = str(body.get("target_persona_id") or "").strip()
+        if target_persona:
+            if not db.execute("SELECT 1 FROM test_personas WHERE id = ?", (target_persona,)).fetchone():
+                raise LookupError("Target test persona not found.")
+        if create_target and target_dev and not target_acct:
+            dev_row = db.execute("SELECT id, alias FROM devices WHERE id = ?", (target_dev,)).fetchone()
+            if not dev_row:
+                raise LookupError("Target phone not found.")
+            ep_row = db.execute(
+                "SELECT id FROM device_epochs WHERE device_id = ? AND is_active = 1 ORDER BY epoch_number DESC LIMIT 1",
+                (target_dev,),
+            ).fetchone()
+            if not ep_row:
+                raise ValueError("Target phone has no active lifecycle epoch.")
+            target_epoch = str(ep_row["id"])
+            existing_match = None
+            if target_ident:
+                existing_match = db.execute(
+                    """SELECT id FROM accounts
+                        WHERE device_id = ? AND epoch_id = ? AND app_package = ?
+                          AND LOWER(login_identifier) = LOWER(?) AND status NOT IN ('retired', 'locked')
+                        LIMIT 1""",
+                    (target_dev, target_epoch, app_pkg, target_ident),
+                ).fetchone()
+            if not existing_match:
+                existing_match = db.execute(
+                    """SELECT id FROM accounts
+                        WHERE device_id = ? AND epoch_id = ? AND app_package = ?
+                          AND LOWER(display_name) = LOWER(?) AND status NOT IN ('retired', 'locked')
+                        LIMIT 1""",
+                    (target_dev, target_epoch, app_pkg, exact_name),
+                ).fetchone()
+            if existing_match:
+                target_acct = str(existing_match["id"])
+            else:
+                target_acct = f"acct-{uuid.uuid4().hex[:12]}"
+                db.execute(
+                    """INSERT INTO accounts
+                       (id, device_id, epoch_id, scope, platform, app_package, display_name,
+                        login_identifier, vault_reference, status, last_confirmed_at, notes,
+                        created_at, updated_at, version)
+                       VALUES (?, ?, ?, 'app', ?, ?, ?, ?, '', 'unverified', '', ?, ?, ?, 1)""",
+                    (target_acct, target_dev, target_epoch, str(owner["platform"] or "android"),
+                     app_pkg, exact_name, target_ident,
+                     f"Created as linked counterpart from contact binding on {owner_id}", ts, ts),
+                )
+                db.execute(
+                    """INSERT INTO activity_events
+                       (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
+                        source, actor, activity_type, app_package, account_id, other_device_id, summary)
+                       VALUES (?, ?, ?, ?, '+00:00', ?, 'manual', 'practitioner', 'account_added', ?, ?, ?, ?)""",
+                    (f"ev-{uuid.uuid4().hex[:12]}", target_dev, target_epoch, ts, ts,
+                     app_pkg, target_acct, str(owner["device_id"] or ""),
+                     f"Added linked counterpart account '{exact_name}' ({app_pkg})"),
+                )
+                created_target_account = True
+        _, target_dev = _contact_endpoints(db, owner, app_pkg, target_acct, target_dev)
+        existing = db.execute("SELECT owner_account_id FROM contact_bindings WHERE id=?", (bid,)).fetchone()
+        if existing and existing["owner_account_id"] != owner_id:
+            raise ValueError("An existing contact ID cannot be moved to a different owner account.")
+        rel_type = str(body.get("relationship_type") or "recipient").strip()
+        verified_at = str(body.get("verified_at") or ts).strip()
+        db.execute(
+            """INSERT INTO contact_bindings
+               (id, owner_account_id, target_account_id, target_device_id, target_persona_id, app_package,
+                exact_display_name, target_identifier, relationship_type, verified_at, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 target_account_id=excluded.target_account_id, target_device_id=excluded.target_device_id,
+                 target_persona_id=excluded.target_persona_id,
+                 app_package=excluded.app_package, exact_display_name=excluded.exact_display_name,
+                 target_identifier=excluded.target_identifier, relationship_type=excluded.relationship_type,
+                 verified_at=excluded.verified_at, notes=excluded.notes""",
+            (bid, owner_id, target_acct, target_dev, target_persona, app_pkg, exact_name,
+             target_ident, rel_type, verified_at, str(body.get("notes") or "").strip(), ts),
+        )
+        if owner["device_id"] and owner["epoch_id"]:
+            db.execute(
+                """INSERT INTO activity_events
+                   (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
+                    source, actor, activity_type, app_package, account_id, other_device_id, summary)
+                   VALUES (?, ?, ?, ?, '+00:00', ?, 'manual', 'practitioner', 'contact_added', ?, ?, ?, ?)""",
+                (f"ev-{uuid.uuid4().hex[:12]}", owner["device_id"], owner["epoch_id"], ts, ts,
+                 app_pkg, owner_id, target_dev, f"Configured test contact '{exact_name}' ({rel_type})"),
+            )
+        row = dict(db.execute("SELECT * FROM contact_bindings WHERE id = ?", (bid,)).fetchone())
+    row["created_target_account"] = created_target_account
+    return row
+
+
 def save_contact_binding(body: dict) -> dict:
     reject_secrets(body)
     owner_id = str(body.get("owner_account_id") or "").strip()

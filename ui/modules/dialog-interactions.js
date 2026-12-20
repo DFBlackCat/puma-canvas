@@ -19,6 +19,86 @@ export function bindDialogInteractions({
       if (el) el.textContent = "";
     }
   };
+
+  const NFI_PUMA_REPO_URL = "https://github.com/NetherlandsForensicInstitute/puma";
+  const DIALOG_PKG_DATALIST_ID = "ic-dialog-app-package-suggestions";
+
+  const collectDialogAppPackageChoices = () => {
+    const byPkg = new Map();
+    const addEntry = (rawPkg, rawName = "") => {
+      const pkg = String(rawPkg || "").trim();
+      if (!pkg) return;
+      const name = String(rawName || "").trim();
+      const existing = byPkg.get(pkg);
+      if (!existing || (!existing.name && name && name !== pkg)) {
+        byPkg.set(pkg, { pkg, name: name && name !== pkg ? name : (existing?.name || "") });
+      }
+    };
+    for (const aid of state.appIds || []) {
+      const app = state.apps?.[aid];
+      if (app?.package) addEntry(app.package, app.name || app.friendly_name || aid);
+    }
+    for (const dev of state.devices || []) {
+      if (dev?.state !== "device") continue;
+      const pkgs = Array.isArray(dev.packages) ? dev.packages : (Array.isArray(dev.installed_packages) ? dev.installed_packages : []);
+      for (const item of pkgs) {
+        if (typeof item === "string") {
+          addEntry(item, "");
+        } else if (item && typeof item === "object") {
+          addEntry(item.package || item.package_name || item.id, item.friendly_name || item.app_name || item.name || item.label || "");
+        }
+      }
+      if (Array.isArray(dev.applications)) {
+        for (const item of dev.applications) {
+          if (item && typeof item === "object") {
+            addEntry(item.package, item.friendly_name || item.app_name || item.name || "");
+          }
+        }
+      }
+    }
+    return Array.from(byPkg.values()).sort((a, b) => (a.name || a.pkg).localeCompare(b.name || b.pkg));
+  };
+
+  const enhanceDialogPackageInputs = () => {
+    const body = $("#aux-dialog-body");
+    if (!body) return;
+    const targets = $$('#int-res-pkg, input[name="package"], input[name="app_package"], input[data-package-picker]', body);
+    if (!targets.length) return;
+    const choices = collectDialogAppPackageChoices();
+    if (!choices.length) return;
+    let dl = document.getElementById(DIALOG_PKG_DATALIST_ID);
+    if (!dl || !body.contains(dl)) {
+      dl = document.createElement("datalist");
+      dl.id = DIALOG_PKG_DATALIST_ID;
+      body.appendChild(dl);
+    }
+    dl.innerHTML = choices.map((c) => {
+      const lbl = c.name ? `${c.name} — ${c.pkg}` : c.pkg;
+      return `<option value="${esc(c.pkg)}" label="${esc(lbl)}">${esc(lbl)}</option>`;
+    }).join("");
+    for (const inp of targets) {
+      if (inp.getAttribute("list") !== DIALOG_PKG_DATALIST_ID) {
+        inp.setAttribute("list", DIALOG_PKG_DATALIST_ID);
+      }
+      if (!inp.getAttribute("placeholder")) {
+        inp.setAttribute("placeholder", "Search app name or package ID…");
+      }
+    }
+  };
+
+  const auxBodyEl = $("#aux-dialog-body");
+  if (auxBodyEl) {
+    auxBodyEl.addEventListener("focusin", (e) => {
+      if (e.target?.matches?.('#int-res-pkg, input[name="package"], input[name="app_package"], input[data-package-picker]')) {
+        enhanceDialogPackageInputs();
+      }
+    });
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(() => enhanceDialogPackageInputs()).observe(auxBodyEl, { childList: true, subtree: true });
+    }
+    enhanceDialogPackageInputs();
+  }
+
   $("#aux-dialog-body").addEventListener("input", (e) => {
     clearSaveStatus(e.target);
   });
@@ -103,7 +183,7 @@ export function bindDialogInteractions({
     }
     if (e.target.id === "int-res-stop-btn") {
       await api("interruptions/resolve", { decision: "stop", remember: false });
-      toast("Execution stopped per operator decision.");
+      toast("Run stopped at your request.");
       $("#aux-dialog").close();
       return;
     }
@@ -148,7 +228,7 @@ export function bindDialogInteractions({
     const ctrl = e.target.closest("[data-ctrl]");
     if (ctrl) {
       if (ctrl.disabled || ctrl.getAttribute("aria-disabled") === "true") {
-        toast("Loop, Condition, and Parallel blocks are not supported in this experimental alpha.", true);
+        toast("Loop, Condition, and Parallel blocks are not supported in this beta build.", true);
         return;
       }
       spawnControlNode(ctrl.dataset.ctrl, ctrl.textContent);
@@ -187,9 +267,11 @@ export function bindDialogInteractions({
         });
         $("#int-scaffold-out").innerHTML = `
           <div class="ic-layer-card">
-            <div class="ic-layer-head"><span>Onboarding prompt (ONBOARDING_AGENT.md)</span>
+            <div class="ic-layer-head"><span>Custom app onboarding kit (ONBOARDING_AGENT.md)</span>
               <button type="button" id="int-import-scaffold-btn" class="ic-btn-xs">Import scaffold</button>
             </div>
+            <p class="ic-muted" style="margin:6px 0 8px;">Custom integrations are welcome here — use this starter kit to add support for apps not yet included in the built-in catalogue. Once reviewed and tested, importing the scaffold makes it available straight away in your local workspace.</p>
+            <p class="ic-capability-note" style="margin:0 0 8px;"><strong>Optional — consider sharing back:</strong> If you build an integration that could help other practitioners, you are warmly encouraged to consider submitting it to <a href="${NFI_PUMA_REPO_URL}" target="_blank" rel="noopener noreferrer">NFI / PUMA on GitHub</a> so it can be considered for native support. Sharing is completely optional.</p>
             <pre class="ic-log-pre">${esc(res.agent_prompt)}\n\nCommands:\n${esc((res.commands || []).join("\n"))}</pre>
           </div>
         `;
@@ -201,7 +283,7 @@ export function bindDialogInteractions({
         const imp = await registerReviewedBundle(bundle);
         if (!imp) return;
         await refreshBootstrapCatalog();
-        toast(`Imported scaffold '${imp.app_id}' (${imp.supported_version}).`);
+        toast(`Imported custom scaffold '${imp.app_id}' (${imp.supported_version}). Feel free to share tested integrations with NFI / PUMA when ready.`);
         return;
       }
       if (e.target.id === "int-export-btn") {
@@ -235,7 +317,7 @@ export function bindDialogInteractions({
         const imp = await registerReviewedBundle(JSON.parse(rawText));
         if (!imp) return;
         await refreshBootstrapCatalog();
-        toast(`Imported '${imp.app_id}' (${imp.action_count} actions).`);
+        toast(`Imported custom integration '${imp.app_id}' (${imp.action_count} actions). Consider sharing it with NFI / PUMA on GitHub so it can be reviewed for native support.`);
         await openIntegrationsModal(state.defaultDeviceId, imp.app_id, "import");
         return;
       }

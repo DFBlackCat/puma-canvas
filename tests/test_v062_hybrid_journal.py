@@ -1197,6 +1197,82 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             finally:
                 wb.DATA = old_data
 
+    def test_cycle8_dual_clock_multiselect_export_and_cross_phone_accounts(self) -> None:
+        import farm_domain
+        import export as exp_mod
+        from openpyxl import load_workbook
+        import io
+        import tempfile
+
+        old_data = wb.DATA
+        with tempfile.TemporaryDirectory() as td:
+            wb.DATA = Path(td)
+            try:
+                wb.setup()
+                with wb.transaction() as db:
+                    d1 = "a" * 64
+                    d2 = "b" * 64
+                    for did, ser, alias in [(d1, "SER-C8-1", "Moto One"), (d2, "SER-C8-2", "Moto Two")]:
+                        db.execute(
+                            "INSERT OR REPLACE INTO devices (id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                            (did, ser, alias, "2026-12-20T00:00:00+00:00", json.dumps({"platform": "android", "timezone": "Europe/London", "clock_offset_ms": 0})),
+                        )
+                        db.execute(
+                            "INSERT OR REPLACE INTO device_epochs (id, device_id, epoch_number, label, reason, started_at, is_active, os_version, os_build, security_patch, created_by) VALUES (?, ?, 1, 'Initial', 'Test', '2026-12-20T00:00:00+00:00', 1, '13', '', '', 'practitioner')",
+                            (f"ep-{did[:8]}", did),
+                        )
+                # Manual phone clock override
+                updated = wb.set_device_clock(d1, {"timezone": "America/New_York", "custom_time_iso": "2026-12-20T02:00:00+00:00", "clear": False})
+                self.assertEqual(updated["manual_timezone"], "America/New_York")
+                cleared = wb.set_device_clock(d1, {"clear": True})
+                self.assertEqual(cleared["manual_timezone"], "")
+                wb.set_device_clock(d1, {"timezone": "Europe/London", "custom_time_iso": "2026-12-20T02:00:00+00:00", "clear": False})
+
+                # Cross-phone accounts & contact binding with create_target_account
+                a1 = farm_domain.save_account({"device_id": d1, "app_package": "com.snapchat.android", "display_name": "Tony Stark", "login_identifier": "tony1"})
+                bind = farm_domain.add_account_contact(a1["id"], {
+                    "app_package": "com.snapchat.android",
+                    "exact_display_name": "Wade Wilson",
+                    "target_identifier": "wwilson1",
+                    "target_device_id": d2,
+                    "create_target_account": True,
+                })
+                self.assertTrue(bind.get("target_account_id"))
+                matches = farm_domain.search_accounts_across_phones("com.snapchat.android", "Wade")
+                self.assertTrue(any(m["identifier"] == "wwilson1" and (m["device_id"] == d2 or m["target_device_id"] == d2) for m in matches))
+
+                # Multi-select export & dual timestamp columns
+                e1 = journal_store.add_manual_entry({"device_id": d1, "activity": "Msg 1", "app_name": "Snapchat"})
+                e2 = journal_store.add_manual_entry({"device_id": d2, "activity": "Msg 2", "app_name": "Snapchat"})
+                self.assertTrue(e1["id"] and e2["id"])
+                listed = journal_store.list_entries(device_ids=[d1, d2])["entries"]
+                self.assertEqual(len(listed), 2)
+                self.assertEqual(listed[0]["device_clock_source"] in ("manual", "adb", ""), True)
+                _, _, xlsx_bytes = exp_mod.export_journal_bundle(scope="phone", device_ids=[d1, d2], formats=["xlsx"], tz_name="Europe/London")
+                ws = load_workbook(io.BytesIO(xlsx_bytes))["Journal Activities"]
+                hdrs = [ws.cell(4, c).value for c in range(1, ws.max_column + 1)]
+                self.assertIn("Date & time (Journal)", hdrs)
+                self.assertIn("Phone date & time", hdrs)
+                self.assertIn("Phone timezone / offset", hdrs)
+
+                # Stub stripping & full GTL preservation
+                shot_dir = wb.DATA / "executions" / "att1"
+                shot_dir.mkdir(parents=True, exist_ok=True)
+                png = shot_dir / "step-01-test.png"
+                png.write_bytes(b"\x89PNG\r\n\x1a\n")
+                gtl = shot_dir / "puma_gtl.log"
+                gtl.write_text("X" * 800, encoding="utf-8")
+                cleaned_refs, _, _ = journal_store._discover_and_clean_evidence_refs(
+                    [{"kind": "screenshot", "path": str(png)}, {"kind": "run", "run_id": "abc"}, {"kind": "ledger", "head": "def"}],
+                    gtl_log="G" * 700,
+                )
+                kinds = [r["kind"] for r in cleaned_refs]
+                self.assertNotIn("run", kinds)
+                self.assertNotIn("ledger", kinds)
+                self.assertIn("gtl", kinds)
+            finally:
+                wb.DATA = old_data
+
 
 if __name__ == "__main__":
     unittest.main()

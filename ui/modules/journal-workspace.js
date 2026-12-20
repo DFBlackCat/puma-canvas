@@ -4,7 +4,8 @@ import {
   safeArtifactDownloadUrl,
   safeCaptureUrl,
 } from "/modules/text.js";
-import { appLogo as defaultAppLogo } from "/icons.js";
+import { appLogo as defaultAppLogo, platformLogo } from "/icons.js";
+import { phoneSpectrumColor } from "/modules/app-colors.js";
 import {
   formatPractitionerTimestamp,
   getDisplayTimezone,
@@ -28,7 +29,7 @@ import {
   renderSettingsPopover as renderSettingsPopoverBody,
   renderStatusBar as renderStatusBarView,
 } from "/journal/shell.js";
-import { renderBarOne, renderBarTwo } from "/journal/toolbar.js";
+import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
 import { computeVisibleColumns, renderGrid as renderGridView } from "/journal/grid.js";
 import { renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
 import { renderSessionTree } from "/journal/session-tree.js";
@@ -40,6 +41,7 @@ import {
 import { createHoverPeek } from "/journal/hover-peek.js";
 import { createEvidenceLightbox } from "/journal/lightbox.js";
 import {
+  createInspectorAutoSave,
   pickSmartInspectorTab,
   renderInspector as renderInspectorView,
 } from "/journal/inspector.js";
@@ -457,6 +459,7 @@ export function createJournalWorkspace({
       show_retracted: localPrefs.show_retracted !== false,
       hidden_columns: new Set(hiddenColsInitial),
       column_order: colOrderInitial,
+      column_widths_by_density: (localPrefs.column_widths_by_density && typeof localPrefs.column_widths_by_density === "object") ? localPrefs.column_widths_by_density : { clean: {}, detailed: {}, technical: {} },
       sort_mode: localPrefs.sort_mode === "causal" ? "causal" : "physical",
       record_scope: RECORD_SCOPES.some((s) => s.value === localPrefs.record_scope) ? localPrefs.record_scope : "effective_only",
     },
@@ -474,6 +477,7 @@ export function createJournalWorkspace({
       session_id: "",
       scenario_run_id: "",
       outcome: "",
+      outcomes: new Set(),
       search: "",
       triage: "", // "" | "confirmed" | "partial" | "failed" | "unable" | "unreviewed" | "manual" | "amendments" | "retracted"
       clockSkewOnly: false,
@@ -512,7 +516,9 @@ export function createJournalWorkspace({
       tz_filter: "",
       save_default: true,
       device_id: "",
+      device_ids: new Set(),
       scenario_run_id: "",
+      scenario_run_ids: new Set(),
       session_id: "",
       from: "",
       to: "",
@@ -531,6 +537,136 @@ export function createJournalWorkspace({
   let evidenceViewer = null;
   let hoverPeek = null;
   let unbindShortcuts = null;
+  let liveClockTimer = null;
+  let inspAutoSave = null;
+
+  function formatLiveClockText() {
+    try {
+      const tz = getDisplayTimezone() || "UTC";
+      const fmt = new Intl.DateTimeFormat("en-GB", {
+        timeZone: tz,
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+      const parts = Object.fromEntries(fmt.formatToParts(new Date()).map((p) => [p.type, p.value]));
+      const hh = parts.hour === "24" ? "00" : parts.hour;
+      const shortTz = tz === "Europe/London" ? "UK" : (tz === "UTC" ? "UTC" : tz.split("/").pop().replace(/_/g, " "));
+      return `${parts.day}/${parts.month}/${parts.year} ${hh}:${parts.minute}:${parts.second} ${shortTz}`;
+    } catch {
+      return new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+    }
+  }
+
+  function updateLiveClockEl() {
+    const el = getMount()?.querySelector("#ov-live-clock");
+    if (el && isVisible()) el.textContent = formatLiveClockText();
+  }
+
+  function startLiveClock() {
+    if (liveClockTimer) return;
+    liveClockTimer = setInterval(updateLiveClockEl, 1000);
+  }
+
+  async function saveReviewQuietly({ entry, entryId, outcome, note, expectedRevision, isAuto }) {
+    const targetEntry = entry || findEntryById(entryId);
+    if (!targetEntry || effRetracted(targetEntry)) return null;
+    const cleanOutcome = String(outcome || effOutcome(targetEntry) || "unreviewed").trim().toLowerCase();
+    const cleanNote = String(note ?? "").trim();
+    const payload = {
+      practitioner_outcome: cleanOutcome,
+      note: cleanNote,
+      expected_revision: expectedRevision ?? latestRevisionOf(targetEntry),
+    };
+    const res = await api(`journal/entries/${encodeURIComponent(rootIdOf(targetEntry))}/outcome`, payload);
+    // Patch in-memory entry quietly (preserving root id) so scroll/focus/auto-save stay intact
+    const prevOutcome = effOutcome(targetEntry);
+    targetEntry.effective_practitioner_outcome = cleanOutcome;
+    targetEntry.practitioner_outcome = cleanOutcome;
+    targetEntry.effective_note = cleanNote;
+    targetEntry.practitioner_note = cleanNote;
+    const newRev = Number(res?.revision_n || res?.entry?.revision_n || 0);
+    if (Number.isFinite(newRev) && newRev >= 1) {
+      targetEntry.latest_revision_n = Math.max(Number(targetEntry.latest_revision_n || 1), newRev);
+    } else if (res?.id) {
+      targetEntry.latest_revision_n = Number(targetEntry.latest_revision_n || 1) + 1;
+    }
+    if (prevOutcome !== cleanOutcome && jState.summary) {
+      const decKey = prevOutcome === "unable_to_confirm" ? "unable" : prevOutcome;
+      const incKey = cleanOutcome === "unable_to_confirm" ? "unable" : cleanOutcome;
+      if (typeof jState.summary[decKey] === "number" && jState.summary[decKey] > 0) jState.summary[decKey] -= 1;
+      if (typeof jState.summary[incKey] === "number") jState.summary[incKey] += 1;
+    }
+    const rowEl = getMount()?.querySelector(`[data-ov-row="${CSS.escape(targetEntry.id)}"]`);
+    if (rowEl) {
+      const rowSel = rowEl.querySelector(".ov-verdict-select");
+      if (rowSel) {
+        if (rowSel.value !== cleanOutcome) rowSel.value = cleanOutcome;
+        rowSel.dataset.verdict = cleanOutcome;
+      }
+      const wrapEl = rowEl.querySelector(".ov-verdict-wrap");
+      if (wrapEl) wrapEl.dataset.verdict = cleanOutcome;
+      const noteCell = rowEl.querySelector("td.ov-notes-cell");
+      if (noteCell) {
+        let noteTextEl = noteCell.querySelector(".ov-notes-text");
+        if (cleanNote) {
+          if (!noteTextEl) {
+            noteCell.innerHTML = `<div class="ov-notes-text"></div>`;
+            noteTextEl = noteCell.querySelector(".ov-notes-text");
+          }
+          if (noteTextEl) noteTextEl.textContent = cleanNote;
+        } else {
+          noteCell.innerHTML = `<span class="ov-muted-cell">—</span>`;
+        }
+      }
+    }
+    if (!isAuto) {
+      sfx("ui", "note_logged");
+    }
+    renderStatusBar();
+    return targetEntry;
+  }
+
+  function buildCopySummaryText(entry) {
+    if (!entry) return "";
+    const parts = [
+      `${displayId(entry)} — ${effActivity(entry) || entry.action_label || "Activity"}`,
+      `Phone: ${entry.device_display_label || entry.device_label || entry.device_id || "Unknown"}`,
+      `App: ${entry.app_name || entry.app_id || "None"}`,
+      `Date & time (Journal): ${formatPractitionerTimestamp(entry.started_at || entry.recorded_at, getDisplayTimezone())}`,
+    ];
+    if (entry.device_reported_at) {
+      parts.push(`Phone date & time: ${entry.device_reported_at}${entry.device_timezone ? ` (${entry.device_timezone})` : ""}`);
+    }
+    parts.push(`Execution: ${entry.run_outcome || "unknown"} | Verdict: ${OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry)}`);
+    const note = effNote(entry);
+    if (note) parts.push(`Note: ${note}`);
+    const files = (Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [])
+      .map((r) => r?.filename || (r?.path ? fileBasename(r.path) : ""))
+      .filter(Boolean);
+    if (files.length) parts.push(`Evidence: ${files.join(", ")}`);
+    return parts.join("\n");
+  }
+
+  function currentColumnWidths() {
+    const map = jState.prefs.column_widths_by_density;
+    const d = jState.prefs.density || "clean";
+    return (map && typeof map[d] === "object" && map[d]) ? map[d] : {};
+  }
+
+  function setColumnWidth(colId, px) {
+    if (!colId) return;
+    if (!jState.prefs.column_widths_by_density || typeof jState.prefs.column_widths_by_density !== "object") {
+      jState.prefs.column_widths_by_density = { clean: {}, detailed: {}, technical: {} };
+    }
+    const d = jState.prefs.density || "clean";
+    if (!jState.prefs.column_widths_by_density[d]) jState.prefs.column_widths_by_density[d] = {};
+    jState.prefs.column_widths_by_density[d][colId] = Math.max(64, Math.min(720, Math.round(px)));
+  }
 
   let overlayNodes = {
     settings: null,
@@ -615,11 +751,8 @@ export function createJournalWorkspace({
   }
 
   function devColorFor(deviceId) {
-    if (typeof deviceColor === "function" && deviceId) {
-      const c = deviceColor(deviceId);
-      if (c) return c;
-    }
-    return hashColor(deviceId);
+    const orderedIds = mergeDeviceOptions().map((d) => String(d?.id || "")).filter(Boolean);
+    return phoneSpectrumColor(deviceId, orderedIds);
   }
 
   const ICON_ID_ALIASES = {
@@ -691,6 +824,7 @@ export function createJournalWorkspace({
       ...currentPrefsPayload(),
       tree_open: Boolean(jState.treeOpen),
       show_retracted: Boolean(jState.prefs.show_retracted),
+      column_widths_by_density: jState.prefs.column_widths_by_density,
     });
     clearTimeout(prefsTimer);
     prefsTimer = setTimeout(async () => {
@@ -905,7 +1039,7 @@ export function createJournalWorkspace({
     if (f.ts_from || f.ts_to) n += 1;
     if (f.session_id) n += 1;
     if (f.scenario_run_id) n += 1;
-    if (f.outcome) n += 1;
+    if (f.outcomes?.size > 0 || f.outcome) n += 1;
     if (f.triage) n += 1;
     if (String(f.search || "").trim()) n += 1;
     if (f.clockSkewOnly) n += 1;
@@ -920,6 +1054,7 @@ export function createJournalWorkspace({
       jState.entries,
       jState.prefs.density,
       jState.prefs.column_order,
+      jState.viewMode,
     );
   }
 
@@ -1005,7 +1140,12 @@ export function createJournalWorkspace({
     if (f.scenario_run_id && entry.scenario_run_id !== f.scenario_run_id) {
       return false;
     }
-    if (f.outcome) {
+    if (f.outcomes && f.outcomes.size > 0) {
+      const po = effOutcome(entry);
+      const ro = String(entry.run_outcome || "").toLowerCase();
+      const execKey = execStateKey(entry);
+      if (!f.outcomes.has(po) && !f.outcomes.has(ro) && !f.outcomes.has(execKey)) return false;
+    } else if (f.outcome) {
       const po = effOutcome(entry);
       const ro = String(entry.run_outcome || "").toLowerCase();
       const execKey = execStateKey(entry);
@@ -1360,8 +1500,26 @@ export function createJournalWorkspace({
       formats: Array.from(ec.formats),
       tz_name: ec.tz_name || getDisplayTimezone(),
     };
-    if (ec.scope === "phone") payload.device_id = ec.device_id;
-    if (ec.scope === "run") payload.scenario_run_id = ec.scenario_run_id;
+    if (ec.scope === "phone") {
+      const ids = Array.from(ec.device_ids || []);
+      if (ids.length) {
+        payload.device_ids = ids;
+        if (ids.length === 1) payload.device_id = ids[0];
+      } else if (ec.device_id) {
+        payload.device_id = ec.device_id;
+        payload.device_ids = [ec.device_id];
+      }
+    }
+    if (ec.scope === "run") {
+      const rids = Array.from(ec.scenario_run_ids || []);
+      if (rids.length) {
+        payload.scenario_run_ids = rids;
+        if (rids.length === 1) payload.scenario_run_id = rids[0];
+      } else if (ec.scenario_run_id) {
+        payload.scenario_run_id = ec.scenario_run_id;
+        payload.scenario_run_ids = [ec.scenario_run_id];
+      }
+    }
     if (ec.scope === "session") payload.session_id = ec.session_id;
     if (ec.scope === "selected") payload.entry_ids = Array.from(jState.selectedIds);
     if (ec.scope === "date_range") {
@@ -1380,8 +1538,10 @@ export function createJournalWorkspace({
       updateExportBadge();
       return;
     }
-    if ((ec.scope === "phone" && !ec.device_id)
-      || (ec.scope === "run" && !ec.scenario_run_id)
+    const phoneSelCount = ec.device_ids?.size || (ec.device_id ? 1 : 0);
+    const runSelCount = ec.scenario_run_ids?.size || (ec.scenario_run_id ? 1 : 0);
+    if ((ec.scope === "phone" && phoneSelCount === 0)
+      || (ec.scope === "run" && runSelCount === 0)
       || (ec.scope === "session" && !ec.session_id)) {
       ec.matchingCount = 0;
       ec.counting = false;
@@ -1392,8 +1552,18 @@ export function createJournalWorkspace({
     updateExportBadge();
     try {
       const qs = new URLSearchParams();
-      if (ec.scope === "phone" && ec.device_id) qs.set("device_id", ec.device_id);
-      if (ec.scope === "run" && ec.scenario_run_id) qs.set("scenario_run_id", ec.scenario_run_id);
+      if (ec.scope === "phone") {
+        const ids = Array.from(ec.device_ids || []);
+        if (ids.length === 1) qs.set("device_id", ids[0]);
+        else if (ids.length > 1) qs.set("device_ids", ids.join(","));
+        else if (ec.device_id) qs.set("device_id", ec.device_id);
+      }
+      if (ec.scope === "run") {
+        const rids = Array.from(ec.scenario_run_ids || []);
+        if (rids.length === 1) qs.set("scenario_run_id", rids[0]);
+        else if (rids.length > 1) qs.set("scenario_run_ids", rids.join(","));
+        else if (ec.scenario_run_id) qs.set("scenario_run_id", ec.scenario_run_id);
+      }
       if (ec.scope === "session" && ec.session_id) qs.set("session_id", ec.session_id);
       if (ec.scope === "date_range") {
         const fi = datetimeLocalToIso(ec.from);
@@ -1445,13 +1615,13 @@ export function createJournalWorkspace({
       renderExportHub();
       return;
     }
-    if (ec.scope === "phone" && !ec.device_id) {
-      ec.error = "Select a phone to export.";
+    if (ec.scope === "phone" && !(ec.device_ids?.size || ec.device_id)) {
+      ec.error = "Select at least one phone to export.";
       renderExportHub();
       return;
     }
-    if (ec.scope === "run" && !ec.scenario_run_id) {
-      ec.error = "Select a scenario run to export.";
+    if (ec.scope === "run" && !(ec.scenario_run_ids?.size || ec.scenario_run_id)) {
+      ec.error = "Select at least one scenario run to export.";
       renderExportHub();
       return;
     }
@@ -1493,7 +1663,8 @@ export function createJournalWorkspace({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1500);
       sfx("ui", "note_logged");
-      notify(`Exported ${fname}.`);
+      const receipt = resp.headers.get("X-Canvas-Receipt");
+      notify(`Exported ${fname}.${receipt ? ` (Receipt verified)` : ""}`);
     } catch (err) {
       ec.error = err?.message || "Export failed.";
       notify(ec.error, true);
@@ -1624,8 +1795,9 @@ export function createJournalWorkspace({
         formatTimestamp: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
         isPeekOpen: () => Boolean(hoverPeek?.isOpen?.()),
         hidePeek: () => hoverPeek?.hide?.(),
-        onReviewSaved: () => {
-          void loadJournal();
+        onAutoSave: saveReviewQuietly,
+        onReviewSaved: (updatedEntry) => {
+          if (!updatedEntry) void loadJournal();
         },
         onAmendRequested: (entry) => {
           if (entry?.id) {
@@ -1652,9 +1824,19 @@ export function createJournalWorkspace({
     } catch {
       evidenceViewer = null;
     }
+    try {
+      inspAutoSave = createInspectorAutoSave({
+        onAutoSave: saveReviewQuietly,
+        debounceMs: 1500,
+      });
+    } catch {
+      inspAutoSave = null;
+    }
     bindShellEvents(mount);
     bindGlobalKeys();
+    startLiveClock();
     renderAll();
+    updateLiveClockEl();
     return mount;
   }
 
@@ -1890,12 +2072,14 @@ export function createJournalWorkspace({
     if (!scroll) return;
     const cols = visibleColumns();
     const orderedCols = normalizeColumnOrder(jState.prefs.column_order);
+    const colWidths = currentColumnWidths();
     renderGridView({
       esc,
       el: scroll,
       entries: jState.entries,
       cols,
       columnOrder: orderedCols,
+      columnWidths: colWidths,
       activeColFilters: getActiveColFiltersMap(),
       activeFilterCount: countActiveFilters(),
       viewMode: jState.viewMode,
@@ -1910,6 +2094,8 @@ export function createJournalWorkspace({
         columnOrder: orderedCols,
         density: jState.prefs.density,
         tz: getDisplayTimezone(),
+        columnWidths: colWidths,
+        platformLogo,
         devColorFor,
         safeAppIcon,
         originChipInfo,
@@ -1962,6 +2148,7 @@ export function createJournalWorkspace({
       tz: getDisplayTimezone(),
       clockCount: jState.clockDiscrepancies.length,
       showAudit: jState.prefs.show_system_audit,
+      liveClock: formatLiveClockText(),
     });
   }
 
@@ -1994,7 +2181,13 @@ export function createJournalWorkspace({
       snippetExts: SNIPPET_EXTS,
       fileBasename,
       fileExt,
+      saveStatus: inspAutoSave?.getStatus?.() || "",
+      draft: inspAutoSave?.getDraft?.() || null,
     });
+    if (inspAutoSave) {
+      inspAutoSave.syncEntry(entry);
+      inspAutoSave.attach(el);
+    }
   }
 
   function renderExportHub() {
@@ -2031,19 +2224,25 @@ export function createJournalWorkspace({
         </div>
         ${ec.scope === "phone" ? `
           <div class="ov-form-field">
-            <label for="ov-exp-phone">Phone</label>
-            <select class="ov-select" id="ov-exp-phone">
-              <option value="">Choose a phone…</option>
-              ${devices.map((d) => `<option value="${esc(d.id)}"${d.id === ec.device_id ? " selected" : ""}>${esc(d.label)}</option>`).join("")}
-            </select>
+            <div class="ov-filters-group-head">
+              <label>Phones (select one or more)</label>
+              <span class="ov-filters-group-count">${ec.device_ids.size} / ${devices.length}</span>
+            </div>
+            <div class="ov-filters-checklist" id="ov-exp-phones">
+              <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-dev-all="1"${devices.length && ec.device_ids.size === devices.length ? " checked" : ""}><span class="ov-filters-opt-label">All phones</span></label>
+              ${devices.map((d) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-dev="${esc(d.id)}"${ec.device_ids.has(d.id) ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(d.id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(d.label)}</span></label>`).join("") || `<div class="ov-tree-empty">No phones recorded yet.</div>`}
+            </div>
           </div>
         ` : ec.scope === "run" ? `
           <div class="ov-form-field">
-            <label for="ov-exp-run">Scenario run</label>
-            <select class="ov-select" id="ov-exp-run">
-              <option value="">Choose a scenario run…</option>
-              ${jState.runs.map((r) => `<option value="${esc(r.id)}"${r.id === ec.scenario_run_id ? " selected" : ""}>${esc(r.scenario_name || r.id)}</option>`).join("")}
-            </select>
+            <div class="ov-filters-group-head">
+              <label>Scenario runs (select one or more)</label>
+              <span class="ov-filters-group-count">${ec.scenario_run_ids.size} / ${jState.runs.length}</span>
+            </div>
+            <div class="ov-filters-checklist" id="ov-exp-runs">
+              <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-run-all="1"${jState.runs.length && ec.scenario_run_ids.size === jState.runs.length ? " checked" : ""}><span class="ov-filters-opt-label">All runs</span></label>
+              ${jState.runs.map((r) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-run="${esc(r.id)}"${ec.scenario_run_ids.has(r.id) ? " checked" : ""}><span class="ov-filters-opt-label">${esc(r.scenario_name || r.id)}</span></label>`).join("") || `<div class="ov-tree-empty">No scenario runs yet.</div>`}
+            </div>
           </div>
         ` : ec.scope === "session" ? `
           <div class="ov-form-field">
@@ -2395,6 +2594,12 @@ export function createJournalWorkspace({
           closeModal();
           void loadJournal();
         }
+        if (e.target.closest("[data-ov-copy-run-logs]")) {
+          const txt = bd.querySelector("#ov-run-logs-pre")?.textContent || "";
+          navigator.clipboard?.writeText?.(txt)
+            .then(() => notify("Copied runner logs."))
+            .catch(() => notify("Clipboard unavailable.", true));
+        }
       });
       document.body.append(bd);
       overlayNodes.modal = bd;
@@ -2410,6 +2615,18 @@ export function createJournalWorkspace({
       title = "Dataset overview";
       submitLabel = "";
       body = `<div id="ov-gtd-modal-body"></div>`;
+    } else if (m.type === "runner-logs") {
+      title = `Runner logs · ${m.scenarioRunId || ""}`;
+      submitLabel = "";
+      const logContent = m.loading ? "Loading runner logs…" : (m.error ? `Error: ${m.error}` : (m.logText || "No console logs recorded for this run."));
+      body = `
+        <div class="ov-muted-cell" style="margin-bottom:8px;">${esc(m.summary || "")}</div>
+        <pre id="ov-run-logs-pre" style="max-height:58vh;overflow:auto;padding:12px;border-radius:8px;background:#0f172a;color:#e2e8f0;font:12px/1.5 var(--ov-font-mono, monospace);white-space:pre-wrap;overflow-wrap:anywhere;">${esc(logContent)}</pre>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button type="button" class="ov-btn" data-ov-copy-run-logs="1">Copy logs</button>
+          <button type="button" class="ov-btn ov-btn-primary" data-ov-modal-close="1">Close</button>
+        </div>
+      `;
     } else if (m.type === "manual") {
       title = "Add manual note";
       submitLabel = "Save note";
@@ -2901,7 +3118,7 @@ export function createJournalWorkspace({
     let skipped = 0;
     for (const id of ids) {
       const entry = findEntryById(id);
-      if (!entry || effRetracted(entry)) { skipped += 1; continue; }
+      if (!entry || effRetracted(entry) || execStateKey(entry) === "failed" || String(entry.run_outcome || "").toLowerCase() === "failed") { skipped += 1; continue; }
       try {
         await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/outcome`, {
           practitioner_outcome: "confirmed",
@@ -2936,6 +3153,7 @@ export function createJournalWorkspace({
   }
 
   function toggleInspector() {
+    if (jState.inspectorOpen) void inspAutoSave?.flush?.();
     jState.inspectorOpen = !jState.inspectorOpen;
     schedulePersistPrefs();
     renderShellVisibility();
@@ -2955,7 +3173,7 @@ export function createJournalWorkspace({
     pop.style.position = "fixed";
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
-    pop.style.zIndex = "1200";
+    pop.style.zIndex = "9600";
   }
 
   function closeDeviceFilterPopover() {
@@ -3001,17 +3219,40 @@ export function createJournalWorkspace({
       pop.setAttribute("aria-label", "Filters");
       pop.addEventListener("change", (e) => {
         const t = e.target;
-        if (t.dataset?.ovFpDev) {
-          toggleDeviceIdFilter(t.dataset.ovFpDev);
-          renderFiltersPopover();
-        } else if (t.id === "ov-fp-app") {
-          jState.filters.app_ids.clear();
-          jState.filters.app_id = t.value || "";
+        if (t.dataset?.ovFpDevAll) {
+          jState.filters.device_ids.clear();
+          syncDeviceIdFromSet();
           applyClientFilters();
           renderAll();
           renderFiltersPopover();
-        } else if (t.id === "ov-fp-outcome") {
-          jState.filters.outcome = t.value || "";
+        } else if (t.dataset?.ovFpDev) {
+          toggleDeviceIdFilter(t.dataset.ovFpDev);
+          renderFiltersPopover();
+        } else if (t.dataset?.ovFpAppAll) {
+          jState.filters.app_ids.clear();
+          jState.filters.app_id = "";
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+        } else if (t.dataset?.ovFpAppChk) {
+          const v = t.dataset.ovFpAppChk;
+          if (jState.filters.app_ids.has(v)) jState.filters.app_ids.delete(v);
+          else jState.filters.app_ids.add(v);
+          jState.filters.app_id = jState.filters.app_ids.size === 1 ? Array.from(jState.filters.app_ids)[0] : "";
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+        } else if (t.dataset?.ovFpOutcomeAll) {
+          jState.filters.outcomes.clear();
+          jState.filters.outcome = "";
+          applyClientFilters();
+          renderAll();
+          renderFiltersPopover();
+        } else if (t.dataset?.ovFpOutcomeChk) {
+          const v = t.dataset.ovFpOutcomeChk;
+          if (jState.filters.outcomes.has(v)) jState.filters.outcomes.delete(v);
+          else jState.filters.outcomes.add(v);
+          jState.filters.outcome = jState.filters.outcomes.size === 1 ? Array.from(jState.filters.outcomes)[0] : "";
           applyClientFilters();
           renderAll();
           renderFiltersPopover();
@@ -3051,54 +3292,20 @@ export function createJournalWorkspace({
       { k: "failed", l: "Failed", c: jState.summary.failed || 0 },
       { k: "manual", l: "Manual", c: jState.summary.manual || 0 },
     ];
-    pop.innerHTML = `
-      <div class="ov-multi-pop-head">
-        <strong>Filters</strong>
-        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="done" aria-label="Close filters">×</button>
-      </div>
-      <div class="ov-filters-pop-body">
-        <div class="ov-filters-sec">
-          <div class="ov-settings-title">Status</div>
-          <div class="ov-filters-chips">
-            ${tItems.map((it) => {
-              const active = (it.k === "total" && !tri) || tri === it.k;
-              return `<button type="button" class="ov-btn ov-btn-xs${active ? " is-active" : ""}" data-ov-fp-triage="${it.k}" aria-pressed="${active ? "true" : "false"}">${it.l} (${Number(it.c)})</button>`;
-            }).join("")}
-          </div>
-        </div>
-        <div class="ov-filters-sec">
-          <div class="ov-settings-title">Phones</div>
-          <div class="ov-filters-devlist">
-            ${devs.map((d) => {
-              const id = String(d?.id || "");
-              const lbl = d?.display_label || d?.alias || d?.label || id;
-              const chk = jState.filters.device_ids.has(id);
-              return `<label class="ov-col-filter-opt"><input type="checkbox" data-ov-fp-dev="${esc(id)}"${chk ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(id))};" aria-hidden="true"></span><span>${esc(lbl)}</span></label>`;
-            }).join("") || `<div class="ov-tree-empty">No phones yet.</div>`}
-          </div>
-        </div>
-        <div class="ov-filters-row">
-          <label class="ov-settings-title">App
-            <select class="ov-select ov-select-full" id="ov-fp-app">
-              <option value="">All apps</option>
-              ${apps.map((a) => `<option value="${esc(a.id || a.name)}"${(a.id === jState.filters.app_id || a.name === jState.filters.app_id) ? " selected" : ""}>${esc(a.name || a.id)}</option>`).join("")}
-            </select>
-          </label>
-          <label class="ov-settings-title">Outcome
-            <select class="ov-select ov-select-full" id="ov-fp-outcome">
-              ${FILTER_OUTCOMES.map((o) => `<option value="${esc(o.value)}"${o.value === jState.filters.outcome ? " selected" : ""}>${esc(o.label)}</option>`).join("")}
-            </select>
-          </label>
-        </div>
-        <div class="ov-filters-sec">
-          <button type="button" class="ov-btn ov-btn-xs" data-ov-fp-act="where">Advanced filter query (WHERE)…</button>
-        </div>
-      </div>
-      <div class="ov-col-filter-foot">
-        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="reset">Reset all</button>
-        <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-fp-act="done">Done</button>
-      </div>
-    `;
+    pop.innerHTML = renderFiltersPopoverHtml({
+      esc,
+      triageItems: tItems,
+      triage: tri,
+      summary: jState.summary,
+      devices: devs,
+      apps,
+      outcomes: FILTER_OUTCOMES.filter((o) => o.value),
+      filters: jState.filters,
+      selectedDevices: jState.filters.device_ids,
+      selectedApps: jState.filters.app_ids,
+      selectedOutcomes: jState.filters.outcomes,
+      devColorFor,
+    });
     const anchor = getMount()?.querySelector("#ov-filters-btn");
     if (anchor) {
       anchor.setAttribute("aria-expanded", "true");
@@ -3130,6 +3337,7 @@ export function createJournalWorkspace({
       session_id: "",
       scenario_run_id: "",
       outcome: "",
+      outcomes: new Set(),
       search: "",
       triage: "",
       clockSkewOnly: false,
@@ -3518,14 +3726,20 @@ export function createJournalWorkspace({
           jState.inspMoreOpen = !jState.inspMoreOpen;
           renderInspector();
           return;
-        } else if (act === "insp-save-next") {
+        } else if (act === "insp-save-exit" || act === "insp-save-next") {
           const form = mount.querySelector("#ov-insp-review-form");
           if (form) {
             const fd = new FormData(form);
             const curId = form.dataset.ovEntry;
             void (async () => {
-              await handleQuickOutcome(curId, String(fd.get("outcome") || "unreviewed"), String(fd.get("note") || "").trim());
-              moveGridFocus(1);
+              const flushed = await inspAutoSave?.flush?.();
+              if (!flushed) {
+                await handleQuickOutcome(curId, String(fd.get("outcome") || "unreviewed"), String(fd.get("note") || "").trim());
+              }
+              jState.inspectorOpen = false;
+              schedulePersistPrefs();
+              renderShellVisibility();
+              renderCtxBar();
             })();
           }
           return;
@@ -3769,6 +3983,38 @@ export function createJournalWorkspace({
         duplicateRunToBuild(dupBtn.dataset.ovDupRun);
         return;
       }
+      const logsBtn = target.closest("[data-ov-run-logs]");
+      if (logsBtn) {
+        const rid = logsBtn.dataset.ovRunLogs || "";
+        if (rid) {
+          openModal({ type: "runner-logs", scenarioRunId: rid, loading: true, logText: "", summary: "", error: "" });
+          void (async () => {
+            try {
+              const res = await api(`journal/runs/${encodeURIComponent(rid)}/logs`);
+              if (jState.modal?.type === "runner-logs" && jState.modal.scenarioRunId === rid) {
+                jState.modal = { ...jState.modal, loading: false, logText: res.log_text || "", summary: res.summary || "" };
+                renderModal();
+              }
+            } catch (err) {
+              if (jState.modal?.type === "runner-logs" && jState.modal.scenarioRunId === rid) {
+                jState.modal = { ...jState.modal, loading: false, error: err?.message || "Could not load runner logs." };
+                renderModal();
+              }
+            }
+          })();
+        }
+        return;
+      }
+      const copySumBtn = target.closest("[data-ov-copy-summary]");
+      if (copySumBtn) {
+        const entry = findEntryById(copySumBtn.dataset.ovCopySummary || jState.focusedEntryId);
+        if (entry) {
+          navigator.clipboard?.writeText?.(buildCopySummaryText(entry))
+            .then(() => notify("Copied entry summary."))
+            .catch(() => notify("Clipboard unavailable.", true));
+        }
+        return;
+      }
 
       const grpBtn = target.closest("[data-ov-toggle-group]");
       if (grpBtn) {
@@ -3852,6 +4098,7 @@ export function createJournalWorkspace({
       const row = target.closest("[data-ov-row]");
       if (row) {
         const nextId = row.dataset.ovRow;
+        if (nextId !== jState.focusedEntryId) void inspAutoSave?.flush?.();
         jState.focusedEntryId = nextId;
         jState.inspMoreOpen = false;
         mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
@@ -3863,6 +4110,37 @@ export function createJournalWorkspace({
         row.focus?.({ preventScroll: true });
         if (jState.inspectorOpen) renderInspector();
       }
+    });
+
+    mount.addEventListener("pointerdown", (e) => {
+      const resizer = e.target.closest?.("[data-ov-col-resizer]");
+      if (!resizer) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const colId = resizer.dataset.ovColResizer;
+      const th = resizer.closest("th");
+      if (!colId || !th) return;
+      const startX = e.clientX;
+      const startW = th.getBoundingClientRect().width;
+      const onMove = (ev) => {
+        const nextW = Math.max(64, Math.min(720, Math.round(startW + (ev.clientX - startX))));
+        setColumnWidth(colId, nextW);
+        const colEl = mount.querySelector(`col[data-ov-col="${CSS.escape(colId)}"]`);
+        if (colEl) { colEl.style.width = `${nextW}px`; colEl.style.minWidth = `${nextW}px`; }
+        th.style.width = `${nextW}px`;
+        th.style.minWidth = `${nextW}px`;
+        th.style.maxWidth = "none";
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        schedulePersistPrefs();
+        renderGrid();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
 
     mount.addEventListener("dblclick", (e) => {
@@ -3944,11 +4222,40 @@ export function createJournalWorkspace({
         renderBatchBar();
         renderTree();
         renderStatusBar();
+      } else if (t.dataset?.ovExpDevAll) {
+        const allDevs = mergeDeviceOptions();
+        if (t.checked) jState.exportConfig.device_ids = new Set(allDevs.map((d) => String(d.id)));
+        else jState.exportConfig.device_ids.clear();
+        jState.exportConfig.device_id = jState.exportConfig.device_ids.size === 1 ? Array.from(jState.exportConfig.device_ids)[0] : "";
+        renderExportHub();
+        void refreshExportCount();
+      } else if (t.dataset?.ovExpDev) {
+        const did = t.dataset.ovExpDev;
+        if (t.checked) jState.exportConfig.device_ids.add(did);
+        else jState.exportConfig.device_ids.delete(did);
+        jState.exportConfig.device_id = jState.exportConfig.device_ids.size === 1 ? Array.from(jState.exportConfig.device_ids)[0] : "";
+        renderExportHub();
+        void refreshExportCount();
+      } else if (t.dataset?.ovExpRunAll) {
+        if (t.checked) jState.exportConfig.scenario_run_ids = new Set(jState.runs.map((r) => String(r.id)));
+        else jState.exportConfig.scenario_run_ids.clear();
+        jState.exportConfig.scenario_run_id = jState.exportConfig.scenario_run_ids.size === 1 ? Array.from(jState.exportConfig.scenario_run_ids)[0] : "";
+        renderExportHub();
+        void refreshExportCount();
+      } else if (t.dataset?.ovExpRun) {
+        const rid = t.dataset.ovExpRun;
+        if (t.checked) jState.exportConfig.scenario_run_ids.add(rid);
+        else jState.exportConfig.scenario_run_ids.delete(rid);
+        jState.exportConfig.scenario_run_id = jState.exportConfig.scenario_run_ids.size === 1 ? Array.from(jState.exportConfig.scenario_run_ids)[0] : "";
+        renderExportHub();
+        void refreshExportCount();
       } else if (t.id === "ov-exp-phone") {
         jState.exportConfig.device_id = t.value || "";
+        jState.exportConfig.device_ids = t.value ? new Set([t.value]) : new Set();
         void refreshExportCount();
       } else if (t.id === "ov-exp-run") {
         jState.exportConfig.scenario_run_id = t.value || "";
+        jState.exportConfig.scenario_run_ids = t.value ? new Set([t.value]) : new Set();
         void refreshExportCount();
       } else if (t.id === "ov-exp-session") {
         jState.exportConfig.session_id = t.value || "";

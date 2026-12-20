@@ -100,8 +100,9 @@ function countEvidence(items) {
 
 const CLEAN_COLUMNS = [
   { id: "chk", label: "" },
-  { id: "timestamp", label: "Time" },
-  { id: "phone_app", label: "Phone & app" },
+  { id: "timestamp", label: "Date & time" },
+  { id: "phone", label: "Phone" },
+  { id: "app", label: "App" },
   { id: "activity", label: "Activity" },
   { id: "evidence", label: "Evidence" },
   { id: "review", label: "Status" },
@@ -113,8 +114,7 @@ const CLEAN_DISALLOWED_COL_IDS = new Set([
   "state",
   "execution",
   "relations",
-  "device",
-  "app",
+  "phone_app",
 ]);
 
 const PLAIN_COLUMN_LABELS = {
@@ -122,6 +122,7 @@ const PLAIN_COLUMN_LABELS = {
   ts: "Time",
   timestamp: "Time",
   device: "Phone",
+  phone: "Phone",
   app: "App",
   phone_app: "Phone & app",
   activity: "Activity",
@@ -135,9 +136,11 @@ const PLAIN_COLUMN_LABELS = {
 };
 
 const CLEAN_COLUMN_LABELS = {
-  ts: "Time",
-  timestamp: "Time",
-  phone_app: "Phone & app",
+  ts: "Date & time",
+  timestamp: "Date & time",
+  device: "Phone",
+  phone: "Phone",
+  app: "App",
   activity: "Activity",
   evidence: "Evidence",
   review: "Status",
@@ -145,13 +148,25 @@ const CLEAN_COLUMN_LABELS = {
   notes: "Notes",
 };
 
+const CLEAN_DEFAULT_COL_WIDTHS = {
+  chk: 32,
+  ts: 96,
+  timestamp: 96,
+  phone: 124,
+  device: 124,
+  app: 112,
+  evidence: 124,
+  review: 112,
+  verdict: 112,
+};
+
 const FILTERABLE_COLUMN_IDS = new Set([
   "id",
   "ts",
   "timestamp",
   "device",
+  "phone",
   "app",
-  "phone_app",
   "activity",
   "state",
   "execution",
@@ -160,6 +175,103 @@ const FILTERABLE_COLUMN_IDS = new Set([
   "verdict",
   "notes",
 ]);
+
+function expandPhoneAppCols(colList) {
+  const out = [];
+  const seen = new Set();
+  for (const col of colList) {
+    if (!col || !col.id) continue;
+    if (col.id === "phone_app") {
+      if (!seen.has("phone") && !seen.has("device")) {
+        seen.add("phone");
+        out.push({ id: "phone", label: "Phone" });
+      }
+      if (!seen.has("app")) {
+        seen.add("app");
+        out.push({ id: "app", label: "App" });
+      }
+      continue;
+    }
+    if (seen.has(col.id)) continue;
+    seen.add(col.id);
+    out.push(col);
+  }
+  return out;
+}
+
+function lookupColumnWidth(columnWidths, colId) {
+  if (!columnWidths || !colId) return null;
+  const keys = [colId];
+  const alias = columnAliasId(colId);
+  if (alias) keys.push(alias);
+  for (const key of keys) {
+    const raw = typeof columnWidths.get === "function"
+      ? columnWidths.get(key)
+      : (Object.prototype.hasOwnProperty.call(columnWidths, key) ? columnWidths[key] : undefined);
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 40) return Math.min(1200, Math.round(n));
+  }
+  return null;
+}
+
+function hasAnyExplicitWidth(columnWidths, cols) {
+  if (!columnWidths || !Array.isArray(cols)) return false;
+  return cols.some((c) => c && c.id !== "chk" && lookupColumnWidth(columnWidths, c.id) !== null);
+}
+
+function buildColgroupHtml(esc, cols, columnWidths, density) {
+  const colTags = cols.map((c) => {
+    if (!c || !c.id) return "";
+    if (c.id === "chk") {
+      const w = density === "clean" ? CLEAN_DEFAULT_COL_WIDTHS.chk : 34;
+      return `<col data-ov-col="chk" style="width:${w}px;min-width:${w}px;">`;
+    }
+    const explicit = lookupColumnWidth(columnWidths, c.id);
+    if (explicit !== null) {
+      return `<col data-ov-col="${esc(c.id)}" style="width:${explicit}px;min-width:${explicit}px;">`;
+    }
+    if (density === "clean" && Object.prototype.hasOwnProperty.call(CLEAN_DEFAULT_COL_WIDTHS, c.id)) {
+      const defW = CLEAN_DEFAULT_COL_WIDTHS[c.id];
+      return `<col data-ov-col="${esc(c.id)}" style="width:${defW}px;min-width:${Math.max(88, defW - 20)}px;">`;
+    }
+    return `<col data-ov-col="${esc(c.id)}">`;
+  }).join("");
+  return `<colgroup>${colTags}</colgroup>`;
+}
+
+function bindColResizerGuards(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  container.querySelectorAll(".ov-col-resizer").forEach((handle) => {
+    const restoreDraggable = (th) => {
+      if (th) th.setAttribute("draggable", "true");
+    };
+    const disableWhileDragging = () => {
+      const th = handle.closest("th");
+      if (!th) return;
+      th.setAttribute("draggable", "false");
+      if (typeof window === "undefined") return;
+      const cleanup = () => {
+        restoreDraggable(th);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        window.removeEventListener("mouseup", cleanup);
+      };
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+      window.addEventListener("mouseup", cleanup);
+    };
+    handle.addEventListener("pointerdown", disableWhileDragging);
+    handle.addEventListener("mousedown", disableWhileDragging);
+    handle.addEventListener("dragstart", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    handle.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+    });
+  });
+}
 
 function normaliseDensity(density) {
   const s = String(density || "detailed").toLowerCase();
@@ -184,6 +296,10 @@ function resolveColumnLabel(col, density, hideAppInCombined = false) {
 function columnAliasId(id) {
   if (id === "ts") return "timestamp";
   if (id === "timestamp") return "ts";
+  if (id === "phone") return "device";
+  if (id === "device") return "phone";
+  if (id === "review") return "verdict";
+  if (id === "verdict") return "review";
   return "";
 }
 
@@ -210,7 +326,8 @@ function isColumnFiltered(activeColFilters, colId) {
 }
 
 export function applyColumnOrder(cols, columnOrder) {
-  const colList = Array.isArray(cols) ? cols.filter((c) => c && c.id) : [];
+  const expanded = expandPhoneAppCols(Array.isArray(cols) ? cols : []);
+  const colList = expanded.filter((c) => c && c.id);
   if (!colList.length) return [];
 
   const chkCols = [];
@@ -233,17 +350,25 @@ export function applyColumnOrder(cols, columnOrder) {
 
   const ordered = [];
   const used = new Set();
-  const hasExplicitPhoneApp = columnOrder.some((raw) => String(raw || "").trim() === "phone_app");
   for (const rawId of columnOrder) {
     const id = String(rawId || "").trim();
     if (!id || id === "chk") continue;
+    if (id === "phone_app") {
+      const phoneKey = byId.has("phone") ? "phone" : (byId.has("device") ? "device" : "");
+      if (phoneKey && !used.has(phoneKey)) {
+        used.add(phoneKey);
+        ordered.push(byId.get(phoneKey));
+      }
+      if (byId.has("app") && !used.has("app")) {
+        used.add("app");
+        ordered.push(byId.get("app"));
+      }
+      continue;
+    }
     let matchedId = byId.has(id) ? id : "";
     if (!matchedId) {
       const alias = columnAliasId(id);
       if (alias && byId.has(alias)) matchedId = alias;
-    }
-    if (!matchedId && !hasExplicitPhoneApp && (id === "device" || id === "app") && byId.has("phone_app") && !used.has("phone_app")) {
-      matchedId = "phone_app";
     }
     if (!matchedId || used.has(matchedId)) continue;
     used.add(matchedId);
@@ -264,6 +389,7 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
   const activeColFilters = options ? options.activeColFilters : null;
   const density = normaliseDensity(options?.density);
   const hideAppInCombined = Boolean(options?.hideAppInCombined);
+  const columnWidths = options ? options.columnWidths : null;
   let chkAttr;
   if (scoped) {
     const idsAttr = Array.isArray(scoped.entryIds) ? scoped.entryIds.join(",") : "";
@@ -275,13 +401,11 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
   const headCells = dataCols.map((c) => {
     const colLabel = resolveColumnLabel(c, density, hideAppInCombined);
     const isFilterable = FILTERABLE_COLUMN_IDS.has(c.id);
-    const filterKey = c.id === "phone_app" ? "device" : c.id;
+    const filterKey = (c.id === "phone_app" || c.id === "phone") ? "device" : c.id;
     const isFiltered = isFilterable && (
       isColumnFiltered(activeColFilters, filterKey)
-      || (c.id === "phone_app" && (
-        isColumnFiltered(activeColFilters, "phone_app")
-        || isColumnFiltered(activeColFilters, "app")
-      ))
+      || isColumnFiltered(activeColFilters, c.id)
+      || (c.id === "phone_app" && isColumnFiltered(activeColFilters, "app"))
     );
     const filterTitle = isFiltered
       ? `Filtered by ${colLabel} — click to edit`
@@ -289,17 +413,30 @@ function buildTableHead(esc, cols, allChecked, options = {}) {
     const filterBtnHtml = isFilterable
       ? `<button type="button" class="ov-col-filter-btn${isFiltered ? " is-active" : ""}" data-ov-col-filter-btn="${esc(filterKey)}" aria-label="Filter ${esc(colLabel)}" aria-haspopup="dialog" aria-expanded="false" title="${esc(filterTitle)}"><svg width="11" height="11" viewBox="0 0 16 16" fill="${isFiltered ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4.5l-3-1.5v-3L2 3z"/></svg></button>`
       : "";
-    return `<th role="columnheader" class="is-${esc(c.id)} ov-th-draggable" draggable="true" data-ov-col-drag="${esc(c.id)}" tabindex="0" title="${esc(colLabel)} — drag to reorder, or press Alt+Left / Alt+Right"><div class="ov-th-inner"><span class="ov-th-label">${esc(colLabel)}</span>${filterBtnHtml}</div></th>`;
+    const explicitW = lookupColumnWidth(columnWidths, c.id);
+    const thCls = [
+      `is-${esc(c.id)}`,
+      (c.id === "phone" || c.id === "device") ? "is-phone" : "",
+      "ov-th-draggable",
+      "ov-th-resizable",
+      explicitW !== null ? "is-col-resized" : "",
+    ].filter(Boolean).join(" ");
+    const thStyle = explicitW !== null
+      ? ` style="width:${explicitW}px;min-width:${explicitW}px;max-width:none;"`
+      : "";
+    const resizerHtml = `<span class="ov-col-resizer" data-ov-col-resizer="${esc(c.id)}" role="separator" aria-orientation="vertical" aria-label="Resize ${esc(colLabel)} column" title="Drag to resize ${esc(colLabel)} column" draggable="false"></span>`;
+    return `<th role="columnheader" class="${thCls}" draggable="true" data-ov-col-drag="${esc(c.id)}" data-ov-col="${esc(c.id)}" tabindex="0" title="${esc(colLabel)} — drag to reorder, or press Alt+Left / Alt+Right"${thStyle}><div class="ov-th-inner"><span class="ov-th-label">${esc(colLabel)}</span>${filterBtnHtml}</div>${resizerHtml}</th>`;
   }).join("");
-  return `<thead><tr role="row"><th role="columnheader" class="is-chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${headCells}</tr></thead>`;
+  return `<thead><tr role="row"><th role="columnheader" class="is-chk" data-ov-col="chk"><input type="checkbox" ${chkAttr}${allChecked ? " checked" : ""}></th>${headCells}</tr></thead>`;
 }
 
-function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry, columnOrder, hideAppInCombined = false) {
+function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry, columnOrder, hideAppInCombined = false, columnWidths = undefined) {
   return {
     ...baseCtx,
     esc: typeof baseCtx?.esc === "function" ? baseCtx.esc : fallbackEsc,
     cols,
     columnOrder,
+    columnWidths,
     rowIndex,
     density,
     selected,
@@ -311,20 +448,23 @@ function buildRowCtx(baseCtx, cols, rowIndex, density, selected, focused, entry,
   };
 }
 
-export function computeVisibleColumns(columns, hiddenSet, entries, density, columnOrder) {
+export function computeVisibleColumns(columns, hiddenSet, entries, density, columnOrder, viewMode) {
   const normDensity = normaliseDensity(density);
+  const hideApp = viewMode === "apps";
   if (normDensity === "clean") {
     const filteredClean = CLEAN_COLUMNS.filter((col) => {
       if (col.id === "chk") return true;
+      if (hideApp && col.id === "app") return false;
       if (hasInSet(hiddenSet, col.id)) return false;
       if (col.id === "timestamp" && hasInSet(hiddenSet, "ts")) return false;
+      if (col.id === "phone" && hasInSet(hiddenSet, "device")) return false;
       if (col.id === "review" && hasInSet(hiddenSet, "verdict")) return false;
       return true;
     });
     return applyColumnOrder(filteredClean, columnOrder);
   }
 
-  const colList = Array.isArray(columns) ? columns : [];
+  const colList = expandPhoneAppCols(Array.isArray(columns) ? columns : []);
   const rowList = Array.isArray(entries) ? entries : [];
   const anyRelations = rowList.some(
     (e) => (Array.isArray(e?.derived_relations) && e.derived_relations.length > 0) || Boolean(e?.clock_discrepancy),
@@ -332,7 +472,9 @@ export function computeVisibleColumns(columns, hiddenSet, entries, density, colu
 
   const filtered = colList.filter((col) => {
     if (!col || hasInSet(hiddenSet, col.id)) return false;
+    if (hideApp && col.id === "app") return false;
     if (col.id === "relations" && !anyRelations) return false;
+    if ((col.id === "phone" && hasInSet(hiddenSet, "device")) || (col.id === "device" && hasInSet(hiddenSet, "phone"))) return false;
     return true;
   });
   return applyColumnOrder(filtered, columnOrder);
@@ -344,6 +486,7 @@ export function renderGrid({
   entries = [],
   cols = [],
   columnOrder,
+  columnWidths,
   activeColFilters,
   activeFilterCount = 0,
   viewMode = "ledger",
@@ -362,15 +505,21 @@ export function renderGrid({
   const anyRelations = rows.some(
     (e) => (Array.isArray(e?.derived_relations) && e.derived_relations.length > 0) || Boolean(e?.clock_discrepancy),
   );
-  const inputCols = Array.isArray(cols) ? cols : [];
+  const inputCols = expandPhoneAppCols(Array.isArray(cols) ? cols : []);
+  const hasSeparatePhoneAndApp = inputCols.some((col) => col && (col.id === "phone" || col.id === "device"))
+    && inputCols.some((col) => col && col.id === "app");
   const rawCols = isClean
-    ? (inputCols.some((col) => col && col.id === "phone_app")
-      ? inputCols.filter((col) => col && !CLEAN_DISALLOWED_COL_IDS.has(col.id))
+    ? (hasSeparatePhoneAndApp
+      ? CLEAN_COLUMNS.filter((cleanCol) => {
+          if (cleanCol.id === "chk") return true;
+          return inputCols.some((inCol) => inCol && (inCol.id === cleanCol.id || inCol.id === columnAliasId(cleanCol.id)));
+        })
       : CLEAN_COLUMNS)
-    : inputCols.filter((col) => col && !(col.id === "relations" && !anyRelations));
+    : inputCols.filter((col) => col && !CLEAN_DISALLOWED_COL_IDS.has("phone_app" === col.id ? "phone_app" : "") && !(col.id === "relations" && !anyRelations));
   const effectiveColumnOrder = Array.isArray(columnOrder)
     ? columnOrder
     : (Array.isArray(ctx?.columnOrder) ? ctx.columnOrder : undefined);
+  const effectiveColumnWidths = columnWidths !== undefined ? columnWidths : ctx?.columnWidths;
   const visibleCols = applyColumnOrder(rawCols, effectiveColumnOrder);
   const dataCols = visibleCols.filter((c) => c.id !== "chk");
 
@@ -437,12 +586,12 @@ export function renderGrid({
       ].filter(Boolean);
       const metaHtml = metaSegments.join(' <span class="ov-sep" aria-hidden="true">·</span> ');
 
-      const appCols = isClean ? visibleCols : visibleCols.filter((c) => c && c.id !== "app");
-      const appColOrder = isClean
-        ? effectiveColumnOrder
-        : (Array.isArray(effectiveColumnOrder)
-          ? effectiveColumnOrder.filter((id) => id !== "app")
-          : undefined);
+      const appCols = visibleCols.filter((c) => c && c.id !== "app");
+      const appColOrder = Array.isArray(effectiveColumnOrder)
+        ? effectiveColumnOrder.filter((id) => id !== "app")
+        : undefined;
+      const appHasResized = hasAnyExplicitWidth(effectiveColumnWidths, appCols);
+      const appColgroupHtml = buildColgroupHtml(safeEsc, appCols, effectiveColumnWidths, normDensity);
       const bodyRows = ordered.map((entry, idx) => renderEntryRow(
         entry,
         buildRowCtx(
@@ -454,7 +603,8 @@ export function renderGrid({
           focusedEntryId === entry.id,
           entry,
           appColOrder,
-          isClean,
+          true,
+          effectiveColumnWidths,
         ),
       )).join("");
 
@@ -462,15 +612,17 @@ export function renderGrid({
         scoped: { key: name, name, entryIds: groupEntryIds },
         activeColFilters,
         density: normDensity,
-        hideAppInCombined: isClean,
+        hideAppInCombined: true,
+        columnWidths: effectiveColumnWidths,
       });
       const iconHtml = safeAppIcon(sample?.app_id, name);
       const titlesHtml = `<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? ` <span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div>`;
 
-      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped${isClean ? " is-clean" : ""}" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
+      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped${isClean ? " is-clean" : ""}${appHasResized ? " has-col-widths" : ""}" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${appColgroupHtml}${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
     }).join("");
 
     el.innerHTML = `<div class="ov-app-doc">${sectionsHtml}</div>`;
+    bindColResizerGuards(el);
     return;
   }
 
@@ -510,6 +662,8 @@ export function renderGrid({
               focusedEntryId === entry.id,
               entry,
               effectiveColumnOrder,
+              false,
+              effectiveColumnWidths,
             ),
           );
         }
@@ -528,15 +682,21 @@ export function renderGrid({
           focusedEntryId === entry.id,
           entry,
           effectiveColumnOrder,
+          false,
+          effectiveColumnWidths,
         ),
       );
     }
   }
 
+  const hasResized = hasAnyExplicitWidth(effectiveColumnWidths, visibleCols);
+  const colgroupHtml = buildColgroupHtml(safeEsc, visibleCols, effectiveColumnWidths, normDensity);
   const headHtml = buildTableHead(safeEsc, visibleCols, allChecked, {
     activeColFilters,
     density: normDensity,
+    columnWidths: effectiveColumnWidths,
   });
   const totalRowCount = rowIdx - 1;
-  el.innerHTML = `<table class="ov-grid-table${isClean ? " is-clean" : ""}" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  el.innerHTML = `<table class="ov-grid-table${isClean ? " is-clean" : ""}${hasResized ? " has-col-widths" : ""}" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${colgroupHtml}${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  bindColResizerGuards(el);
 }

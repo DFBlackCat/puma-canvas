@@ -128,7 +128,7 @@ export function createRunControls({
       const stepIcon = (r?.app_id || pm.app_id) ? appLogo(r?.app_id || pm.app_id, 14) : "";
       if (r) {
         const actCls = idx === selIdx ? "font-weight:700;" : "";
-        const stTxt = r.status === "inconclusive" ? "needs review" : r.status;
+        const stTxt = r.status === "inconclusive" ? "review here or in Journal" : r.status;
         return `<div class="ic-issue-row" style="${actCls}">` +
           `<span class="ic-with-logo">${stepIcon}<span><strong>${idx + 1}. ${esc(pm.label)}</strong> · <code>${esc(stTxt)}</code>` +
           `${r.observation ? ` — <span class="ic-muted">${esc(r.observation.slice(0, 90))}</span>` : ""}</span></span>` +
@@ -641,7 +641,7 @@ export function createRunControls({
       ${primary === setup || (primary === listener && targetList.length !== 1) ?
         '<p class="ic-muted">This finding applies to the launch; it does not identify a handset that failed.</p>' : ""}
       ${guidance === "offline" ? '<p class="ic-muted">The label describes the saved assignment, not a confirmed connection.</p>' : ""}
-      ${guidance === "cleanup" ? '<p class="ic-muted">No single safe cleanup target is established here. Keep the hold in place.</p>' : ""}
+      ${guidance === "cleanup" ? '<p class="ic-muted">No single cleanup target could be matched. Normal runs never wipe or reset phones; formal cleanup checks only block reuse when a strict bench profile is active.</p>' : ""}
       ${repair ? `<button type="button" id="run-readiness-repair" class="ic-pill ic-pill-run">${esc(repair)}</button>` : ""}
       ${remaining.length || morePledges.length ? `<details class="ic-run-check-details" id="run-other-checks"><summary>Other checks (${remaining.length + morePledges.length})</summary>
         <ul>${remaining.map(i => `<li>${esc(i.title)}${i.detail ? ": " + esc(i.detail) : ""}</li>`).join("")}${morePledges.map(t => `<li>Confirm test phone: ${esc(t.label)}</li>`).join("")}</ul></details>` : ""}
@@ -867,8 +867,8 @@ export function createRunControls({
         next: `Install or start Appium so it listens at ${url}.`,
       },
       cleanup_required: {
-        title: "Cleanup review required before reuse",
-        next: "A previous run left a cleanup hold on this phone. Review it in Settings → Test phone cleanup.",
+        title: "Strict bench cleanup check needed",
+        next: "Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active — check the phone screen is idle, then confirm below.",
       },
       hardware_identity_missing: {
         title: "Phone hardware serial is missing",
@@ -1025,6 +1025,28 @@ export function createRunControls({
     startRunPolling();
   }
 
+  function renderTeardownWarningsHtml(readiness) {
+    const warnings = Array.isArray(readiness?.teardown_warnings) ? readiness.teardown_warnings : [];
+    if (!warnings.length) return "";
+    const lines = warnings.map((item) => {
+      if (item && typeof item === "object") {
+        const dev = item.device_id ? state.devices.find((d) => d.id === item.device_id) : null;
+        const phoneName = item.phone || item.alias || (dev ? runPhoneLabel(dev) : (item.device_id ? `Phone · ID …${String(item.device_id).slice(-6)}` : "this phone"));
+        return `Previous Appium session didn't close cleanly on ${phoneName} — check the screen is idle, then continue.`;
+      }
+      const raw = String(item || "").trim();
+      if (!raw) return "";
+      return /didn.?t close cleanly|did not close cleanly/i.test(raw)
+        ? raw
+        : `Previous Appium session didn't close cleanly — ${raw}`;
+    }).filter(Boolean);
+    if (!lines.length) return "";
+    return `<section class="ic-quick-run-teardown-notice" role="status" aria-label="Previous session notice" style="background:var(--ic-warn-wash);border:1px solid var(--ic-warn-border);color:var(--ic-warn-ink);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12.5px;">
+      ${lines.map((msg) => `<div>${esc(msg)}</div>`).join("")}
+      <div style="margin-top:4px;opacity:0.9;">Normal runs never wipe or reset phones, so you can continue once the screen looks idle.</div>
+    </section>`;
+  }
+
   function showQuickRunBlockers(val, context, planContext) {
     const dlg = $("#aux-dialog");
     const body = $("#aux-dialog-body");
@@ -1077,7 +1099,7 @@ export function createRunControls({
     const showIosExportBtn = codeSet.has("ios_host");
     const quickActionButtons = [
       ...heldPhones.map(p =>
-        `<button type="button" class="ic-btn-xs" data-qr-clear-hold="${esc(p.id)}">Phone checked — clear hold${heldPhones.length > 1 ? ` (${esc(p.label)})` : ""}</button>`
+        `<button type="button" class="ic-btn-xs" data-qr-clear-hold="${esc(p.id)}">Phone looks idle — continue${heldPhones.length > 1 ? ` (${esc(p.label)})` : ""}</button>`
       ),
       showScanBtn ? `<button type="button" id="qr-scan-phones-btn" class="ic-btn-xs">Scan connected phones</button>` : "",
       showIosExportBtn ? `<button type="button" id="qr-export-portable-btn" class="ic-btn-xs">Export portable plan (.json)</button>` : "",
@@ -1088,12 +1110,13 @@ export function createRunControls({
         <strong>Fix ${items.length === 1 ? "this item" : `${items.length} items`} before running</strong>
         ${appiumUrl ? `<span class="ic-muted">Appium URL: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
+      ${renderTeardownWarningsHtml(readiness)}
       <ul class="ic-quick-run-checklist">
         ${items.map(item => `<li><strong>${esc(item.title)}</strong><div class="ic-muted">${esc(item.next)}</div></li>`).join("")}
       </ul>
       ${quickActionButtons ? `<div class="ic-quick-run-discover-actions" style="margin-bottom:10px;">${quickActionButtons}</div>` : ""}
       <p id="qr-blockers-status" class="ic-muted" role="status" aria-live="polite"></p>
-      <p class="ic-muted">Need setup steps? <a href="/help.html" target="_blank" rel="noopener">Open help guide</a></p>
+      <p class="ic-muted">Normal runs never wipe or reset phones. Need setup steps? <a href="/help.html" target="_blank" rel="noopener">Open help guide</a></p>
       <div class="ic-dialog-actions">
         <button type="button" id="qr-blockers-close" class="ic-pill">Return to plan</button>
         ${draftFixes.length ? `<button type="button" id="qr-blockers-fix" class="ic-pill">${esc(draftFixes[0].repair.mapping ? "Open device field" : "Open input")}</button>` : ""}
@@ -1106,7 +1129,7 @@ export function createRunControls({
       btn.onclick = async () => {
         const did = btn.dataset.qrClearHold;
         btn.disabled = true;
-        if (statusEl) statusEl.textContent = "Clearing hold…";
+        if (statusEl) statusEl.textContent = "Updating phone status…";
         try {
           await api(`devices/${encodeURIComponent(did)}/clear-direct-hold`, {
             confirm: true,
@@ -1116,8 +1139,8 @@ export function createRunControls({
           dlg.close();
           void runScenario(rerunScope());
         } catch (err) {
-          if (statusEl) statusEl.textContent = err?.message || "Could not clear hold.";
-          toast(err?.message || "Could not clear hold.", true);
+          if (statusEl) statusEl.textContent = err?.message || "Could not update phone status.";
+          toast(err?.message || "Could not update phone status.", true);
           if (btn.isConnected) btn.disabled = false;
         }
       };
@@ -1250,6 +1273,8 @@ export function createRunControls({
         <span>${plan.id ? `rev ${Number(plan.revision)}` : "Unsaved draft"}${plan.id && isDirty ? " · unsaved changes" : ""} · ${esc(scopeLabel)}</span>
         ${appiumUrl ? `<span class="ic-muted">Appium: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
+      ${renderTeardownWarningsHtml(readiness)}
+      <p class="ic-muted" style="margin:6px 0 10px;">Normal runs never wipe or reset phones.</p>
       ${phonesHtml}
       ${driftCheckHtml}
       ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
@@ -1494,7 +1519,7 @@ export function createRunControls({
     const sourceDraft = state.scenario;
     const plan = structuredClone(sourceDraft);
     const exactSnapshot = JSON.stringify(plan);
-    const statusScope = captureRunStatusScope(state);
+    let statusScope = captureRunStatusScope(state);
     const snapshot = scenarioDirtyFingerprint(plan);
     const context = reviewContext();
     const changed = () => !context.current() || state.scenario.id !== plan.id || state.scenario.revision !== plan.revision ||
@@ -1559,6 +1584,19 @@ export function createRunControls({
       }
     }
 
+    const needsDiscoveryRefresh = (check) => {
+      if (state.config?.preview || hasStrictBenchProfile(check)) return false;
+      const readiness = check?.normal_run_readiness || {};
+      const codes = Array.isArray(readiness.quick_run_blocker_codes) ? readiness.quick_run_blocker_codes : [];
+      const blockers = Array.isArray(readiness.quick_run_blockers) ? readiness.quick_run_blockers : [];
+      const pattern = /refresh discovery|not been scanned|unscanned/i;
+      if (codes.some(c => normalizeQuickRunBlockerCode(c) === "unscanned")) return true;
+      if (blockers.some(b => pattern.test(String(b || "")))) return true;
+      return (check?.errors || []).some(e =>
+        e?.code === "unscanned" || pattern.test(String(e?.display_message || e?.message || ""))
+      );
+    };
+
     let val;
     try {
       val = await api("scenarios/validate", { ...plan, require_live_devices: !state.config.preview });
@@ -1574,6 +1612,36 @@ export function createRunControls({
       throw error;
     }
     if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
+
+    // Note 31: On Quick Run, automatically refresh discovery once if validation flags stale/unscanned phones.
+    let discoveryAttempted = false;
+    if (!discoveryAttempted && needsDiscoveryRefresh(val)) {
+      discoveryAttempted = true;
+      const runBtn = $("#run-btn");
+      const statusCue = $("#status-pill");
+      if (runBtn) {
+        runBtn.textContent = "Checking connected phones…";
+        runBtn.setAttribute("aria-busy", "true");
+      }
+      if (statusCue && !statusCue.hidden) statusCue.textContent = "Checking connected phones…";
+      try {
+        const scanned = await api("discover", {});
+        if (Array.isArray(scanned)) state.devices = scanned;
+        else {
+          const refreshed = await api("devices");
+          if (Array.isArray(refreshed)) state.devices = refreshed;
+        }
+        const recs = await api("reconciliations?status=pending").catch(() => null);
+        if (Array.isArray(recs)) state.pendingReconciliations = recs;
+        if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
+        statusScope = captureRunStatusScope(state);
+        val = await api("scenarios/validate", { ...plan, require_live_devices: true });
+        if (changed()) throw new Error("The plan changed during checks. Review your changes and try again.");
+      } catch (discoverErr) {
+        if (String(discoverErr?.message || "").includes("plan changed")) throw discoverErr;
+        toast(discoverErr?.message || "Could not refresh connected phones.", true);
+      }
+    }
     planContext.iterations = state.repeatIterations;
     state.lastValidation = val;
     state.validationUnavailable = false;

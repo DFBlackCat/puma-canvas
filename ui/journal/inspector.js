@@ -116,6 +116,7 @@ function formatRelationType(raw) {
 }
 
 const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
+const INSPECTOR_AUTO_SAVE_DEBOUNCE_MS = 1500;
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -123,6 +124,64 @@ const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
 const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|var\(--ov-[a-z0-9-]+\))$/;
 
 const PENCIL_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.5 1.5 0 0 1 2.12 2.12L5.5 12.74 2 13.5l.76-3.5 8.74-7.5Z"/></svg>`;
+
+function isBareMetadataStub(ref) {
+  if (!ref || typeof ref !== "object") return false;
+  const k = String(ref.kind || ref.type || "").trim().toLowerCase();
+  if (k !== "run" && k !== "ledger") return false;
+  if (String(ref.path || ref.file_path || "").trim()) return false;
+  if (String(ref.text || ref.excerpt || ref.preview || "").trim()) return false;
+  const url = String(ref.url || "").trim();
+  const dl = String(ref.downloadUrl || ref.download_url || "").trim();
+  if (url && !isRejectedScheme(url)) return false;
+  if (dl && !isRejectedScheme(dl)) return false;
+  return true;
+}
+
+function formatClockOffsetLabel(offsetMs) {
+  const n = Number(offsetMs);
+  if (!Number.isFinite(n)) return "";
+  const sign = n >= 0 ? "+" : "−";
+  const abs = Math.abs(n);
+  if (abs < 1000) return `${sign}${Math.round(abs)} ms`;
+  if (abs < 60000) return `${sign}${(abs / 1000).toFixed(1)} s`;
+  const mins = Math.floor(abs / 60000);
+  const secs = Math.round((abs % 60000) / 1000);
+  return `${sign}${mins}m ${secs}s`;
+}
+
+function extractRunAndLedgerMeta(entry, refs) {
+  let runId = String(entry?.scenario_run_id || "").trim();
+  let ledgerHead = String(entry?.ledger_head || entry?.ledger_hash || "").trim();
+  let ledgerValid = null;
+  if (Array.isArray(refs)) {
+    for (const ref of refs) {
+      if (!ref || typeof ref !== "object") continue;
+      const k = String(ref.kind || ref.type || "").trim().toLowerCase();
+      if (k === "run" && !runId && ref.run_id) {
+        runId = String(ref.run_id).trim();
+      }
+      if (k === "ledger") {
+        if (!ledgerHead && ref.head) ledgerHead = String(ref.head).trim();
+        if (typeof ref.valid === "boolean" && ledgerValid === null) ledgerValid = ref.valid;
+      }
+    }
+  }
+  return { runId, ledgerHead, ledgerValid };
+}
+
+function saveStatusLabel(status) {
+  if (status === "saving") return "Saving…";
+  if (status === "saved") return "Saved";
+  if (status === "error") return "Save failed";
+  return "";
+}
+
+function saveStatusColorStyle(status) {
+  if (status === "saved") return "color:var(--ov-good);";
+  if (status === "error") return "color:var(--ov-bad);";
+  return "color:var(--ov-text-muted);";
+}
 
 function fallbackEsc(value) {
   return String(value ?? "")
@@ -402,12 +461,226 @@ export function pickSmartInspectorTab(requestedTab, entry) {
   const key = String(requestedTab || "").trim().toLowerCase();
   if (!VALID_TABS.has(key)) return "record";
   if (key === "evidence") {
-    const refs = entry?.evidence_refs;
-    if (!Array.isArray(refs) || refs.length === 0) {
+    const refs = Array.isArray(entry?.evidence_refs) ? entry.evidence_refs : [];
+    const realRefs = refs.filter((ref) => !isBareMetadataStub(ref));
+    if (realRefs.length === 0) {
       return "record";
     }
   }
   return key;
+}
+
+/**
+ * Single tiny bounded auto-save controller for the active Inspector review draft.
+ * Zero unbounded cache growth · zero side effects on import.
+ */
+export function createInspectorAutoSave({
+  onAutoSave,
+  debounceMs = INSPECTOR_AUTO_SAVE_DEBOUNCE_MS,
+} = {}) {
+  const saveFn = typeof onAutoSave === "function" ? onAutoSave : null;
+  const delay = Number.isFinite(Number(debounceMs)) && Number(debounceMs) >= 0 ? Number(debounceMs) : INSPECTOR_AUTO_SAVE_DEBOUNCE_MS;
+
+  // Bounded single-entry draft slot.
+  let draft = {
+    entry: null,
+    entryId: "",
+    outcome: "",
+    note: "",
+    savedOutcome: "",
+    savedNote: "",
+    expectedRevision: 1,
+  };
+  let timer = null;
+  let saving = false;
+  let status = ""; // "", "saving", "saved", "error"
+  let boundEl = null;
+
+  function clearTimer() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function paintStatus(nextStatus) {
+    status = nextStatus || "";
+    if (!boundEl || typeof boundEl.querySelector !== "function") return;
+    const statusEl = boundEl.querySelector("[data-ov-insp-save-status]");
+    if (!statusEl) return;
+    const text = saveStatusLabel(status);
+    statusEl.setAttribute("data-status", status);
+    statusEl.textContent = text;
+    statusEl.style.color = status === "saved"
+      ? "var(--ov-good)"
+      : (status === "error" ? "var(--ov-bad)" : "var(--ov-text-muted)");
+    statusEl.hidden = !text;
+  }
+
+  let inFlightPromise = null;
+  async function flush() {
+    clearTimer();
+    if (inFlightPromise) {
+      await inFlightPromise;
+    }
+    if (!saveFn || !draft.entryId || saving) return false;
+    // Skip no-op writes if verdict + note match already-saved values (consistent trim).
+    if (draft.outcome === draft.savedOutcome && draft.note.trim() === draft.savedNote.trim()) {
+      return false;
+    }
+    const snap = { ...draft, note: draft.note.trim() };
+    saving = true;
+    paintStatus("saving");
+    const runPromise = (async () => {
+      try {
+        const saved = await saveFn({
+          entry: snap.entry,
+          entryId: snap.entryId,
+          outcome: snap.outcome,
+          note: snap.note,
+          expectedRevision: snap.expectedRevision,
+          isAuto: true,
+        });
+        if (draft.entryId === snap.entryId) {
+          draft.savedOutcome = snap.outcome;
+          draft.savedNote = snap.note;
+          const nextRev = Number(saved?.latest_revision_n || saved?.revision_n || 0);
+          if (Number.isFinite(nextRev) && nextRev >= 1) {
+            draft.expectedRevision = Math.max(snap.expectedRevision, nextRev);
+          } else {
+            draft.expectedRevision = snap.expectedRevision + 1;
+          }
+          if (saved && typeof saved === "object" && String(saved.id || "") === draft.entryId) {
+            draft.entry = saved;
+          }
+          paintStatus("saved");
+        }
+        return true;
+      } catch {
+        if (draft.entryId === snap.entryId) {
+          paintStatus("error");
+        }
+        return false;
+      } finally {
+        saving = false;
+        inFlightPromise = null;
+      }
+    })();
+    inFlightPromise = runPromise;
+    return runPromise;
+  }
+
+  function schedule() {
+    clearTimer();
+    if (!draft.entryId) return;
+    if (draft.outcome === draft.savedOutcome && draft.note === draft.savedNote) {
+      return;
+    }
+    paintStatus("");
+    timer = setTimeout(() => {
+      timer = null;
+      void flush();
+    }, delay);
+  }
+
+  function syncEntry(entry) {
+    const nextId = entry?.id !== undefined && entry?.id !== null ? String(entry.id) : "";
+    if (nextId !== draft.entryId) {
+      if (draft.entryId) {
+        void flush();
+      }
+      const outcome = String(entry?.effective_practitioner_outcome || entry?.practitioner_outcome || "unreviewed").toLowerCase();
+      const note = String(entry?.effective_note ?? entry?.practitioner_note ?? "");
+      const revRaw = Number(entry?.latest_revision_n || entry?.revision_n || 1);
+      draft = {
+        entry: entry || null,
+        entryId: nextId,
+        outcome,
+        note,
+        savedOutcome: outcome,
+        savedNote: note,
+        expectedRevision: Math.max(1, Number.isFinite(revRaw) ? revRaw : 1),
+      };
+      status = "";
+    } else if (entry) {
+      draft.entry = entry;
+      const revRaw = Number(entry?.latest_revision_n || entry?.revision_n || 1);
+      draft.expectedRevision = Math.max(1, Number.isFinite(revRaw) ? revRaw : 1);
+    }
+  }
+
+  function onInput(e) {
+    const target = e.target;
+    if (!target || !target.classList || !target.classList.contains("ov-insp-review-note")) return;
+    const form = target.closest?.("#ov-insp-review-form");
+    if (!form || String(form.dataset?.ovEntry || "") !== draft.entryId) return;
+    const hidden = form.querySelector("#ov-insp-out-val");
+    if (hidden) draft.outcome = String(hidden.value || "unreviewed").toLowerCase();
+    draft.note = String(target.value || "");
+    schedule();
+  }
+
+  function onFocusOut(e) {
+    const target = e.target;
+    if (!target || !target.classList || !target.classList.contains("ov-insp-review-note")) return;
+    void flush();
+  }
+
+  function onClick(e) {
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const outBtn = target.closest("[data-ov-insp-out]");
+    if (outBtn) {
+      const val = String(outBtn.getAttribute("data-ov-insp-out") || "").toLowerCase();
+      if (val && draft.entryId) {
+        draft.outcome = val;
+        schedule();
+      }
+      return;
+    }
+    if (target.closest('[data-ov-action="toggle-inspector"]')) {
+      void flush();
+    }
+  }
+
+  function attach(el) {
+    if (boundEl === el) return;
+    if (boundEl) {
+      boundEl.removeEventListener("input", onInput);
+      boundEl.removeEventListener("focusout", onFocusOut);
+      boundEl.removeEventListener("click", onClick);
+    }
+    boundEl = el || null;
+    if (boundEl) {
+      boundEl.addEventListener("input", onInput);
+      boundEl.addEventListener("focusout", onFocusOut);
+      boundEl.addEventListener("click", onClick);
+    }
+  }
+
+  function destroy() {
+    clearTimer();
+    attach(null);
+    draft = {
+      entry: null,
+      entryId: "",
+      outcome: "",
+      note: "",
+      savedOutcome: "",
+      savedNote: "",
+      expectedRevision: 1,
+    };
+    status = "";
+  }
+
+  return {
+    attach,
+    syncEntry,
+    flush,
+    getStatus: () => status,
+    getDraft: () => ({ entryId: draft.entryId, outcome: draft.outcome, note: draft.note }),
+    destroy,
+  };
 }
 
 /**
@@ -436,6 +709,8 @@ export function renderInspector(opts = {}) {
     snippetExts = DEFAULT_SNIPPET_EXTS,
     fileBasename = defaultFileBasename,
     fileExt = defaultFileExt,
+    saveStatus = "",
+    draft = null,
   } = opts;
 
   if (!entry) {
@@ -452,12 +727,21 @@ export function renderInspector(opts = {}) {
 
   const e = normalizeEff(eff, entry);
   const activeTab = pickSmartInspectorTab(tab, entry);
-  const refs = Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [];
-  const evCount = refs.length;
+  const allRefs = Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [];
+  const indexedRefs = allRefs
+    .map((ref, origIdx) => ({ ref, origIdx }))
+    .filter(({ ref }) => !isBareMetadataStub(ref));
+  const evCount = indexedRefs.length;
+  const { runId: metaRunId, ledgerHead: metaLedgerHead, ledgerValid: metaLedgerValid } = extractRunAndLedgerMeta(entry, allRefs);
   const revN = e.latestRevision;
   const retracted = e.retracted;
   const buttons = Array.isArray(outcomeButtons) && outcomeButtons.length ? outcomeButtons : DEFAULT_OUTCOME_BUTTONS;
   const activeSnippetExts = snippetExts instanceof Set ? snippetExts : DEFAULT_SNIPPET_EXTS;
+  const activeDraftMatches = draft && String(draft.entryId || "") === String(entry.id || "");
+  const effectiveDraftOutcome = activeDraftMatches && draft.outcome ? String(draft.outcome).toLowerCase() : e.outcome;
+  const effectiveDraftNote = activeDraftMatches && typeof draft.note === "string" ? draft.note : e.note;
+  const currentSaveStatus = String(saveStatus || "");
+  const currentSaveStatusText = saveStatusLabel(currentSaveStatus);
 
   let bodyHtml = "";
 
@@ -505,7 +789,36 @@ export function renderInspector(opts = {}) {
     const startRaw = entry.started_at || entry.recorded_at || "";
     const startFormatted = startRaw ? String(formatTs(startRaw) || startRaw) : "";
     const durFormatted = entry.duration_ms > 0 ? String(formatDur(entry.duration_ms) || "") : "";
+    const phoneTimeRaw = String(entry.device_reported_at || "").trim();
+    const phoneTz = String(entry.device_timezone || "").trim();
+    const phoneClockSrcRaw = String(entry.device_clock_source || "").trim().toLowerCase();
+    const phoneClockSrcLabel = phoneClockSrcRaw === "manual" ? "manual" : (phoneClockSrcRaw === "adb" ? "ADB" : "source not recorded");
+    const rawOffsetMs = entry.device_clock_offset_ms;
+    const hasPhoneOffset = rawOffsetMs !== undefined && rawOffsetMs !== null && rawOffsetMs !== "" && Number.isFinite(Number(rawOffsetMs));
+    const phoneOffsetMs = hasPhoneOffset ? Number(rawOffsetMs) : 0;
+    const phoneOffsetLabel = hasPhoneOffset ? formatClockOffsetLabel(phoneOffsetMs) : "";
+    const hasClockDrift = hasPhoneOffset && Math.abs(phoneOffsetMs) > 5000;
+    const phoneTimeFormatted = (() => {
+      if (!phoneTimeRaw) return "";
+      if (phoneTz) {
+        try {
+          const dt = new Date(phoneTimeRaw);
+          if (!Number.isNaN(dt.getTime())) {
+            const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+              timeZone: phoneTz,
+              day: "2-digit", month: "2-digit", year: "numeric",
+              hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+            }).formatToParts(dt).map((p) => [p.type, p.value]));
+            const hh = parts.hour === "24" ? "00" : parts.hour;
+            return `${parts.day}/${parts.month}/${parts.year} ${hh}:${parts.minute}:${parts.second}`;
+          }
+        } catch { /* fallback below */ }
+      }
+      return String(formatTs(phoneTimeRaw) || phoneTimeRaw);
+    })();
+    const showPhoneTime = Boolean(phoneTimeRaw || phoneTz || hasPhoneOffset);
     const showDirection = Boolean(counterpartyAlias || (dirKey && dirKey !== "local"));
+    const shortLedgerHead = metaLedgerHead.length > 20 ? `${metaLedgerHead.slice(0, 20)}…` : metaLedgerHead;
 
     bodyHtml = `
       <section class="ov-kv-section">
@@ -559,7 +872,7 @@ export function renderInspector(opts = {}) {
           </span>
         </div>` : ""}
         <div class="ov-kv-row">
-          <span class="ov-kv-key">Timestamp</span>
+          <span class="ov-kv-key">Date &amp; time (Journal)</span>
           <span class="ov-kv-val is-ts"${startRaw ? ` title="${esc(startRaw)}"` : ""}>${startFormatted ? (() => {
             const sp = startFormatted.indexOf(" ");
             const parts = sp > 0
@@ -568,6 +881,18 @@ export function renderInspector(opts = {}) {
             return `${parts.map((pt) => `<span class="ov-ts-part">${esc(pt)}</span>`).join("")}${durFormatted ? `<span class="ov-ts-part ov-kv-muted">(${esc(durFormatted)})</span>` : ""}`;
           })() : renderNull("none recorded", esc)}</span>
         </div>
+        ${showPhoneTime ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Phone date &amp; time</span>
+          <span class="ov-kv-val is-ts"${phoneTimeRaw ? ` title="${esc(phoneTimeRaw)} (${esc(phoneClockSrcLabel)})"` : ""}>
+            ${phoneTimeFormatted ? `<span class="ov-ts-part">${esc(phoneTimeFormatted)}</span>` : ""}
+            ${phoneTz ? `<span class="ov-ts-part ov-kv-muted">${esc(phoneTz)}</span>` : ""}
+            <span class="ov-ts-part ov-kv-muted">(${esc(phoneClockSrcLabel)})</span>
+            ${hasPhoneOffset ? (hasClockDrift
+              ? `<span class="ov-ts-part" style="font-family:var(--ov-font-sans);font-size:11.5px;font-weight:600;color:var(--ov-warn);" title="Phone clock differs from host clock by ${esc(phoneOffsetLabel)} (${esc(phoneClockSrcLabel)})">Clock drift ${esc(phoneOffsetLabel)}</span>`
+              : `<span class="ov-ts-part ov-kv-muted" title="Phone clock offset relative to host clock (${esc(phoneClockSrcLabel)})">offset ${esc(phoneOffsetLabel)}</span>`) : ""}
+          </span>
+        </div>` : ""}
         ${sameAction || !intendedText || !attemptedText ? `
         <div class="ov-kv-row">
           <span class="ov-kv-key">Action</span>
@@ -593,7 +918,29 @@ export function renderInspector(opts = {}) {
         ${entry.scenario_run_id ? `
         <div class="ov-kv-row">
           <span class="ov-kv-key">Run</span>
-          <span class="ov-kv-val"><button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button></span>
+          <span class="ov-kv-val">
+            <span class="ov-kv-inline" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>
+            </span>
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px;">
+              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-dup-run="${esc(entry.scenario_run_id)}" title="Duplicate this run into Build">Duplicate to Build</button>
+              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-run-logs="${esc(entry.scenario_run_id)}" title="Open runner logs for this run">Runner logs</button>
+              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-copy-summary="${esc(entry.id)}" title="Copy entry summary to clipboard">Copy summary</button>
+            </div>
+          </span>
+        </div>` : ""}
+        ${metaRunId ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Run ID</span>
+          <span class="ov-kv-val ov-hash-mono" style="font-family:var(--ov-font-mono);font-size:11.5px;" title="${esc(metaRunId)}">${esc(metaRunId)}</span>
+        </div>` : ""}
+        ${metaLedgerHead ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Ledger head</span>
+          <span class="ov-kv-val">
+            <span class="ov-hash-mono" style="font-family:var(--ov-font-mono);font-size:11.5px;" title="${esc(metaLedgerHead)}">${esc(shortLedgerHead)}</span>
+            ${metaLedgerValid === true ? `<span class="ov-pill is-good" style="margin-left:5px;">Valid</span>` : (metaLedgerValid === false ? `<span class="ov-pill is-bad" style="margin-left:5px;">Invalid</span>` : "")}
+          </span>
         </div>` : ""}
         ${hasAnyNoteField ? `
           ${observedText ? `
@@ -619,7 +966,7 @@ export function renderInspector(opts = {}) {
     `;
   } else if (activeTab === "evidence") {
     const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
-    bodyHtml = refs.length ? `${attachBtnHtml}${refs.map((ref, idx) => {
+    bodyHtml = indexedRefs.length ? `${attachBtnHtml}${indexedRefs.map(({ ref, origIdx }, displayIdx) => {
       const kind = String(ref?.kind || ref?.type || "file").toLowerCase();
       const rPath = String(ref?.path || ref?.file_path || "");
       const expectedSha = String(ref?.sha256 || ref?.expected_sha256 || "");
@@ -633,25 +980,25 @@ export function renderInspector(opts = {}) {
 
       return `
         <div class="ov-ev-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-            <strong>${esc(kind.toUpperCase())} ${idx + 1}${safeFilePath ? ` · ${esc(fileBasename(rPath))}` : ""}</strong>
-            <button type="button" class="ov-ev-chip" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${idx}">Inspect</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-family:var(--ov-font-sans);">
+            <strong>${esc(kind.toUpperCase())} ${displayIdx + 1}${safeFilePath ? ` · ${esc(fileBasename(rPath))}` : ""}</strong>
+            <button type="button" class="ov-ev-chip" style="font-family:var(--ov-font-sans);" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}">Inspect</button>
           </div>
           ${shotUrl ? `
-            <button type="button" class="ov-ev-thumb-btn" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${idx}" title="Open in lightbox">
-              <img src="${esc(shotUrl)}" alt="Evidence screenshot ${idx + 1}" loading="lazy">
+            <button type="button" class="ov-ev-thumb-btn" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}" title="Open in lightbox">
+              <img src="${esc(shotUrl)}" alt="Evidence screenshot ${displayIdx + 1}" loading="lazy">
             </button>
           ` : ""}
-          ${ref?.text ? `<pre class="ov-json-pre">${esc(String(ref.text))}</pre>` : ""}
-          ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded file hash</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;">${esc(expectedSha)}</div></details>` : ""}
+          ${ref?.text ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(String(ref.text))}</pre>` : ""}
+          ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded file hash</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;font-family:var(--ov-font-mono);">${esc(expectedSha)}</div></details>` : ""}
           ${safeFilePath ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button type="button" class="ov-btn ov-btn-xs" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
-              ${isSnip ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-snippet-path="${esc(rPath)}">${isLoadingSnip ? "Loading…" : "Preview snippet"}</button>` : ""}
+              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
+              ${isSnip ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-snippet-path="${esc(rPath)}">${isLoadingSnip ? "Loading…" : "Preview snippet"}</button>` : ""}
             </div>
           ` : (rPath ? `<div class="ov-form-error">Blocked unsupported evidence file path.</div>` : "")}
           ${vRes ? `
-            <div class="ov-hash-mono">
+            <div class="ov-hash-mono" style="font-family:var(--ov-font-mono);">
               ${vRes.hash_match === true
                 ? `<span class="ov-pill is-good">SHA-256 MATCH</span>`
                 : vRes.hash_match === false
@@ -664,7 +1011,7 @@ export function renderInspector(opts = {}) {
             </div>
           ` : ""}
           ${sRes ? (sRes.ok
-            ? `<pre class="ov-json-pre">${esc(sRes.snippet || "")}</pre>`
+            ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(sRes.snippet || "")}</pre>`
             : `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`) : ""}
         </div>
       `;
@@ -829,17 +1176,20 @@ export function renderInspector(opts = {}) {
   ];
 
   const footerHtml = retracted ? "" : `
-    <footer class="ov-insp-footer">
+    <footer class="ov-insp-footer" style="font-family:var(--ov-font-sans);">
       <form class="ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
-        <div class="ov-insp-footer-label">Practitioner review</div>
-        <div class="ov-rev-actions">
-          ${buttons.map((b) => `<button type="button" class="ov-act-btn" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${e.outcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
+        <div class="ov-insp-footer-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="ov-insp-footer-label" style="font-family:var(--ov-font-sans);font-size:12px;font-weight:700;line-height:1.25;">Practitioner review</span>
+          <span class="ov-insp-save-status" data-ov-insp-save-status="1" data-status="${esc(currentSaveStatus)}" style="font-family:var(--ov-font-sans);font-size:11.5px;font-weight:600;line-height:1.25;white-space:nowrap;${saveStatusColorStyle(currentSaveStatus)}"${currentSaveStatusText ? "" : " hidden"}>${esc(currentSaveStatusText)}</span>
         </div>
-        <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(e.outcome)}">
-        <textarea class="ov-textarea ov-insp-review-note" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(e.note)}</textarea>
-        <div class="ov-insp-footer-btns">
-          <button type="submit" class="ov-btn ov-btn-xs">Save</button>
-          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="insp-save-next">Save &amp; next</button>
+        <div class="ov-rev-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0;">
+          ${buttons.map((b) => `<button type="button" class="ov-act-btn" style="display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 10px;font-family:var(--ov-font-sans);font-size:12px;font-weight:600;line-height:1;white-space:nowrap;box-sizing:border-box;" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${effectiveDraftOutcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
+        </div>
+        <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(effectiveDraftOutcome)}">
+        <textarea class="ov-textarea ov-insp-review-note" style="font-family:var(--ov-font-sans);font-size:12.5px;font-weight:400;line-height:1.4;min-height:48px;padding:6px 10px;box-sizing:border-box;" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(effectiveDraftNote)}</textarea>
+        <div class="ov-insp-footer-btns" style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:6px;">
+          <button type="submit" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);">Save</button>
+          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-action="insp-save-exit">Save &amp; exit</button>
         </div>
       </form>
     </footer>
@@ -856,6 +1206,9 @@ export function renderInspector(opts = {}) {
         <div class="ov-insp-more-wrap" style="position:relative;display:inline-flex;">
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-more-btn" data-ov-action="toggle-insp-more" aria-haspopup="menu" aria-expanded="${moreOpen ? "true" : "false"}" aria-label="More entry actions" title="More entry actions">⋯</button>
           <div class="ov-insp-more-menu" role="menu"${moreOpen ? "" : " hidden"}>
+            <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-copy-summary="${esc(entry.id)}" title="Copy entry summary to clipboard">Copy summary</button>
+            ${entry.scenario_run_id ? `<button type="button" class="ov-insp-more-item" role="menuitem" data-ov-dup-run="${esc(entry.scenario_run_id)}" title="Duplicate this run into Build">Duplicate to Build</button>` : ""}
+            ${entry.scenario_run_id ? `<button type="button" class="ov-insp-more-item" role="menuitem" data-ov-run-logs="${esc(entry.scenario_run_id)}" title="Open runner logs for this run">Runner logs</button>` : ""}
             <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-action="open-amend" title="Save an updated version while keeping the original"${retracted ? " disabled" : ""}>Edit…</button>
             <button type="button" class="ov-insp-more-item is-danger" role="menuitem" data-ov-action="open-retract" title="Mark this entry invalid while keeping it for audit"${retracted ? " disabled" : ""}>Mark invalid…</button>
           </div>

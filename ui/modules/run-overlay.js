@@ -41,6 +41,30 @@ export function buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCriti
   );
 }
 
+export function syncLongRunFloat(card, { nodeId, promptKey, elapsedText, isCritical = false, dismissed = false } = {}) {
+  const existingFloat = card?.querySelector?.(".ic-long-run-float") || null;
+  if (dismissed || !promptKey) {
+    existingFloat?.remove();
+    return null;
+  }
+  if (existingFloat && existingFloat.dataset?.longRunKey === promptKey) {
+    existingFloat.classList.toggle("is-critical", Boolean(isCritical));
+    const liveEl = existingFloat.querySelector?.("[data-long-run-elapsed]");
+    if (liveEl && liveEl.textContent !== elapsedText) {
+      liveEl.textContent = elapsedText;
+    }
+    return existingFloat;
+  }
+  existingFloat?.remove();
+  const tpl = document.createElement("div");
+  tpl.innerHTML = buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCritical });
+  const nextEl = tpl.firstElementChild;
+  if (nextEl && card) {
+    card.appendChild(nextEl);
+  }
+  return nextEl || null;
+}
+
 export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility }) {
   let overlayElapsedTimer = null;
   let lastTrackedRunId = "";
@@ -189,12 +213,12 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     if (hasEarlierIssue) {
       return {
         key: "needs_review",
-        label: "Needs review",
+        label: "Review here or in Journal",
         pillCls: "ic-st-needs-review",
         accentCls: "ic-exec-amber",
         tooltip: repSum.has_earlier_failure
-          ? "An earlier repetition failed — inspect repetition history"
-          : "An earlier repetition requires review — inspect repetition history",
+          ? "An earlier repetition failed — review here or in Journal"
+          : "An earlier repetition requires review — review here or in Journal",
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -227,12 +251,12 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     if (revOutcome === "inconclusive" || st === "inconclusive") {
       return {
         key: "needs_review",
-        label: "Needs review",
+        label: "Review here or in Journal",
         pillCls: "ic-st-needs-review",
         accentCls: "ic-exec-amber",
         tooltip: isUncertain
-          ? "Physical outcome uncertain — inspect captured evidence before retrying"
-          : (runNode?.diagnostic_summary?.headline || "Requires practitioner review — click to inspect and confirm"),
+          ? "Physical outcome uncertain — inspect captured evidence here or in Journal before retrying"
+          : (runNode?.diagnostic_summary?.headline || "Requires practitioner review — review here or in Journal"),
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -530,13 +554,13 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       if (returnedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-returned" title="Runner returned without error; awaiting practitioner confirmation">${returnedCnt} returned</span>`);
       if (verifiedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-verified" title="Independently verified">${verifiedCnt} verified</span>`);
       if (confirmedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-confirmed" title="Practitioner confirmed">${confirmedCnt} confirmed</span>`);
-      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review">${reviewCnt} review</span>`);
+      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Review here or in Journal">${reviewCnt} review</span>`);
       if (failedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-failed">${failedCnt} failed</span>`);
     } else {
       if (verifiedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-verified" title="Independently verified against artefact digest">${verifiedCnt} verified</span>`);
       if (confirmedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-confirmed" title="Practitioner confirmed observed activity (not independent verification)">${confirmedCnt} confirmed</span>`);
       if (returnedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-returned" title="Runner returned without error; practitioner confirmation &amp; independent verification separate">${returnedCnt} returned</span>`);
-      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review">${reviewCnt} review</span>`);
+      if (reviewCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-review" title="Review here or in Journal">${reviewCnt} review</span>`);
       if (rejectedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-rejected">${rejectedCnt} rejected</span>`);
       if (failedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-failed">${failedCnt} failed</span>`);
       if (skippedCnt && cancelledCnt) {
@@ -635,20 +659,13 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
             playSound?.("execution", "review");
           }
           if (!card.classList.contains("ic-node") || !nodeId) continue;
-          const existingFloat = card.querySelector?.(".ic-long-run-float");
-          if (isLongRunPromptDismissed(promptKey)) {
-            existingFloat?.remove();
-            continue;
-          }
-          if (existingFloat) {
-            existingFloat.classList.toggle("is-critical", lr.isCritical);
-            const liveEl = existingFloat.querySelector("[data-long-run-elapsed]");
-            if (liveEl) liveEl.textContent = elapsedText;
-          } else {
-            const tpl = document.createElement("div");
-            tpl.innerHTML = buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCritical: lr.isCritical });
-            if (tpl.firstElementChild) card.appendChild(tpl.firstElementChild);
-          }
+          syncLongRunFloat(card, {
+            nodeId,
+            promptKey,
+            elapsedText,
+            isCritical: lr.isCritical,
+            dismissed: isLongRunPromptDismissed(promptKey),
+          });
         }
       }, 1000);
     }

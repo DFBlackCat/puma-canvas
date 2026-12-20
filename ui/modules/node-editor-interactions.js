@@ -1,6 +1,88 @@
 import {readChoice,setNodeChoice} from "/modules/phone-roles.js";
 import { esc, phoneDisplayName } from "/modules/text.js";
 
+const RECIPIENT_LIST_NAMES = new Set([
+  "conversation", "recipient", "recipients", "receiver", "to", "to_chat",
+  "chat_name", "chat", "contact", "peer_display", "peer_username",
+  "approved_username", "username", "user", "email", "phone", "telephone",
+  "phone_number", "mobile", "msisdn", "person",
+]);
+
+function isJsonListField(fieldDef, fieldName, rawVal = "") {
+  if (!fieldDef || fieldDef.kind !== "json") return false;
+  const name = String(fieldName || "").trim();
+  if (name === "recipients" || RECIPIENT_LIST_NAMES.has(name)) return true;
+  const typeHint = [
+    fieldDef.type,
+    fieldDef.json_type,
+    fieldDef.value_type,
+    fieldDef.annotation,
+    fieldDef.raw_type,
+    fieldDef.schema?.type,
+    fieldDef.presentation?.type,
+  ].map((x) => String(x || "")).join(" ");
+  if (/\barray\b|\blist\b/i.test(typeHint)) return true;
+  if (Array.isArray(fieldDef.default)) return true;
+  if (typeof fieldDef.default === "string") {
+    const defTrim = fieldDef.default.trim();
+    if (defTrim.startsWith("[") && defTrim.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(defTrim);
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) return true;
+      } catch { /* ignore */ }
+    }
+  }
+  if (Array.isArray(rawVal)) return true;
+  if (typeof rawVal === "string") {
+    const vTrim = rawVal.trim();
+    if (vTrim.startsWith("[") && vTrim.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(vTrim);
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) return true;
+      } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
+
+function formatJsonListForDisplay(raw) {
+  if (raw === null || raw === undefined || raw === "") return "";
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+  }
+  const text = String(raw);
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (/^\{\{[a-zA-Z0-9_.-]+\}\}$/.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) {
+        return parsed.map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+      }
+    } catch { /* leave as-is */ }
+  }
+  return text;
+}
+
+function coerceJsonListValue(raw, fieldName = "") {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  if (/^\{\{[a-zA-Z0-9_.-]+\}\}$/.test(trimmed)) return trimmed;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return trimmed;
+    if (parsed !== null && typeof parsed === "object") return trimmed;
+    // Plain scalar literal (e.g. a phone/number) typed into a recipient list field -> wrap as string array.
+    return JSON.stringify([trimmed]);
+  } catch {
+    const fname = String(fieldName || "");
+    const items = trimmed.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+      .map((s) => (fname.includes("index") && /^-?\d+$/.test(s)) ? Number(s) : s);
+    return JSON.stringify(items);
+  }
+}
+
 export function bindNodeEditorInteractions({
   $, $$, state, _clonePreservedValue, api, autosizeTokenInput, canonicalFieldNumber, closeNodeCard,
   closePopovers, getBlueprintParamMeta, openBlueprintDiffModal, openCardMoreMenu, openDeviceConfigModal,
@@ -165,10 +247,16 @@ export function bindNodeEditorInteractions({
               return;
             }
             if (pdef.kind === "json") {
+              const bpInpEl = $(`[name="${CSS.escape(k)}"]`, form);
+              const isList = bpInpEl?.dataset?.jsonList === "1" || isJsonListField(pdef, pname, bpCfg.param_values?.[pname]);
+              if (isList) {
+                newParams[pname] = coerceJsonListValue(val, pname);
+                continue;
+              }
               try {
                 JSON.parse(val);
               } catch {
-                showFormError(k, `${pLabel}: Enter valid JSON.`);
+                showFormError(k, `${pLabel}: Check the JSON format — for example, {"key": "value"} or ["item1"].`);
                 return;
               }
             }
@@ -239,17 +327,21 @@ export function bindNodeEditorInteractions({
       const val = String(raw).trim();
       if (val === "") continue;
       const fdef = fieldMap[fname];
+      const inpEl = $(`[name="in:${CSS.escape(fname)}"]`, form);
+      const isListField = Boolean(inpEl?.dataset?.jsonList === "1" || isJsonListField(fdef, fname, node.inputs?.[fname]));
       const defDisp = fdef?.presentation?.default_display ?? "";
       const isAdvParam = !fdef?.required && fdef?.presentation?.placement === "advanced";
       if (isAdvParam && !active.has(k)) continue;
       const wasExplicit = Object.prototype.hasOwnProperty.call(node.inputs || {}, fname);
-      if (!fdef?.required && !wasExplicit && !active.has(k) && defDisp !== "" && val === defDisp) {
+      const cmpDefDisp = isListField ? formatJsonListForDisplay(defDisp) : defDisp;
+      if (!fdef?.required && !wasExplicit && !active.has(k) && cmpDefDisp !== "" && (val === defDisp || val === cmpDefDisp)) {
         continue;
       }
       const inheritedSrc = form._resolvedContext?.sources?.[`in:${fname}`];
       const inheritedVal = String(form._resolvedContext?.inputs?.[fname] ?? "");
+      const cmpInheritedVal = isListField ? formatJsonListForDisplay(inheritedVal) : inheritedVal;
       const fromProfile = inheritedSrc && ["app_profile", "device_profile"].includes(inheritedSrc.source);
-      if (!wasExplicit && fromProfile && val === inheritedVal) continue;
+      if (!wasExplicit && fromProfile && (val === inheritedVal || val === cmpInheritedVal)) continue;
       const hasVar = /\{\{[a-zA-Z0-9_.-]+\}\}/.test(val);
       if (fdef && !hasVar) {
         const fLabel = fdef.presentation?.display_name || fdef.label || fname;
@@ -279,12 +371,16 @@ export function bindNodeEditorInteractions({
             return;
           }
         } else if (fdef.kind === "json") {
+          if (isListField) {
+            parsedInputs[fname] = coerceJsonListValue(val, fname);
+            continue;
+          }
           try {
             JSON.parse(val);
           } catch {
             showFormError(
               k,
-              `${fLabel}: Enter valid JSON (e.g. ["item1"]).`,
+              `${fLabel}: Check the JSON list format — for example, ["item1"].`,
               `<button type="button" class="ic-btn-xs" data-json-fix="${esc(fname)}">Format as JSON array</button>`,
             );
             return;
@@ -667,13 +763,37 @@ export function bindNodeEditorInteractions({
       $("#sc-recipient-warning", form)?.remove();
       return;
     }
+    const chipBtn = e.target.closest("[data-suggest-chip-target]");
+    if (chipBtn) {
+      const targetName = chipBtn.dataset.suggestChipTarget || "";
+      const chipVal = formatJsonListForDisplay(chipBtn.dataset.suggestChipVal || "").trim();
+      const inp = targetName ? $(`[name="${CSS.escape(targetName)}"]`, form) : null;
+      if (inp && chipVal) {
+        const wrap = inp.closest(".ic-sc-token-wrap");
+        const badge = wrap ? $(".ic-sc-var-badge", wrap) : null;
+        if (badge) badge.hidden = true;
+        inp.hidden = false;
+        if (inp.dataset.jsonList === "1") {
+          const existing = formatJsonListForDisplay(inp.value).split(",").map((s) => s.trim()).filter(Boolean);
+          if (!existing.some((x) => x.toLowerCase() === chipVal.toLowerCase())) {
+            existing.push(chipVal);
+          }
+          inp.value = existing.join(", ");
+        } else {
+          inp.value = chipVal;
+        }
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        syncNodeCardDirtyIndicator();
+      }
+      return;
+    }
     const rwUse = e.target.closest("[data-rw-use]");
     if (rwUse) {
       const f = rwUse.dataset.rwUse;
       const val = rwUse.dataset.rwVal || "";
       const inp = $(`[name="in:${CSS.escape(f)}"]`, form);
       if (inp) {
-        inp.value = val;
+        inp.value = inp.dataset.jsonList === "1" ? formatJsonListForDisplay(val) : val;
         inp.dispatchEvent(new Event("input", { bubbles: true }));
       }
       $("#sc-recipient-warning", form)?.remove();
@@ -746,9 +866,7 @@ export function bindNodeEditorInteractions({
       const fname = jsonFix.dataset.jsonFix;
       const area = $(`[name="in:${CSS.escape(fname)}"]`, form);
       if (area) {
-        const items = area.value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
-          .map((s) => (fname.includes("index") && /^-?\d+$/.test(s)) ? Number(s) : s);
-        area.value = JSON.stringify(items);
+        area.value = coerceJsonListValue(area.value, fname);
         $("#node-form-error").hidden = true;
         syncNodeCardDirtyIndicator();
       }

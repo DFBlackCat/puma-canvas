@@ -358,9 +358,10 @@ class TestDirectActiveAttemptLifecycle(_IsolatedCase):
             self.assertIs(marker.get("direct_local_run"), True)
             self.assertNotIn("strict_bench", marker)
 
-        # 3. executor check STILL refuses once marker exists (active_child_attempt=None for executor).
-        with self.assertRaises(OwnedPlanChanged):
-            normal_owned_dispatch.check(config, serial, "executor")
+        # 3. Option C+B: direct marker does not block executor unless strict bench is active.
+        q_exec = normal_owned_dispatch.direct_quarantine_status(wb.DATA, config["device_id"], serial)
+        self.assertFalse(q_exec["quarantine_pending"])
+        self.assertTrue(q_exec["previous_marker_pending"])
 
         # 4. All child phases pass for this exact active attempt (NO self-quarantine).
         normal_owned_dispatch.check(config, serial, "child_start")
@@ -400,23 +401,22 @@ class TestDirectActiveAttemptLifecycle(_IsolatedCase):
         serial = "SER-W7-1"
         serials = {serial, f"physical-asset:{hw_sha}"}
 
-        # Marker exists for a different attempt_id -> child_start MUST raise OwnedPlanChanged.
+        # Option C+B: direct marker for another attempt does not block Quick Run; strict_bench marker MUST fail closed!
         normal_lifecycle.begin(
             wb.DATA, serials, "att-someone-else",
             scenario_run_id=run_id, owned_plan_digest=digest,
             allow_same_run=True, direct_local_run=True,
         )
-        with self.assertRaises(OwnedPlanChanged):
-            normal_owned_dispatch.check(config, serial, "child_start")
+        normal_owned_dispatch.check(config, serial, "child_start")
 
-        # Fresh dir with marker for a different scenario_run_id -> child_start MUST raise OwnedPlanChanged.
+        # Strict-bench marker MUST still raise OwnedPlanChanged!
         alt_local = Path(self.tmp.name) / "alt_local"
         alt_local.mkdir(parents=True, exist_ok=True)
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(alt_local)}, clear=False):
             normal_lifecycle.begin(
                 wb.DATA, serials, "att-w7-2",
                 scenario_run_id="srun-different-run", owned_plan_digest=digest,
-                allow_same_run=True, direct_local_run=True,
+                allow_same_run=True, direct_local_run=False,
             )
             with self.assertRaises(OwnedPlanChanged):
                 normal_owned_dispatch.check(config, serial, "child_start")
@@ -766,16 +766,37 @@ class TestIOSFixAndPlainEnglishCopy(_IsolatedCase):
             appium_command=True,
             pledges={did: "not_current"},
             pins=[],
-            cleanup={did: {"state": "needs_independent_cleanup_review", "quarantine_pending": True}},
+            cleanup={did: {"state": "needs_independent_cleanup_review", "quarantine_pending": False, "previous_marker_pending": True}},
             online=True,
         )
         by_code = {i["code"]: i for i in nr["issues"]}
-        self.assertEqual(by_code["unreviewed"]["title"], "Quick Run mode")
-        self.assertEqual(by_code["cleanup_required"]["title"], "Phone on hold from previous run")
+        # Option C+B: Quick Run is ready (not blocked by cleanup_required); strict bench STILL blocks!
+        self.assertEqual(by_code["quick_run_ready"]["title"], "Quick Run ready")
+        self.assertNotIn("cleanup_required", by_code)
         self.assertEqual(by_code["pledge_required"]["detail"], "Confirm in Phones that this phone is dedicated to testing.")
-        # Zero duplicate cleanup blockers!
-        self.assertEqual(len(nr["quick_run_blockers"]), 1)
-        self.assertEqual(nr["quick_run_blocker_codes"], ["cleanup_required"])
+        self.assertEqual(nr["quick_run_blocker_codes"], [])
+
+        nr_strict = normal_readiness.describe(
+            logical_valid=True,
+            errors=[
+                {"message": normal_readiness.QUALIFICATION_PLACEHOLDER_ERROR},
+                {"message": "Check the previous run's cleanup status on this phone before starting another run."},
+            ],
+            physical_targets=[did],
+            reviewed=False,
+            rejected="",
+            discovery_scope=False,
+            profile_configured=True,
+            health=_ready_health(),
+            appium_command=True,
+            pledges={did: "not_current"},
+            pins=[],
+            cleanup={did: {"state": "needs_independent_cleanup_review", "quarantine_pending": True}},
+            online=True,
+        )
+        strict_by_code = {i["code"]: i for i in nr_strict["issues"]}
+        self.assertEqual(strict_by_code["cleanup_required"]["title"], "Phone on hold from previous run")
+        self.assertEqual(nr_strict["quick_run_blocker_codes"], ["cleanup_required"])
 
         self.assertEqual(action_catalog.LABELS["writes_authorized"], "Allow sending to approved test contacts")
         self.assertIn("macOS host", action_catalog.IOS_HOST_MESSAGE)

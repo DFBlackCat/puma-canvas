@@ -38,7 +38,7 @@ REPORTED_OBSERVATIONS = {
     "The action raised an error.",
 }
 OUTCOME_LABELS = {"PASS": "Passed", "FAIL": "Failed", "BLOCKED": "Blocked", "SKIPPED": "Skipped",
-                  "INCONCLUSIVE": "Needs review", "UNKNOWN": "Unreported", "RUNNING": "Started", "PENDING": "Pending"}
+                  "INCONCLUSIVE": "Review here or in Journal", "UNKNOWN": "Unreported", "RUNNING": "Started", "PENDING": "Pending"}
 VERIF_LABELS = {
     "confirmed": "Confirmed", "contradicted": "Contradicted", "not_checked": "Not checked",
     "inconclusive": "Inconclusive", "not_applicable": "Not applicable",
@@ -196,7 +196,7 @@ def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
         obs_st = str(run.get("observation_state") or "not_checked").lower()
         status = (
             "Failed checks" if counts["FAIL"]
-            else "Needs review" if other or not run["cases"]
+            else "Review here or in Journal" if other or not run["cases"]
             else "All checks confirmed" if obs_st == "confirmed"
             else "Returned (unconfirmed)"
         )
@@ -270,7 +270,7 @@ def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
          "wrap": True, "rowHeight": 39, "colorColumn": "Execution",
          "dateColumns": [observed_col]},
         {"name": "Timeline",
-         "subtitle": f"Normalized checkpoints and recognized PUMA actions. Line numbers refer to local sources.{tz_note}",
+         "subtitle": f"Normalised checkpoints and recognised PUMA actions. Line numbers refer to local sources.{tz_note}",
          "columns": ["Outcome", observed_col, "Action", "Stage", "Scenario", "Source type", "Action ID", "Line", "Run"],
          "widths": [120, 232, 220, 120, 170, 155, 100, 75, 131], "rows": timeline,
          "dateColumns": [observed_col], "numberColumns": ["Line"]},
@@ -392,8 +392,8 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "", tz_name: str = "U
          "dateColumns": ["Occurred UTC", "Recorded UTC"]},
         run_summary_sheet,
         step_review_sheet,
-        {"name": "Evidence Manifest", "subtitle": "Indexed artifacts, SHA-256 digests, and local integrity state.",
-         "columns": ["Artifact ID", "Source", "Reference", "Type", "Filename / relative path",
+        {"name": "Evidence Manifest", "subtitle": "Indexed artefacts, SHA-256 digests, and local integrity state.",
+         "columns": ["Artefact ID", "Source", "Reference", "Type", "Filename / relative path",
                      "Bytes", "SHA-256", "Integrity", "Recorded UTC"],
          "widths": [130, 110, 120, 130, 220, 90, 480, 120, 190], "rows": ev_manifest_rows,
          "dateColumns": ["Recorded UTC"], "numberColumns": ["Bytes"]},
@@ -456,7 +456,7 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
     }:
         return ("FFDCFCE7", "FF166534")
     if raw in {
-        "needs review", "needs_review", "inconclusive", "review required",
+        "needs review", "review here or in journal", "needs_review", "inconclusive", "review required",
         "completed_with_review", "interrupted · review required", "interrupted",
         "degraded", "partial", "blocked", "warning", "mismatch",
         "uncertain_outcome", "awaiting review",
@@ -988,7 +988,7 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
             expected_sha = str(art.get("sha256") or "").strip().lower()
             raw_name = str(art.get("name") or fpath.name or f"artefact-{idx_a}")
             safe_name = _safe_archive_component(raw_name, fallback=f"artefact-{idx_a}")
-            kind = str(art.get("kind") or "Artifact")
+            kind = str(art.get("kind") or "Artefact")
             actual_sha = ""
             arc_path = ""
             byte_len = int(art.get("size") if art.get("size") is not None else (art.get("bytes") or 0))
@@ -1376,7 +1376,7 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 "screenshot_captured_utc": "", "screenshot_timestamp_provenance": "",
                 "timestamp_source": "Host admission and report receipt (UTC); not device action time",
                 "native_puma_utc": "", "elapsed_ms": None, "runner_duration_ms": item["runner_duration_ms"],
-                "practitioner_review": "Needs review" if unknown else "Not reviewed",
+                "practitioner_review": "Review here or in Journal" if unknown else "Not reviewed",
                 "reviewed_by": "", "reviewed_utc": "", "review_note": "",
                 "independent_verification": "Not independently verified",
                 "partial_exception": unknown and bool(rid),
@@ -2513,12 +2513,96 @@ def _collect_journal_evidence_files(entries: list[dict]) -> tuple[list[tuple[str
     return files, index_items
 
 
+def _format_offset_duration(offset_ms: int) -> str:
+    sign = "+" if offset_ms >= 0 else "-"
+    total_s = abs(int(round(offset_ms / 1000.0)))
+    if total_s < 60:
+        return f"{sign}{total_s}s"
+    hours, rem = divmod(total_s, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{sign}{hours}h {minutes:02d}m" + (f" {secs:02d}s" if secs else "")
+    return f"{sign}{minutes}m" + (f" {secs:02d}s" if secs else "")
+
+
+def _format_phone_time_columns(entry: dict) -> tuple[str, str]:
+    """Return (phone_datetime_display, phone_tz_offset_display) for side-by-side journal exports."""
+    reported_raw = str(entry.get("device_reported_at") or "").strip()
+    dev_tz = str(entry.get("device_timezone") or "").strip()
+    raw_off = entry.get("device_clock_offset_ms")
+    source = str(entry.get("device_clock_source") or "").strip().lower()
+    has_off = isinstance(raw_off, (int, float)) and not isinstance(raw_off, bool)
+    off_str = _format_offset_duration(int(raw_off)) if has_off else ""
+
+    if dev_tz and off_str:
+        if source == "manual":
+            tz_disp = f"Manual: {dev_tz} ({off_str})"
+        elif source == "adb":
+            tz_disp = f"ADB: {dev_tz} ({off_str})"
+        else:
+            tz_disp = f"Source not recorded: {dev_tz} ({off_str})"
+    elif off_str:
+        if source == "manual":
+            tz_disp = f"Manual: {off_str}"
+        elif source == "adb":
+            tz_disp = f"ADB: {off_str}"
+        else:
+            tz_disp = f"Source not recorded: {off_str}"
+    elif dev_tz:
+        if source == "manual":
+            tz_disp = f"Manual: {dev_tz}"
+        elif source == "adb":
+            tz_disp = f"ADB: {dev_tz}"
+        else:
+            tz_disp = f"Source not recorded: {dev_tz}"
+    else:
+        tz_disp = ""
+
+    if not reported_raw:
+        return "", tz_disp
+
+    target_tz = "UTC"
+    if dev_tz:
+        try:
+            target_tz = canvas_tz.normalize_timezone(dev_tz, default="UTC")
+        except Exception:
+            target_tz = "UTC"
+    dt_disp = _format_csv_timestamp(reported_raw, target_tz)
+    if not dt_disp:
+        dt_disp = reported_raw
+    if dt_disp:
+        if source == "manual":
+            dt_disp = f"{dt_disp} (manual)"
+        elif source == "adb":
+            dt_disp = f"{dt_disp} (ADB)"
+        else:
+            dt_disp = f"{dt_disp} (source not recorded)"
+    return dt_disp, tz_disp
+
+
+def _clean_id_list(values: list[str] | None, field_name: str) -> list[str]:
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise ValueError(f"{field_name} must be a list of strings.")
+    deduped: list[str] = []
+    for raw in values:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"Every {field_name} entry must be a non-empty string.")
+        item = raw.strip()
+        if item not in deduped:
+            deduped.append(item)
+    return deduped
+
+
 def _collect_journal_export_context(
     *,
     scope: str,
     tz_name: str = "Europe/London",
     device_id: str = "",
+    device_ids: list[str] | None = None,
     scenario_run_id: str = "",
+    scenario_run_ids: list[str] | None = None,
     session_id: str = "",
     entry_ids: list[str] | None = None,
     from_iso: str = "",
@@ -2534,7 +2618,9 @@ def _collect_journal_export_context(
         )
 
     dev_id = str(device_id or "").strip()
+    clean_dev_ids = _clean_id_list(device_ids, "device_ids")
     srun_id = str(scenario_run_id or "").strip()
+    clean_srun_ids = _clean_id_list(scenario_run_ids, "scenario_run_ids")
     sess_id = str(session_id or "").strip()
     clean_ids: list[str] | None = None
     from_utc = ""
@@ -2543,27 +2629,35 @@ def _collect_journal_export_context(
     scope_detail = "All participating phones and recorded journal entries"
 
     if scope_key == "phone":
-        if not dev_id:
-            raise ValueError("device_id is required for 'phone' scope.")
-        scope_params = {"device_id": dev_id}
-        scope_detail = f"Phone ID: {dev_id}"
-        query_kwargs = {"device_id": dev_id}
+        merged_devs = list(dict.fromkeys([*([dev_id] if dev_id else []), *clean_dev_ids]))
+        if not merged_devs:
+            raise ValueError("device_id or device_ids is required for 'phone' scope.")
+        if len(merged_devs) == 1:
+            dev_id = merged_devs[0]
+            scope_params = {"device_id": dev_id}
+            scope_detail = f"Phone ID: {dev_id}"
+            query_kwargs = {"device_id": dev_id}
+        else:
+            scope_params = {"device_ids": merged_devs}
+            scope_detail = f"{len(merged_devs)} selected phones"
+            query_kwargs = {"device_ids": merged_devs}
     elif scope_key == "run":
-        if not srun_id:
-            raise ValueError("scenario_run_id is required for 'run' scope.")
-        scope_params = {"scenario_run_id": srun_id}
-        scope_detail = f"Scenario run ID: {srun_id}"
-        query_kwargs = {"scenario_run_id": srun_id}
+        merged_sruns = list(dict.fromkeys([*([srun_id] if srun_id else []), *clean_srun_ids]))
+        if not merged_sruns:
+            raise ValueError("scenario_run_id or scenario_run_ids is required for 'run' scope.")
+        if len(merged_sruns) == 1:
+            srun_id = merged_sruns[0]
+            scope_params = {"scenario_run_id": srun_id}
+            scope_detail = f"Scenario run ID: {srun_id}"
+            query_kwargs = {"scenario_run_id": srun_id}
+        else:
+            scope_params = {"scenario_run_ids": merged_sruns}
+            scope_detail = f"{len(merged_sruns)} selected runs"
+            query_kwargs = {"scenario_run_ids": merged_sruns}
     elif scope_key == "selected":
         if not isinstance(entry_ids, list) or not entry_ids:
             raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
-        deduped_ids: list[str] = []
-        for raw_id in entry_ids:
-            if not isinstance(raw_id, str) or not raw_id.strip():
-                raise ValueError("Every entry_ids value must be a non-empty string.")
-            item_id = raw_id.strip()
-            if item_id not in deduped_ids:
-                deduped_ids.append(item_id)
+        deduped_ids = _clean_id_list(entry_ids, "entry_ids")
         if not deduped_ids:
             raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
         clean_ids = deduped_ids
@@ -2600,6 +2694,13 @@ def _collect_journal_export_context(
         scope_params = {}
         query_kwargs = {}
 
+    if clean_dev_ids and "device_ids" not in query_kwargs and "device_id" not in query_kwargs:
+        query_kwargs["device_ids"] = clean_dev_ids
+        scope_params["device_ids"] = clean_dev_ids
+    if clean_srun_ids and "scenario_run_ids" not in query_kwargs and "scenario_run_id" not in query_kwargs:
+        query_kwargs["scenario_run_ids"] = clean_srun_ids
+        scope_params["scenario_run_ids"] = clean_srun_ids
+
     data = journal_store.list_entries(include_amendments=True, limit=0, **query_kwargs)
     raw_entries = sorted(
         list(data.get("entries") or []),
@@ -2609,7 +2710,7 @@ def _collect_journal_export_context(
         list(data.get("amendment_rows") or []),
         key=lambda r: (int(r.get("seq") or 0), str(r.get("recorded_at") or ""), str(r.get("id") or "")),
     )
-    if scope_key == "phone":
+    if scope_key == "phone" and dev_id and len(clean_dev_ids) <= 1:
         dev_match = next((d for d in data.get("known_devices") or [] if d.get("id") == dev_id), None)
         if dev_match and dev_match.get("label"):
             scope_detail = f"{dev_match['label']} ({dev_id})"
@@ -2618,11 +2719,12 @@ def _collect_journal_export_context(
         if sess_match and sess_match.get("name"):
             scope_detail = f"{sess_match['name']} ({sess_id})"
 
+    explicit_sruns = list(dict.fromkeys([*([srun_id] if srun_id else []), *clean_srun_ids]))
     generated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     stem = _safe_journal_stem(
         scope_key,
         device_id=dev_id,
-        scenario_run_id=srun_id,
+        scenario_run_id=srun_id or (explicit_sruns[0] if len(explicit_sruns) == 1 else ""),
         session_id=sess_id,
         entry_count=len(clean_ids) if clean_ids else len(raw_entries),
         from_iso=from_utc or from_iso,
@@ -2636,6 +2738,7 @@ def _collect_journal_export_context(
         "tz_name": canonical_tz,
         "generated_at": generated_at,
         "stem": stem,
+        "explicit_scenario_run_ids": explicit_sruns,
         "entries": raw_entries,
         "amendment_rows": raw_amendments,
         "summary": dict(data.get("summary") or {}),
@@ -2646,10 +2749,11 @@ def _collect_journal_export_context(
 
 def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
     canonical_tz = ctx["tz_name"]
-    started_hdr = "Started UTC" if canonical_tz == "UTC" else f"Started ({canonical_tz})"
     finished_hdr = "Finished UTC" if canonical_tz == "UTC" else f"Finished ({canonical_tz})"
     headers = [
-        "Seq", "Entry ID", "Entry Kind", started_hdr, finished_hdr, "Duration (s)",
+        "Seq", "Entry ID", "Entry Kind",
+        "Date & time (Journal)", "Phone date & time", "Phone timezone / offset",
+        finished_hdr, "Duration (s)",
         "Phone", "Device ID", "Direction", "Counterparty", "Counterparty ID",
         "App", "Action / Intended Activity", "Run Outcome", "Practitioner Outcome",
         "Note", "Scenario", "Run ID", "Session", "Parameters",
@@ -2662,12 +2766,15 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
     for entry in ctx["entries"]:
         dur_s = round(max(0, int(entry.get("duration_ms") or 0)) / 1000.0, 3)
         started_str = _format_csv_timestamp(entry.get("started_at") or "", canonical_tz)
+        phone_dt_str, phone_tz_str = _format_phone_time_columns(entry)
         finished_str = _format_csv_timestamp(entry.get("finished_at") or "", canonical_tz)
         writer.writerow([
             int(entry.get("seq") or 0),
             _clean_csv_text(entry.get("id") or ""),
             _clean_csv_text(entry.get("entry_kind") or ""),
             _clean_csv_text(started_str),
+            _clean_csv_text(phone_dt_str),
+            _clean_csv_text(phone_tz_str),
             _clean_csv_text(finished_str),
             dur_s,
             _clean_csv_text(_scrub_text(entry.get("device_label") or entry.get("device_id") or "")),
@@ -2910,19 +3017,24 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     ws_ja = book.create_sheet(title="Journal Activities")
     ws_ja.sheet_properties.tabColor = "2563EB"
     ja_cols = [
-        "Seq", "Entry ID", "Started", "Finished", "Duration (s)",
+        "Seq", "Entry ID",
+        "Date & time (Journal)", "Phone date & time", "Phone timezone / offset",
+        "Finished", "Duration (s)",
         "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
         "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
         "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
-    ja_date_cols = {2, 3}  # 0-based indices for Started, Finished
+    ja_date_cols = {2, 5}  # 0-based indices for Date & time (Journal), Finished
     ja_matrix: list[list] = []
     for entry in ctx["entries"]:
+        phone_dt_str, phone_tz_str = _format_phone_time_columns(entry)
         ja_matrix.append([
             int(entry.get("seq") or 0),
             str(entry.get("id") or ""),
             entry.get("started_at") or "",
+            phone_dt_str,
+            phone_tz_str,
             entry.get("finished_at") or "",
             round(max(0, int(entry.get("duration_ms") or 0)) / 1000.0, 3),
             _scrub_text(entry.get("device_label") or entry.get("device_id") or ""),
@@ -2949,22 +3061,25 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
 
     ja_widths: list[float] = []
     for c_idx, hdr in enumerate(ja_cols):
-        if c_idx in ja_date_cols:
+        if c_idx in ja_date_cols or c_idx == 3:
             ja_widths.append(29.0)
+            continue
+        if c_idx == 4:
+            ja_widths.append(26.0)
             continue
         max_len = len(hdr)
         for row_vals in ja_matrix:
             s = str(row_vals[c_idx]) if row_vals[c_idx] is not None else ""
             longest = max((len(p) for p in s.splitlines()), default=0)
             max_len = max(max_len, longest)
-        cap = 52 if c_idx in {9, 12, 16, 17, 22, 23} else 44
+        cap = 52 if c_idx in {11, 14, 18, 19, 24, 25} else 44
         ja_widths.append(min(max(max_len + 4, 12), cap))
 
     apply_banner(
         ws_ja,
         len(ja_cols),
         "PUMA Canvas · Journal Activities",
-        f"{len(ja_matrix)} entr{'y' if len(ja_matrix) == 1 else 'ies'} · Primary columns A–K highlighted in navy · {tz_caption}",
+        f"{len(ja_matrix)} entr{'y' if len(ja_matrix) == 1 else 'ies'} · Primary columns A–M highlighted in navy · {tz_caption}",
     )
     ws_ja.row_dimensions[4].height = 28
     ws_ja.freeze_panes = "A5"
@@ -2972,7 +3087,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         hc = ws_ja.cell(4, c_idx)
         write_text(hc, hdr)
         hc.font = header_font
-        hc.fill = header_fill if c_idx <= 11 else header_fill_secondary
+        hc.fill = header_fill if c_idx <= 13 else header_fill_secondary
         hc.alignment = header_align
         hc.border = header_border
     for c_idx, w in enumerate(ja_widths, 1):
@@ -2989,17 +3104,17 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             if c_idx in ja_date_cols:
                 write_date_cell(cell, val)
                 text_lens.append("")
-            elif c_idx in {0, 18}:
+            elif c_idx in {0, 20}:
                 cell.value = int(val)
                 cell.number_format = "#,##0"
                 cell.alignment = num_align
                 text_lens.append(str(val))
-            elif c_idx == 4:
+            elif c_idx == 6:
                 cell.value = float(val)
                 cell.number_format = "#,##0.000"
                 cell.alignment = num_align
                 text_lens.append(str(val))
-            elif c_idx in {10, 11}:
+            elif c_idx in {12, 13}:
                 write_badge_cell(cell, val)
                 text_lens.append(str(val))
             else:
@@ -3425,7 +3540,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
   <section>
     <h2>Journal Activities</h2>
     <table>
-      <thead><tr><th>Seq</th><th>Started</th><th>Phone</th><th>Direction</th><th>App</th><th>Action / Intended Activity</th><th>Run Outcome</th><th>Practitioner Outcome</th><th>Note</th></tr></thead>
+      <thead><tr><th>Seq</th><th>Date &amp; time (Journal)</th><th>Phone</th><th>Direction</th><th>App</th><th>Action / Intended Activity</th><th>Run Outcome</th><th>Practitioner Outcome</th><th>Note</th></tr></thead>
       <tbody>{entry_rows_html}</tbody>
     </table>
   </section>
@@ -4172,7 +4287,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <table>
       <thead>
         <tr>
-          <th>Seq</th><th>Timestamp</th><th>Device</th><th>Direction</th><th>Counterparty</th>
+          <th>Seq</th><th>Date &amp; time (Journal)</th><th>Device</th><th>Direction</th><th>Counterparty</th>
           <th>App</th><th>Action</th><th>Duration</th><th>Session / Run</th>
           <th>Origin / Truth Domain</th><th>Outcome / Review</th><th>Evidence</th>
         </tr>
@@ -4197,7 +4312,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <table>
       <thead>
         <tr>
-          <th>Seq</th><th>Entry ID</th><th>Timestamp</th><th>Device</th>
+          <th>Seq</th><th>Entry ID</th><th>Date &amp; time (Journal)</th><th>Device</th>
           <th>App</th><th>Action</th><th>Retraction Reason</th><th>Ledger Hash</th>
         </tr>
       </thead>
@@ -4207,7 +4322,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <table>
       <thead>
         <tr>
-          <th>Seq</th><th>Entry ID</th><th>Timestamp</th><th>Device</th><th>App</th>
+          <th>Seq</th><th>Entry ID</th><th>Date &amp; time (Journal)</th><th>Device</th><th>App</th>
           <th>Action</th><th>Run Outcome</th><th>Practitioner Outcome</th><th>Note</th><th>Ledger Hash</th>
         </tr>
       </thead>
@@ -4503,7 +4618,9 @@ def export_journal_bundle(
     formats: list[str],
     tz_name: str = "Europe/London",
     device_id: str = "",
+    device_ids: list[str] | None = None,
     scenario_run_id: str = "",
+    scenario_run_ids: list[str] | None = None,
     session_id: str = "",
     entry_ids: list[str] | None = None,
     from_iso: str = "",
@@ -4524,7 +4641,9 @@ def export_journal_bundle(
         scope=scope,
         tz_name=tz_name,
         device_id=device_id,
+        device_ids=device_ids,
         scenario_run_id=scenario_run_id,
+        scenario_run_ids=scenario_run_ids,
         session_id=session_id,
         entry_ids=entry_ids,
         from_iso=from_iso,
@@ -4570,16 +4689,70 @@ def export_journal_bundle(
     include_jsonld = only_pkg or ("jsonld" in deduped)
 
     zip_entries: list[tuple[str, bytes]] = []
+    used_arc_names: set[str] = set()
+
+    def _add_entry(arc_name: str, payload: bytes) -> None:
+        if arc_name not in used_arc_names:
+            used_arc_names.add(arc_name)
+            zip_entries.append((arc_name, payload))
+
+    explicit_sruns = list(ctx.get("explicit_scenario_run_ids") or [])
+    entry_sruns = list(dict.fromkeys(
+        str(e.get("scenario_run_id") or "").strip()
+        for e in ctx["entries"]
+        if str(e.get("scenario_run_id") or "").strip()
+    ))
+    target_run_ids = explicit_sruns if explicit_sruns else entry_sruns
+    single_run_parity = bool(has_pkg and len(explicit_sruns) == 1)
+
     evidence_items: list[dict] = []
     if has_pkg:
+        if single_run_parity:
+            try:
+                run_ctx = _collect_scenario_run_export_context(explicit_sruns[0])
+                for r_name, r_bytes in _package_entries_from_ctx(run_ctx, tz_name=ctx["tz_name"]):
+                    _add_entry(r_name, r_bytes)
+            except (LookupError, ValueError, KeyError, OSError):
+                single_run_parity = False
         ev_files, evidence_items = _collect_journal_evidence_files(ctx["entries"])
-        zip_entries.extend(ev_files)
+        for ev_name, ev_bytes in ev_files:
+            _add_entry(ev_name, ev_bytes)
+        if not single_run_parity and target_run_ids:
+            for rid in target_run_ids:
+                try:
+                    run_ctx = _collect_scenario_run_export_context(rid)
+                except (LookupError, ValueError, KeyError, OSError):
+                    continue
+                prefix = f"runs/{_safe_archive_component(rid, fallback='run')}/"
+                if run_ctx.get("rev_snapshot") is not None:
+                    _add_entry(
+                        f"{prefix}scenario-revision.json",
+                        json.dumps(run_ctx["rev_snapshot"], indent=2, ensure_ascii=False).encode("utf-8"),
+                    )
+                host_attempts = _host_attempt_receipts(run_ctx["srun"])
+                if host_attempts:
+                    ha_lines = [
+                        json.dumps({"schema_version": "puma-canvas-host-attempt-v1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
+                        for rec in host_attempts
+                    ]
+                    _add_entry(f"{prefix}host-attempts.jsonl", "".join(ha_lines).encode("utf-8"))
+                phone_obs = _phone_observation_rows(run_ctx["srun"])
+                if phone_obs:
+                    po_lines = [
+                        json.dumps({"schema_version": "canvas.phone-observation/1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
+                        for rec in phone_obs
+                    ]
+                    _add_entry(f"{prefix}phone-observations.jsonl", "".join(po_lines).encode("utf-8"))
+                notes = _integrity_notes_bytes(run_ctx)
+                if notes is not None:
+                    _add_entry(f"{prefix}INTEGRITY_NOTES.txt", notes)
+
     if include_xlsx:
-        zip_entries.append(("journal.xlsx", _journal_xlsx_bytes_from_ctx(ctx)))
+        _add_entry("journal.xlsx", _journal_xlsx_bytes_from_ctx(ctx))
     if include_csv:
-        zip_entries.append(("journal.csv", _journal_csv_bytes_from_ctx(ctx)))
+        _add_entry("journal.csv", _journal_csv_bytes_from_ctx(ctx))
     if include_jsonl:
-        zip_entries.append(("journal.jsonl", _journal_jsonl_bytes_from_ctx(ctx)))
+        _add_entry("journal.jsonl", _journal_jsonl_bytes_from_ctx(ctx))
     if include_manifest:
         manifest_bytes = json.dumps(
             _journal_manifest_dict_from_ctx(ctx, packaged_evidence=evidence_items if has_pkg else None),
@@ -4588,14 +4761,14 @@ def export_journal_bundle(
             allow_nan=False,
             default=str,
         ).encode("utf-8")
-        zip_entries.append(("manifest.json", manifest_bytes))
+        _add_entry("journal-manifest.json" if single_run_parity else "manifest.json", manifest_bytes)
     if include_html_dossier:
-        zip_entries.append(("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items)))
+        _add_entry("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items))
     if include_jsonld:
-        zip_entries.append(("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items)))
-    if has_pkg:
+        _add_entry("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items))
+    if has_pkg and not single_run_parity:
         included_names = [name for name, _ in zip_entries] + ["OPEN-FIRST.html"]
-        zip_entries.append(("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items)))
+        _add_entry("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items))
 
     suffix = "package" if only_pkg else "export-bundle"
     return f"{ctx['stem']}-{suffix}.zip", "application/zip", _write_deterministic_zip(zip_entries)

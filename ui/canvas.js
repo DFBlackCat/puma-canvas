@@ -25,7 +25,8 @@ import { createGraphRenderer } from "/modules/graph-renderer.js";
 import { computePlanSequence } from "/modules/plan-sequence.js";
 "use strict";
 
-import { appLogo, inferUniqueAppIcons, libraryIconOptions, loadAppIconRegistry, renderIconSlotGrid, setAppPackages } from "/icons.js";
+import { appLogo, inferUniqueAppIcons, libraryIconOptions, loadAppIconRegistry, platformLogo, renderIconSlotGrid, setAppPackages } from "/icons.js";
+import { phoneSpectrumColor } from "/modules/app-colors.js";
 
 
 import { openPlanRoles } from "/modules/phone-roles.js";
@@ -1122,9 +1123,24 @@ function renderDeviceControl() {
   const active = deviceById(state.defaultDeviceId) || null;
   // The first discovered row is not a default selected by the practitioner.
   const onlineCount = state.devices.filter((d) => d.state === "device").length;
+  const orderedDeviceIds = state.devices.map((d) => d.id);
   const pendingRecs = state.pendingReconciliations || [];
   const activeOnline = active ? active.state === "device" : false;
-  $("#active-device-dot").style.backgroundColor = pendingRecs.length ? "#d97706" : (!active ? "#94a3b8" : (activeOnline ? active.color : "#f59e0b"));
+  const pillEl = $("#device-pill");
+  const dotEl = $("#active-device-dot");
+  if (pillEl) {
+    pillEl.classList.toggle("is-disconnected", onlineCount === 0);
+    pillEl.classList.toggle("is-connected", onlineCount >= 1);
+  }
+  if (dotEl) {
+    dotEl.classList.toggle("is-disconnected", onlineCount === 0);
+    dotEl.classList.toggle("is-connected", onlineCount >= 1);
+    if (pendingRecs.length) {
+      dotEl.style.backgroundColor = "#d97706";
+    } else {
+      dotEl.style.backgroundColor = "";
+    }
+  }
   const synthetic = state.config?.rehearsal_available;
   $("#active-device-label").textContent = !active ? (state.devices.length ? "Choose phone" : "No phone")
     : synthetic ? phoneDisplayName(active, state.devices).replace("Synthetic Handset ", "Fixture ")
@@ -1194,11 +1210,11 @@ function renderDeviceControl() {
     return `<div class="ic-dev-row${isActive ? " ic-dev-row-active" : ""}${!isOnline ? " ic-dev-row-offline" : ""}">` +
       `<button type="button" class="ic-dev-row-select" data-pick-device="${esc(d.id)}" aria-pressed="${isActive}" title="Set ${esc(phoneDisplayName(d, state.devices))} as the default phone for new steps">` +
         `<div class="ic-dev-row-top">` +
-          `<span class="ic-dot" style="background-color:${esc(d.color || "#94a3b8")}"></span>` +
+          `<span class="ic-dot" style="background-color:${esc(phoneSpectrumColor(d.id, orderedDeviceIds))}"></span>` +
           `<span class="ic-dev-row-name">${esc(phoneDisplayName(d, state.devices))}</span>` +
           (isActive ? `<span class="ic-phone-default-badge">Default</span>` : "") +
         `</div>` +
-        `<div class="ic-dev-row-sub"><span>${esc(hwLine)}</span><span>·</span><span>${esc(platStr)}</span></div>` +
+        `<div class="ic-dev-row-sub"><span>${esc(hwLine)}</span><span>·</span><span style="display:inline-flex;align-items:center;gap:4px;">${platformLogo(d.platform || "android", 12)}<span>${esc(platStr)}</span></span></div>` +
         `<div class="ic-dev-row-badges">${connBadge}${personaBadge}${cfgBadge}</div>` +
       `</button>` +
       `<div class="ic-dev-row-actions">` +

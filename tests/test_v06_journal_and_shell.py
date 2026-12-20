@@ -567,7 +567,9 @@ class TestJournalExports(unittest.TestCase):
         ws_uk = wb_uk["Journal Activities"]
         self.assertIn("Europe/London", str(ws_uk.cell(2, 1).value or ""))
         headers_uk = [ws_uk.cell(4, c).value for c in range(1, ws_uk.max_column + 1)]
-        started_col_idx = headers_uk.index("Started") + 1
+        started_col_idx = headers_uk.index("Date & time (Journal)") + 1
+        self.assertIn("Phone date & time", headers_uk)
+        self.assertIn("Phone timezone / offset", headers_uk)
         self.assertEqual(ws_uk.cell(5, started_col_idx).number_format, "dd/mm/yyyy hh:mm:ss.000")
 
         # 2026-07-19T12:00:00Z -> 13:00 BST (Europe/London) vs 08:00 EDT (America/New_York)

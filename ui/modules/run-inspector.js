@@ -95,6 +95,42 @@ export function createRunInspector({
     }
     return card;
   }
+  function runSnapshotFingerprint(run, selectedNodeId, viewLogs, historyLen, opts) {
+    if (!run) return "none";
+    const nodes = run.nodes || {};
+    const nodeSummary = Object.keys(nodes).sort().map((id) => {
+      const n = nodes[id] || {};
+      const pr = n.review?.practitioner_review;
+      const diag = n.diagnostic_summary || {};
+      return [
+        id, n.state, n.outcome, n.error, n.started_at, n.ended_at,
+        n.timing?.duration_ms, n.timing?.screenshot_captured_at,
+        n.review?.available, n.review?.independently_verified,
+        pr?.verification_outcome, pr?.actor, pr?.observed_note, pr?.recorded_at,
+        diag.headline, diag.execution_stage, diag.activity_started_text,
+        Array.isArray(n.repetition_outcomes) ? n.repetition_outcomes.length : 0,
+        Array.isArray(n.native_artifacts) ? n.native_artifacts.length : 0,
+        n.recovery_label,
+      ];
+    });
+    const receipts = Array.isArray(run.attempt_receipts)
+      ? run.attempt_receipts.map((r) => [
+          r?.receipt_id, r?.disposition, r?.outcome_unknown, r?.finished_at,
+          (r?.handset_checks || []).map((c) => [c?.role, c?.outcome, c?.history?.length, c?.history_status]),
+        ])
+      : [];
+    const logText = String(run.log_text || "");
+    return JSON.stringify([
+      run.id, run.state, run.summary, run.review_status, run.review_summary,
+      run.review_counts, run.ended_at, run.scenario_revision, run.scenario_deleted,
+      Boolean(run.interruption_review), run.interruption_review?.recovery_detected_at,
+      state.scenario?.id, state.scenario?.revision, isScenarioDirty(),
+      run.ordered_node_ids, nodeSummary, receipts,
+      logText.length, logText.slice(-240),
+      selectedNodeId || "", Boolean(viewLogs), historyLen, Boolean(opts?.fromRunsHistory),
+    ]);
+  }
+
   function openExecutionInspector(run, history = [], selectedNodeId = null, opts = {}) {
     const dlg = $("#aux-dialog");
     const body = $("#aux-dialog-body");
@@ -108,10 +144,11 @@ export function createRunInspector({
     dlg?.classList.add("ic-dialog-wide-exec");
     const status = {
       pending: "Planned", running: "In progress", passed: "Returned", completed: "Run finished",
-      completed_with_review: "Run finished · review required", paused: "Paused", cancelling: "Stopping", aborted: "Stopped",
-      failed: "Failed", inconclusive: "Needs review", skipped: "Skipped", cancelled: "Cancelled",
+      completed_with_review: "Run finished · review here or in Journal", paused: "Paused", cancelling: "Stopping", aborted: "Stopped",
+      failed: "Failed", inconclusive: "Review here or in Journal", skipped: "Skipped", cancelled: "Cancelled",
     };
     if (!run) {
+      delete body.dataset.inspFingerprint;
       dlg?.classList.remove("ic-dialog-wide-exec");
       body.textContent = "No saved executions for this scenario.";
       if (!dlg.open) dlg.showModal();
@@ -128,6 +165,20 @@ export function createRunInspector({
       state.inspSelectedNodeId = order[0] || "";
       state.inspViewLogs = false;
     }
+
+    // Note 8: Skip redundant full DOM rebuilds when polling returns an unchanged snapshot.
+    const nextFingerprint = runSnapshotFingerprint(run, state.inspSelectedNodeId, state.inspViewLogs, history.length, opts);
+    if (prevSameRun && dlg?.open && body.dataset.inspFingerprint === nextFingerprint && body.querySelector(".ic-insp-shell")) {
+      return;
+    }
+    const prevScroll = prevSameRun ? {
+      body: body.scrollTop,
+      detail: body.querySelector(".ic-insp-detail")?.scrollTop ?? 0,
+      rail: body.querySelector(".ic-insp-rail-scroll")?.scrollTop ?? 0,
+      log: body.querySelector("#run-log-pre")?.scrollTop ?? 0,
+      repList: body.querySelector(".ic-insp-rep-list")?.scrollTop ?? 0,
+    } : null;
+    body.dataset.inspFingerprint = nextFingerprint;
 
     const shell = document.createElement("div");
     shell.className = "ic-insp-shell";
@@ -171,7 +222,7 @@ export function createRunInspector({
       : (run.summary || status[run.state] || "Run state not established");
     if (run.fitness?.rehearsal_fixture && !isRunning && !interrupted) {
       if (run.state === "failed") mainTitle.textContent = "Rehearsal failed";
-      else if (run.state === "completed_with_review") mainTitle.textContent = "Rehearsal · review required";
+      else if (run.state === "completed_with_review") mainTitle.textContent = "Rehearsal · review here or in Journal";
     }
     titleRow.append(mainTitle);
     if (run.execution_channel === "synthetic" || run.execution_channel === "unknown") {
@@ -250,6 +301,18 @@ export function createRunInspector({
       backRunsBtn.textContent = "← Runs";
       backRunsBtn.addEventListener("click", () => void openRunsHistoryModal());
       headRight.append(backRunsBtn);
+    } else if (typeof openRunsHistoryModal === "function") {
+      const openJournalBtn = document.createElement("button");
+      openJournalBtn.type = "button";
+      openJournalBtn.id = "exec-open-journal-btn";
+      openJournalBtn.className = "ic-btn-xs";
+      openJournalBtn.textContent = "Open in Journal";
+      openJournalBtn.title = "Switch to PUMA Journal to review this run alongside all saved records";
+      openJournalBtn.addEventListener("click", () => {
+        dlg?.close();
+        void openRunsHistoryModal();
+      });
+      headRight.append(openJournalBtn);
     }
 
     // Mutually exclusive summary counts
@@ -494,7 +557,7 @@ export function createRunInspector({
         appName,
         statusLabel: badge.label,
         execStatusLabel: badge.label,
-        reviewSummary: interrupted ? "Host receipts only. A review hold is not authority to retry." : derivePractitionerReviewSummary(node),
+        reviewSummary: interrupted ? "Host receipts only. An open review doesn't authorise retrying." : derivePractitionerReviewSummary(node),
         durationText: badge.durationText,
         headline,
         activityStartedText: interrupted ? "" : diag.activity_started_text || "",
@@ -528,7 +591,7 @@ export function createRunInspector({
         const info = document.createElement("p");
         const scope = recordedCleanupScope(run, nodeId);
         info.textContent = scope ? "Cleanup status unknown. Check the retained files for this exact attempt."
-          : "Cleanup status unknown: this record does not identify one exact physical attempt for this step. Use the approved local cleanup procedure with the original records.";
+          : "Cleanup status unknown: this record doesn't identify one exact physical attempt for this step. If you're using a strict bench profile, compare the original before and after records for this run.";
         cleanup.append(info);
         if (scope) {
           const check = document.createElement("button");
@@ -946,6 +1009,25 @@ export function createRunInspector({
     }
 
     body.replaceChildren(shell);
+
+    const applySavedScroll = () => {
+      if (!prevScroll) return;
+      body.scrollTop = prevScroll.body;
+      const nextDetail = body.querySelector(".ic-insp-detail");
+      if (nextDetail) nextDetail.scrollTop = prevScroll.detail;
+      const nextRail = body.querySelector(".ic-insp-rail-scroll");
+      if (nextRail) nextRail.scrollTop = prevScroll.rail;
+      const nextLog = body.querySelector("#run-log-pre");
+      if (nextLog) nextLog.scrollTop = prevScroll.log;
+      const nextRep = body.querySelector(".ic-insp-rep-list");
+      if (nextRep) nextRep.scrollTop = prevScroll.repList;
+    };
+    if (prevScroll) {
+      applySavedScroll();
+      requestAnimationFrame(() => {
+        if (dlg?.open && body.dataset.inspFingerprint === nextFingerprint) applySavedScroll();
+      });
+    }
 
     $("#exec-copy-logs-btn", body)?.addEventListener("click", () => {
       navigator.clipboard?.writeText(log.textContent || "").then(() => toast("Runner logs copied.")).catch(() => {});

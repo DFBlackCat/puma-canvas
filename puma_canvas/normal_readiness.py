@@ -19,9 +19,30 @@ _QUICK_RUN_BLOCKER_LABELS = {
 }
 
 
+def collect_teardown_warnings(physical_targets, *, data_dir=None):
+    """Return non-blocking teardown warnings for phones whose last direct exit failed quit or absence verification."""
+    if not physical_targets:
+        return []
+    try:
+        import workbench as wb
+        from puma_canvas.normal_owned_dispatch import latest_direct_teardown_warning
+        base = data_dir if data_dir is not None else wb.DATA
+    except Exception:
+        return []
+    warnings = []
+    for did in physical_targets:
+        try:
+            warn = latest_direct_teardown_warning(base, did)
+            if warn:
+                warnings.append(warn)
+        except Exception:
+            continue
+    return warnings
+
+
 def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, discovery_scope,
              profile_configured, health, appium_command, pledges, pins, cleanup, online,
-             exploratory_chrome=False, extra_blockers=None, appium_url=""):
+             exploratory_chrome=False, extra_blockers=None, appium_url="", teardown_warnings=None):
     by_code = []
     def add(code, title, text, action):
         by_code.append({"code":code,"title":title,"detail":text,"action":action})
@@ -39,6 +60,7 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             "quick_run_blocker_codes": [],
             "appium_url": url_str,
             "strict_bench_configured": bool(profile_configured),
+            "teardown_warnings": [],
         }
     if health is not None and not health["ready"]:
         if health["reachable"]:
@@ -51,10 +73,17 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
     if missing_pledges:
         add("pledge_required","Confirm the selected test phone","Confirm in Phones that this phone is dedicated to testing.","review_phones")
     has_hw_missing = any(cleanup.get(did,{}).get("state") == "hardware_identity_missing" for did in physical_targets)
+    # Strict bench runs and strict-bench markers keep hard quarantine holds; direct/Quick Run markers return quarantine_pending=False.
     has_cleanup = any(
         cleanup.get(did,{}).get("quarantine_pending") and cleanup.get(did,{}).get("state") != "hardware_identity_missing"
         for did in physical_targets
     )
+    resolved_teardown_warnings = []
+    if not profile_configured:
+        if teardown_warnings is not None:
+            resolved_teardown_warnings = list(teardown_warnings)
+        else:
+            resolved_teardown_warnings = collect_teardown_warnings(physical_targets)
     if has_hw_missing:
         add("hardware_identity_missing","Phone hardware identity missing",_QUICK_RUN_BLOCKER_LABELS["hardware_identity_missing"],"review_phones")
     if has_cleanup:
@@ -110,8 +139,9 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             continue
         if (err_code == "reconciliation_pending" or "unresolved identity ambiguity" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["reconciliation_pending"] in quick_blockers:
             continue
-        if (err_code == "cleanup_required" or "cleanup review" in msg_low or "cleanup status" in msg_low or "on hold from previous run" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["cleanup_required"] in quick_blockers:
-            continue
+        if (err_code == "cleanup_required" or "cleanup review" in msg_low or "cleanup status" in msg_low or "on hold from previous run" in msg_low):
+            if not has_cleanup or _QUICK_RUN_BLOCKER_LABELS["cleanup_required"] in quick_blockers:
+                continue
         if msg:
             add_blocker(msg)
     if not logical_valid and not quick_blockers:
@@ -150,4 +180,5 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
         "quick_run_blocker_codes": quick_blocker_codes,
         "appium_url": url_str,
         "strict_bench_configured": bool(profile_configured),
+        "teardown_warnings": resolved_teardown_warnings,
     }

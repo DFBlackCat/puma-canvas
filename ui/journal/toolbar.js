@@ -126,6 +126,194 @@ export function renderBarOne({
   }
 }
 
+const DEFAULT_FILTER_OUTCOMES = [
+  { value: "confirmed", label: "Confirmed" },
+  { value: "partial", label: "Partial" },
+  { value: "failed", label: "Failed" },
+  { value: "unable_to_confirm", label: "Unable to confirm" },
+  { value: "unreviewed", label: "Unreviewed" },
+];
+
+function toSelectedSet(collection, legacySingle) {
+  const out = new Set();
+  const addVal = (raw) => {
+    const v = String(raw ?? "").trim();
+    if (v) out.add(v);
+  };
+  if (collection) {
+    if (typeof collection.forEach === "function" && typeof collection !== "string") {
+      collection.forEach((v) => addVal(v));
+    } else if (Array.isArray(collection)) {
+      for (const v of collection) addVal(v);
+    } else if (typeof collection === "string") {
+      addVal(collection);
+    }
+  }
+  if (!out.size && legacySingle !== undefined && legacySingle !== null) {
+    addVal(legacySingle);
+  }
+  return out;
+}
+
+function setHasCaseInsensitive(set, value) {
+  const needle = String(value ?? "").trim().toLowerCase();
+  if (!needle || !set || !set.size) return false;
+  for (const item of set) {
+    if (String(item).trim().toLowerCase() === needle) return true;
+  }
+  return false;
+}
+
+/**
+ * Render the unified Filters popover HTML with multi-select checkbox groups
+ * for Phones, Apps (#ov-fp-app), and Outcome (#ov-fp-outcome).
+ * Backwards-safe: accepts Sets, Arrays, or legacy single values.
+ */
+export function renderFiltersPopoverHtml({
+  esc = defaultEsc,
+  triageItems = [],
+  triage = "",
+  summary = {},
+  devices = [],
+  apps = [],
+  outcomes = DEFAULT_FILTER_OUTCOMES,
+  filters = {},
+  selectedDevices,
+  selectedApps,
+  selectedApp = "",
+  app = "",
+  selectedOutcomes,
+  selectedOutcome = "",
+  outcome = "",
+  devColorFor = () => "#3b82f6",
+} = {}) {
+  const flt = filters || {};
+  const activeTri = String(triage || flt.triage || "").trim();
+  const tList = asArray(triageItems).length ? asArray(triageItems) : [
+    { k: "total", l: "All", c: Number(summary?.total || 0) },
+    { k: "unreviewed", l: "Unreviewed", c: Number(summary?.unreviewed || 0) },
+    { k: "confirmed", l: "Confirmed", c: Number(summary?.confirmed || 0) },
+    { k: "partial", l: "Partial", c: Number(summary?.partial || 0) },
+    { k: "failed", l: "Failed", c: Number(summary?.failed || 0) },
+    { k: "manual", l: "Manual", c: Number(summary?.manual || 0) },
+  ];
+
+  const devSet = toSelectedSet(
+    selectedDevices !== undefined ? selectedDevices : flt.device_ids,
+    flt.device_id,
+  );
+  const appSet = toSelectedSet(
+    selectedApps !== undefined ? selectedApps : flt.app_ids,
+    selectedApp || app || flt.app_id,
+  );
+  const outcomeSet = toSelectedSet(
+    selectedOutcomes !== undefined ? selectedOutcomes : flt.outcomes,
+    selectedOutcome || outcome || flt.outcome,
+  );
+
+  const devList = asArray(devices);
+  const appList = asArray(apps).map((item) => (
+    typeof item === "string" ? { id: item, name: item } : (item || {})
+  )).filter((item) => String(item.id || item.name || "").trim() !== "");
+  const outcomeList = asArray(outcomes).filter((o) => String(o?.value ?? o?.key ?? "").trim() !== "");
+
+  const allDevsChecked = devSet.size === 0;
+  const allAppsChecked = appSet.size === 0;
+  const allOutcomesChecked = outcomeSet.size === 0;
+
+  return `
+    <div class="ov-multi-pop-head ov-filters-pop-head">
+      <strong>Filters</strong>
+      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="done" aria-label="Close filters">×</button>
+    </div>
+    <div class="ov-filters-pop-body">
+      <div class="ov-filters-sec">
+        <div class="ov-filters-sec-title ov-settings-title">Status</div>
+        <div class="ov-filters-chips ov-filters-triage-grid">
+          ${tList.map((it) => {
+            const active = (it.k === "total" && !activeTri) || activeTri === it.k;
+            return `<button type="button" class="ov-filters-triage-pill ov-btn ov-btn-xs${active ? " is-active" : ""}" data-ov-fp-triage="${esc(it.k)}" aria-pressed="${active ? "true" : "false"}">${esc(it.l)} (${Number(it.c || 0)})</button>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <div class="ov-filters-sec" id="ov-fp-phones" role="group" aria-label="Phones">
+        <div class="ov-filters-group-head">
+          <span class="ov-filters-sec-title ov-settings-title">Phones</span>
+          <span class="ov-filters-group-count" id="ov-fp-dev-count">${allDevsChecked ? "All" : `${devSet.size} selected`}</span>
+        </div>
+        <div class="ov-filters-devlist ov-filters-devices ov-filters-checklist">
+          <label class="ov-col-filter-opt ov-filters-opt is-all">
+            <input type="checkbox" data-ov-fp-dev-all="1"${allDevsChecked ? " checked" : ""}>
+            <span>All phones</span>
+          </label>
+          ${devList.map((d) => {
+            const id = String(d?.id || "");
+            const lbl = d?.display_label || d?.alias || d?.label || id;
+            const chk = devSet.has(id);
+            return `<label class="ov-col-filter-opt ov-filters-opt"><input type="checkbox" data-ov-fp-dev="${esc(id)}"${chk ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(lbl)}</span></label>`;
+          }).join("") || `<div class="ov-tree-empty">No phones yet.</div>`}
+        </div>
+      </div>
+
+      <div class="ov-filters-sec" id="ov-fp-app" role="group" aria-label="Apps">
+        <div class="ov-filters-group-head">
+          <span class="ov-filters-sec-title ov-settings-title">Apps</span>
+          <span class="ov-filters-group-count" id="ov-fp-app-count">${allAppsChecked ? "All" : `${appSet.size} selected`}</span>
+        </div>
+        <div class="ov-filters-checklist">
+          <label class="ov-col-filter-opt ov-filters-opt is-all">
+            <input type="checkbox" data-ov-fp-app-all="1"${allAppsChecked ? " checked" : ""}>
+            <span>All apps</span>
+          </label>
+          ${appList.map((a) => {
+            const val = String(a.id || a.name || "");
+            const lbl = String(a.name || a.id || val);
+            const chk = setHasCaseInsensitive(appSet, val) || (a.name ? setHasCaseInsensitive(appSet, a.name) : false);
+            return `<label class="ov-col-filter-opt ov-filters-opt"><input type="checkbox" data-ov-fp-app-chk="${esc(val)}"${chk ? " checked" : ""}><span class="ov-filters-opt-label">${esc(lbl)}</span></label>`;
+          }).join("") || `<div class="ov-tree-empty">No apps yet.</div>`}
+        </div>
+      </div>
+
+      <div class="ov-filters-sec" id="ov-fp-outcome" role="group" aria-label="Outcome">
+        <div class="ov-filters-group-head">
+          <span class="ov-filters-sec-title ov-settings-title">Outcome</span>
+          <span class="ov-filters-group-count" id="ov-fp-outcome-count">${allOutcomesChecked ? "All" : `${outcomeSet.size} selected`}</span>
+        </div>
+        <div class="ov-filters-checklist">
+          <label class="ov-col-filter-opt ov-filters-opt is-all">
+            <input type="checkbox" data-ov-fp-outcome-all="1"${allOutcomesChecked ? " checked" : ""}>
+            <span>All outcomes</span>
+          </label>
+          ${outcomeList.map((o) => {
+            const val = String(o.value ?? o.key ?? "");
+            const lbl = String(o.label ?? val);
+            const chk = setHasCaseInsensitive(outcomeSet, val);
+            return `<label class="ov-col-filter-opt ov-filters-opt"><input type="checkbox" data-ov-fp-outcome-chk="${esc(val)}"${chk ? " checked" : ""}><span class="ov-filters-opt-label">${esc(lbl)}</span></label>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <div class="ov-filters-sec">
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-fp-act="where">Advanced filter query (WHERE)…</button>
+      </div>
+    </div>
+    <div class="ov-col-filter-foot ov-filters-pop-foot">
+      <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-fp-act="reset">Reset all</button>
+      <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-fp-act="done">Done</button>
+    </div>
+  `;
+}
+
+/**
+ * Mount/update the unified Filters popover contents into `el`.
+ */
+export function renderFiltersPopover(props = {}) {
+  const { el } = props;
+  if (!el) return;
+  el.innerHTML = renderFiltersPopoverHtml(props);
+}
+
 /**
  * Legacy Bar 2 hook — permanently hidden (0px) so only one slim bar occupies chrome.
  */

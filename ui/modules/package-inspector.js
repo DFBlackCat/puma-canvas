@@ -3,9 +3,9 @@ export function createPackageInspector({ $, esc }) {
   function receiptHtml(receipt) {
     const incomplete = receipt.status !== "consistent";
     return `<section class="ic-receipt" role="status" data-package-status="${esc(receipt.status)}">
-      <strong>${incomplete ? "Incomplete record. Review the exceptions." : "Package checks agree."}</strong>
+      <strong>${incomplete ? "Some checks need a closer look." : "Package files match."}</strong>
       <p>${Number(receipt.listed_files)} files checked · ${Number(receipt.linked_artefacts)} linked files · ${Number(receipt.chains_checked)} event logs</p>
-      <p>These checks cover file integrity, not the outcome on a phone.</p>
+      <p>This checks the files inside the archive — it doesn't confirm what actually happened on a phone.</p>
       <label>ZIP SHA-256 <textarea aria-label="ZIP SHA-256" rows="2" readonly>${esc(receipt.package_sha256)}</textarea></label>
       <button class="ic-btn-xs" type="button" data-copy-digest>Copy SHA-256</button>
     </section>`;
@@ -29,19 +29,19 @@ export function createPackageInspector({ $, esc }) {
     const dlg = $("#export-run-dialog");
     const body = $("#export-dialog-body");
     $("#export-dialog-title").textContent = "Check a saved package";
-    $("#export-dialog-sub").textContent = "Read only · on this computer";
+    $("#export-dialog-sub").textContent = "Read-only check on this PC";
     body.innerHTML = `
       <section id="package-source-controls">
-      <p>Choose a full Canvas run ZIP or a .pumax experiment package. Canvas checks it without extracting it or adding it to your work.</p>
-      <label class="ic-check-file">Full package (up to 24 MiB)
+      <p>Pick a Canvas run ZIP or a .pumax package. Nothing is extracted or added to your workspace.</p>
+      <label class="ic-check-file">Package file (up to 24 MiB)
         <input id="package-file" type="file" accept=".zip,.pumax,application/zip">
       </label>
-      <label class="ic-check-file">Original archive SHA-256, if stored separately
+      <label class="ic-check-file">Original archive SHA-256 (optional, if saved separately)
         <input id="package-digest" type="text" maxlength="64" autocomplete="off" spellcheck="false">
       </label>
-      <p class="ic-muted">Without a separately saved digest, this only checks consistency inside the file. It cannot prove what happened on a phone.</p>
+      <p class="ic-muted">No separate checksum? That's fine — Canvas will still check the archive is consistent inside, though it can't verify whether the file was altered after export or confirm what happened on a phone.</p>
       <button type="button" id="package-check-start" class="ic-pill ic-pill-run">Check package</button>
-      <button type="button" id="package-list-attempts" class="ic-pill">Choose a run attempt to export</button>
+      <button type="button" id="package-list-attempts" class="ic-pill">Export a single run attempt</button>
       </section>
       <div id="package-result" aria-live="polite"></div>`;
     const result = $("#package-result");
@@ -58,7 +58,7 @@ export function createPackageInspector({ $, esc }) {
       result.replaceChildren();
       if (!file || !/\.zip$/i.test(file.name) || file.size > 24 * 1024 * 1024 ||
             !/^[a-f0-9]{64}$/i.test(expected)) {
-        result.textContent = "Choose a complete Canvas run ZIP and supply its independently retained SHA-256.";
+        result.textContent = "Choose a Canvas run ZIP and enter the SHA-256 checksum saved separately when it was exported.";
         return;
       }
       const request = { method: "POST", body: file, headers: { "Content-Type": "application/zip",
@@ -170,7 +170,7 @@ export function createPackageInspector({ $, esc }) {
         return;
       }
       if (expected && !/^[a-fA-F0-9]{64}$/.test(expected)) {
-        result.textContent = "The original SHA-256 must contain 64 hexadecimal characters.";
+        result.textContent = "Enter the 64 hexadecimal characters from the original SHA-256.";
         return;
       }
       setBusy(true);
@@ -201,11 +201,11 @@ export function createPackageInspector({ $, esc }) {
           result.innerHTML = `<p><strong>${esc(summary)}</strong></p><p>${esc(digest)}</p>${scope}${runScope}
             ${data.internally_consistent ? `<p>${Number(data.entry_count)} ledger rows checked.${unavailable ? ` ${unavailable} version or clock fields not recorded.` : ""}</p>` : ""}
             ${(data.errors || []).map(error => `<p>${esc(error)}</p>`).join("")}
-            <p>Origin, authorship and recorded version or clock claims were not independently verified. These checks do not prove that any activity was captured or observed.</p>`;
+            <p class="ic-muted">Source details, authorship, versions, and clock values weren't independently verified. Passing these checks confirms file structure only — not that an action ran or was seen on a phone.</p>`;
           return;
         }
         result.innerHTML = `<p><strong>${esc(data.run_id)}</strong> · r${Number(data.revision)} · ${esc(data.origin)}</p>
-          <p>${data.matches_supplied_digest ? "Matches the supplied SHA-256." : "No external hash supplied."}</p>
+          <p>${data.matches_supplied_digest ? "Matches the supplied SHA-256 checksum." : "No separate checksum supplied — internal consistency checked only."}</p>
           ${receiptHtml(data)}${data.gaps.map(gap => "<p>" + esc(gap) + "</p>").join("")}`;
         bindDigestCopy(result);
       } catch (err) {

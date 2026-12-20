@@ -818,6 +818,216 @@ def _lookup_session_name(db: sqlite3.Connection, session_id: str) -> str:
         return ""
 
 
+_SIBLING_KIND_BY_NAME: dict[str, str] = {
+    "puma_gtl.log": "gtl_log",
+    "puma_native_gtl.log": "gtl_log",
+    "results.json": "results_json",
+    "ledger.jsonl": "ledger_jsonl",
+}
+
+
+def _file_sha256_and_size(path: Path) -> tuple[str, int]:
+    h = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
+def _discover_and_clean_evidence_refs(
+    raw_refs: Any,
+    *,
+    screenshot_path: str = "",
+    gtl_log: str = "",
+) -> tuple[list[dict[str, Any]], int | None, str]:
+    """Strip bare run/ledger stubs, preserve full gtl_log, and discover real sibling artefacts on disk."""
+    refs_in = list(raw_refs) if isinstance(raw_refs, list) else []
+    out: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    scan_dirs: list[Path] = []
+    detected_exit_code: int | None = None
+    detected_error = ""
+
+    def _register_file(fpath: Path, kind: str, extra: dict[str, Any] | None = None) -> None:
+        nonlocal detected_exit_code, detected_error
+        try:
+            resolved = str(fpath.resolve())
+        except OSError:
+            return
+        if resolved in seen_paths or not fpath.is_file():
+            return
+        seen_paths.add(resolved)
+        item: dict[str, Any] = dict(extra or {})
+        item["kind"] = kind
+        item["path"] = str(fpath)
+        item["filename"] = fpath.name
+        try:
+            sha, size = _file_sha256_and_size(fpath)
+            item["sha256"] = sha
+            item["byte_size"] = size
+        except OSError:
+            pass
+        out.append(item)
+        if fpath.name == "results.json":
+            try:
+                res_obj = json.loads(fpath.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(res_obj, dict):
+                    if detected_exit_code is None and isinstance(res_obj.get("exit_code"), int):
+                        detected_exit_code = int(res_obj["exit_code"])
+                    if not detected_error and res_obj.get("error"):
+                        detected_error = str(res_obj["error"])
+                    if not detected_error and isinstance(res_obj.get("scenarios"), dict):
+                        for sc_val in res_obj["scenarios"].values():
+                            if isinstance(sc_val, dict) and sc_val.get("error"):
+                                detected_error = str(sc_val["error"])
+                                break
+            except (OSError, ValueError, TypeError):
+                pass
+
+    if screenshot_path:
+        shot_p = Path(screenshot_path)
+        if shot_p.is_file():
+            _register_file(shot_p, "screenshot")
+            scan_dirs.append(shot_p.parent)
+        else:
+            out.append({"kind": "screenshot", "path": screenshot_path, "filename": shot_p.name})
+            if shot_p.parent.is_dir():
+                scan_dirs.append(shot_p.parent)
+
+    for ref in refs_in:
+        if not isinstance(ref, dict):
+            continue
+        kind = str(ref.get("kind") or "").strip().lower()
+        rpath = str(ref.get("path") or "").strip()
+        rtext = ref.get("text")
+        rurl = str(ref.get("url") or "").strip()
+        # Drop bare non-file metadata stubs (keep run_id/ledger_hash on their dedicated columns).
+        if kind in {"run", "ledger"} and not rpath and not rtext and not rurl:
+            continue
+        if rpath:
+            fp = Path(rpath)
+            if fp.is_file():
+                _register_file(fp, kind or "evidence", ref)
+                if fp.parent not in scan_dirs:
+                    scan_dirs.append(fp.parent)
+            else:
+                out.append(dict(ref))
+        elif rtext or rurl:
+            out.append(dict(ref))
+
+    if gtl_log:
+        out.append({"kind": "gtl", "text": str(gtl_log)})
+
+    seen_dirs: set[str] = set()
+    for d in scan_dirs:
+        try:
+            dkey = str(d.resolve())
+        except OSError:
+            continue
+        if dkey in seen_dirs or not d.is_dir():
+            continue
+        seen_dirs.add(dkey)
+        for name, kind in _SIBLING_KIND_BY_NAME.items():
+            cand = d / name
+            if cand.is_file():
+                _register_file(cand, kind)
+        try:
+            for xml_cand in sorted(d.glob("step-*.xml")):
+                if xml_cand.is_file():
+                    _register_file(xml_cand, "ui_xml")
+        except OSError:
+            pass
+
+    return out, detected_exit_code, detected_error
+
+
+def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    clock_map: dict[str, dict[str, Any]] = {}
+    try:
+        rows = db.execute("SELECT id, details FROM devices").fetchall()
+    except sqlite3.Error:
+        return clock_map
+    for r in rows:
+        did = str(r["id"] or "")
+        det = _safe_json_loads(r["details"], {})
+        manual_tz = str(det.get("manual_timezone") or "").strip()
+        manual_offset = det.get("manual_clock_offset_ms")
+        manual_iso = str(det.get("manual_clock_iso") or "").strip()
+        adb_tz = str(det.get("timezone") or "").strip()
+        adb_offset = det.get("clock_offset_ms")
+        has_manual = manual_offset is not None or bool(manual_tz) or bool(manual_iso)
+        if has_manual:
+            source = "manual"
+            tz_val = manual_tz or adb_tz
+            off_val = int(manual_offset) if isinstance(manual_offset, (int, float)) and not isinstance(manual_offset, bool) else (
+                int(adb_offset) if isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool) else None
+            )
+        elif adb_offset is not None or adb_tz or det.get("clock_source") == "adb":
+            source = "adb"
+            tz_val = adb_tz
+            off_val = int(adb_offset) if isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool) else None
+        else:
+            source = ""
+            tz_val = ""
+            off_val = None
+        clock_map[did] = {
+            "source": source,
+            "timezone": tz_val,
+            "offset_ms": off_val,
+        }
+    return clock_map
+
+
+def _annotate_device_clock(entries: list[dict[str, Any]], clock_map: dict[str, dict[str, Any]]) -> None:
+    from datetime import timedelta
+    for item in entries:
+        did = str(item.get("device_id") or "")
+        info = clock_map.get(did) or {"source": "", "timezone": "", "offset_ms": None}
+        off_ms = info.get("offset_ms")
+        reported = ""
+        if off_ms is not None:
+            base_dt = _parse_iso(str(item.get("started_at") or item.get("recorded_at") or ""))
+            if base_dt is not None:
+                reported = (base_dt + timedelta(milliseconds=int(off_ms))).isoformat(timespec="milliseconds")
+        item["device_reported_at"] = reported
+        item["device_timezone"] = str(info.get("timezone") or "")
+        item["device_clock_offset_ms"] = off_ms
+        item["device_clock_source"] = str(info.get("source") or "")
+
+
+def get_run_logs(scenario_run_id: str) -> dict[str, Any]:
+    """Return persisted run log text and summary metadata for one scenario run."""
+    srun_id = str(scenario_run_id or "").strip()
+    if not srun_id:
+        raise ValueError("scenario_run_id is required.")
+    with wb.transaction() as db:
+        row = db.execute(
+            "SELECT id, state, summary, started_at, ended_at, log_text FROM scenario_runs WHERE id = ?",
+            (srun_id,),
+        ).fetchone()
+        if not row:
+            raise LookupError(f"Scenario run '{srun_id}' not found.")
+        cnt_row = db.execute(
+            "SELECT COUNT(*) FROM scenario_node_runs WHERE scenario_run_id = ?",
+            (srun_id,),
+        ).fetchone()
+    return {
+        "ok": True,
+        "scenario_run_id": str(row["id"] or ""),
+        "state": str(row["state"] or ""),
+        "summary": str(row["summary"] or ""),
+        "started_at": str(row["started_at"] or ""),
+        "ended_at": str(row["ended_at"] or ""),
+        "log_text": str(row["log_text"] or ""),
+        "node_count": int(cnt_row[0] or 0) if cnt_row else 0,
+    }
+
+
 def record_automated_action(
     *,
     scenario_run_id: str = "",
@@ -881,6 +1091,10 @@ def record_automated_action(
         if not source_key and scenario_run_id and node_id:
             source_key = f"snode:{scenario_run_id}:{node_id}:{attempt_idx}"
         intended = str(intended_activity or action_label or action_id or "Automated action").strip()
+        clean_refs, detected_rc, detected_err = _discover_and_clean_evidence_refs(evidence_refs or [])
+        if detected_err and "error" not in params:
+            params["error"] = detected_err
+        resolved_exit_code = exit_code if exit_code is not None else detected_rc
         return _insert_entry_row(db, {
             "entry_kind": "automated_action",
             "device_id": device_id,
@@ -908,9 +1122,9 @@ def record_automated_action(
             "started_at": started_at or finished_at or _now(),
             "finished_at": finished_at or started_at or _now(),
             "run_outcome": _normalise_run_outcome(state, execution_outcome),
-            "exit_code": exit_code,
+            "exit_code": resolved_exit_code,
             "practitioner_outcome": "unreviewed",
-            "evidence_refs": list(evidence_refs or []),
+            "evidence_refs": clean_refs,
             "source_key": source_key,
             "origin_class": origin_class or "automated_synthesis",
             "truth_domain": truth_domain or "execution_reported",
@@ -1925,6 +2139,13 @@ def sync_from_existing_history() -> int:
             str(r[0]): str(r[1])
             for r in db.execute("SELECT source_key, id FROM journal_entries WHERE source_key != ''").fetchall()
         }
+        existing_node_tuples: set[tuple[str, str, int]] = {
+            (str(r[0]), str(r[1]), int(r[2] or 1))
+            for r in db.execute(
+                """SELECT scenario_run_id, node_id, attempt_index FROM journal_entries
+                   WHERE entry_kind = 'automated_action' AND scenario_run_id != '' AND node_id != ''"""
+            ).fetchall()
+        }
         dev_names: dict[str, str] = {}
         try:
             for r in db.execute("SELECT id, alias, details FROM devices").fetchall():
@@ -1956,7 +2177,7 @@ def sync_from_existing_history() -> int:
                 nid = str(nr.get("node_id") or "")
                 att_num = int(nr.get("attempt") or 1)
                 skey = f"snode:{srun_id}:{nid}:{att_num}"
-                if skey in id_by_source_key:
+                if skey in id_by_source_key or (srun_id, nid, att_num) in existing_node_tuples:
                     continue
                 sr = sruns.get(srun_id, {})
                 snap = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
@@ -1965,16 +2186,19 @@ def sync_from_existing_history() -> int:
                     if isinstance(n, dict) and n.get("id") == nid:
                         node_meta = n
                         break
-                ev_refs = []
-                if nr.get("screenshot_path"):
-                    ev_refs.append({"kind": "screenshot", "path": str(nr["screenshot_path"])})
-                if nr.get("run_id"):
-                    ev_refs.append({"kind": "run", "run_id": str(nr["run_id"])})
-                if nr.get("gtl_log"):
-                    ev_refs.append({"kind": "gtl", "text": str(nr["gtl_log"])[:500]})
+                ev_refs, sib_rc, sib_err = _discover_and_clean_evidence_refs(
+                    [],
+                    screenshot_path=str(nr.get("screenshot_path") or ""),
+                    gtl_log=str(nr.get("gtl_log") or ""),
+                )
                 did = str(nr.get("device_id") or node_meta.get("device_id") or "")
                 tdid = str(node_meta.get("target_device_id") or "")
-                params = node_meta.get("inputs") if isinstance(node_meta.get("inputs"), dict) else {}
+                params = dict(node_meta.get("inputs")) if isinstance(node_meta.get("inputs"), dict) else {}
+                err_val = str(nr.get("error") or sib_err or "").strip()
+                if err_val and "error" not in params:
+                    params["error"] = err_val
+                raw_rc = nr.get("exit_code")
+                exit_code_val = raw_rc if isinstance(raw_rc, int) else sib_rc
                 started_at = str(nr.get("started_at") or sr.get("started_at") or _now())
                 finished_at = str(nr.get("ended_at") or started_at)
                 app_id = str(node_meta.get("app_id") or "")
@@ -2004,12 +2228,14 @@ def sync_from_existing_history() -> int:
                     "started_at": started_at,
                     "finished_at": finished_at,
                     "run_outcome": _normalise_run_outcome(str(nr.get("state") or ""), str(nr.get("outcome") or "")),
+                    "exit_code": exit_code_val,
                     "practitioner_outcome": "unreviewed",
                     "evidence_refs": ev_refs,
                     "source_key": skey,
                     "_skip_ledger": True,
                 })
                 id_by_source_key[skey] = saved["id"]
+                existing_node_tuples.add((srun_id, nid, att_num))
                 inserted += 1
         except sqlite3.Error:
             pass
@@ -2339,7 +2565,9 @@ def _annotate_discrepancies(entries: list[dict[str, Any]], discrepancies: list[d
 def list_entries(
     *,
     device_id: str = "",
+    device_ids: list[str] | None = None,
     scenario_run_id: str = "",
+    scenario_run_ids: list[str] | None = None,
     session_id: str = "",
     from_iso: str = "",
     to_iso: str = "",
@@ -2370,6 +2598,7 @@ def list_entries(
         rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
         rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
         devices_list, display_map, short_map = _build_device_display_maps(db)
+        clock_map = _build_device_clock_map(db)
         where_root_ids: set[str] | None = None
         if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
             q_res = journal_query.run_journal_query(
@@ -2395,6 +2624,20 @@ def list_entries(
     from_dt = _parse_iso(from_iso) if from_iso else None
     to_dt = _parse_iso(to_iso) if to_iso else None
     id_filter = {str(x).strip() for x in entry_ids if str(x).strip()} if entry_ids is not None else None
+    dev_id_filter: set[str] | None = None
+    if device_ids:
+        cleaned_devs = {str(x).strip() for x in device_ids if str(x).strip()}
+        if cleaned_devs:
+            dev_id_filter = cleaned_devs
+    if device_id:
+        dev_id_filter = (dev_id_filter or set()) | {str(device_id).strip()}
+    srun_id_filter: set[str] | None = None
+    if scenario_run_ids:
+        cleaned_sruns = {str(x).strip() for x in scenario_run_ids if str(x).strip()}
+        if cleaned_sruns:
+            srun_id_filter = cleaned_sruns
+    if scenario_run_id:
+        srun_id_filter = (srun_id_filter or set()) | {str(scenario_run_id).strip()}
     q = str(search or "").strip().lower()
     out_filter = str(outcome or "").strip().lower()
     kind_filter = str(entry_kind or "").strip().lower()
@@ -2416,9 +2659,9 @@ def list_entries(
             continue
         if id_filter is not None and item["id"] not in id_filter:
             continue
-        if device_id and item["device_id"] != device_id and item["counterparty_device_id"] != device_id:
+        if dev_id_filter is not None and item["device_id"] not in dev_id_filter and item["counterparty_device_id"] not in dev_id_filter:
             continue
-        if scenario_run_id and item["scenario_run_id"] != scenario_run_id:
+        if srun_id_filter is not None and item["scenario_run_id"] not in srun_id_filter:
             continue
         if session_id and item.get("effective_session_id") != session_id and item["session_id"] != session_id:
             continue
@@ -2458,6 +2701,7 @@ def list_entries(
 
     timeline = analyze_causal_timeline(filtered, rel_rows)
     _annotate_discrepancies(filtered, timeline["discrepancies"])
+    _annotate_device_clock(filtered, clock_map)
 
     if norm_sort == "causal":
         order_idx = {rid: idx for idx, rid in enumerate(timeline["causal_topological_order"])}
@@ -2510,6 +2754,7 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         all_rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
         rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
         devices_list, display_map, short_map = _build_device_display_maps(db)
+        clock_map = _build_device_clock_map(db)
         hydrated_all = _hydrate_with_amendments(
             all_rows,
             relationships=rel_rows,
@@ -2560,6 +2805,7 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     matched_list = list(matched_roots.values())
     timeline = analyze_causal_timeline(matched_list, rel_rows)
     _annotate_discrepancies(matched_list, timeline["discrepancies"])
+    _annotate_device_clock(rows_out, clock_map)
     disc_by_root: dict[str, dict[str, Any]] = {}
     for disc in timeline["discrepancies"]:
         disc_by_root.setdefault(str(disc["earlier_root_id"]), disc)

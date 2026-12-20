@@ -58,7 +58,7 @@ export function buildStartSessionModalHtml({ esc, purposeOptions } = {}) {
         </div>
         <div class="ov-form-field is-full">
           <label for="ov-sn-notes">Notes <span class="ov-muted-cell">(optional)</span></label>
-          <textarea class="ov-textarea" id="ov-sn-notes" name="environment_notes" maxlength="2000" rows="3" style="font-family:var(--ov-font-sans);" placeholder="Bench setup, cable or Wi-Fi notes, network state, phone conditions…"></textarea>
+          <textarea class="ov-textarea" id="ov-sn-notes" name="environment_notes" maxlength="2000" rows="3" style="font-family:var(--ov-font-sans);font-size:12.5px;line-height:1.4;" placeholder="Bench setup, cable or Wi-Fi notes, network state, phone conditions…"></textarea>
         </div>
       </div>
       <div class="ov-modal-foot">

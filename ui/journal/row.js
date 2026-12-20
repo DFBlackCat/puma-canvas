@@ -4,6 +4,8 @@
  * Language: en-GB (artefact, colour, organise, behaviour).
  */
 
+import * as iconRegistry from "/icons.js";
+
 const DEFAULT_VERDICT_OPTIONS = [
   { key: "unreviewed", label: "Unreviewed" },
   { key: "confirmed", label: "Confirmed" },
@@ -35,6 +37,88 @@ const RELATION_LABELS = {
 };
 
 const PENCIL_ICON_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.5 1.5 0 0 1 2.12 2.12L5.5 12.74 2 13.5l.76-3.5 8.74-7.5Z"/></svg>';
+
+const FALLBACK_ANDROID_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 5.9a4.1 4.1 0 0 1 7.6 0H4.2Zm1.3-1.6a.45.45 0 1 0 0 .9.45.45 0 0 0 0-.9Zm5 0a.45.45 0 1 0 0 .9.45.45 0 0 0 0-.9ZM5.3 2.6l-.85-1.1a.28.28 0 0 1 .44-.34l.95 1.23a4.6 4.6 0 0 1 4.32 0l.95-1.23a.28.28 0 0 1 .44.34l-.85 1.1c.97.62 1.68 1.6 1.94 2.75H3.36c.26-1.15.97-2.13 1.94-2.75ZM3.5 6.8h9v4.7c0 .6-.48 1.08-1.08 1.08h-.57v1.8a.75.75 0 0 1-1.5 0v-1.8H6.65v1.8a.75.75 0 0 1-1.5 0v-1.8h-.57c-.6 0-1.08-.48-1.08-1.08V6.8Zm-1.7.1a.7.7 0 0 1 .7.7v3.3a.7.7 0 0 1-1.4 0V7.6a.7.7 0 0 1 .7-.7Zm12.4 0a.7.7 0 0 1 .7.7v3.3a.7.7 0 0 1-1.4 0V7.6a.7.7 0 0 1 .7-.7Z"/></svg>';
+const FALLBACK_IOS_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M11.18 8.32c-.02-1.72 1.4-2.54 1.47-2.58-.8-1.17-2.05-1.33-2.49-1.35-1.06-.11-2.07.62-2.61.62-.54 0-1.37-.61-2.25-.59-1.16.02-2.22.67-2.82 1.71-1.2 2.08-.31 5.17.86 6.86.57.83 1.26 1.76 2.16 1.73.86-.03 1.19-.56 2.24-.56 1.04 0 1.34.56 2.25.54.93-.02 1.52-.84 2.09-1.67.66-.96.93-1.89.94-1.94-.02-.01-1.82-.7-1.84-2.77ZM9.48 3.24c.48-.58.8-1.38.71-2.18-.69.03-1.52.46-2.01 1.04-.44.51-.83 1.33-.73 2.11.77.06 1.55-.39 2.03-.97Z"/></svg>';
+
+function resolvePlatformKey(entry) {
+  const raw = String(
+    entry?.platform
+    || entry?.device_platform
+    || entry?.os_name
+    || (String(entry?.app_id || "").trim().toLowerCase().startsWith("ios_") ? "ios" : "android"),
+  ).trim().toLowerCase();
+  if (raw.includes("ios") || raw.includes("apple") || raw.includes("iphone") || raw.includes("ipad")) {
+    return "ios";
+  }
+  return "android";
+}
+
+function renderPlatformBadge(entry, customPlatformLogo) {
+  const platformKey = resolvePlatformKey(entry);
+  const label = platformKey === "ios" ? "iOS" : "Android";
+  const platFn = typeof customPlatformLogo === "function"
+    ? customPlatformLogo
+    : (typeof iconRegistry.platformLogo === "function" ? iconRegistry.platformLogo : null);
+  if (platFn) {
+    try {
+      const html = platFn(entry?.platform || platformKey);
+      if (typeof html === "string" && html.trim()) {
+        return `<span class="ov-platform-icon is-${platformKey}" title="${label}" aria-hidden="true">${html}</span>`;
+      }
+    } catch {
+      // Fall back to crisp inline SVG mark below.
+    }
+  }
+  return `<span class="ov-platform-icon is-${platformKey}" title="${label}" aria-hidden="true">${platformKey === "ios" ? FALLBACK_IOS_SVG : FALLBACK_ANDROID_SVG}</span>`;
+}
+
+function formatClockOffset(offsetMs) {
+  const n = Number(offsetMs || 0);
+  if (!Number.isFinite(n) || Math.abs(n) <= 5000) return "";
+  const sign = n >= 0 ? "+" : "−";
+  const totalSec = Math.round(Math.abs(n) / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${sign}${hours}h ${mins}m`;
+  if (mins > 0) return secs > 0 ? `${sign}${mins}m ${secs}s` : `${sign}${mins}m`;
+  return `${sign}${secs}s`;
+}
+
+function buildClockOffsetBadge(entry, esc) {
+  const rawOffset = Number(entry?.device_clock_offset_ms || 0);
+  const label = formatClockOffset(rawOffset);
+  if (!label) return "";
+  const direction = rawOffset > 0 ? "ahead of" : "behind";
+  const absFormatted = label.replace(/^[+−]/, "");
+  const msFormatted = `${rawOffset > 0 ? "+" : "−"}${Math.round(Math.abs(rawOffset))} ms`;
+  const rawSrc = String(entry?.device_clock_source || "").trim().toLowerCase();
+  const srcText = rawSrc === "manual" ? "entered manually" : (rawSrc === "adb" ? "read over ADB" : "source not recorded");
+  const tip = `Phone clock is ${absFormatted} ${direction} PC reference time (${msFormatted}; ${srcText}). Date & time (Journal) and Phone date & time are kept separately.`;
+  return `<span class="ov-clock-offset-chip" data-ov-clock-offset="${esc(Math.round(rawOffset))}" title="${esc(tip)}" aria-label="${esc(tip)}">Clock ${esc(label)}</span>`;
+}
+
+function lookupColumnWidth(columnWidths, colId) {
+  if (!columnWidths || !colId) return null;
+  const aliases = [colId];
+  if (colId === "ts") aliases.push("timestamp");
+  else if (colId === "timestamp") aliases.push("ts");
+  else if (colId === "phone") aliases.push("device");
+  else if (colId === "device") aliases.push("phone");
+  else if (colId === "review") aliases.push("verdict");
+  else if (colId === "verdict") aliases.push("review");
+
+  for (const key of aliases) {
+    const raw = typeof columnWidths.get === "function"
+      ? columnWidths.get(key)
+      : (Object.prototype.hasOwnProperty.call(columnWidths, key) ? columnWidths[key] : undefined);
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return Math.round(n);
+  }
+  return null;
+}
 
 const EVIDENCE_GROUPS = [
   {
@@ -218,6 +302,10 @@ function plainLabel(value) {
 function columnAliasId(id) {
   if (id === "ts") return "timestamp";
   if (id === "timestamp") return "ts";
+  if (id === "phone") return "device";
+  if (id === "device") return "phone";
+  if (id === "review") return "verdict";
+  if (id === "verdict") return "review";
   return "";
 }
 
@@ -238,17 +326,29 @@ function orderRowCols(cols, columnOrder) {
 
   const ordered = [];
   const used = new Set();
-  const hasExplicitPhoneApp = columnOrder.some((raw) => String(raw || "").trim() === "phone_app");
   for (const rawId of columnOrder) {
     const id = String(rawId || "").trim();
     if (!id || id === "chk") continue;
+    if (id === "phone_app") {
+      const phoneKey = byId.has("phone") ? "phone" : (byId.has("device") ? "device" : "");
+      if (phoneKey && !used.has(phoneKey)) {
+        used.add(phoneKey);
+        ordered.push(byId.get(phoneKey));
+      }
+      if (byId.has("app") && !used.has("app")) {
+        used.add("app");
+        ordered.push(byId.get("app"));
+      }
+      if (byId.has("phone_app") && !used.has("phone_app")) {
+        used.add("phone_app");
+        ordered.push(byId.get("phone_app"));
+      }
+      continue;
+    }
     let matchedId = byId.has(id) ? id : "";
     if (!matchedId) {
       const alias = columnAliasId(id);
       if (alias && byId.has(alias)) matchedId = alias;
-    }
-    if (!matchedId && !hasExplicitPhoneApp && (id === "device" || id === "app") && byId.has("phone_app") && !used.has("phone_app")) {
-      matchedId = "phone_app";
     }
     if (!matchedId || used.has(matchedId)) continue;
     used.add(matchedId);
@@ -321,17 +421,15 @@ function normaliseDensity(density) {
   return "detailed";
 }
 
-function extractCleanTime(rawTs, formattedFull, tz) {
-  const full = String(formattedFull || "").trim();
-  const match = full.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
-  if (match) {
-    return match[1].padStart(8, "0");
-  }
+export function formatDateTimeClean(rawTs, formattedFull, tz) {
   if (rawTs) {
     const date = new Date(rawTs);
     if (!Number.isNaN(date.getTime())) {
       try {
         const opts = {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
@@ -340,16 +438,36 @@ function extractCleanTime(rawTs, formattedFull, tz) {
         if (tz && typeof tz === "string" && tz !== "local") {
           opts.timeZone = tz;
         }
-        return new Intl.DateTimeFormat("en-GB", opts).format(date).replace(/^24:/, "00:");
+        const parts = new Intl.DateTimeFormat("en-GB", opts).formatToParts(date);
+        const byType = {};
+        for (const p of parts) {
+          byType[p.type] = p.value;
+        }
+        if (byType.day && byType.month && byType.year && byType.hour && byType.minute && byType.second) {
+          const hour = byType.hour === "24" ? "00" : byType.hour.padStart(2, "0");
+          return {
+            dateStr: `${byType.day.padStart(2, "0")}/${byType.month.padStart(2, "0")}/${byType.year}`,
+            timeStr: `${hour}:${byType.minute.padStart(2, "0")}:${byType.second.padStart(2, "0")}`,
+          };
+        }
       } catch {
-        const h = String(date.getHours()).padStart(2, "0");
-        const m = String(date.getMinutes()).padStart(2, "0");
-        const s = String(date.getSeconds()).padStart(2, "0");
-        return `${h}:${m}:${s}`;
+        // Fallback to string extraction below.
       }
     }
   }
-  return full || String(rawTs || "—");
+  const full = String(formattedFull || "").trim();
+  let dateStr = "";
+  const ukDate = full.match(/\b(\d{1,2}\/\d{1,2}\/\d{4})\b/);
+  const isoDate = full.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (ukDate) {
+    const [d, m, y] = ukDate[1].split("/");
+    dateStr = `${d.padStart(2, "0")}/${m.padStart(2, "0")}/${y}`;
+  } else if (isoDate) {
+    dateStr = `${isoDate[3]}/${isoDate[2]}/${isoDate[1]}`;
+  }
+  const timeMatch = full.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
+  const timeStr = timeMatch ? timeMatch[1].padStart(8, "0") : (full || String(rawTs || "—"));
+  return { dateStr, timeStr };
 }
 
 function resolveCleanOriginText(entry) {
@@ -659,6 +777,9 @@ export function renderEntryRow(entry, ctx = {}) {
   const appLabel = String(entry?.app_name || entry?.app_id || "");
   const appSvg = safeAppIcon(entry?.app_id, entry?.app_name);
   const hideAppInCombined = Boolean(ctx.hideAppInCombined);
+  const platformIconHtml = renderPlatformBadge(entry, ctx.platformLogo);
+  const clockOffsetHtml = buildClockOffsetBadge(entry, esc);
+  const columnWidths = ctx.columnWidths;
 
   const origin = typeof ctx.originChipInfo === "function"
     ? ctx.originChipInfo(entry)
@@ -668,42 +789,47 @@ export function renderEntryRow(entry, ctx = {}) {
     : fallbackStatePill(entry, retracted, po);
 
   const cells = cols.map((col) => {
+    const explicitWidth = lookupColumnWidth(columnWidths, col.id);
+    const resizedCls = explicitWidth ? " is-col-resized" : "";
+    const resizedStyle = explicitWidth ? ` style="max-width:none;"` : "";
     switch (col.id) {
       case "id":
-        return `<td role="gridcell" class="is-${esc(col.id)} is-mono"><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-mono${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
 
       case "ts":
       case "timestamp": {
         if (density === "clean") {
           const rawTs = entry?.started_at || entry?.recorded_at;
-          const cleanTime = extractCleanTime(rawTs, tsStr, tz);
-          const timeTitle = tsStr || String(rawTs || "");
+          const { dateStr, timeStr } = formatDateTimeClean(rawTs, tsStr, tz);
+          const timeTitle = [dateStr, timeStr].filter(Boolean).join(" ") || tsStr || String(rawTs || "");
+          const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
           const durHtml = durStr ? `<span class="ov-ts-sub">${esc(durStr)}</span>` : "";
-          return `<td role="gridcell" class="is-${esc(col.id)} is-ts" title="${esc(timeTitle)}"><div class="ov-ts-stack"><span class="ov-ts-clean" style="font-variant-numeric: tabular-nums; white-space: nowrap;">${esc(cleanTime)}</span>${durHtml}</div></td>`;
+          return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(timeTitle)}"${resizedStyle}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
         }
-        return `<td role="gridcell" class="is-${esc(col.id)} is-ts"><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span></div></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
       }
 
+      case "phone":
       case "device":
-        if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
-        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(devLabel)}"><span class="ov-device-cell"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
+        if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-muted-cell">—</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(devLabel)}"${resizedStyle}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
 
       case "app":
-        return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-app-cell" title="${esc(appLabel)}">${appSvg}${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(appLabel)}"${resizedStyle}><span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span>${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
 
       case "phone_app": {
         const phoneLine = devLabel
-          ? `<span class="ov-clean-phone"><span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span>${esc(devLabel)}<button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span>`
+          ? `<span class="ov-clean-phone">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span>`
           : '<span class="ov-muted-cell">—</span>';
         const appLine = !hideAppInCombined && appLabel
-          ? `<span class="ov-clean-app">${appSvg}<span>${esc(appLabel)}</span></span>`
+          ? `<span class="ov-clean-app"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>`
           : "";
         const combinedTitle = [devLabel, hideAppInCombined ? "" : appLabel].filter(Boolean).join(" · ");
-        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(combinedTitle)}"><div class="ov-clean-phone-app">${phoneLine}${appLine}</div></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(combinedTitle)}"${resizedStyle}><div class="ov-clean-phone-app">${phoneLine}${appLine}</div></td>`;
       }
 
       case "activity":
-        return `<td role="gridcell" class="is-${esc(col.id)}">${buildActivityCellHtml(entry, {
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${buildActivityCellHtml(entry, {
           esc,
           density,
           origin,
@@ -721,18 +847,18 @@ export function renderEntryRow(entry, ctx = {}) {
       case "state":
       case "execution": {
         const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
-        return `<td role="gridcell" class="${stateCls}"><span class="ov-pill is-${esc(st.tone)}">${esc(plainLabel(st.label))}</span></td>`;
+        return `<td role="gridcell" class="${stateCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-pill is-${esc(st.tone)}">${esc(plainLabel(st.label))}</span></td>`;
       }
 
       case "relations":
-        return `<td role="gridcell" class="is-${esc(col.id)}">${renderRelationLinks(entry, {
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${renderRelationLinks(entry, {
           esc,
           entriesById: ctx.entriesById,
           deviceLabelById: ctx.deviceLabelById,
         })}</td>`;
 
       case "evidence":
-        return `<td role="gridcell" class="is-${esc(col.id)}">${density === "clean" ? renderCleanEvidenceChip(entry, { esc }) : renderEvidenceIcons(entry, { esc })}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${density === "clean" ? renderCleanEvidenceChip(entry, { esc }) : renderEvidenceIcons(entry, { esc })}</td>`;
 
       case "review":
       case "verdict": {
@@ -751,17 +877,20 @@ export function renderEntryRow(entry, ctx = {}) {
             && po === "unreviewed"
             && (ro === "failed" || ro === "error" || hasNonZeroExit || (st && st.tone === "bad" && String(st.label || "").toLowerCase() === "failed"));
           if (execFailed) {
-            return `<td role="gridcell" class="${reviewCls}"><div class="ov-verdict-stack">${wrapHtml}<span class="ov-exec-failed-note" title="Execution failed while status is still unreviewed">Exec failed</span></div></td>`;
+            return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-verdict-stack">${wrapHtml}<span class="ov-exec-failed-note" title="Execution failed while status is still unreviewed">Exec failed</span></div></td>`;
           }
         }
-        return `<td role="gridcell" class="${reviewCls}">${wrapHtml}</td>`;
+        return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${wrapHtml}</td>`;
       }
 
-      case "notes":
-        return `<td role="gridcell" class="is-${esc(col.id)}" title="${esc(note)}">${note ? esc(note) : '<span class="ov-muted-cell">—</span>'}</td>`;
+      case "notes": {
+        const notesWidened = Boolean(explicitWidth && explicitWidth >= 240);
+        const notesCls = `is-${esc(col.id)} ov-notes-cell${notesWidened ? " is-widened" : ""}${resizedCls}`;
+        return `<td role="gridcell" class="${notesCls}" data-ov-col="${esc(col.id)}" title="${esc(note)}"${resizedStyle}>${note ? `<div class="ov-notes-text">${esc(note)}</div>` : '<span class="ov-muted-cell">—</span>'}</td>`;
+      }
 
       default:
-        return `<td role="gridcell" class="is-${esc(col.id)}"><span class="ov-muted-cell">—</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-muted-cell">—</span></td>`;
     }
   }).join("");
 

@@ -547,14 +547,22 @@ class TestQuickRunBackend(unittest.TestCase, _ServerMixin):
         self.assertTrue(val_ap["normal_run_readiness"]["quick_run_blockers"])
         self.assertEqual(val_ap["quick_run_plan_digest"], "")
 
-        # 5. Quarantine marker -> blocked
+        # 5. Option C+B: Direct/Quick Run no longer blocks on prior direct .pending markers
         hw_sha = _sha_text("HW-W6-1")
-        normal_lifecycle.begin(wb.DATA, {"SER-W6-1", f"physical-asset:{hw_sha}"}, "att-q-1")
+        normal_lifecycle.begin(wb.DATA, {"SER-W6-1", f"physical-asset:{hw_sha}"}, "att-q-1", direct_local_run=True)
         val_q = self._validate()
-        self.assertFalse(val_q["normal_run_readiness"]["quick_run_eligible"])
-        self.assertFalse(val_q["normal_run_readiness"]["quick_run_available_with_pledge"])
-        self.assertIn("Previous run needs cleanup review.", val_q["normal_run_readiness"]["quick_run_blockers"])
-        self.assertEqual(val_q["quick_run_plan_digest"], "")
+        self.assertTrue(val_q["normal_run_readiness"]["quick_run_eligible"])
+        self.assertNotIn("Previous run needs cleanup review.", val_q["normal_run_readiness"]["quick_run_blockers"])
+        self.assertTrue(val_q["quick_run_plan_digest"])
+        # Strict bench markers MUST still block!
+        folder = normal_lifecycle.quarantine_root(wb.DATA) / "normal-lifecycle"
+        for mp in folder.glob("*.pending"):
+            obj = json.loads(mp.read_text(encoding="utf-8"))
+            obj["strict_bench"] = True
+            mp.write_text(json.dumps(obj), encoding="utf-8")
+        val_sb = self._validate()
+        self.assertFalse(val_sb["normal_run_readiness"]["quick_run_eligible"])
+        self.assertIn("cleanup_required", val_sb["normal_run_readiness"]["quick_run_blocker_codes"])
 
     def test_validator_blocks_missing_app_unscanned_ios_and_reconciliation(self):
         # Missing app
@@ -659,12 +667,18 @@ class TestQuickRunBackend(unittest.TestCase, _ServerMixin):
             with self.assertRaises(PermissionError):
                 normal_admission.describe_request(req)
 
-            # Restore pledge, test quarantine rejected
+            # Restore pledge: Option C+B allows direct markers, strict-bench markers STILL raise PermissionError
             with wb.transaction() as db:
                 test_device_registry.record_pledge(
                     db, self.did, confirmed_serial="SER-W6-1", pledge=test_device_registry.PLEDGE,
                 )
-            normal_lifecycle.begin(wb.DATA, {"SER-W6-1", f"physical-asset:{_sha_text('HW-W6-1')}"}, "att-adm-q")
+            normal_lifecycle.begin(wb.DATA, {"SER-W6-1", f"physical-asset:{_sha_text('HW-W6-1')}"}, "att-adm-q", direct_local_run=True)
+            normal_admission.describe_request(req)
+            folder = normal_lifecycle.quarantine_root(wb.DATA) / "normal-lifecycle"
+            for mp in folder.glob("*.pending"):
+                obj = json.loads(mp.read_text(encoding="utf-8"))
+                obj["strict_bench"] = True
+                mp.write_text(json.dumps(obj), encoding="utf-8")
             with self.assertRaises(PermissionError):
                 normal_admission.describe_request(req)
 
@@ -776,15 +790,17 @@ class TestQuickRunBackend(unittest.TestCase, _ServerMixin):
             scenario_run_id=srun_id, owned_plan_digest=plan_digest,
             allow_same_run=True, direct_local_run=True,
         )
-        # Before exit record / finish, step 2 and other runs are blocked
+        # Option C+B: Direct/Quick Run marker is recorded (previous_marker_pending=True) without blocking reuse
         self.assertFalse(normal_lifecycle.direct_step_ready_to_continue(
             wb.DATA, serial="SER-W6-1", hardware_sha256=hw_sha,
             scenario_run_id=srun_id, owned_plan_digest=plan_digest,
         ))
-        self.assertTrue(normal_owned_dispatch.direct_quarantine_status(
+        q_st = normal_owned_dispatch.direct_quarantine_status(
             wb.DATA, self.did, "SER-W6-1",
             scenario_run_id=srun_id, owned_plan_digest=plan_digest,
-        )["quarantine_pending"])
+        )
+        self.assertFalse(q_st["quarantine_pending"])
+        self.assertTrue(q_st["previous_marker_pending"])
 
         # Step 1 exits cleanly with verified loopback invalid session id
         normal_lifecycle.record_direct_session_exit(

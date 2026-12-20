@@ -172,3 +172,36 @@ export function appColorFor(appKey, appMap) {
   persistColor(key, hex);
   return hex;
 }
+
+export const PHONE_SPECTRUM_PALETTE = [
+  "#2563eb",
+  "#d97706",
+  "#dc2626",
+  "#059669",
+  "#7c3aed",
+  "#0891b2",
+  "#db2777",
+  "#475569",
+];
+
+function hashDeviceId(value) {
+  const s = String(value ?? "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function phoneSpectrumColor(deviceId, orderedDeviceIds = []) {
+  const id = String(deviceId ?? "").trim();
+  if (Array.isArray(orderedDeviceIds) && orderedDeviceIds.length && id) {
+    const idx = orderedDeviceIds.findIndex((entry) => String(entry ?? "").trim() === id);
+    if (idx >= 0) {
+      return PHONE_SPECTRUM_PALETTE[idx % PHONE_SPECTRUM_PALETTE.length];
+    }
+  }
+  if (!id) return PHONE_SPECTRUM_PALETTE[0];
+  return PHONE_SPECTRUM_PALETTE[hashDeviceId(id) % PHONE_SPECTRUM_PALETTE.length];
+}

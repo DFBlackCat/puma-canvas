@@ -125,7 +125,10 @@ def describe_request(payload):
                 raise PermissionError(f"Phone '{phone.get('alias', did)}' is offline or unavailable.")
             if engine._pending_reconciliations_for_devices({did: phone}):
                 raise PermissionError(f"Connect '{phone.get('alias', did)}' via USB and select Find connected phones to verify it before running.")
-            if direct_quarantine_status(wb.DATA, did, phone.get("serial") or "")["quarantine_pending"]:
+            q_status = direct_quarantine_status(wb.DATA, did, phone.get("serial") or "")
+            if q_status.get("quarantine_pending"):
+                if q_status.get("state") == "hardware_identity_missing":
+                    raise PermissionError("Phone hardware identity is not recorded. Re-scan the connected phone in Phones.")
                 raise PermissionError("Check the previous run's cleanup status on this phone before starting another run.")
         health = wb.appium_health()
         if not health.get("ready"):

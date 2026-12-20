@@ -41,6 +41,128 @@ export function createNodeEditor({
   }
 
   const SENSITIVE_PARAM_RE = /(password|passcode|cookie|secret|token|credential|auth|(^|_)pin($|_)|(^|_)key($|_))/i;
+  const APP_PACKAGE_FIELDS = new Set(["package", "app_package", "package_name", "target_package", "bundle_id", "app_id_package"]);
+
+  function isAppPackageField(fieldName, fieldDef = null) {
+    const name = String(fieldName || "").trim();
+    if (!name) return false;
+    if (APP_PACKAGE_FIELDS.has(name) || /^app_package$|^package(_name)?$|^bundle_id$/i.test(name)) return true;
+    return fieldDef?.presentation?.picker?.type === "package";
+  }
+
+  function collectAppPackageChoices() {
+    const byPkg = new Map();
+    const addEntry = (rawPkg, rawName = "") => {
+      const pkg = String(rawPkg || "").trim();
+      if (!pkg) return;
+      const name = String(rawName || "").trim();
+      const existing = byPkg.get(pkg);
+      if (!existing || (!existing.name && name && name !== pkg)) {
+        byPkg.set(pkg, { pkg, name: name && name !== pkg ? name : (existing?.name || "") });
+      }
+    };
+    for (const aid of state.appIds || []) {
+      const app = state.apps?.[aid];
+      if (!app?.package) continue;
+      addEntry(app.package, inventoryAppName(app));
+    }
+    for (const dev of state.devices || []) {
+      if (dev?.state !== "device") continue;
+      const pkgs = Array.isArray(dev.packages) ? dev.packages : (Array.isArray(dev.installed_packages) ? dev.installed_packages : []);
+      for (const item of pkgs) {
+        if (typeof item === "string") {
+          addEntry(item, "");
+        } else if (item && typeof item === "object") {
+          addEntry(item.package || item.package_name || item.id, item.friendly_name || item.app_name || item.name || item.label || "");
+        }
+      }
+      if (Array.isArray(dev.applications)) {
+        for (const item of dev.applications) {
+          if (item && typeof item === "object") {
+            addEntry(item.package, item.friendly_name || item.app_name || item.name || "");
+          }
+        }
+      }
+    }
+    return Array.from(byPkg.values()).sort((a, b) => (a.name || a.pkg).localeCompare(b.name || b.pkg));
+  }
+
+  function renderAppPackageDatalistHtml(id = "ic-app-package-suggestions") {
+    const choices = collectAppPackageChoices();
+    if (!choices.length) return "";
+    return `<datalist id="${esc(id)}">${choices.map((c) => {
+      const lbl = c.name ? `${c.name} — ${c.pkg}` : c.pkg;
+      return `<option value="${esc(c.pkg)}" label="${esc(lbl)}">${esc(lbl)}</option>`;
+    }).join("")}</datalist>`;
+  }
+
+  function isJsonListField(fieldDef, fieldName, rawVal = "") {
+    if (!fieldDef || fieldDef.kind !== "json") return false;
+    const name = String(fieldName || "").trim();
+    if (name === "recipients" || RECIPIENT_FIELDS.has(name)) return true;
+    const typeHint = [
+      fieldDef.type,
+      fieldDef.json_type,
+      fieldDef.value_type,
+      fieldDef.annotation,
+      fieldDef.raw_type,
+      fieldDef.schema?.type,
+      fieldDef.presentation?.type,
+    ].map((x) => String(x || "")).join(" ");
+    if (/\barray\b|\blist\b/i.test(typeHint)) return true;
+    if (Array.isArray(fieldDef.default)) return true;
+    if (typeof fieldDef.default === "string") {
+      const defTrim = fieldDef.default.trim();
+      if (defTrim.startsWith("[") && defTrim.endsWith("]")) {
+        try {
+          const parsed = JSON.parse(defTrim);
+          if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) return true;
+        } catch { /* ignore */ }
+      }
+    }
+    if (Array.isArray(rawVal)) return true;
+    if (typeof rawVal === "string") {
+      const vTrim = rawVal.trim();
+      if (vTrim.startsWith("[") && vTrim.endsWith("]")) {
+        try {
+          const parsed = JSON.parse(vTrim);
+          if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) return true;
+        } catch { /* ignore */ }
+      }
+    }
+    return false;
+  }
+
+  function formatJsonListForDisplay(raw) {
+    if (raw === null || raw === undefined || raw === "") return "";
+    if (Array.isArray(raw)) {
+      return raw.map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+    }
+    const text = String(raw);
+    const trimmed = text.trim();
+    if (!trimmed) return "";
+    if (/^\{\{[a-zA-Z0-9_.-]+\}\}$/.test(trimmed)) return trimmed;
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string" || typeof x === "number")) {
+          return parsed.map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+        }
+      } catch { /* leave as-is */ }
+    }
+    return text;
+  }
+
+  function renderSuggestionChipsHtml(targetName, suggestions, maxCount = 6) {
+    const items = (suggestions || []).filter((s) => s?.value).slice(0, maxCount);
+    if (!items.length) return "";
+    return `<div class="ic-sc-suggest-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;" aria-label="Saved recipient suggestions">` +
+      items.map((s) => {
+        const lbl = s.label && s.label !== s.value ? s.label : s.value;
+        return `<button type="button" class="ic-btn-xs" data-suggest-chip-target="${esc(targetName)}" data-suggest-chip-val="${esc(s.value)}" title="${esc(s.source_label || s.kind || "Use suggestion")}">${esc(lbl)}</button>`;
+      }).join("") +
+    `</div>`;
+  }
 
   function _clonePreservedValue(val) {
     if (val === null || typeof val !== "object") return val;
@@ -174,9 +296,13 @@ export function createNodeEditor({
     };
 
     const bpSuggestions = resolved?.recipient_suggestions || [];
+    const bpAppPackageDatalist = renderAppPackageDatalistHtml();
     const paramsHtml = exposedParams.map((p, index) => {
-      const curVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? String(pvals[p.name] ?? "") : String(p.default ?? "");
+      const rawCurVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? (pvals[p.name] ?? "") : (p.default ?? "");
       const fkind = p.kind || "text";
+      const isListJson = isJsonListField(p, p.name, rawCurVal);
+      const isPkgField = isAppPackageField(p.name, p);
+      const curVal = isListJson ? formatJsonListForDisplay(rawCurVal) : String(rawCurVal);
       const { choices } = getBlueprintParamMeta(p, snap);
       const scopeInfo = deriveParamScopeLabel(p);
       const scopeHtml = scopeInfo.short ? `<span class="ic-bp-param-scope" title="${esc(scopeInfo.full)}">${esc(scopeInfo.short)}</span>` : "";
@@ -199,15 +325,28 @@ export function createNodeEditor({
       const missingUrl = requiredUrl && !curVal.trim();
       const urlErrorId = `bp-required-url-${index}`;
       const urlAttrs = requiredUrl ? ` data-bp-url-error="${urlErrorId}" aria-required="true" aria-invalid="${missingUrl}"${missingUrl ? ' aria-describedby="' + urlErrorId + '"' : ""}` : "";
-      const ph = requiredUrl ? "Enter a URL" : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
-      const listAttr = bpSuggestions.length && RECIPIENT_FIELDS.has(p.name) ? ` list="ic-recipient-suggestions"` : "";
+      const ph = requiredUrl
+        ? "Enter a URL"
+        : isListJson
+          ? "e.g. Wade Wilson, Tony Stark"
+          : isPkgField
+            ? (p.placeholder || "Search app name or package ID…")
+            : (p.placeholder || `Enter ${String(p.label || p.name).toLowerCase()}`);
+      const listAttr = isPkgField && bpAppPackageDatalist
+        ? ` list="ic-app-package-suggestions"`
+        : (bpSuggestions.length && (RECIPIENT_FIELDS.has(p.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
+      const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
+      const chipsHtml = isListJson && bpSuggestions.length && RECIPIENT_FIELDS.has(p.name)
+        ? renderSuggestionChipsHtml(`bp_param:${p.name}`, bpSuggestions)
+        : "";
       return `<div class="ic-sc-token-row">` +
         `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
+        `<div style="flex:1;min-width:0;">` +
         `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
-        `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
+        `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${jsonListAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
         `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="bp_param:${esc(p.name)}" title="Remove variable">×</button></span>` +
         `<button type="button" class="ic-sc-var-btn" data-open-var="bp_param:${esc(p.name)}" data-var-kind="${esc(fkind)}" title="Insert Magic Variable">{x}</button>` +
-        `</span>${requiredUrl ? `<span id="${urlErrorId}" class="ic-bp-param-error"${missingUrl ? "" : " hidden"}>Enter a URL before running.</span>` : ""}</div>`;
+        `</span>${chipsHtml}${requiredUrl ? `<span id="${urlErrorId}" class="ic-bp-param-error"${missingUrl ? "" : " hidden"}>Enter a URL before running.</span>` : ""}</div></div>`;
     }).join("");
 
     const needsWriteAuth = (snap.steps || []).some((st) => {
@@ -251,6 +390,7 @@ export function createNodeEditor({
         <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
         <p class="ic-inspector-help">Choose the test phone and edit the inputs for this copy. The library blueprint stays unchanged.</p>
         ${bpSuggestionList}
+        ${bpAppPackageDatalist}
         ${bpIssueBanner}
         ${needsWriteAuth ? `<div class="ic-sc-safety-bar"><span>Some actions inside this blueprint change data or send messages.</span><button type="button" id="bp-card-auth-writes-btn" class="ic-btn-xs">Allow for this plan</button></div>` : ""}
         <div class="ic-bp-card-section">
@@ -454,6 +594,7 @@ export function createNodeEditor({
     const contactsDatalist = suggestions.length
       ? `<datalist id="ic-recipient-suggestions">${suggestions.map((s) => `<option value="${esc(s.value)}"></option>`).join("")}</datalist>`
       : "";
+    const appPackageDatalist = renderAppPackageDatalistHtml();
 
     const selDev = state.devices.find((d) => d.id === node.device_id);
     const devTitle = selDev ? `${phoneDisplayName(selDev, state.devices)} · ${selDev.state === "device" ? "online" : "offline"} · Serial: ${selDev.serial || "—"}` : "Select executing phone";
@@ -473,12 +614,22 @@ export function createNodeEditor({
       const defDisp = pm.default_display ?? "";
       const src = resolved?.sources?.[`in:${f.name}`];
       const isInherited = !rawVal && src && ["app_profile", "device_profile", "persona", "device_default", "scenario_default", "schema_default"].includes(src.source);
-      const displayedVal = rawVal !== "" ? rawVal : (isInherited ? effVal : defDisp);
-      const listAttr = suggestions.length && RECIPIENT_FIELDS.has(f.name) ? ` list="ic-recipient-suggestions"` : "";
-      const ph = pm.placeholder || `Enter ${(pm.display_name || f.label).toLowerCase()}`;
+      const isListJson = isJsonListField(f, f.name, rawVal !== "" ? rawVal : effVal);
+      const isPkgField = isAppPackageField(f.name, f);
+      const rawDisplayedVal = rawVal !== "" ? rawVal : (isInherited ? effVal : defDisp);
+      const displayedVal = isListJson ? formatJsonListForDisplay(rawDisplayedVal) : rawDisplayedVal;
+      const listAttr = isPkgField && appPackageDatalist
+        ? ` list="ic-app-package-suggestions"`
+        : (suggestions.length && (RECIPIENT_FIELDS.has(f.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
+      const rawPh = pm.placeholder || "";
+      const ph = isListJson
+        ? ((!rawPh || /\[|\bjson\b/i.test(rawPh)) ? "e.g. Wade Wilson, Tony Stark" : rawPh)
+        : isPkgField
+          ? (rawPh || "Search app name or package ID…")
+          : (rawPh || `Enter ${(pm.display_name || f.label).toLowerCase()}`);
       const provHint = rawVal && defDisp !== "" && rawVal !== defDisp
-        ? `Custom value (default: ${defDisp})`
-        : (isInherited ? `${src.label}: ${effVal}. Edit to override.` : (defDisp !== "" ? `Default: ${defDisp}` : ""));
+        ? `Custom value (default: ${isListJson ? formatJsonListForDisplay(defDisp) : defDisp})`
+        : (isInherited ? `${src.label}: ${isListJson ? formatJsonListForDisplay(effVal) : effVal}. Edit to override.` : (defDisp !== "" ? `Default: ${isListJson ? formatJsonListForDisplay(defDisp) : defDisp}` : ""));
       const fullTip = [pm.help, provHint].filter(Boolean).join(" · ");
       const attrs = fieldAttributes(f, `in:${f.name}`, pm.display_name || f.label);
 
@@ -511,16 +662,20 @@ export function createNodeEditor({
       const srcChipHtml = `<button type="button" class="ic-src-chip ${srcOrigin.cls}" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="${esc(srcOrigin.title)} — click to choose value source">` +
         `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span></button>`;
       const isSecretInp = /(password|passcode|secret|token|pin|cookie)/i.test(f.name) && !/^\{\{[^}]+\}\}$/.test(String(displayedVal || ""));
-      const inp = f.kind === "multiline" || f.kind === "json"
+      const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
+      const inp = (f.kind === "multiline" || (f.kind === "json" && !isListJson))
         ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} rows="1" placeholder="${esc(ph)}">${esc(displayedVal)}</textarea>`
-        : `<input type="${isSecretInp ? "password" : "text"}" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs} value="${esc(displayedVal)}" placeholder="${esc(ph)}"${listAttr}>`;
-      return `<span class="ic-sc-token-wrap${displayedVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(defDisp)}" data-inherited-val="${isInherited ? esc(String(effVal)) : ""}" title="${esc(fullTip)}">` +
+        : `<input type="${isSecretInp ? "password" : "text"}" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs}${jsonListAttr} value="${esc(displayedVal)}" placeholder="${esc(ph)}"${listAttr}>`;
+      const chipsHtml = isListJson && suggestions.length && RECIPIENT_FIELDS.has(f.name)
+        ? renderSuggestionChipsHtml(`in:${f.name}`, suggestions)
+        : "";
+      return `<span class="ic-sc-token-wrap${displayedVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(isListJson ? formatJsonListForDisplay(defDisp) : defDisp)}" data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}" title="${esc(fullTip)}">` +
         `${inp}` +
         `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="in:${esc(f.name)}" title="Remove variable" aria-label="Remove variable">×</button></span>` +
         `${pickerBtnHtml}` +
         `${srcChipHtml}` +
         `<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button>` +
-        `</span>`;
+        `</span>${chipsHtml}`;
     };
 
     const sentSpec = act?.presentation?.sentence || act?.sentence;
@@ -619,20 +774,26 @@ export function createNodeEditor({
       const effVal = resolved?.session_inputs?.[f.name] ?? rawVal;
       const src = resolved?.sources?.[`session:${f.name}`];
       const isInherited = !rawVal && effVal !== "";
-      const shown = rawVal !== "" ? rawVal : (isInherited ? effVal : "");
+      const isListJson = isJsonListField(f, f.name, rawVal !== "" ? rawVal : effVal);
+      const isPkgField = isAppPackageField(f.name, f);
+      const rawShown = rawVal !== "" ? rawVal : (isInherited ? effVal : "");
+      const shown = isListJson ? formatJsonListForDisplay(rawShown) : rawShown;
       const badge = isInherited
         ? `<span class="ic-inherit-badge">${esc(src?.label || "Inherited")}</span>`
         : "";
-      const listAttr = suggestions.length && RECIPIENT_FIELDS.has(f.name) ? ` list="ic-recipient-suggestions"` : "";
+      const listAttr = isPkgField && appPackageDatalist
+        ? ` list="ic-app-package-suggestions"`
+        : (suggestions.length && (RECIPIENT_FIELDS.has(f.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
+      const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
       const attrs = fieldAttributes(f, `sess:${f.name}`, f.label);
-      const inheritedAttr = `data-inherited-val="${isInherited ? esc(String(effVal)) : ""}"`;
-      const placeholder = esc(isInherited ? "Edit to override" : `Enter ${f.label.toLowerCase()}`);
+      const inheritedAttr = `data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}"`;
+      const placeholder = esc(isInherited ? "Edit to override" : (isListJson ? "e.g. Wade Wilson, Tony Stark" : isPkgField ? "Search app name or package ID…" : `Enter ${f.label.toLowerCase()}`));
       const ctrl = f.kind === "boolean"
         ? `<select class="ic-sc-token-select" ${attrs}><option value="">${isInherited ? `Inherited (${esc(effVal)})` : "Select…"}</option>` +
           `<option value="false"${rawVal === "false" ? " selected" : ""}>false</option><option value="true"${rawVal === "true" ? " selected" : ""}>true</option></select>`
-        : f.kind === "json" || f.kind === "multiline"
+        : (f.kind === "multiline" || (f.kind === "json" && !isListJson))
           ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} ${inheritedAttr} rows="1" placeholder="${placeholder}">${esc(shown)}</textarea>`
-          : `<input type="text" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs} ${inheritedAttr} value="${esc(shown)}"${listAttr} placeholder="${placeholder}">`;
+          : `<input type="text" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs}${jsonListAttr} ${inheritedAttr} value="${esc(shown)}"${listAttr} placeholder="${placeholder}">`;
       return { badge, ctrl, isInherited };
     };
     const requiredSessHtml = missingReqSessFields.map((f) => {
@@ -907,6 +1068,7 @@ export function createNodeEditor({
         <div id="sc-acct-strip-wrap">${buildAccountStripHtml(resolved)}</div>
         <div id="sc-recip-warn-wrap">${buildRecipWarningHtml(resolved)}</div>
         ${contactsDatalist}
+        ${appPackageDatalist}
         ${needsWriteAuth ? `<div class="ic-sc-safety-bar" id="sc-write-auth-bar"><span>Sending to test recipients needs permission for this plan.</span><button type="button" id="sc-auth-writes-btn" class="ic-btn-xs">Allow sending</button></div><input type="hidden" id="sc-write-auth-hidden" name="sess:writes_authorized" value="">` : ""}
         ${primaryHtml}
         ${identitySessHtml ? `<div class="ic-sc-token-rows">${identitySessHtml}</div>` : ""}
@@ -1246,7 +1408,8 @@ export function createNodeEditor({
     const act = app?.actions.find((a) => a.id === node.action_id);
     for (const f of act?.fields || []) {
       const pm = f.presentation || {};
-      const val = resolved.inputs?.[f.name] || pm.default_display || "—";
+      const rawInh = resolved.inputs?.[f.name] || pm.default_display || "—";
+      const val = isJsonListField(f, f.name, rawInh) ? formatJsonListForDisplay(rawInh) : rawInh;
       const s = src[`in:${f.name}`]?.label || (pm.default_display ? "PUMA default" : "Unset");
       rows.push([pm.display_name || f.label, val + (pm.unit ? ` ${pm.unit}` : ""), s]);
     }

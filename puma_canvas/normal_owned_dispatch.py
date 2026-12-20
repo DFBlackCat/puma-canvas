@@ -57,9 +57,92 @@ def direct_hardware_sha256(device_id, *, db=None):
     return hashlib.sha256(hw.encode("utf-8")).hexdigest()
 
 
+def _strict_bench_active(data_dir=None) -> bool:
+    """Return True when a strict bench profile is pinned or loaded."""
+    import os
+    import workbench as wb
+    if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+        return True
+    try:
+        from puma_canvas.normal_bench import load_profile
+        return load_profile(data_dir or wb.DATA, project=wb.PROJECT) is not None
+    except PermissionError:
+        return False
+    except Exception:
+        return False
+
+
+def _has_strict_bench_marker(data_dir, serial, hw_sha) -> bool:
+    """Return True if any active .pending marker for this phone belongs to a strict bench run."""
+    from puma_canvas.normal_lifecycle import _keys, _read_small, quarantine_root
+    if not serial or not hw_sha:
+        return False
+    try:
+        folder = quarantine_root(data_dir) / "normal-lifecycle"
+        for key in _keys([serial, "physical-asset:" + hw_sha]):
+            marker_path = folder / (key + ".pending")
+            if not marker_path.exists():
+                continue
+            try:
+                obj = json.loads(_read_small(marker_path, 8192))
+            except (OSError, ValueError, TypeError):
+                return True
+            if not isinstance(obj, dict):
+                return True
+            if (obj.get("bench_profile_sha256")
+                    or obj.get("normal_bench_sha256")
+                    or obj.get("strict_bench") is True
+                    or obj.get("direct_local_run") is not True):
+                return True
+    except (OSError, ValueError, PermissionError, TypeError):
+        return True
+    return False
+
+
+def latest_direct_teardown_warning(data_dir, device_id, serial="", *, db=None):
+    """Inspect latest direct-session-exit.jsonl record for a phone; warn ONLY on incomplete quit/absence."""
+    from puma_canvas.normal_lifecycle import _read_direct_exit_records, quarantine_root
+    hw_sha = direct_hardware_sha256(device_id, db=db)
+    if not hw_sha:
+        return None
+    try:
+        folder = quarantine_root(data_dir) / "normal-lifecycle"
+        records = [
+            rec for rec in _read_direct_exit_records(folder)
+            if isinstance(rec, dict) and rec.get("hardware_sha256") == hw_sha
+        ]
+    except (OSError, ValueError, PermissionError, TypeError):
+        return None
+    if not records:
+        return None
+    latest = records[-1]
+    quit_ok = latest.get("quit_returned")
+    absent_ok = latest.get("session_absent_verified")
+    if quit_ok is False or absent_ok is False:
+        reasons = []
+        if quit_ok is False:
+            reasons.append("driver quit did not confirm return")
+        if absent_ok is False:
+            reasons.append("Appium session absence was not verified")
+        return {
+            "device_id": str(device_id or ""),
+            "attempt": str(latest.get("attempt") or ""),
+            "quit_returned": quit_ok,
+            "session_absent_verified": absent_ok,
+            "recorded_utc": str(latest.get("recorded_utc") or ""),
+            "message": f"Previous Quick Run teardown note: {', '.join(reasons)}. You may continue, or check the phone if needed.",
+        }
+    return None
+
+
 def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_run_id=None, owned_plan_digest=None,
                              active_child_attempt=None):
-    """Fail-closed quarantine status check for a registered physical phone without a bench profile."""
+    """Quarantine check for a registered physical phone.
+
+    Strict bench runs and strict-bench markers keep hard quarantine holds 100% intact.
+    When NO strict bench profile is active, previous direct/Quick Run .pending markers
+    no longer block runs; instead any incomplete teardown surfaces as a non-blocking warning.
+    """
     from puma_canvas.normal_lifecycle import (
         direct_child_attempt_active,
         direct_step_ready_to_continue,
@@ -70,8 +153,20 @@ def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_r
     hw_sha = direct_hardware_sha256(device_id, db=db)
     if not hw_sha:
         return {"state": "hardware_identity_missing", "quarantine_pending": True, "reuse_authorized": False}
+    strict_active = _strict_bench_active(data_dir)
+    strict_marker = _has_strict_bench_marker(data_dir, serial, hw_sha)
     try:
         status = review_status(data_dir, serial=serial, hardware_sha256=hw_sha)
+        if not strict_active and not strict_marker:
+            warning = latest_direct_teardown_warning(data_dir, device_id, serial, db=db)
+            out = {
+                **status,
+                "quarantine_pending": False,
+                "previous_marker_pending": bool(status.get("quarantine_pending")),
+            }
+            if warning:
+                out["teardown_warning"] = warning
+            return out
         if status.get("quarantine_pending") and scenario_run_id and owned_plan_digest:
             if (active_child_attempt and direct_child_attempt_active(
                     data_dir, serial=serial, hardware_sha256=hw_sha,
@@ -86,6 +181,13 @@ def direct_quarantine_status(data_dir, device_id, serial, *, db=None, scenario_r
                 return {**status, "state": "direct_same_run_ready", "quarantine_pending": False}
         return status
     except (ValueError, OSError, PermissionError, TypeError):
+        if not strict_active and not strict_marker:
+            return {
+                "state": "previous_run_unverified_nonblocking",
+                "quarantine_pending": False,
+                "previous_marker_pending": True,
+                "reuse_authorized": False,
+            }
         return {"state": "conflicting_or_unreadable", "quarantine_pending": True, "reuse_authorized": False}
 
 

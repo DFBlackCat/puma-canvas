@@ -371,6 +371,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(journal_store.get_summary())
             return
 
+        if re.fullmatch(r"/api/journal/runs/([^/]+)/logs", route):
+            srun_id = route.split("/")[4]
+            self._json(journal_store.get_run_logs(srun_id))
+            return
+
         if route == "/api/journal/workspace":
             self._json(journal_store.get_workspace_state())
             return
@@ -413,9 +418,13 @@ class Handler(BaseHTTPRequestHandler):
             raw_ret = str(query.get("include_retracted") if query.get("include_retracted") is not None else "").strip().lower()
             include_ret = raw_ret not in {"0", "false", "no"} if raw_ret else True
             has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
+            raw_dids = str(query.get("device_ids") or "").strip()
+            raw_srids = str(query.get("scenario_run_ids") or "").strip()
             self._json(journal_store.list_entries(
                 device_id=str(query.get("device_id") or ""),
+                device_ids=[x.strip() for x in raw_dids.split(",") if x.strip()] if raw_dids else None,
                 scenario_run_id=str(query.get("scenario_run_id") or ""),
+                scenario_run_ids=[x.strip() for x in raw_srids.split(",") if x.strip()] if raw_srids else None,
                 session_id=str(query.get("session_id") or ""),
                 from_iso=str(query.get("from") or ""),
                 to_iso=str(query.get("to") or ""),
@@ -456,7 +465,12 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/review-tasks":
             self._json(farm_domain.list_review_tasks(str(query.get("status", "pending"))))
         elif route == "/api/accounts":
-            if query.get("recipient_app"):
+            if query.get("search_app"):
+                self._json(farm_domain.search_accounts_across_phones(
+                    str(query["search_app"]),
+                    str(query.get("q") or ""),
+                ))
+            elif query.get("recipient_app"):
                 with wb.transaction() as db:
                     peers = farm_domain.recipient_accounts(db, str(query["recipient_app"]), str(query.get("exclude_device") or ""))
                 self._json([r for r in peers if r["status"] == "login_confirmed"])
@@ -1194,6 +1208,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(farm_domain.start_device_epoch(dev_id, body), 201)
             elif len(parts) == 5 and parts[4] == "activities":
                 self._json(farm_domain.log_activity(dev_id, body), 201)
+            elif len(parts) == 5 and parts[4] == "clock":
+                self._json(wb.set_device_clock(dev_id, body))
             elif len(parts) == 5 and parts[4] == "evidence":
                 self._json(farm_domain.attach_device_evidence(dev_id, body), 201)
             else:
@@ -1245,6 +1261,9 @@ class Handler(BaseHTTPRequestHandler):
         elif "/activities/" in route and route.endswith("/correct") and route.startswith("/api/recording-sessions/"):
             parts = route.split("/")
             self._json(session_recorder.correct_activity(parts[3], parts[5], body), 201)
+        elif route.startswith("/api/accounts/") and route.endswith("/contacts"):
+            acct_id = route.split("/")[3]
+            self._json(farm_domain.add_account_contact(acct_id, body), 201)
         elif route.startswith("/api/accounts/") and route.endswith("/confirm"):
             acct_id = route.split("/")[3]
             self._json(farm_domain.confirm_account_login(acct_id, body))
@@ -1853,6 +1872,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Journal export filter fields must be strings.")
                 return val
 
+            def _opt_str_list(val: object, name: str) -> list[str] | None:
+                if val is None:
+                    return None
+                if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+                    raise ValueError(f"Journal export field '{name}' must be a list of strings.")
+                return val
+
             tz_raw = (
                 body.get("tz_name") if "tz_name" in body
                 else body.get("timezone") if "timezone" in body
@@ -1860,18 +1886,53 @@ class Handler(BaseHTTPRequestHandler):
             )
             from_raw = body.get("from_iso") if "from_iso" in body else body.get("from")
             to_raw = body.get("to_iso") if "to_iso" in body else body.get("to")
+            req_srun = _opt_str(body.get("scenario_run_id"))
+            req_sruns = _opt_str_list(body.get("scenario_run_ids"), "scenario_run_ids")
+            req_devs = _opt_str_list(body.get("device_ids"), "device_ids")
+            req_formats = body.get("formats")
             fname, mime, data = export.export_journal_bundle(
                 scope=_opt_str(body.get("scope")),
-                formats=body.get("formats"),
+                formats=req_formats,
                 tz_name="Europe/London" if tz_raw is None else tz_raw,
                 device_id=_opt_str(body.get("device_id")),
-                scenario_run_id=_opt_str(body.get("scenario_run_id")),
+                device_ids=req_devs,
+                scenario_run_id=req_srun,
+                scenario_run_ids=req_sruns,
                 session_id=_opt_str(body.get("session_id")),
                 entry_ids=body.get("entry_ids"),
                 from_iso=_opt_str(from_raw),
                 to_iso=_opt_str(to_raw),
             )
-            self._send(data, mime, filename=fname)
+            receipt = None
+            if isinstance(req_formats, list) and any(
+                isinstance(fmt, str) and fmt.lower().strip() == "package" for fmt in req_formats
+            ):
+                merged_sruns = list(dict.fromkeys([
+                    *([req_srun.strip()] if req_srun.strip() else []),
+                    *([x.strip() for x in (req_sruns or []) if x.strip()]),
+                ]))
+                try:
+                    if len(merged_sruns) == 1:
+                        receipt = check_package.check(data, run_id=merged_sruns[0])
+                    else:
+                        receipt = check_package.check(data)
+                except check_package.Inconsistent:
+                    import zipfile as _zf
+                    listed_n = 0
+                    try:
+                        with _zf.ZipFile(io.BytesIO(data), "r") as _archive:
+                            if "SHA256SUMS.txt" in _archive.namelist():
+                                listed_n = len(_archive.read("SHA256SUMS.txt").decode("utf-8").splitlines())
+                    except Exception:
+                        listed_n = 0
+                    receipt = {
+                        "status": "journal_package",
+                        "package_sha256": hashlib.sha256(data).hexdigest(),
+                        "listed_files": listed_n,
+                        "linked_artefacts": 0,
+                        "chains_checked": 0,
+                    }
+            self._send(data, mime, filename=fname, receipt=receipt)
         elif route == "/api/export/runs.xlsx":
             if not isinstance(body, dict):
                 raise ValueError("Export request body must be a JSON object.")

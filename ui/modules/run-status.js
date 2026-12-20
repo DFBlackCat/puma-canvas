@@ -222,7 +222,7 @@ export function createRunStatus({
     } else if (!v.logical_valid) {
       const nErr = (v.layers?.semantic?.errors?.length || 0) + (v.layers?.configuration?.errors?.length || 0);
       pill.textContent = `${nErr} issue(s) · Fix`;
-      pill.title = "Authoring or configuration errors must be fixed before execution";
+      pill.title = "Fix the plan or setting errors before running.";
       pill.className = "ic-pill ic-status-pill ic-st-failed";
     } else if (state.config?.rehearsal_available) {
       const stale = lt?.stale || v.verification_status === "stale_test";
@@ -256,8 +256,8 @@ export function createRunStatus({
       pill.title = "Authoring valid; runner returned cleanly without error — awaiting practitioner review & confirmation";
       pill.className = "ic-pill ic-status-pill ic-st-returned";
     } else if (v.verification_status === "needs_review" || v.execution_status === "completed_with_review") {
-      pill.textContent = "Needs review (not verified)";
-      pill.title = "Execution finished with manual review or uncertain outcome checks — not an unconditional pass.";
+      pill.textContent = "Review here or in Journal";
+      pill.title = "Execution finished with items to check — review here or in Journal.";
       pill.className = "ic-pill ic-status-pill ic-st-stale";
     } else if (v.layers?.semantic?.status === "unverified") {
       pill.textContent = "Unverified state";
@@ -339,7 +339,7 @@ export function createRunStatus({
     const stateLabel = t.status === "cancelling" ? "Stopping after active step" :
       t.status === "in_progress" ? `Executing step ${stepNum}/${total}` :
       t.status === "passed" ? `Step run finished (${results.length}/${total})` :
-      t.status === "needs_review" ? `Needs review (${results.length}/${total})` :
+      t.status === "needs_review" ? `Review here or in Journal (${results.length}/${total})` :
       t.status === "failed" ? `Step ${Math.min(results.length || idx, total)}/${total} failed` :
       `Step ${Math.min(idx + 1, total)}/${total}`;
 
@@ -369,9 +369,20 @@ export function createRunStatus({
       (prevStep ? `<span class="ic-muted">Observed: ${esc(stepObservedState(prevStep))}${prevStep.operator_review_state === "awaiting_review" ? " · Awaiting review" : ""}</span>` : "") +
       (t.status === "paused" && nextStep ? `<button type="button" id="test-step-btn" class="ic-pill ic-pill-run">Next step</button>` : "") +
       (prevStep ? `<button type="button" id="test-inspect-btn" class="ic-btn-xs">Inspect</button>` : "") +
+      (t.status === "needs_review" ? `<button type="button" id="test-open-journal-btn" class="ic-btn-xs">Open in Journal</button>` : "") +
       (["paused", "in_progress", "cancelling"].includes(t.status)
         ? `<button type="button" id="test-abort-btn" class="ic-pill ic-pill-danger"${t.status === "cancelling" ? " disabled" : ""}>Stop</button>`
         : `<button type="button" id="test-close-btn" class="ic-btn-xs">Close</button>`);
+
+    const openJournalBtn = $("#test-open-journal-btn", bar);
+    if (openJournalBtn) {
+      openJournalBtn.addEventListener("click", () => {
+        const trigger = document.querySelector('#workspace-mode-switch [data-workspace-mode="journal"]')
+          || document.querySelector('[data-workspace-mode="journal"]')
+          || document.querySelector("#runs-btn");
+        trigger?.click();
+      });
+    }
 
     if (["paused", "in_progress", "cancelling"].includes(t.status)) {
       stepperElapsedTimer = setInterval(() => {

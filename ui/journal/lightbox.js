@@ -3,6 +3,7 @@
 
 const LIGHTBOX_MAX_LINES = 200;
 const LIGHTBOX_MAX_BYTES = 65536;
+const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const STYLE_ID = "ov-journal-lightbox-styles";
 const TITLE_ID = "ov-lightbox-title";
 
@@ -129,6 +130,19 @@ function logPriorityScore(ev) {
   if (ext === ".json" || ext === ".jsonl" || k.includes("json")) return 3;
   if (ext === ".txt" || ext === ".csv") return 4;
   return 5;
+}
+
+function isBareMetadataStub(ev) {
+  if (!ev || typeof ev !== "object") return true;
+  const k = String(ev.kind || ev.type || "").trim().toLowerCase();
+  if (k !== "run" && k !== "ledger") return false;
+  if (String(ev.path || ev.file_path || "").trim()) return false;
+  if (String(ev.text || ev.excerpt || ev.preview || "").trim()) return false;
+  const url = String(ev.url || "").trim();
+  const dl = String(ev.downloadUrl || ev.download_url || "").trim();
+  if (url && (isAllowedImageUrl(url) || isAllowedDownloadUrl(url))) return false;
+  if (dl && isAllowedDownloadUrl(dl)) return false;
+  return true;
 }
 
 function isImagePath(raw) {
@@ -419,8 +433,7 @@ function injectLightboxStylesOnce() {
 :where(.ov-lightbox-filename) {
   margin: 0;
   min-width: 0;
-  font-size: 13.5px;
-  font-weight: 700;
+  font: 700 13.5px/1.25 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -594,29 +607,22 @@ function injectLightboxStylesOnce() {
   padding: 0;
   justify-content: center;
 }
-:where(.ov-lightbox-controls .ov-lightbox-btn.is-close-split) {
-  width: 110px;
-  flex: 0 0 110px;
+.ov-lightbox-backdrop .ov-lightbox-controls .ov-lightbox-btn.is-close-split,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split {
+  width: 112px;
+  flex: 0 0 112px;
   padding: 3px 8px;
   justify-content: center;
-  background: #3a191e;
-  color: #ff9492;
-  border-color: #9e3f3b;
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+  font-weight: 700;
 }
-:where(.ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled)) {
-  background: #4d2128;
-  color: #ffb4b2;
-  border-color: #c9514c;
-}
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split) {
-  background: #fee2e2;
-  color: #991b1b;
-  border-color: #fca5a5;
-}
-:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled)) {
-  background: #fecaca;
-  color: #7f1d1d;
-  border-color: #f87171;
+.ov-lightbox-backdrop .ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled),
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-controls .ov-lightbox-btn.is-close-split:hover:not(:disabled) {
+  background: #b91c1c;
+  color: #ffffff;
+  border-color: #991b1b;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-btn) {
   border-color: var(--ov-border, #d0d7de);
@@ -733,7 +739,7 @@ function injectLightboxStylesOnce() {
   padding: 6px 14px;
   border-bottom: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-subtle, #11161d);
-  font-size: 12px;
+  font: 500 12px/1.35 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-sha-banner) {
   border-bottom-color: var(--ov-border, #d0d7de);
@@ -745,8 +751,7 @@ function injectLightboxStylesOnce() {
   gap: 5px;
   padding: 2px 9px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
+  font: 700 11px/1.2 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   white-space: nowrap;
   background: var(--ov-bg-elevated, #1c2430);
   color: var(--ov-text-secondary, #c3cedc);
@@ -862,11 +867,24 @@ function injectLightboxStylesOnce() {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
   padding: 10px 12px;
   white-space: pre;
   font: 11.5px/1.5 var(--ov-font-mono, monospace);
   color: #e2e8f0;
   background: #111c33;
+}
+.ov-lightbox-backdrop .ov-lb-log-pre.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ov-lightbox-backdrop .ov-lb-stage-btn[aria-pressed="true"],
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lb-stage-btn[aria-pressed="true"] {
+  background: rgba(37, 99, 235, 0.34);
+  border-color: #60a5fa;
+  color: #dbeafe;
 }
 :where(.ov-lightbox-img-wrap) {
   position: relative;
@@ -879,6 +897,7 @@ function injectLightboxStylesOnce() {
   align-items: center;
   justify-content: center;
   padding: 12px;
+  padding-top: 48px;
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -944,11 +963,19 @@ function injectLightboxStylesOnce() {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
   padding: 12px 14px;
   white-space: pre;
   font: 12px/1.5 var(--ov-font-mono, monospace);
   color: #e2e8f0;
   background: #111c33;
+}
+.ov-lightbox-backdrop .ov-lightbox-code.is-wrapped,
+.ov-lightbox-backdrop[data-journal-theme="light"] .ov-lightbox-code.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ov-lightbox-backdrop .ov-lb-meta-card {
   margin: auto;
@@ -1042,14 +1069,20 @@ function injectLightboxStylesOnce() {
   flex-wrap: nowrap;
   min-width: 0;
 }
+.ov-lightbox-backdrop .ov-review-heading-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
 .ov-lightbox-backdrop .ov-review-heading {
-  font-size: 12px;
-  font-weight: 700;
+  font: 700 12px/1.25 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   flex: 0 0 auto;
   white-space: nowrap;
 }
 .ov-lightbox-backdrop .ov-review-meta {
-  font-size: 12px;
+  font: 500 12px/1.25 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   color: var(--ov-text-muted, #9aa8ba);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1068,15 +1101,20 @@ function injectLightboxStylesOnce() {
   flex-wrap: wrap;
 }
 :where(.ov-verdict-btn) {
-  min-height: 29px;
-  padding: 3px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 600 12px/1.2 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  font: 600 12px/1 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   white-space: nowrap;
   cursor: pointer;
+  box-sizing: border-box;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-verdict-btn) {
   border-color: var(--ov-border, #d0d7de);
@@ -1107,7 +1145,7 @@ function injectLightboxStylesOnce() {
   border: 1px solid var(--ov-border, #2d3748);
   background: var(--ov-bg-surface, #151b23);
   color: var(--ov-text-primary, #f0f4f8);
-  font: 12.5px/1.35 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  font: 400 12.5px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   box-sizing: border-box;
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-note) {
@@ -1122,17 +1160,29 @@ function injectLightboxStylesOnce() {
   flex-wrap: wrap;
 }
 :where(.ov-review-saved-badge) {
-  font-size: 11.5px;
-  font-weight: 700;
+  font: 600 11.5px/1.25 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   color: var(--ov-good, #56d364);
   flex: 0 0 auto;
   white-space: nowrap;
 }
+:where(.ov-review-saved-badge[hidden]) { display: none !important; }
+:where(.ov-review-saved-badge[data-status="saving"]) {
+  color: var(--ov-text-muted, #9aa8ba);
+}
+:where(.ov-review-saved-badge[data-status="error"]) {
+  color: var(--ov-bad, #ff7b72);
+}
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-saved-badge) {
   color: var(--ov-good, #166534);
 }
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-saved-badge[data-status="saving"]) {
+  color: var(--ov-text-muted, #4f5d70);
+}
+:where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-saved-badge[data-status="error"]) {
+  color: var(--ov-bad, #b91c1c);
+}
 :where(.ov-review-hint) {
-  font-size: 11.5px;
+  font: 500 11.5px/1.25 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
   color: var(--ov-text-muted, #9aa8ba);
 }
 :where(.ov-lightbox-backdrop[data-journal-theme="light"] .ov-review-hint) {
@@ -1150,6 +1200,7 @@ export function createEvidenceLightbox({
   fetchSnippet,
   formatTimestamp,
   onReviewSaved,
+  onAutoSave,
   onAmendRequested,
   onRetractRequested,
   onStateChange,
@@ -1164,6 +1215,7 @@ export function createEvidenceLightbox({
   const externalFetchSnippet = typeof fetchSnippet === "function" ? fetchSnippet : null;
   const tsFormatter = typeof formatTimestamp === "function" ? formatTimestamp : ((v) => String(v || ""));
   const reviewSavedCb = typeof onReviewSaved === "function" ? onReviewSaved : null;
+  const autoSaveCb = typeof onAutoSave === "function" ? onAutoSave : null;
   const amendCb = typeof onAmendRequested === "function" ? onAmendRequested : null;
   const retractCb = typeof onRetractRequested === "function" ? onRetractRequested : null;
   const stateChangeCb = typeof onStateChange === "function" ? onStateChange : null;
@@ -1188,19 +1240,25 @@ export function createEvidenceLightbox({
   let currentSnippetText = "";
   let currentSideLogText = "";
   let showSideLog = null; // null = auto (ON in modal >= 900px, OFF in split view)
+  let wrapLogs = false;
   let zoomMode = "fit";
   let zoomScale = 1;
   let panX = 0;
   let panY = 0;
   let dragState = null;
+  // Single tiny bounded draft slot for the active entry (zero unbounded cache growth).
+  let activeDraftEntryId = "";
+  let savedOutcome = "";
   let selectedOutcome = "";
   let savedNote = "";
   let draftNote = "";
   let noteDirty = false;
   let savingReview = false;
   let verifyingSha = false;
-  let lastSavedFlash = "";
+  let autoSaveTimer = null;
+  let autoSaveStatus = ""; // "", "saving", "saved", "error"
   let docKeyHandlerBound = false;
+  let docPointerHandlerBound = false;
 
   function safeResolveImg(ev) {
     const candidate = String(imgResolver(ev) || "").trim();
@@ -1260,19 +1318,21 @@ export function createEvidenceLightbox({
       });
     }
 
-    if (!flat.length) return { flat: [], startIdx: 0 };
+    // Filter out bare non-file metadata stubs (kind "run" / "ledger" with no previewable/downloadable file).
+    const inspectable = flat.filter((item) => !isBareMetadataStub(item?.evidence));
+    if (!inspectable.length) return { flat: [], startIdx: 0 };
 
     const targetId = entry?.id !== undefined ? String(entry.id) : "";
     const targetEvIdx = Math.max(0, Number(evidenceIndex) || 0);
     let startIdx = -1;
     if (targetId) {
-      startIdx = flat.findIndex((x) => String(x.entry?.id) === targetId && x.evidenceIndex === targetEvIdx);
-      if (startIdx < 0) startIdx = flat.findIndex((x) => String(x.entry?.id) === targetId);
+      startIdx = inspectable.findIndex((x) => String(x.entry?.id) === targetId && x.evidenceIndex === targetEvIdx);
+      if (startIdx < 0) startIdx = inspectable.findIndex((x) => String(x.entry?.id) === targetId);
     }
     if (startIdx < 0) {
-      startIdx = Math.min(flat.length - 1, targetEvIdx);
+      startIdx = Math.min(inspectable.length - 1, targetEvIdx);
     }
-    return { flat, startIdx };
+    return { flat: inspectable, startIdx };
   }
 
   function currentItem() {
@@ -1368,10 +1428,11 @@ export function createEvidenceLightbox({
   }
 
   function renderArtefactStripHtml(entryItems) {
-    if (!entryItems.length) return "";
+    const visibleItems = entryItems.filter((entryItem) => !isBareMetadataStub(entryItem?.item?.evidence));
+    if (!visibleItems.length) return "";
     return `
       <div class="ov-lb-strip" role="tablist" aria-label="Artefacts for current entry">
-        ${entryItems.map((entryItem, idx) => {
+        ${visibleItems.map((entryItem, idx) => {
           const evItem = entryItem.item.evidence;
           const isActive = entryItem.flatIdx === activeItemIdx;
           const label = evItem.filename || evItem.label || `Artefact ${idx + 1}`;
@@ -1476,17 +1537,49 @@ export function createEvidenceLightbox({
     `;
   }
 
+  function clearAutoSaveTimer() {
+    if (autoSaveTimer !== null) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+  }
+
+  function statusLabelText() {
+    if (savingReview || autoSaveStatus === "saving") return "Saving…";
+    if (autoSaveStatus === "saved") return "Saved";
+    if (autoSaveStatus === "error") return "Save failed";
+    return "";
+  }
+
+  function updateSaveStatusUi() {
+    if (!dialogEl) return;
+    const statusEl = dialogEl.querySelector("[data-ov-save-status]");
+    if (!statusEl) return;
+    const text = statusLabelText();
+    const state = (savingReview || autoSaveStatus === "saving") ? "saving" : autoSaveStatus;
+    statusEl.setAttribute("data-status", state || "");
+    statusEl.textContent = text;
+    statusEl.hidden = !text;
+  }
+
   function seedReviewDraftFromCurrent() {
     const item = currentItem();
-    selectedOutcome = entryReviewOutcome(item?.entry);
-    savedNote = entryNoteText(item?.entry);
+    const entry = item?.entry;
+    activeDraftEntryId = hasValidEntryId(entry) ? String(entry.id) : "";
+    savedOutcome = entryReviewOutcome(entry);
+    selectedOutcome = savedOutcome;
+    savedNote = entryNoteText(entry);
     draftNote = savedNote;
     noteDirty = false;
-    lastSavedFlash = "";
+    autoSaveStatus = "";
   }
 
   function hasValidEntryId(entry) {
     return Boolean(entry?.id !== undefined && entry?.id !== null && String(entry.id).trim() !== "");
+  }
+
+  function hasUnsavedChanges() {
+    return draftNote !== savedNote || selectedOutcome !== savedOutcome;
   }
 
   function isSaveDisabled(entry) {
@@ -1494,12 +1587,31 @@ export function createEvidenceLightbox({
     return !selectedOutcome && !noteDirty;
   }
 
-  function confirmDiscardDirtyNote() {
-    if (!noteDirty) return true;
-    if (typeof globalThis.confirm === "function") {
-      return Boolean(globalThis.confirm("Discard unsaved review note?"));
+  function scheduleAutoSave() {
+    clearAutoSaveTimer();
+    const entry = currentItem()?.entry;
+    if (!hasValidEntryId(entry)) return;
+    if (!hasUnsavedChanges()) {
+      noteDirty = false;
+      updateSaveButtonsUi();
+      return;
     }
-    return true;
+    autoSaveStatus = "";
+    updateSaveStatusUi();
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      void flushAutoSave({ fromTimer: true });
+    }, AUTO_SAVE_DEBOUNCE_MS);
+  }
+
+  function updateWrapLogsUi() {
+    if (!dialogEl) return;
+    dialogEl.querySelectorAll(".ov-lb-log-pre, .ov-lightbox-code").forEach((pre) => {
+      pre.classList.toggle("is-wrapped", wrapLogs);
+    });
+    dialogEl.querySelectorAll('[data-ov-action="toggle-wrap-log"]').forEach((btn) => {
+      btn.setAttribute("aria-pressed", wrapLogs ? "true" : "false");
+    });
   }
 
   function updateSaveButtonsUi() {
@@ -1507,11 +1619,37 @@ export function createEvidenceLightbox({
     const entry = currentItem()?.entry;
     const disabled = isSaveDisabled(entry);
     const saveBtn = dialogEl.querySelector('[data-ov-action="save"]');
+    const saveExitBtn = dialogEl.querySelector('[data-ov-action="save-exit"]');
     const saveNextBtn = dialogEl.querySelector('[data-ov-action="save-next"]');
     const hintEl = dialogEl.querySelector(".ov-review-hint");
     if (saveBtn) saveBtn.disabled = disabled;
+    if (saveExitBtn) saveExitBtn.disabled = disabled;
     if (saveNextBtn) saveNextBtn.disabled = disabled;
     if (hintEl) hintEl.hidden = !(hasValidEntryId(entry) && !selectedOutcome && !noteDirty);
+    updateSaveStatusUi();
+  }
+
+  function handleDocPointerDown(e) {
+    if (!lightboxOpen || !splitMode) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    // Ignore clicks inside Split View dialog itself.
+    if (dialogEl && dialogEl.contains(target)) return;
+    // Ignore clicks inside any Journal modal / palette / hover peek / popovers / verdict dropdown layered above.
+    if (target.closest("#ov-modal-root, .ov-modal-backdrop, .ov-palette-backdrop, .ov-cmd-backdrop, .ov-peek-popover, .ov-verdict-select, [data-ov-verdict-select], .ov-verdict-wrap, #ov-filters-btn, .ov-filters-pop, .ov-settings-popover, .ov-col-filter-pop, .ov-multi-pop, [data-ov-action=\"toggle-filters-pop\"], [data-ov-action=\"toggle-settings\"], [data-ov-action=\"open-manual\"]")) return;
+    const otherDialog = target.closest('[role="dialog"]');
+    if (otherDialog && otherDialog !== dialogEl) return;
+    // Ignore clicking another evidence chip (swaps directly to that artefact).
+    if (target.closest("[data-j-ev-chip]")) return;
+    // Flush auto-save immediately and cleanly close Split View.
+    void flushAutoSave();
+    close({ skipFlush: true });
+  }
+
+  function ensureDocPointerListener() {
+    if (docPointerHandlerBound || typeof document === "undefined") return;
+    document.addEventListener("pointerdown", handleDocPointerDown, true);
+    docPointerHandlerBound = true;
   }
 
   function ensureLightboxEl() {
@@ -1542,8 +1680,14 @@ export function createEvidenceLightbox({
     dialogEl.addEventListener("input", (e) => {
       if (e.target && e.target.classList && e.target.classList.contains("ov-review-note")) {
         draftNote = String(e.target.value || "");
-        noteDirty = draftNote !== savedNote;
+        noteDirty = hasUnsavedChanges();
+        scheduleAutoSave();
         updateSaveButtonsUi();
+      }
+    });
+    dialogEl.addEventListener("focusout", (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains("ov-review-note")) {
+        void flushAutoSave();
       }
     });
 
@@ -1621,11 +1765,12 @@ export function createEvidenceLightbox({
                 <span class="ov-lb-log-title" title="${safeEsc(logName)}">${safeEsc(logName)}</span>
                 <span class="ov-lb-log-meta">${initialLogText ? "Inline" : (logEv.path ? "Loading…" : "Empty")}</span>
                 <div class="ov-lb-log-actions">
+                  <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="toggle-wrap-log" aria-pressed="${wrapLogs ? "true" : "false"}" title="Toggle line wrapping">Wrap</button>
                   <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-side-log">Copy</button>
                   <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-lb-jump="${pairedLog.flatIdx}" title="Open full log view">Open</button>
                 </div>
               </div>
-              <pre class="ov-lb-log-pre"><code>${safeEsc(initialLogText || (logEv.path ? "Loading…" : "No text preview available."))}</code></pre>
+              <pre class="ov-lb-log-pre${wrapLogs ? " is-wrapped" : ""}"><code>${safeEsc(initialLogText || (logEv.path ? "Loading…" : "No text preview available."))}</code></pre>
             </aside>
           </div>
         `;
@@ -1639,9 +1784,12 @@ export function createEvidenceLightbox({
         <div class="ov-lightbox-code-wrap">
           <div class="ov-lightbox-code-bar">
             <span class="ov-lightbox-code-meta">${initialCode ? (isJsonArtefact(ev) ? "Formatted JSON excerpt" : "Inline excerpt") : "Loading snippet…"}</span>
-            <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-code">Copy</button>
+            <div class="ov-lb-log-actions">
+              <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="toggle-wrap-log" aria-pressed="${wrapLogs ? "true" : "false"}" title="Toggle line wrapping">Wrap</button>
+              <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-code">Copy</button>
+            </div>
           </div>
-          <pre class="ov-lightbox-code"><code>${safeEsc(initialCode || "Loading…")}</code></pre>
+          <pre class="ov-lightbox-code${wrapLogs ? " is-wrapped" : ""}"><code>${safeEsc(initialCode || "Loading…")}</code></pre>
         </div>
       `;
     } else {
@@ -1683,9 +1831,11 @@ export function createEvidenceLightbox({
       <div class="ov-lightbox-stage">${stageHtml}</div>
       <section class="ov-lightbox-review" aria-label="Review verdict">
         <div class="ov-review-top">
-          <span class="ov-review-heading">Review verdict</span>
+          <div class="ov-review-heading-group">
+            <span class="ov-review-heading">Review verdict</span>
+            <span class="ov-review-saved-badge" data-ov-save-status="1" data-status="${safeEsc((savingReview || autoSaveStatus === "saving") ? "saving" : autoSaveStatus)}"${statusLabelText() ? "" : " hidden"}>${safeEsc(statusLabelText())}</span>
+          </div>
           ${reviewMeta ? `<span class="ov-review-meta" title="${safeEsc(reviewMeta)}">${safeEsc(reviewMeta)}</span>` : ""}
-          ${lastSavedFlash ? `<span class="ov-review-saved-badge">${safeEsc(lastSavedFlash)}</span>` : ""}
         </div>
         <div class="ov-review-verdicts" role="group" aria-label="Review verdict">
           ${OUTCOME_OPTIONS.map((opt) => `
@@ -1697,7 +1847,7 @@ export function createEvidenceLightbox({
           <div class="ov-review-actions">
             <span class="ov-review-hint"${showHint ? "" : " hidden"}>Select a verdict to save.</span>
             <button type="button" class="ov-lightbox-btn" data-ov-action="save" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save"}</button>
-            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-next" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save & next"}</button>
+            <button type="button" class="ov-lightbox-btn is-primary" data-ov-action="save-exit" ${saveDisabled ? "disabled" : ""}>${savingReview ? "Saving…" : "Save &amp; exit"}</button>
             <button type="button" class="ov-lightbox-btn" data-ov-action="amend" title="Save an updated version while keeping the original" ${hasEntryId ? "" : "disabled"}>Edit…</button>
             <button type="button" class="ov-lightbox-btn" data-ov-action="retract" title="Mark this entry invalid while keeping it for audit" ${hasEntryId ? "" : "disabled"}>Mark invalid…</button>
           </div>
@@ -1851,12 +2001,20 @@ export function createEvidenceLightbox({
     if (!lightboxItems.length) return;
     if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= lightboxItems.length) return;
     if (nextIdx === activeItemIdx) return;
-    if (!confirmDiscardDirtyNote()) return;
+    const prevEntry = currentItem()?.entry;
+    const nextEntry = lightboxItems[nextIdx]?.entry;
+    const sameEntry = hasValidEntryId(prevEntry) && hasValidEntryId(nextEntry)
+      && String(prevEntry.id) === String(nextEntry.id);
+    if (!sameEntry) {
+      void flushAutoSave();
+    }
     activeItemIdx = nextIdx;
     verifyReqSeq += 1;
     verifyingSha = false;
     resetZoomState();
-    seedReviewDraftFromCurrent();
+    if (!sameEntry) {
+      seedReviewDraftFromCurrent();
+    }
     renderLightbox();
   }
 
@@ -1906,14 +2064,105 @@ export function createEvidenceLightbox({
     }
   }
 
-  async function saveReview({ outcome, advance = false, immediateVerdict = false } = {}) {
+  async function flushAutoSave({ fromTimer = false } = {}) {
+    clearAutoSaveTimer();
     const item = currentItem();
-    if (!item || savingReview) return;
+    const originalEntry = item?.entry;
+    if (!originalEntry || !hasValidEntryId(originalEntry)) return false;
+    if (savingReview) return false;
+    const noteEl = dialogEl?.querySelector(".ov-review-note");
+    const noteText = (noteEl && activeDraftEntryId === String(originalEntry.id))
+      ? String(noteEl.value || "")
+      : draftNote;
+    draftNote = noteText;
+    // Skip no-op writes if text + verdict match already-saved values.
+    if (noteText === savedNote && selectedOutcome === savedOutcome) {
+      noteDirty = false;
+      return false;
+    }
+    // Only auto-save if we have an explicit onAutoSave hook or a valid verdict to send to outcome endpoint.
+    if (!autoSaveCb && !VALID_REVIEW_KEYS.has(selectedOutcome)) {
+      return false;
+    }
+    const entryId = String(originalEntry.id);
+    const outcomeToSave = selectedOutcome;
+    const revRaw = Number(originalEntry?.latest_revision_n || originalEntry?.revision_n || 1);
+    const expectedRevision = Math.max(1, Number.isFinite(revRaw) ? revRaw : 1);
+
+    savingReview = true;
+    autoSaveStatus = "saving";
+    updateSaveStatusUi();
+
+    try {
+      let savedEntry = null;
+      if (autoSaveCb) {
+        savedEntry = await autoSaveCb({
+          entry: originalEntry,
+          entryId,
+          outcome: outcomeToSave,
+          note: noteText,
+          expectedRevision,
+          isAuto: true,
+          fromTimer,
+        });
+      } else {
+        savedEntry = await callApi(api, `journal/entries/${encodeURIComponent(entryId)}/outcome`, {
+          practitioner_outcome: outcomeToSave,
+          practitioner_note: noteText,
+          reason: `Evidence review: ${outcomeToSave}`,
+          expected_revision: expectedRevision,
+        });
+      }
+      const updated = savedEntry && typeof savedEntry === "object"
+        ? { ...originalEntry, ...savedEntry, id: originalEntry.id }
+        : { ...originalEntry, practitioner_outcome: outcomeToSave, practitioner_note: noteText };
+      const matchRoot = String(originalEntry.root_entry_id || originalEntry.id);
+      for (let i = 0; i < lightboxItems.length; i += 1) {
+        const itEntry = lightboxItems[i].entry;
+        if (String(itEntry?.id) === entryId || (matchRoot && String(itEntry?.root_entry_id || itEntry?.id) === matchRoot)) {
+          lightboxItems[i] = { ...lightboxItems[i], entry: updated };
+        }
+      }
+      if (activeDraftEntryId === entryId) {
+        savedOutcome = outcomeToSave;
+        savedNote = noteText;
+        noteDirty = draftNote !== savedNote || selectedOutcome !== savedOutcome;
+        autoSaveStatus = "saved";
+      }
+      if (reviewSavedCb && !fromTimer) reviewSavedCb(updated, originalEntry);
+      savingReview = false;
+      updateSaveButtonsUi();
+      return true;
+    } catch (err) {
+      savingReview = false;
+      if (activeDraftEntryId === entryId) {
+        autoSaveStatus = "error";
+      }
+      if (Number(err?.status) === 409 || err?.code === "revision_conflict") {
+        toastCb("Entry updated elsewhere — reloaded latest.", true);
+        if (reviewSavedCb) {
+          if (err?.current && typeof err.current === "object") reviewSavedCb(err.current, originalEntry);
+          else reviewSavedCb();
+        }
+      }
+      updateSaveButtonsUi();
+      return false;
+    }
+  }
+
+  async function saveReview({ outcome, exit = false, advance = false, immediateVerdict = false } = {}) {
+    clearAutoSaveTimer();
+    const item = currentItem();
+    if (!item) return;
+    if (savingReview) {
+      await new Promise((r) => setTimeout(r, 80));
+      if (savingReview) return;
+    }
     if (outcome !== undefined && VALID_REVIEW_KEYS.has(outcome)) {
       selectedOutcome = outcome;
       updateVerdictButtonsUi();
     }
-    if (!VALID_REVIEW_KEYS.has(selectedOutcome)) {
+    if (!VALID_REVIEW_KEYS.has(selectedOutcome) && !(autoSaveCb && (exit || advance))) {
       toastCb("Select Confirmed, Partial, Failed, or Unable before saving.", true);
       dialogEl?.querySelector('.ov-verdict-btn[data-ov-outcome="confirmed"]')?.focus();
       return;
@@ -1927,28 +2176,55 @@ export function createEvidenceLightbox({
     const noteEl = dialogEl?.querySelector(".ov-review-note");
     const noteText = noteEl ? String(noteEl.value || "") : draftNote;
     draftNote = noteText;
+    const shouldExit = Boolean(exit || advance);
+
+    // Skip no-op API write when verdict + note match already-saved values.
+    if (selectedOutcome === savedOutcome && noteText === savedNote) {
+      noteDirty = false;
+      autoSaveStatus = "saved";
+      updateSaveButtonsUi();
+      if (shouldExit) {
+        close({ skipFlush: true });
+      }
+      return;
+    }
+
     const revRaw = Number(originalEntry?.latest_revision_n || originalEntry?.revision_n || 1);
     const expectedRevision = Math.max(1, Number.isFinite(revRaw) ? revRaw : 1);
     savingReview = true;
+    autoSaveStatus = "saving";
+    updateSaveStatusUi();
 
     const saveBtn = dialogEl?.querySelector('[data-ov-action="save"]');
-    const saveNextBtn = dialogEl?.querySelector('[data-ov-action="save-next"]');
+    const saveExitBtn = dialogEl?.querySelector('[data-ov-action="save-exit"]');
     if (saveBtn) {
       saveBtn.disabled = true;
       saveBtn.textContent = "Saving…";
     }
-    if (saveNextBtn) {
-      saveNextBtn.disabled = true;
-      saveNextBtn.textContent = "Saving…";
+    if (saveExitBtn) {
+      saveExitBtn.disabled = true;
+      saveExitBtn.textContent = "Saving…";
     }
 
     try {
-      const savedEntry = await callApi(api, `journal/entries/${encodeURIComponent(String(entryId))}/outcome`, {
-        practitioner_outcome: selectedOutcome,
-        practitioner_note: noteText,
-        reason: `Evidence review: ${selectedOutcome}`,
-        expected_revision: expectedRevision,
-      });
+      let savedEntry = null;
+      if (autoSaveCb) {
+        savedEntry = await autoSaveCb({
+          entry: originalEntry,
+          entryId: String(entryId),
+          outcome: selectedOutcome,
+          note: noteText,
+          expectedRevision,
+          isAuto: false,
+        });
+      } else {
+        savedEntry = await callApi(api, `journal/entries/${encodeURIComponent(String(entryId))}/outcome`, {
+          practitioner_outcome: selectedOutcome,
+          practitioner_note: noteText,
+          reason: `Evidence review: ${selectedOutcome}`,
+          expected_revision: expectedRevision,
+        });
+      }
       const updated = savedEntry && typeof savedEntry === "object"
         ? savedEntry
         : { ...originalEntry, practitioner_outcome: selectedOutcome, practitioner_note: noteText };
@@ -1957,8 +2233,10 @@ export function createEvidenceLightbox({
           lightboxItems[i] = { ...lightboxItems[i], entry: updated };
         }
       }
+      savedOutcome = selectedOutcome;
       savedNote = noteText;
       noteDirty = false;
+      autoSaveStatus = "saved";
       soundCb("ui", "success");
       const label = OUTCOME_OPTIONS.find((o) => o.key === selectedOutcome)?.label || selectedOutcome;
       const badge = entryDisplayBadge(updated) || entryDisplayBadge(originalEntry);
@@ -1969,14 +2247,14 @@ export function createEvidenceLightbox({
       }
       if (reviewSavedCb) reviewSavedCb(updated, originalEntry);
       savingReview = false;
-      if (advance && activeItemIdx < lightboxItems.length - 1) {
-        stepItem(1);
-      } else {
-        lastSavedFlash = "Saved";
+      if (shouldExit) {
+        close({ skipFlush: true });
+      } else if (lightboxOpen) {
         renderLightbox();
       }
     } catch (err) {
       savingReview = false;
+      autoSaveStatus = "error";
       if (Number(err?.status) === 409 || err?.code === "revision_conflict") {
         toastCb("Entry updated elsewhere — reloaded latest.", true);
         if (reviewSavedCb) {
@@ -2004,8 +2282,12 @@ export function createEvidenceLightbox({
       if (VALID_REVIEW_KEYS.has(val)) {
         selectedOutcome = val;
         updateVerdictButtonsUi();
-        if (!noteDirty && hasValidEntryId(currentItem()?.entry) && !savingReview) {
-          saveReview({ outcome: val, advance: false, immediateVerdict: true });
+        if (hasValidEntryId(currentItem()?.entry) && !savingReview) {
+          if (!noteDirty) {
+            saveReview({ outcome: val, exit: false, immediateVerdict: true });
+          } else {
+            scheduleAutoSave();
+          }
         }
       }
       return;
@@ -2026,10 +2308,13 @@ export function createEvidenceLightbox({
     else if (action === "toggle-side-log") {
       showSideLog = !isSideLogEnabled();
       renderLightbox();
+    } else if (action === "toggle-wrap-log") {
+      wrapLogs = !wrapLogs;
+      updateWrapLogsUi();
     } else if (action === "verify-sha") verifyCurrentSha();
     else if (action === "toggle-split") toggleSplit();
-    else if (action === "save") saveReview({ advance: false });
-    else if (action === "save-next") saveReview({ advance: true });
+    else if (action === "save") saveReview({ exit: false });
+    else if (action === "save-exit" || action === "save-next") saveReview({ exit: true });
     else if (action === "copy-code") {
       copyTextSafe(currentSnippetText)
         .then((ok) => toastCb(ok ? "Snippet copied." : "Could not copy snippet.", !ok))
@@ -2088,7 +2373,7 @@ export function createEvidenceLightbox({
     }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
-      saveReview({ advance: true });
+      saveReview({ exit: true });
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2102,16 +2387,24 @@ export function createEvidenceLightbox({
       stepItem(1);
     } else if (e.key === "1") {
       selectedOutcome = "confirmed";
+      noteDirty = hasUnsavedChanges();
       updateVerdictButtonsUi();
+      scheduleAutoSave();
     } else if (e.key === "2") {
       selectedOutcome = "partial";
+      noteDirty = hasUnsavedChanges();
       updateVerdictButtonsUi();
+      scheduleAutoSave();
     } else if (e.key === "3") {
       selectedOutcome = "failed";
+      noteDirty = hasUnsavedChanges();
       updateVerdictButtonsUi();
+      scheduleAutoSave();
     } else if (e.key === "4") {
       selectedOutcome = "unable_to_confirm";
+      noteDirty = hasUnsavedChanges();
       updateVerdictButtonsUi();
+      scheduleAutoSave();
     } else if (e.key === "+" || e.key === "=") {
       if (currentItem()?.evidence?.isImage) {
         e.preventDefault();
@@ -2130,7 +2423,7 @@ export function createEvidenceLightbox({
       }
     } else if (e.key === "Enter" && !isNativeActivatable(e.target)) {
       e.preventDefault();
-      saveReview({ advance: true });
+      saveReview({ exit: true });
     }
   }
 
@@ -2142,8 +2435,17 @@ export function createEvidenceLightbox({
     if (hidePeekFn) hidePeekFn();
     const { flat, startIdx } = normaliseOpenArgs(args);
     if (!flat.length) return false;
-    if (lightboxOpen && !confirmDiscardDirtyNote()) return false;
+    if (lightboxOpen) {
+      const prevEntry = currentItem()?.entry;
+      const nextEntry = flat[startIdx]?.entry;
+      const sameEntry = hasValidEntryId(prevEntry) && hasValidEntryId(nextEntry)
+        && String(prevEntry.id) === String(nextEntry.id);
+      if (!sameEntry) {
+        void flushAutoSave();
+      }
+    }
     ensureDocKeyListener();
+    ensureDocPointerListener();
     const el = ensureLightboxEl();
     if (!el || !dialogEl) return false;
 
@@ -2173,15 +2475,20 @@ export function createEvidenceLightbox({
     return true;
   }
 
-  function close({ force = false } = {}) {
+  function close({ force = false, skipFlush = false } = {}) {
     if (!lightboxOpen) return false;
-    if (!force && !confirmDiscardDirtyNote()) return false;
+    if (!force && !skipFlush) {
+      void flushAutoSave();
+    } else {
+      clearAutoSaveTimer();
+    }
     lightboxOpen = false;
     lightboxReqSeq += 1;
     verifyReqSeq += 1;
     verifyingSha = false;
     savingReview = false;
     noteDirty = false;
+    autoSaveStatus = "";
     dragState = null;
     if (backdropEl) backdropEl.hidden = true;
     let toRestore = lastTriggerEl;
@@ -2216,10 +2523,15 @@ export function createEvidenceLightbox({
   }
 
   function destroy() {
-    close({ force: true });
+    clearAutoSaveTimer();
+    close({ force: true, skipFlush: true });
     if (docKeyHandlerBound && typeof document !== "undefined") {
       document.removeEventListener("keydown", handleGlobalKeydown);
       docKeyHandlerBound = false;
+    }
+    if (docPointerHandlerBound && typeof document !== "undefined") {
+      document.removeEventListener("pointerdown", handleDocPointerDown, true);
+      docPointerHandlerBound = false;
     }
     if (backdropEl) {
       backdropEl.remove();
@@ -2234,6 +2546,7 @@ export function createEvidenceLightbox({
   return {
     open,
     close,
+    flushAutoSave,
     isOpen: () => lightboxOpen,
     isLightboxOpen: () => lightboxOpen,
     isSplitOpen: () => lightboxOpen && splitMode,

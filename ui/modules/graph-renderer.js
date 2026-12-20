@@ -1,9 +1,9 @@
-import { appColorFor } from "/modules/app-colors.js";
+import { appColorFor, phoneSpectrumColor } from "/modules/app-colors.js";
 import { manualActivity } from "/modules/manual-activity.js";
 import {assignedLaneRole} from "/modules/phone-roles.js";
 import { blueprintActionCount, esc, phoneDisplayName, recordedPhoneStatus } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, renderIconSlotGrid } from "/icons.js";
-import { evaluateLongRunningState, buildLongRunPromptHtml } from "/modules/run-overlay.js";
+import { evaluateLongRunningState, syncLongRunFloat } from "/modules/run-overlay.js";
 import { computePlanSequence } from "/modules/plan-sequence.js";
 
 // Rendering and camera share the editor state but never change the saved graph.
@@ -113,8 +113,27 @@ export function createGraphRenderer({
     return `<span class="ic-op-note-badge" title="${esc(tip)}">Note (${notes.length})</span>`;
   }
 
+  function orderedSpectrumDeviceIds(extraIds = []) {
+    const ordered = (state.devices || [])
+      .map((phone) => phone?.id)
+      .filter(Boolean)
+      .sort((a, b) => String(a).localeCompare(String(b)));
+    for (const pid of extraIds) {
+      if (pid && !ordered.includes(pid)) ordered.push(pid);
+    }
+    return ordered;
+  }
+
+  function resolvePhoneColor(deviceId, orderedIds = orderedSpectrumDeviceIds(), fallback = "#64748b") {
+    if (!deviceId) return fallback;
+    const spec = phoneSpectrumColor(deviceId, orderedIds);
+    if (/^#[a-f0-9]{6}$/i.test(spec || "")) return spec;
+    const raw = deviceById(deviceId)?.color || "";
+    return /^#[a-f0-9]{6}$/i.test(raw) ? raw : fallback;
+  }
+
   function renderBlueprintCanvasNode(n, commonMeta) {
-    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true, stageNumber = 0 } = commonMeta;
+    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true, stageNumber = 0, spectrumIds = [], wantedLongRuns = null } = commonMeta;
     const densityCls = density === "technical" ? " ic-node-technical" : (density === "compact" ? " ic-node-compact" : " ic-node-detailed");
     const bp = n.blueprint || {};
     const snap = bp.pinned_snapshot || {};
@@ -201,8 +220,8 @@ export function createGraphRenderer({
           bpLongCls = lr.isCritical ? " ic-exec-long-running ic-exec-long-critical" : " ic-exec-long-running";
           const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${firstStartIso}`;
           bpSlowChip = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
-          if (!isLongRunPromptDismissed(promptKey)) {
-            bpLongRunHtml = buildLongRunPromptHtml({ nodeId: n.id, promptKey, elapsedText: liveElapsed, isCritical: lr.isCritical });
+          if (!isLongRunPromptDismissed(promptKey) && wantedLongRuns) {
+            wantedLongRuns.set(n.id, { nodeId: n.id, promptKey, elapsedText: liveElapsed, isCritical: lr.isCritical });
           }
         }
       } else if (startTimes.length && endTimes.length) {
@@ -231,7 +250,7 @@ export function createGraphRenderer({
         bpExecAccentCls = " ic-exec-red";
         headBadgeKey = "failed";
       } else if (reviewCnt > 0) {
-        lbl = `Needs review (${reviewCnt}/${total})`;
+        lbl = `Review here or in Journal (${reviewCnt}/${total})`;
         pillCls = "ic-st-needs-review";
         bpExecAccentCls = " ic-exec-amber";
         headBadgeKey = "needs_review";
@@ -300,7 +319,7 @@ export function createGraphRenderer({
         ? `<span class="ic-bp-iter-pill" title="Active blueprint repetition ${activeRep} of ${reps}">Iter ${activeRep}/${reps}</span>`
         : "";
       const bpReviewBadge = awaitingReviewCnt > 0
-        ? `<button type="button" class="ic-bp-review-chip" data-inspect-exec-node="${esc(firstUnreviewedChildId)}" title="Click to review awaiting child action">${awaitingReviewCnt} review</button>`
+        ? `<button type="button" class="ic-bp-review-chip" data-inspect-exec-node="${esc(firstUnreviewedChildId)}" title="Review here or in Journal">${awaitingReviewCnt} review</button>`
         : "";
 
       statusHtml = bpTrackHtml +
@@ -317,7 +336,7 @@ export function createGraphRenderer({
       const lbl = firstFailEntry
         ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
         : hasInconc
-          ? `needs review (${testEntries.length}/${stepCount})`
+          ? `Review here or in Journal (${testEntries.length}/${stepCount})`
           : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
       const tip = firstFailEntry
         ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
@@ -340,7 +359,7 @@ export function createGraphRenderer({
       if (verSt === "stale_test") statusHtml = `<div class="ic-node-status ic-st-stale" title="Material change since last run">Stale</div>`;
       else if (verSt === "rejected" || verSt === "contradicted") statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
       else if (verSt === "failed") statusHtml = `<div class="ic-node-status ic-st-failed" title="Last run reported a failure — inspect step results or logs">Run failed</div>`;
-      else if (verSt === "needs_review") statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run requires manual review or had uncertain verification — not an unconditional pass">Needs review</div>`;
+      else if (verSt === "needs_review") statusHtml = `<div class="ic-node-status ic-st-stale" title="Last run requires manual review or had uncertain verification — review here or in Journal">Review here or in Journal</div>`;
       else if (verSt === "verified_passed") statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;
       else if (verSt === "confirmed_passed") statusHtml = `<div class="ic-node-status ic-st-confirmed" title="Practitioner confirmed">Confirmed</div>`;
       else if (verSt === "returned_unconfirmed") statusHtml = `<div class="ic-node-status ic-st-returned" title="Runner returned; practitioner confirmation pending">Last run: returned</div>`;
@@ -355,7 +374,7 @@ export function createGraphRenderer({
     const rolePills = roles.map((r) => {
       const did = roleBindings[r.id] || "";
       const dev = deviceById(did);
-      const col = dev ? dev.color : "#cbd5e1";
+      const col = dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1";
       const planRole = (state.scenario.phone_roles || []).find(row => row.role_id === bp.scenario_role_ids?.[r.id]);
       const handset = dev ? phoneDisplayName(dev,state.devices) : "No assigned phone";
       const lbl = planRole ? `${planRole.label} · ${handset}` : dev ? handset : `Map ${r.label}`;
@@ -811,7 +830,7 @@ export function createGraphRenderer({
           accentCls = "ic-exec-red";
           headBadgeKey = "failed";
         } else if (reviewCnt > 0) {
-          lbl = `Needs review (${reviewCnt}/${total})`;
+          lbl = `Review here or in Journal (${reviewCnt}/${total})`;
           pillCls = "ic-st-needs-review";
           accentCls = "ic-exec-amber";
           headBadgeKey = "needs_review";
@@ -865,7 +884,7 @@ export function createGraphRenderer({
           : "";
         const bpReviewHtml = awaitingReviewCnt > 0
           ? `<span class="ic-review-dot" title="Execution returned — awaiting practitioner confirmation; not independently verified"></span>` +
-            `<span class="ic-bp-review-chip" title="${awaitingReviewCnt} child action${awaitingReviewCnt === 1 ? "" : "s"} awaiting review">${awaitingReviewCnt} review</span>`
+            `<span class="ic-bp-review-chip" title="${awaitingReviewCnt} child action${awaitingReviewCnt === 1 ? "" : "s"} awaiting review — review here or in Journal">${awaitingReviewCnt} review</span>`
           : "";
         const rightInner = `${bpIterBadge}${bpActionRepBadge}${bpReviewHtml}${durHtml}`;
         return {
@@ -894,7 +913,7 @@ export function createGraphRenderer({
         const lbl = firstFailEntry
           ? `step ${firstFailStepIdx >= 0 ? firstFailStepIdx + 1 : testEntries.length}/${stepCount} failed`
           : hasInconc
-            ? `needs review (${testEntries.length}/${stepCount})`
+            ? `Review here or in Journal (${testEntries.length}/${stepCount})`
             : (testEntries.length >= stepCount ? `test: ${testEntries.length}/${stepCount}` : `step ${testEntries.length}/${stepCount}`);
         const tip = firstFailEntry
           ? `${firstFailEntry.label}: ${firstFailEntry.observation || "failed"}`
@@ -953,12 +972,12 @@ export function createGraphRenderer({
     }
     if (testStepRes) {
       const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
-      const lbl = testStepRes.status === "inconclusive" ? "needs review" : `test: ${testStepRes.status}`;
+      const lbl = testStepRes.status === "inconclusive" ? "Review here or in Journal" : `test: ${testStepRes.status}`;
       const accentCls = testStepRes.status === "passed" ? "ic-exec-passed" : (testStepRes.status === "inconclusive" ? "ic-exec-inconclusive" : "ic-exec-failed");
       return {
         accentCls,
         rowHtml: `<span class="ic-projection-exec-row">` +
-          `<span class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "")}">${esc(lbl)}</span>` +
+          `<span class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Review here or in Journal")}">${esc(lbl)}</span>` +
           (repBadge ? `<span class="ic-node-exec-right">${repBadge}</span>` : "") +
           `</span>`,
         isRunning: false,
@@ -1068,11 +1087,9 @@ export function createGraphRenderer({
       const full = phoneDisplayName(phone, roster);
       return [phone.id, role ? role.label : (full.length > 22 ? full.slice(0, 21) + "…" : full)];
     }));
-    const colorOfPhone = (id) => {
-      const raw = devices.get(id)?.color || "";
-      return /^#[a-f0-9]{6}$/i.test(raw) ? raw : "#64748b";
-    };
     const ids = [...new Set(nodes.flatMap(projectionPhones))];
+    const spectrumIds = orderedSpectrumDeviceIds(ids);
+    const colorOfPhone = (id) => resolvePhoneColor(id, spectrumIds, "#64748b");
     if (planProjection === "lanes" && ids.length < 2) planProjection = "";
     if (ids.length >= 2 && projectionChoice === null && !phoneDefaultUsed &&
         !state.activeRun && !state.activeConfigNodeId) {
@@ -1145,7 +1162,8 @@ export function createGraphRenderer({
       nodeExecSig,
       edges,
       [...labels],
-      roster.map(d => [d.id, d.color, recordedPhoneStatus(d)]),
+      roster.map(d => [d.id, colorOfPhone(d.id), recordedPhoneStatus(d)]),
+      spectrumIds,
       state.phoneLanePlacement,
       state.phoneLaneChainFrom,
       Boolean(state.timelineRippleMode),
@@ -1173,7 +1191,7 @@ export function createGraphRenderer({
       return `↳ After ${parts.join(", ")}`;
     };
 
-    const renderCardHtml = (n, laneId, { showChainBar = false, isTimeline = false } = {}) => {
+    const renderCardHtml = (n, laneId, { showChainBar = false, isTimeline = false, isUnassigned = false } = {}) => {
       const meta = seq.byNode[n.id] || { stageNumber: 1, perPhoneStep: {}, globalOrder: 1 };
       const other = Boolean(laneId && laneId === n.target_device_id);
       const nodePhones = projectionPhones(n);
@@ -1198,6 +1216,7 @@ export function createGraphRenderer({
         `</span>`;
       const styleParts = [`--card-phone-color:${phoneColor}`];
       if (appColor) styleParts.push(`--app-color:${esc(appColor)}`);
+      if (isUnassigned) styleParts.push(`cursor:${tc.locked ? "not-allowed" : "grab"}`);
       const cardStyle = ` style="${styleParts.join(";")}"`;
       const exec = renderProjectionExec(n, showExecOnProjection);
       const accentCls = exec.accentCls ? ` ${exec.accentCls}` : "";
@@ -1207,7 +1226,9 @@ export function createGraphRenderer({
       const predText = predSummaryText(n, laneId);
       const dragAttrs = isTimeline
         ? ` draggable="${tc.locked ? "false" : "true"}" data-timeline-node-id="${esc(n.id)}"`
-        : "";
+        : (isUnassigned
+          ? ` draggable="${tc.locked ? "false" : "true"}" data-unassigned-drag-id="${esc(n.id)}"`
+          : "");
       const waitMs = Math.max(0, Number(n?.timing?.delay_before_ms || 0) || 0);
       const waitBtnHtml = isTimeline
         ? `<button type="button" class="ic-delay-pill ic-delay-pill-btn${waitMs > 0 ? "" : " is-zero"}" data-edit-wait="${esc(n.id)}" title="${tc.locked ? "Unlock track to edit wait delay" : "Click to edit wait delay before starting"}">${waitMs > 0 ? `+${esc(formatWaitShort(waitMs))} wait` : "+ wait"}</button>`
@@ -1332,7 +1353,7 @@ export function createGraphRenderer({
 
       const unassigned = nodes.filter((n) => !projectionPhones(n).length);
       const unassignedHtml = unassigned.length
-        ? `<section class="ic-stage-group"><h3>Not assigned</h3><ol>${unassigned.map((n) => renderCardHtml(n, "", { showChainBar: false })).join("")}</ol></section>`
+        ? `<section class="ic-stage-group ic-unassigned-lane" data-unassigned-lane="1"><h3>Not assigned</h3><ol>${unassigned.map((n) => renderCardHtml(n, "", { showChainBar: false, isUnassigned: true })).join("")}</ol></section>`
         : "";
 
       $("#plan-projection-content").innerHTML =
@@ -1420,13 +1441,23 @@ export function createGraphRenderer({
     const versionKey = (did, app) => JSON.stringify([did, app]);
     const versionByTarget = new Map(versions.map(row => [versionKey(row.device_id, row.app_id), row]));
     const versionFor = (did, app) => versionByTarget.get(versionKey(did, app));
-    nodeLayer.innerHTML = state.scenario.nodes.map((n) => {
+    const spectrumIds = orderedSpectrumDeviceIds(state.scenario.nodes.flatMap(projectionPhones));
+    const wantedLongRuns = new Map();
+    const existingNodeEls = new Map();
+    let hasMountedLongRunFloat = false;
+    for (const el of $$(".ic-node[data-node-id]", nodeLayer)) {
+      existingNodeEls.set(el.dataset.nodeId, el);
+      if (el.querySelector?.(".ic-long-run-float[data-long-run-key]")) {
+        hasMountedLongRunFloat = true;
+      }
+    }
+    const nextNodesHtml = state.scenario.nodes.map((n) => {
       const dev = deviceById(n.device_id);
       const app = state.apps[n.app_id];
       const appLabel = app ? app.name : (n.kind === "action" ? n.app_id : n.kind.toUpperCase());
       const planRole = (state.scenario.phone_roles || []).find(r => r.role_id === n.device_role_id);
       const phoneLabel = (planRole ? planRole.label+" · " : "") + (dev ? phoneDisplayName(dev, state.devices) : "No phone");
-      const devColor = dev ? dev.color : "#cbd5e1";
+      const devColor = dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#cbd5e1") : "#cbd5e1";
       const selCls = state.selectedNodes.has(n.id) ? " ic-selected" : "";
       const snapTarget = readSnapTarget();
       const snapCls = snapTarget?.nodeId === n.id ? (snapTarget.blocked ? " ic-snap-blocked" : " ic-snap-ready") : "";
@@ -1440,7 +1471,7 @@ export function createGraphRenderer({
         ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
         : "";
       if (n.kind === "blueprint") {
-        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas, stageNumber });
+        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas, stageNumber, spectrumIds, wantedLongRuns });
       }
       const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
@@ -1486,7 +1517,7 @@ export function createGraphRenderer({
             const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${ex.liveStartedAt}`;
             slowChipHtml = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
             if (!isLongRunPromptDismissed(promptKey)) {
-              longRunFloatHtml = buildLongRunPromptHtml({ nodeId: n.id, promptKey, elapsedText: ex.durationText, isCritical: lr.isCritical });
+              wantedLongRuns.set(n.id, { nodeId: n.id, promptKey, elapsedText: ex.durationText, isCritical: lr.isCritical });
             }
           }
         }
@@ -1503,8 +1534,8 @@ export function createGraphRenderer({
           longRunFloatHtml;
       } else if (testStepRes) {
         const cls = testStepRes.status === "passed" ? "ic-st-tested" : (testStepRes.status === "inconclusive" ? "ic-st-stale" : "ic-st-failed");
-        const lbl = testStepRes.status === "inconclusive" ? "needs review" : `test: ${testStepRes.status}`;
-        statusHtml = `<div class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "")}">${esc(lbl)}</div>`;
+        const lbl = testStepRes.status === "inconclusive" ? "Review here or in Journal" : `test: ${testStepRes.status}`;
+        statusHtml = `<div class="ic-node-status ${cls}" title="${esc(testStepRes.observation || "Review here or in Journal")}">${esc(lbl)}</div>`;
       } else if (issues.length) {
         const isStateErr = stInfo && ["incompatible", "prerequisite"].includes(stInfo.state_status);
         const fix = state.nodeFixes?.[n.id];
@@ -1545,13 +1576,13 @@ export function createGraphRenderer({
           if (nodeLastSt === "passed") {
             statusHtml = `<div class="ic-node-status ic-st-returned" title="This activity returned in the latest run (another step or review requires attention)">Last run: returned</div>`;
           } else if (nodeLastSt === "inconclusive") {
-            statusHtml = `<div class="ic-node-status ic-st-needs-review" title="Last run requires practitioner review for this step">Needs review</div>`;
+            statusHtml = `<div class="ic-node-status ic-st-needs-review" title="Last run requires practitioner review for this step — review here or in Journal">Review here or in Journal</div>`;
           } else if (nodeLastSt === "skipped" || nodeLastSt === "cancelled") {
             statusHtml = `<div class="ic-node-status ic-st-skipped" title="This activity was not executed in the latest run">Last run: ${esc(nodeLastSt)}</div>`;
           } else if (execNode === "rejected" || execNode === "contradicted") {
             statusHtml = `<div class="ic-node-status ic-st-failed" title="Practitioner review rejected an observed outcome">Review rejected</div>`;
           } else {
-            statusHtml = `<div class="ic-node-status ic-st-stale" title="Execution requires review or had uncertain verification">Needs review</div>`;
+            statusHtml = `<div class="ic-node-status ic-st-stale" title="Execution requires review or had uncertain verification — review here or in Journal">Review here or in Journal</div>`;
           }
         } else if (execNode === "verified_passed") {
           statusHtml = `<div class="ic-node-status ic-st-verified" title="Physical execution independently verified">Verified</div>`;
@@ -1603,6 +1634,65 @@ export function createGraphRenderer({
         `<div class="ic-port ic-port-out" data-port="out" data-node="${esc(n.id)}" title="Drag to connect next"></div>` +
         `</div>`;
     }).join("");
+
+    if (!hasMountedLongRunFloat) {
+      nodeLayer.innerHTML = nextNodesHtml;
+      for (const [nodeId, info] of wantedLongRuns.entries()) {
+        const cardEl = $(`.ic-node[data-node-id="${CSS.escape(nodeId)}"]`, nodeLayer);
+        if (cardEl) syncLongRunFloat(cardEl, info);
+      }
+    } else {
+      // Preserve live .ic-long-run-float nodes (and their host cards) in place across polls
+      // so action buttons never flicker, blur, or replay their entrance animation mid-click.
+      const tpl = document.createElement("div");
+      tpl.innerHTML = nextNodesHtml;
+      const nextCards = Array.from(tpl.children);
+      const keptIds = new Set();
+      let cursor = nodeLayer.firstElementChild;
+      for (const nextCard of nextCards) {
+        const nodeId = nextCard.dataset?.nodeId || "";
+        keptIds.add(nodeId);
+        const existingCard = existingNodeEls.get(nodeId);
+        const existingFloat = existingCard?.querySelector?.(".ic-long-run-float[data-long-run-key]");
+        const wanted = wantedLongRuns.get(nodeId);
+        const keepInPlace = Boolean(
+          existingCard && existingFloat && wanted && existingFloat.dataset?.longRunKey === wanted.promptKey
+        );
+        if (keepInPlace) {
+          if (existingCard.className !== nextCard.className) {
+            existingCard.className = nextCard.className;
+          }
+          if (existingCard.style.cssText !== nextCard.style.cssText) {
+            existingCard.style.cssText = nextCard.style.cssText;
+          }
+          const existingWithoutFloat = Array.from(existingCard.children).filter((c) => c !== existingFloat);
+          const oldNonFloatHtml = existingWithoutFloat.map((c) => c.outerHTML).join("");
+          const newNonFloatHtml = nextCard.innerHTML;
+          if (oldNonFloatHtml !== newNonFloatHtml) {
+            for (const c of existingWithoutFloat) c.remove();
+            for (const child of Array.from(nextCard.childNodes)) {
+              existingCard.insertBefore(child, existingFloat);
+            }
+          }
+          syncLongRunFloat(existingCard, wanted);
+          if (existingCard === cursor) {
+            cursor = cursor.nextElementSibling;
+          } else {
+            nodeLayer.insertBefore(existingCard, cursor);
+          }
+        } else {
+          if (wanted) syncLongRunFloat(nextCard, wanted);
+          if (existingCard) {
+            if (existingCard === cursor) cursor = cursor.nextElementSibling;
+            existingCard.remove();
+          }
+          nodeLayer.insertBefore(nextCard, cursor);
+        }
+      }
+      for (const [nodeId, el] of existingNodeEls.entries()) {
+        if (!keptIds.has(nodeId)) el.remove();
+      }
+    }
 
     if (focusId) {
       const card = $(`.ic-node[data-node-id="${CSS.escape(focusId)}"]`);

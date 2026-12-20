@@ -49,8 +49,8 @@
                 </span>
               </button>
               <div class="ic-menu-sep" role="separator"></div>
-              <div class="ic-suite-section-head" role="presentation">Connected Stack</div>
-              <div id="suite-switcher-stack-links" role="presentation"></div>
+              <div class="ic-suite-section-head" role="presentation" hidden></div>
+              <div id="suite-switcher-stack-links" role="presentation" hidden></div>
             </div>
           </div>
           <span id="canvas-build-label" class="ic-build-label" hidden></span>
@@ -63,14 +63,14 @@
 
         <div class="ic-mast-utilities">
           <div class="ic-device-wrap">
-            <button id="device-pill" type="button" class="ic-pill" aria-expanded="false" aria-haspopup="dialog" aria-controls="device-popover">
-              <span class="ic-phones-label">Phones</span><span id="active-device-dot" class="ic-dot" aria-hidden="true"></span>
+            <button id="device-pill" type="button" class="ic-pill is-disconnected" aria-expanded="false" aria-haspopup="dialog" aria-controls="device-popover">
+              <span class="ic-phones-label">Phones</span><span id="active-device-dot" class="ic-dot ic-phone-status-dot is-disconnected" aria-hidden="true"></span>
               <span id="active-device-label">No phone</span>
               <span id="device-count-badge" class="ic-muted">0 connected</span>
             </button>
             <div id="device-popover" class="ic-popover ic-device-popover" hidden role="dialog" aria-label="Phones and test accounts" aria-describedby="phone-default-scope">
               <div class="ic-pop-head ic-dev-pop-head">
-                <strong>Phones</strong>
+                <span class="ic-dev-pop-title"><strong>Phones</strong><span class="ic-dev-pop-plat-icons" aria-hidden="true"><svg class="ic-plat-svg ic-plat-svg-android" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M5.1 4.2 3.8 2.1M10.9 4.2l1.3-2.1" stroke="#3ddc84" stroke-width="1.3" stroke-linecap="round"/><path d="M2.5 9.1A5.5 5.1 0 0 1 13.5 9.1v.9H2.5v-.9Z" fill="#3ddc84"/><circle cx="5.9" cy="7.2" r="0.85" fill="#0f172a"/><circle cx="10.1" cy="7.2" r="0.85" fill="#0f172a"/><rect x="2.5" y="10.9" width="11" height="2.7" rx="1.2" fill="#3ddc84" opacity="0.82"/></svg><svg class="ic-plat-svg ic-plat-svg-ios" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M10.8 1.2c.06.95-.28 1.88-.84 2.53-.58.68-1.52 1.2-2.44 1.13-.09-.92.34-1.88.88-2.48.59-.66 1.58-1.15 2.4-1.18Z"/><path d="M13.28 11.44c-.26.6-.57 1.15-.94 1.66-.5.7-.91 1.18-1.22 1.44-.48.44-1 .67-1.55.68-.4 0-.88-.11-1.43-.34-.56-.23-1.07-.34-1.54-.34-.49 0-1.02.11-1.58.34-.57.23-1.03.35-1.38.36-.53.02-1.06-.21-1.59-.7-.34-.3-.77-.8-1.28-1.51-.55-.77-1-1.66-1.35-2.68C.95 9.25.75 8.21.75 7.22c0-1.13.28-2.1.84-2.92a4.08 4.08 0 0 1 1.43-1.3 3.92 3.92 0 0 1 1.94-.5c.46 0 1.07.14 1.83.42.75.28 1.23.42 1.44.42.16 0 .7-.17 1.61-.5.86-.3 1.59-.43 2.18-.38 1.61.13 2.82.77 3.62 1.92-1.44.87-2.15 2.09-2.14 3.66.01 1.22.46 2.24 1.33 3.04.4.38.84.67 1.33.88-.11.31-.22.61-.35.9Z" transform="translate(0.5 0.3) scale(0.92)"/></svg></span></span>
                 <div class="ic-dev-pop-actions">
                   <button id="discover-btn" type="button" class="ic-btn-xs ic-btn-primary-xs">Find connected phones</button>
                   <button id="plan-phone-roles" type="button" class="ic-btn-xs">Phone roles</button>
@@ -224,8 +224,8 @@
       </div>
       <div id="platform-filter" class="ic-chip-pool ic-platform-filter" role="group" aria-label="Platform">
         <button type="button" class="ic-chip" data-platform-filter="all" aria-pressed="false">All platforms</button>
-        <button type="button" class="ic-chip" data-platform-filter="android" aria-pressed="false"><span data-plat-icon="platform.android"></span><span>Android</span></button>
-        <button type="button" class="ic-chip" data-platform-filter="ios" aria-pressed="false"><span data-plat-icon="platform.ios"></span><span>iOS</span></button>
+        <button type="button" class="ic-chip" data-platform-filter="android" aria-pressed="false"><span data-plat-icon="platform.android" aria-hidden="true"><svg class="ic-plat-svg ic-plat-svg-android" viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M5.1 4.2 3.8 2.1M10.9 4.2l1.3-2.1" stroke="#3ddc84" stroke-width="1.3" stroke-linecap="round"/><path d="M2.5 9.1A5.5 5.1 0 0 1 13.5 9.1v.9H2.5v-.9Z" fill="#3ddc84"/><circle cx="5.9" cy="7.2" r="0.85" fill="#0f172a"/><circle cx="10.1" cy="7.2" r="0.85" fill="#0f172a"/><rect x="2.5" y="10.9" width="11" height="2.7" rx="1.2" fill="#3ddc84" opacity="0.82"/></svg></span><span>Android</span></button>
+        <button type="button" class="ic-chip" data-platform-filter="ios" aria-pressed="false"><span data-plat-icon="platform.ios" aria-hidden="true"><svg class="ic-plat-svg ic-plat-svg-ios" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M10.8 1.2c.06.95-.28 1.88-.84 2.53-.58.68-1.52 1.2-2.44 1.13-.09-.92.34-1.88.88-2.48.59-.66 1.58-1.15 2.4-1.18Z"/><path d="M13.28 11.44c-.26.6-.57 1.15-.94 1.66-.5.7-.91 1.18-1.22 1.44-.48.44-1 .67-1.55.68-.4 0-.88-.11-1.43-.34-.56-.23-1.07-.34-1.54-.34-.49 0-1.02.11-1.58.34-.57.23-1.03.35-1.38.36-.53.02-1.06-.21-1.59-.7-.34-.3-.77-.8-1.28-1.51-.55-.77-1-1.66-1.35-2.68C.95 9.25.75 8.21.75 7.22c0-1.13.28-2.1.84-2.92a4.08 4.08 0 0 1 1.43-1.3 3.92 3.92 0 0 1 1.94-.5c.46 0 1.07.14 1.83.42.75.28 1.23.42 1.44.42.16 0 .7-.17 1.61-.5.86-.3 1.59-.43 2.18-.38 1.61.13 2.82.77 3.62 1.92-1.44.87-2.15 2.09-2.14 3.66.01 1.22.46 2.24 1.33 3.04.4.38.84.67 1.33.88-.11.31-.22.61-.35.9Z" transform="translate(0.5 0.3) scale(0.92)"/></svg></span><span>iOS</span></button>
       </div>
       <div id="origin-filter" class="ic-chip-pool ic-platform-filter" role="group" aria-label="Integration origin">
         <button type="button" class="ic-chip" data-origin-filter="all" aria-pressed="true">All origins</button>

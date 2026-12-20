@@ -76,17 +76,17 @@ function cleanupEvidenceFields(choices, scoped) {
 const OPERATOR_PROCEDURE = "docs/WINDOWS-NORMAL-ELIGIBILITY.md";
 const EVIDENCE_DIGEST = /^[a-f0-9]{64}$/;
 const EVIDENCE_MAX = 64 * 1024;
-const CLEANUP_INCONCLUSIVE = "The cleanup check is inconclusive. Keep the hold in place; this check does not authorise reuse.";
+const CLEANUP_INCONCLUSIVE = "These files don't confirm cleanup yet. This check doesn't clear a strict bench block or approve reuse.";
 
 function describeCleanupFileCheck(report) {
   // Presentation only. Never show authority or marker changes from a file check.
   // Ignore the response prose, including when its status itself is recognized.
   if (report?.marker_changed !== false || report?.reuse_authorized !== false) return CLEANUP_INCONCLUSIVE;
   if (report.status === "not_matched") {
-    return "The submitted files did not establish a match for the current hold. Keep the hold in place.";
+    return "These files didn't match the current strict bench record. Nothing has changed.";
   }
   if (report.status === "matching_records_need_independent_confirmation") {
-    return "The files match this check. Independent confirmation is still required. Keep the hold in place.";
+    return "These files match the record, though independent confirmation is still needed before reusing the phone under a strict bench profile.";
   }
   return CLEANUP_INCONCLUSIVE;
 }
@@ -131,33 +131,33 @@ async function readEvidenceFile(file, digest, fileId, digestId, errors, target =
 }
 
 const optionalToolUse = {
-  tesseract: "PUMA actions that read text from screenshots (OCR).",
-  ffmpeg: "PUMA video tools and iOS screen recording on the Mac running Appium.",
-  xcodebuild: "Appium’s iOS driver on macOS.",
-  xcrun: "PUMA’s iOS simulator commands on macOS.",
+  tesseract: "actions that read text from screenshots (OCR)",
+  ffmpeg: "video tools and iOS screen recording on a Mac running Appium",
+  xcodebuild: "Appium's iOS driver on macOS",
+  xcrun: "iOS simulator commands on macOS",
 };
 
 function workstationReport(report) {
   const line = (label, value) => "<dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd>";
   const listener = {
-    ready: "Listener reachable",
-    not_ready: "Listener reachable; readiness not confirmed",
-    not_reachable: "No usable listener response",
-  }[report.appium.status] || "Listener status not established";
+    ready: "Ready",
+    not_ready: "Responded, not ready yet",
+    not_reachable: "Not responding",
+  }[report.appium.status] || "Not checked";
   const toolStatus = { present: "Found", missing: "Not found" };
   const optionalRows = Object.entries(report.optional_tools).map(([name, status]) =>
-    line(name, (toolStatus[status] || "Not reported") + " · Optional for Canvas. Needed for " +
-      (Object.hasOwn(optionalToolUse, name) ? optionalToolUse[name] : "features that use this utility."))).join("");
+    line(name, (toolStatus[status] || "Unknown") + " · Optional — only needed for " +
+      (Object.hasOwn(optionalToolUse, name) ? optionalToolUse[name] : "features that use this tool."))).join("");
   return `<dl class="ic-settings-facts">
     ${line("Python", report.python.version + " · " + report.python.status)}
     ${line("PUMA", (report.pumapy.version || "Not installed") + " · " + report.pumapy.status)}
-    ${line("PUMA action catalogue", report.puma_catalogue.status.replaceAll("_", " "))}
-    ${line("ADB", report.adb.status === "missing" ? "Not found · needed for Android device checks" : toolStatus[report.adb.status] || "Not reported")}
-    ${line("Android SDK", report.android_sdk.status === "missing" ? "No SDK path found · ADB can be installed separately" : toolStatus[report.android_sdk.status] || "Not reported")}
+    ${line("Action catalogue", report.puma_catalogue.status.replaceAll("_", " "))}
+    ${line("ADB", report.adb.status === "missing" ? "Not found (needed for Android phones)" : toolStatus[report.adb.status] || "Unknown")}
+    ${line("Android SDK", report.android_sdk.status === "missing" ? "Not found (ADB can be installed on its own)" : toolStatus[report.android_sdk.status] || "Unknown")}
     ${line("Appium", listener)}
-    ${line("Handset readiness", "Untested · no driver session was opened")}
-    ${line("Phone language", "Untested")}
-    ${line("Scope", "No device was contacted")}
+    ${line("Phones", "Not checked (no phone session was opened)")}
+    ${line("Phone language", "Not checked")}
+    ${line("Scope", "This PC only — no phone was contacted")}
     ${optionalRows}
     </dl>${report.puma_catalogue.next_step ? "<p>" + esc(report.puma_catalogue.next_step) + "</p>" : ""}`;
 }
@@ -189,33 +189,6 @@ function versionOnFile(value) {
 }
 
 export const STACK_LINKS_KEY = "puma-canvas-stack-links";
-
-function readStackLinks() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STACK_LINKS_KEY) || "{}");
-    const valid = (v) => {
-      const s = String(v || "").trim();
-      return /^https?:\/\/\S+$/i.test(s) ? s : "";
-    };
-    return { farmUrl: valid(raw?.farmUrl), libraryUrl: valid(raw?.libraryUrl) };
-  } catch {
-    return { farmUrl: "", libraryUrl: "" };
-  }
-}
-
-function normalizeStackUrl(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return { ok: true, url: "" };
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return { ok: false, error: "URL must start with http:// or https://." };
-    }
-    return { ok: true, url: parsed.href };
-  } catch {
-    return { ok: false, error: "Enter a valid URL starting with http:// or https://." };
-  }
-}
 
 function settingsSoundPanelHtml() {
   return `<div id="settings-sound-panel" class="ic-settings-sound-panel">
@@ -323,34 +296,34 @@ export function createWorkbenchSettings({
     const review = Boolean(pre && (["missing", "differs"].includes(pre.puma_comparison) ||
       pre.python_matches_windows_requirement === false || ["differs", "unavailable"].includes(pre.windows_lock?.status)));
     settings.dataset.runtimeReview = String(review);
-    settings.title = review ? "Settings · Review dependency differences" : "Settings and local help";
-    if (review) settings.setAttribute("aria-description", "Review this installation’s dependency differences.");
+    settings.title = review ? "Settings · Check package versions" : "Settings and help";
+    if (review) settings.setAttribute("aria-description", "One or more installed packages differ from expected versions.");
     else settings.removeAttribute("aria-description");
   }
 
   function showVersionComparison(pre) {
     const result = $("#settings-runtime-result");
     const detail = $("#settings-runtime-deltas");
-    const stateLabel = { matches: "matches the pin", differs: "differs from the pin",
-      missing: "not installed", not_configured: "no pin configured" }[pre.puma_comparison] || "unknown";
-    result.textContent = "Python " + pre.python + " (Windows requirement: 3.12); installed PUMA " +
-      (pre.puma_installed_distribution || "not found") + " · " + stateLabel +
-      (pre.puma_expected ? " (" + pre.puma_expected + "). " : ". ") +
-      "No changes made. This is a local version check, not qualification.";
+    const stateLabel = { matches: "matches expected", differs: "differs from expected",
+      missing: "not installed", not_configured: "no expected version set" }[pre.puma_comparison] || "unknown";
+    result.textContent = "Python " + pre.python + " (Windows expects 3.12) · PUMA " +
+      (pre.puma_installed_distribution || "not found") + " (" + stateLabel +
+      (pre.puma_expected ? ", expected " + pre.puma_expected : "") + "). " +
+      "Nothing was changed — this just compares local versions.";
     const lock = pre.windows_lock;
     if (!lock || lock.status === "not_configured") { detail.replaceChildren(); return; }
     if (lock.status === "unavailable") {
-      detail.textContent = "The Windows lock could not be read. Do not treat this as a match.";
+      detail.textContent = "Couldn't read the Windows package list, so versions weren't checked.";
       return;
     }
     const rows = (lock.deltas || []).map(row => `<tr><th scope="row">${esc(row.package)}</th><td>${esc(row.installed || "Not installed")}</td><td>${esc(row.expected)}</td></tr>`).join("");
-    detail.innerHTML = `<p><strong>Windows dependency lock:</strong> ${Number(lock.matched)} of ${Number(lock.total)} version labels match.</p>
-      ${rows ? `<table class="ic-runtime-table"><caption>Differences a fresh pinned installation would address</caption>
-        <thead><tr><th scope="col">Dependency</th><th scope="col">Here now</th><th scope="col">Required version</th></tr></thead><tbody>${rows}</tbody></table>`
-        : "<p>No package version differences found.</p>"}
-      <p>Version labels do not verify installed file hashes or runtime compatibility.</p>
-      ${pre.puma_required_revision ? `<details class="ic-rec-disclosure"><summary>Required upstream source</summary>
-        <p>Revision <code>${esc(pre.puma_required_revision)}</code>; tree <code>${esc(pre.puma_required_tree || "not supplied")}</code>. These are required, not verified local values.</p></details>` : ""}`;
+    detail.innerHTML = `<p><strong>Windows package list:</strong> ${Number(lock.matched)} of ${Number(lock.total)} packages match expected versions.</p>
+      ${rows ? `<table class="ic-runtime-table"><caption>Version differences</caption>
+        <thead><tr><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Expected</th></tr></thead><tbody>${rows}</tbody></table>`
+        : "<p>All listed packages match the expected versions.</p>"}
+      <p class="ic-muted">Matching version numbers don't verify file checksums or how apps behave on a phone.</p>
+      ${pre.puma_required_revision ? `<details class="ic-rec-disclosure"><summary>Expected PUMA source details</summary>
+        <p>Expected commit <code>${esc(pre.puma_required_revision)}</code>; tree <code>${esc(pre.puma_required_tree || "not supplied")}</code>. These are the target values, not verified local copies.</p></details>` : ""}`;
   }
 
   const BOARD_SKIN_KEY = "canvas-clear-board-skin";
@@ -471,7 +444,7 @@ export function createWorkbenchSettings({
         return;
       }
       const current = () => request === generation && result.isConnected && $("#aux-dialog").open;
-      if (scopeLine) scopeLine.textContent = "Current cleanup status: Unknown until the files are checked.";
+      if (scopeLine) scopeLine.textContent = "Cleanup check status: Not checked yet.";
       try {
         const [baseline, observation] = await Promise.all([encodeEvidence(before), encodeEvidence(after)]);
         if (!current()) return;
@@ -481,16 +454,16 @@ export function createWorkbenchSettings({
           ...(scope ? {scenario_run_id:scope.scenario_run_id, receipt_id:scope.receipt_id} : {})});
         if (!current()) return;
         if (reply?.marker_changed !== false || reply?.reuse_authorized !== false)
-          throw new Error("This response does not establish cleanup. Keep any hold in place.");
+          throw new Error("This response didn't confirm cleanup. Nothing has changed.");
         if (scopeLine) {
           const binding = reply.historical_scope;
           const same = binding && ["scenario_run_id", "receipt_id", "device_id", "attempt"].every(key => binding[key] === scope[key]);
           if (!same) {
-            scopeLine.textContent = "Current cleanup status for this attempt: Unknown.";
-            result.textContent = "Cleanup hold remains in place. The supplied files did not match this attempt. See /help.html for cleanup review details.";
+            scopeLine.textContent = "Cleanup check status for this attempt: Unknown.";
+            result.textContent = "These files didn't match this attempt. Nothing has changed — see /help.html for strict bench cleanup details.";
             return;
           }
-          scopeLine.textContent = "At this check: a hold was recorded for this attempt.";
+          scopeLine.textContent = "A formal cleanup record exists for this attempt.";
         }
         result.textContent = describeCleanupFileCheck(reply);
       } catch (err) {
@@ -514,8 +487,8 @@ export function createWorkbenchSettings({
         <dt>Host attempt</dt><dd><code>${esc(scope.attempt)}</code></dd>
         <dt>Original before-state digest</dt><dd>Not retained with this run. Use the separately retained original digest.</dd>
       </dl>
-      <p id="cleanup-recorded-hold">Current cleanup status: Unknown until the files are checked.</p>
-      <p>File checking does not verify the observer or clear a hold. See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
+      <p id="cleanup-recorded-hold">Cleanup check status: Not checked yet.</p>
+      <p>Normal runs never wipe or reset phones. Checking files here doesn't clear a strict bench block or approve reuse — see the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for details.</p>
       <div id="settings-cleanup-fields">${cleanupEvidenceFields("", true)}</div>
       <button type="button" id="back-to-cleanup-run" class="ic-btn-xs">Back to this run</button>
     `;
@@ -537,11 +510,11 @@ export function createWorkbenchSettings({
     if (guide) {
       const topic = guided.topic;
       const topics = {
-        setup: ["Setup details", "This plan scope is not configured in a strict bench profile yet. See the help guide for setup details."],
-        cleanup: ["Cleanup details", "A cleanup hold is active for this phone. Compare the retained before/after records for the matching attempt to review cleanup."],
-        offline: ["Connection details", "Reconnect the assigned test phone via USB ADB and unlock it before running."],
-        identity: ["Phone identity details", "The phone identity is unresolved. Check or reconcile the device in Phones."],
-        listener: ["Appium details", "Appium must be running and reachable before starting a run. Canvas does not start Appium automatically from this dialog."],
+        setup: ["Setup details", "This plan isn't set up under a strict bench profile yet. Ordinary Quick Run doesn't need one — see the help guide if you want strict bench rules."],
+        cleanup: ["Strict bench cleanup details", "A strict bench cleanup check is open for this phone. Normal runs never wipe or reset phones. Compare the saved before and after records for this attempt to review cleanup."],
+        offline: ["Connection details", "Reconnect the assigned test phone over USB ADB and unlock it before running."],
+        identity: ["Phone identity details", "Canvas couldn't confirm which physical phone this is. Open Phones to check or confirm the match."],
+        listener: ["Appium details", "Appium needs to be running and ready before a run starts. Canvas doesn't start Appium from this dialog."],
       };
       const [heading, instruction] = topics[topic];
       title.textContent = heading;
@@ -577,8 +550,8 @@ export function createWorkbenchSettings({
     const primary = cleanup ? "settings-cleanup-check" : "settings-normal-check";
     const resultId = cleanup ? "settings-cleanup-result" : "settings-normal-result";
     const instructions = cleanup ?
-      `<p>Compare the retained records for the current phone hold. A file match does not clear the hold or prove cleanup.</p>
-       ${details}<p>Use the original before-state and the independent after-state for the same phone and attempt, with each separately retained digest. A fresh capture cannot replace the original.</p>
+      `<p>Compare the saved records for this strict bench cleanup check. Matching files don't clear the block or approve reuse on their own.</p>
+       ${details}<p>Use the original before-state and independent after-state JSON for the same phone and attempt, with each separately saved SHA-256 checksum. A fresh capture can't replace the original.</p>
        ${procedure("Cleanup review is separate from a returned action")}</details>` :
       `<p>${paired ? "This is a paired check. Keep each phone’s records with its own role." : "Check files for the named role only."} Matching files do not qualify this launch.</p>
        ${details}<ol><li>Use the phone observation saved after checking the registered device and app starting state.</li>
@@ -658,7 +631,7 @@ export function createWorkbenchSettings({
           const affected = targets.flatMap((_, i) => errors.has("normal-proof-" + (i+1)) || errors.has("normal-sha-" + (i+1)) ? [i] : []);
           showRoles(affected); displayErrors(errors);
           result.textContent = affected.length ? "Check the highlighted inputs for " + affected.map(i => targets[i].role).join(", ") + "." :
-            "Check the highlighted inputs. The hold has not changed.";
+            "Check the highlighted fields. Nothing has changed.";
           allFields.find(input => errors.has(input.id))?.focus();
           return;
         }
@@ -713,16 +686,15 @@ export function createWorkbenchSettings({
     const tabAliases = {
       general: "general", canvas: "general", appearance: "general", timezone: "general",
       sound: "sound", audio: "sound",
-      stack: "stack", connected: "stack", links: "stack",
       runtime: "runtime", versions: "runtime", setup: "runtime", cleanup: "runtime", compatibility: "runtime", about: "runtime", help: "runtime",
     };
     const activeTab = tabAliases[String(initialTab || "general").toLowerCase()] || "general";
     const cfg = state.config || {};
     const native = cfg.native_distribution || {};
     const modeLabel = cfg.preview
-      ? "Demonstration mode (isolated synthetic profile; physical dispatch disabled)"
+      ? "Demo mode (safe local fixtures — no phones are contacted)"
       : native.revision
-        ? "Normal mode · plan and review test phone roles; live transport requires separate qualification"
+        ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
     const versionLabel = cfg.app_version || "0.6.0-beta.1";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
@@ -740,12 +712,10 @@ export function createWorkbenchSettings({
       : "Windows x64 (Python 3.12)";
     const registeredChoices = state.devices.filter(d => d.recorded_device_kind === "physical" && !d.is_synthetic)
       .map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
-    const identityNote = "If your test phone is missing, run discovery and resolve any pending identity review. An emulator or unconfirmed ADB entry is not a registered physical phone.";
-    const stackLinks = readStackLinks();
+    const identityNote = "Can't see your test phone? Run a scan in Phones and confirm any pending match. Emulators and unconfirmed ADB entries don't count as physical test phones.";
     const tabMeta = [
       ["general", "General & Timezone"],
       ["sound", "Audio & Sound"],
-      ["stack", "Connected Stack"],
       ["runtime", "Runtime & About"],
     ];
     $("#aux-dialog-title").textContent = "Settings";
@@ -787,116 +757,94 @@ export function createWorkbenchSettings({
         </div>
       </section>
 
-      <section id="settings-panel-stack" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-stack" data-settings-panel="stack"${activeTab === "stack" ? "" : " hidden"}>
-        <div class="ic-layer-card" data-settings-card="stack">
-          <h3 id="settings-section-stack" tabindex="-1">Connected Stack</h3>
-          <p class="ic-muted">Configure optional links shown inside the PUMA Suite switcher menu. Only <code>http://</code> and <code>https://</code> URLs are accepted.</p>
-          <div class="ic-stack-links-grid">
-            <div class="ic-field">
-              <label for="stack-farm-url">OpenVAL Farm URL</label>
-              <input id="stack-farm-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://farm.example.local" value="${esc(stackLinks.farmUrl)}">
-            </div>
-            <div class="ic-field">
-              <label for="stack-library-url">OpenVAL Library URL</label>
-              <input id="stack-library-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://library.example.local" value="${esc(stackLinks.libraryUrl)}">
-            </div>
-          </div>
-          <div class="ic-stack-actions">
-            <button type="button" id="stack-links-save" class="ic-pill ic-pill-run">Save links</button>
-            <button type="button" id="stack-links-clear" class="ic-pill">Clear</button>
-          </div>
-          <p id="stack-links-status" class="ic-stack-status ic-muted" role="status" aria-live="polite"></p>
-        </div>
-      </section>
-
       <section id="settings-panel-runtime" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-runtime" data-settings-panel="runtime"${activeTab === "runtime" ? "" : " hidden"}>
         <div class="ic-settings-section-grid">
           <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
             <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
             <dl class="ic-settings-facts">
-              <dt>Active mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
+              <dt>Mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
               <dt>Canvas version</dt><dd><code>${esc(versionLabel)}</code>${esc(stageLabel)}</dd>
-              <dt>Canvas source</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
-              <dt>Required PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
-              <dt>Installation</dt><dd>${esc(platforms)}</dd>
+              <dt>Source commit</dt><dd><code>${esc(cfg.canvas_source_commit || "Not recorded for this install")}</code></dd>
+              <dt>Expected PUMA</dt><dd><code>${esc(pumaPin)}</code></dd>
+              <dt>Platform</dt><dd>${esc(platforms)}</dd>
             </dl>
-            <p class="ic-muted">You can edit plans without a phone. Demo does not contact one.</p>
+            <p class="ic-muted">You can build and edit plans without a phone connected. Demo mode never contacts a real phone.</p>
             <div class="ic-settings-btn-row">
               <button type="button" id="settings-runtime-check" class="ic-btn-xs">Check installed versions</button>
               <button type="button" id="settings-doctor" class="ic-btn-xs">Check workstation setup</button>
-              <button type="button" id="settings-phones" class="ic-btn-xs">Open test phones and accounts</button>
-              <button type="button" class="ic-btn-xs" id="settings-stage-review" aria-expanded="false" aria-controls="settings-stage-guide">Review a separate installation</button>
+              <button type="button" id="settings-phones" class="ic-btn-xs">Open Phones &amp; accounts</button>
+              <button type="button" class="ic-btn-xs" id="settings-stage-review" aria-expanded="false" aria-controls="settings-stage-guide">Installation notes</button>
             </div>
             <p id="settings-runtime-result" role="status"></p>
             <div id="settings-runtime-deltas"></div>
             <div id="settings-doctor-results" role="status"></div>
             <div id="settings-stage-guide" hidden>
               <ol>
-                <li>Keep this installation and its records where they are. Get the approved Canvas archive and its SHA-256 from a separate trusted source.</li>
-                <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Choose a new folder and run the installer first with <code>-ReviewOnly</code>. This checks the inputs without installing or changing the current profile.</li>
-                <li>If you choose to install in the new folder, start its Demo, test the required workflows and retain its installation record. Continue using the original until the staged copy is approved.</li>
-                <li>To go back, close the staged copy and use your original launcher. Do not copy the staged database over your original records.</li>
+                <li>Leave this installation and its records untouched. Grab the approved Canvas archive and its SHA-256 checksum from a trusted source.</li>
+                <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Pick a fresh folder and run the installer with <code>-ReviewOnly</code> first — it checks inputs without installing or changing your current setup.</li>
+                <li>If you install into the new folder, open it in Demo mode first and try your usual workflows. Keep the original until you're happy with the new copy.</li>
+                <li>Need to roll back? Just close the new copy and reopen your original launcher. Don't copy the new database over your original records.</li>
               </ol>
-              <p>Canvas does not download or apply updates from this screen.</p>
+              <p class="ic-muted">Canvas doesn't download or install updates from this screen.</p>
             </div>
           </section>
           ${cfg.preview ? "" : `<section class="ic-layer-card" data-settings-card="setup" aria-labelledby="settings-section-setup">
-            <h3 id="settings-section-setup" tabindex="-1">Normal setup review</h3>
-            <p>Compare the selected test phones with their independently retained setup records.</p>
-            <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review Normal setup</button>
+            <h3 id="settings-section-setup" tabindex="-1">Strict bench setup review</h3>
+            <p class="ic-muted">Optional — ordinary Quick Run doesn't need this. Only use it if your team works with locked strict bench profiles.</p>
+            <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review strict bench setup</button>
             <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
-              <p>For each role, select the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for optional strict bench profiles.</p>
+              <p>For each role, pick the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for details.</p>
               ${[1,2].map(i => `<fieldset><legend>Phone ${i}${i === 2 ? " (optional)" : ""}</legend>
                 <label>Role name <input id="normal-role-${i}" value="Phone ${i}" maxlength="80"></label>
                 ${evidenceField("normal-phone-" + i, "Registered test phone", '<select ATTRS><option value="">Choose a phone</option>' + registeredChoices + '</select>',
-                  "Choose the exact phone that this role’s observation covers.")}
-                ${evidenceField("normal-proof-" + i, "Retained setup observation JSON", JSON_FILE,
-                  "Use the observation made after independently checking the app’s starting state.")}
-                ${evidenceField("normal-sha-" + i, "Retained observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
-                ${evidenceField("normal-before-" + i, "Original matching before-state JSON", JSON_FILE,
-                  "Keep the original paired file from ComposeObservation. Required only to download launch inputs.")}
+                  "Choose the exact phone this observation covers.")}
+                ${evidenceField("normal-proof-" + i, "Saved setup observation JSON", JSON_FILE,
+                  "Use the observation captured after checking the app's starting state.")}
+                ${evidenceField("normal-sha-" + i, "Saved observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
+                ${evidenceField("normal-before-" + i, "Matching before-state JSON", JSON_FILE,
+                  "Original paired file from ComposeObservation — only needed to download launch inputs.")}
               </fieldset>`).join("")}
-              <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup requirements</button>
-              <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the documented standard Appium lifecycle on these exact test phones for the planned scope, including possible temporary setup and helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
-              <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download reviewed launch profile</button>
-              <p>Use this profile from the intended dedicated Windows Canvas installation without editing its files. Starting a run still requires separate approval.</p>
+              <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup files</button>
+              <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the standard Appium lifecycle on these test phones for this scope, including any temporary helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
+              <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download launch profile</button>
+              <p class="ic-muted">Keep the downloaded files unchanged. You'll still confirm before any run starts.</p>
               <div role="status" id="settings-normal-result"></div>
             </div>
           </section>
           <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
-            <h3 id="settings-section-cleanup" tabindex="-1">Test phone cleanup</h3>
-            <p>After an interrupted or completed physical run, the phone stays on hold until cleanup is reviewed.</p>
+            <h3 id="settings-section-cleanup" tabindex="-1">Strict bench cleanup checks</h3>
+            <p class="ic-muted">Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active.</p>
             ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field" style="margin-bottom:8px;">
-              <label for="settings-direct-hold-device">Quick Run hold</label>
+              <label for="settings-direct-hold-device">Reset previous-run check (Quick Run)</label>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <select id="settings-direct-hold-device">${registeredChoices}</select>
-                <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Clear Quick Run hold</button>
+                <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Mark phone idle &amp; clear check</button>
               </div>
-              <p id="settings-direct-hold-result" class="ic-muted" role="status" aria-live="polite"></p>
+              <p id="settings-direct-hold-result" class="ic-muted" role="status" aria-live="polite">If a previous Appium session didn't close cleanly, check the screen is idle and clear the warning here.</p>
             </div>` : ""}
-            <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Review cleanup records</button>
+            <button type="button" class="ic-btn-xs" id="settings-cleanup-open" aria-expanded="false">Check strict bench cleanup files</button>
             <div id="settings-cleanup-fields" hidden>
-              <p>Only phones with a recorded physical identity are listed. Open the affected run for an attempt-specific review.</p>
+              <p class="ic-muted">Only physical phones are listed here. Open the specific run when you know which attempt you need.</p>
               ${cleanupEvidenceFields(registeredChoices, false)}
-              <p>See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for cleanup review details.</p>
+              <p class="ic-muted">See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for strict bench cleanup details.</p>
             </div>
           </section>`}
           <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
-            <h3 id="settings-section-compatibility" tabindex="-1">Known compatibility limitations</h3>
+            <h3 id="settings-section-compatibility" tabindex="-1">Known limitations</h3>
             <ul class="ic-settings-limitations">
-              <li><strong>Android:</strong> The application catalogue is included. Physical-device acceptance of this build is still outstanding.</li>
-              <li><strong>iOS:</strong> The action catalogue is included. This build has not been tested on an iPhone.</li>
-              <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> pins <code>26.47.00</code>; Google Maps <code>26.49.00</code> fails <code>home_state</code> detection.</li>
-              <li><strong>Motorola Android 13 Settings &amp; messaging:</strong> Verify app version pins and test accounts locally before relying on automation.</li>
-              <li><strong>Execution &amp; verification:</strong> Independent steps can be planned together. This build has not qualified simultaneous handset use.</li>
+              <li><strong>Android:</strong> Full action catalogue included. Formal physical-device acceptance for this build is still pending.</li>
+              <li><strong>iOS:</strong> Action catalogue included for planning and export. This build hasn't been tested on an iPhone yet.</li>
+              <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> expects <code>26.47.00</code>; version <code>26.49.00</code> fails <code>home_state</code> detection.</li>
+              <li><strong>Motorola Android 13 (Settings &amp; messaging):</strong> Check installed app versions and test accounts locally before relying on automation.</li>
+              <li><strong>Multi-phone runs:</strong> You can plan independent steps side by side, though simultaneous handset use hasn't been formally qualified in this build.</li>
             </ul>
           </section>
           <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
-            <h3 id="settings-section-help" tabindex="-1">About Canvas and local help</h3>
-            <p class="ic-muted">Canvas is an independent tool for making test plans and recording their runs. It uses the Netherlands Forensic Institute’s PUMA runtime.</p>
+            <h3 id="settings-section-help" tabindex="-1">About Canvas &amp; help</h3>
+            <p class="ic-muted">Canvas is an independent tool for building test plans and recording runs. It runs on top of the Netherlands Forensic Institute's PUMA runtime.</p>
             <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
-            <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · See also <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code> in your Canvas installation folder.</p>
-            <p class="ic-muted" style="margin:4px 0 0;">Before reporting a bug, attach Canvas version, active mode (Normal/Demo), sanitised logs, and synthetic reproduction steps — never include live case evidence, serials, or credentials.</p>
+            <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
+            <p class="ic-muted" style="margin:4px 0 0;">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce — never attach live case data, serial numbers, or credentials.</p>
           </section>
         </div>
       </section>
@@ -933,58 +881,6 @@ export function createWorkbenchSettings({
     bindSettingsSoundPanel($("#settings-sound-panel"));
     dlg.addEventListener("close", cleanupSoundSubscription, { once: true });
 
-    const stackSave = $("#stack-links-save");
-    const stackClear = $("#stack-links-clear");
-    const stackStatus = $("#stack-links-status");
-    const farmInput = $("#stack-farm-url");
-    const libInput = $("#stack-library-url");
-    stackSave?.addEventListener("click", () => {
-      const farm = normalizeStackUrl(farmInput?.value);
-      const lib = normalizeStackUrl(libInput?.value);
-      if (!farm.ok) {
-        if (stackStatus) {
-          stackStatus.textContent = "OpenVAL Farm: " + farm.error;
-          stackStatus.classList.add("is-error");
-        }
-        farmInput?.focus();
-        return;
-      }
-      if (!lib.ok) {
-        if (stackStatus) {
-          stackStatus.textContent = "OpenVAL Library: " + lib.error;
-          stackStatus.classList.add("is-error");
-        }
-        libInput?.focus();
-        return;
-      }
-      try {
-        localStorage.setItem(STACK_LINKS_KEY, JSON.stringify({ farmUrl: farm.url, libraryUrl: lib.url }));
-      } catch {
-        if (stackStatus) {
-          stackStatus.textContent = "Could not save links to local browser storage.";
-          stackStatus.classList.add("is-error");
-        }
-        return;
-      }
-      if (farmInput) farmInput.value = farm.url;
-      if (libInput) libInput.value = lib.url;
-      if (stackStatus) {
-        stackStatus.textContent = "Connected stack links saved.";
-        stackStatus.classList.remove("is-error");
-      }
-      try { onStackLinksChanged?.(); } catch {}
-      toast("Connected stack links saved.");
-    });
-    stackClear?.addEventListener("click", () => {
-      try { localStorage.removeItem(STACK_LINKS_KEY); } catch {}
-      if (farmInput) farmInput.value = "";
-      if (libInput) libInput.value = "";
-      if (stackStatus) {
-        stackStatus.textContent = "Connected stack links cleared.";
-        stackStatus.classList.remove("is-error");
-      }
-      try { onStackLinksChanged?.(); } catch {}
-    });
     const skin = $("#settings-board-skin");
     skin.value = $("#app").dataset.boardSkin || "standard";
     skin.onchange = () => applyBoardSkin(skin.value, true);
@@ -1138,13 +1034,13 @@ export function createWorkbenchSettings({
             confirm: true,
             reason: "Operator confirmed phone state in Settings",
           });
-          if (out) out.textContent = "Quick Run hold cleared.";
-          toast("Quick Run hold cleared.");
+          if (out) out.textContent = "Previous-run check cleared. The phone is ready to use.";
+          toast("Previous-run check cleared.");
           state.lastValidation = null;
           void validateCurrentScenario(true);
         } catch (err) {
-          if (out) out.textContent = err.message || "Could not clear Quick Run hold.";
-          toast(err.message || "Could not clear Quick Run hold.", true);
+          if (out) out.textContent = err.message || "Couldn't clear the previous-run check.";
+          toast(err.message || "Couldn't clear the previous-run check.", true);
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }

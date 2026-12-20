@@ -1,6 +1,55 @@
 import { esc, phoneDisplayName } from "/modules/text.js";
-import { appLogo } from "/icons.js";
-import { formatPractitionerTimestamp } from "/modules/recording-clock.js";
+import { appLogo, platformLogo } from "/icons.js";
+import { formatPractitionerTimestamp, listAvailableTimezones } from "/modules/recording-clock.js";
+
+function readDeviceClockInfo(ws, dev, obs) {
+  const clk = ws?.clock || dev?.clock || obs?.clock || {};
+  const offsetRaw = clk.clock_offset_ms ?? obs?.clock_offset_ms ?? dev?.clock_offset_ms;
+  const offsetMs = (offsetRaw === null || offsetRaw === undefined || offsetRaw === "")
+    ? null
+    : Number(offsetRaw);
+  const manualTz = String(clk.timezone || dev?.clock_timezone || dev?.manual_timezone || "").trim();
+  const manualIso = String(clk.custom_time_iso || dev?.custom_time_iso || "").trim();
+  return {
+    observedTime: String(clk.observed_time || clk.device_time_iso || obs?.device_time_iso || obs?.device_time || dev?.device_time_iso || "").trim(),
+    observedTimezone: String(clk.observed_timezone || obs?.timezone || dev?.timezone || "").trim(),
+    clockOffsetMs: Number.isFinite(offsetMs) ? offsetMs : null,
+    manualTimezone: manualTz,
+    manualTimeIso: manualIso,
+    mode: String(clk.mode || (manualTz || manualIso ? "manual" : "auto")),
+  };
+}
+
+function formatClockOffsetNotice(offsetMs) {
+  if (offsetMs === null || !Number.isFinite(offsetMs)) return "Not measured";
+  const absMs = Math.abs(offsetMs);
+  const totalSec = Math.round(absMs / 1000);
+  if (totalSec === 0) return "Aligned with PC (0s offset)";
+  const dir = offsetMs >= 0 ? "ahead of" : "behind";
+  const sign = offsetMs >= 0 ? "+" : "-";
+  if (totalSec < 60) return `Phone clock is ${sign}${totalSec}s ${dir} PC`;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const parts = [];
+  if (hrs) parts.push(`${hrs}h`);
+  if (mins || hrs) parts.push(`${mins}m`);
+  parts.push(`${secs}s`);
+  return `Phone clock is ${sign}${parts.join(" ")} ${dir} PC`;
+}
+
+function toDatetimeLocalValue(isoStr) {
+  const raw = String(isoStr || "").trim();
+  if (!raw) return "";
+  const directMatch = raw.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?/);
+  if (directMatch && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    return `${directMatch[1]}:${directMatch[2] || "00"}`;
+  }
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return directMatch ? `${directMatch[1]}:${directMatch[2] || "00"}` : "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 export function createDeviceWorkspace({
   $, state, devModal, RECIPIENT_FIELDS, appFriendlyNameByPackage, appIdByPackage,
@@ -23,7 +72,7 @@ export function createDeviceWorkspace({
     const df = devModal.draftDefaults || {};
     const defSources = ws.defaults?.sources || {};
     const isOnline = dev.state === "device";
-    const platKey = dev.platform === "ios" ? "platform.ios" : "platform.android";
+    const platName = dev.platform === "ios" ? "ios" : "android";
     const platLabel = dev.platform === "ios"
       ? `iOS ${obs.os_version || ""}`.trim()
       : (obs.os_version ? `Android ${obs.os_version}` : "Android");
@@ -86,6 +135,14 @@ export function createDeviceWorkspace({
         (devModal.personas || []).map((p) =>
           `<option value="${esc(p.id)}"${p.id === ov.persona_id ? " selected" : ""}>${esc(p.name)}</option>`
         ).join("");
+      const clockInfo = readDeviceClockInfo(ws, dev, obs);
+      const hasOffsetWarning = clockInfo.clockOffsetMs !== null && Math.abs(clockInfo.clockOffsetMs) > 5000;
+      const offsetSummary = clockInfo.clockOffsetMs !== null ? formatClockOffsetNotice(clockInfo.clockOffsetMs) : "Not measured";
+      const tzDatalistOpts = listAvailableTimezones()
+        .map((tz) => `<option value="${esc(tz.id)}">${esc(tz.label)}</option>`)
+        .join("");
+      const customTimeVal = toDatetimeLocalValue(clockInfo.manualTimeIso);
+      const isManualClock = clockInfo.mode === "manual" || Boolean(clockInfo.manualTimezone || clockInfo.manualTimeIso);
       panelHtml = `
         <div class="ic-dev-section-card">
           <div class="ic-dev-section-head">
@@ -139,14 +196,47 @@ export function createDeviceWorkspace({
           <div class="ic-dev-kv-grid">
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Manufacturer</span><span class="ic-dev-kv-val">${esc(obs.manufacturer || "—")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Model</span><span class="ic-dev-kv-val">${esc(obs.model || "—")}</span></div>
-            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">OS version</span><span class="ic-dev-kv-val">${esc(platLabel || "—")}</span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">OS version</span><span class="ic-dev-kv-val" style="display:inline-flex;align-items:center;gap:5px;">${platformLogo(platName, 13)}<span>${esc(platLabel || "—")}</span></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Build</span><span class="ic-dev-kv-val"><code>${esc(obs.os_build || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "unknown")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Hardware / ADB serial</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? formatPractitionerTimestamp(obs.last_seen) : "Never observed")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · period <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
           </div>
-        </div>`;
+        </div>
+
+        <form id="dev-clock-form" class="ic-dev-section-card">
+          <div class="ic-dev-section-head">
+            <h3>Phone clock &amp; timezone</h3>
+            <span class="ic-dev-badge">${isManualClock ? "Manual override" : "Auto · ADB observed"}</span>
+          </div>
+          <div class="ic-dev-kv-grid" style="margin-bottom:8px;">
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Observed phone time</span><span class="ic-dev-kv-val">${esc(clockInfo.observedTime ? formatPractitionerTimestamp(clockInfo.observedTime, clockInfo.observedTimezone || undefined) : "Not observed")}</span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Observed timezone</span><span class="ic-dev-kv-val"><code>${esc(clockInfo.observedTimezone || "—")}</code></span></div>
+            <div class="ic-dev-kv" style="grid-column:1 / -1;"><span class="ic-dev-kv-lbl">Offset vs PC</span><span class="ic-dev-kv-val">${esc(offsetSummary)}</span></div>
+          </div>
+          ${hasOffsetWarning ? `<div class="ic-dev-inline-alert ic-dev-inline-alert-warn" role="status" style="margin:6px 0 10px;">
+            <span><strong>Clock offset noticed:</strong> ${esc(offsetSummary)}. Phone timestamps may differ from this PC; this does not block execution.</span>
+          </div>` : ""}
+          <div class="ic-field-row">
+            <div class="ic-field">
+              <label for="dev-clock-tz">Timezone (optional override)</label>
+              <input id="dev-clock-tz" name="timezone" type="text" list="dev-clock-tz-list" maxlength="80" placeholder="e.g. Europe/London or UTC" value="${esc(clockInfo.manualTimezone)}">
+              <datalist id="dev-clock-tz-list">${tzDatalistOpts}</datalist>
+            </div>
+            <div class="ic-field">
+              <label for="dev-clock-custom-time">Custom phone date/time (optional)</label>
+              <input id="dev-clock-custom-time" name="custom_time_iso" type="datetime-local" step="1" value="${esc(customTimeVal)}">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <span class="ic-muted" style="font-size:11.5px;">Saves immediately. Useful for iOS phones or intentionally backdated test devices.</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="ic-btn-xs" data-dev-clock-clear>Use auto (ADB)</button>
+              <button type="submit" class="ic-pill ic-pill-run" data-dev-clock-save>Save clock</button>
+            </div>
+          </div>
+        </form>`;
     } else if (devModal.tab === "accounts") {
       const accounts = ws.accounts || [];
       const devPlat = (dev.platform || "android").toLowerCase();
@@ -400,6 +490,11 @@ export function createDeviceWorkspace({
       const personaOpts = `<option value="">None</option>` + (devModal.personas || []).map((p) =>
         `<option value="${esc(p.id)}">${esc(p.name)}</option>`
       ).join("");
+      const otherPhones = (state.devices || []).filter((d) => d?.id && d.id !== devModal.deviceId);
+      const linkPhoneOpts = `<option value="">No linked phone</option>` + otherPhones.map((d) => {
+        const statusTxt = d.state === "device" ? "connected" : "known / offline";
+        return `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))} (${statusTxt})</option>`;
+      }).join("");
 
       const quickAcctHtml = (!accounts.length || devModal.showQuickRecipAccount) ? `
         <form id="dev-quick-acct-form" class="ic-dev-section-card ic-dev-readonly-card">
@@ -464,6 +559,12 @@ export function createDeviceWorkspace({
                 <select id="recip-owner-acct" name="owner_account_id">${acctOpts}</select>
               </div>
             </div>
+            <div class="ic-field">
+              <label for="recip-cross-search">Search saved accounts &amp; contacts</label>
+              <input id="recip-cross-search" type="search" autocomplete="off" placeholder="Search by name, handle, or phone across all phones…" aria-describedby="recip-cross-help">
+              <div id="recip-cross-help" class="ic-muted" style="font-size:11.5px;margin-top:2px;">Matches across connected and previously known phones. Select a match to fill details below.</div>
+              <div id="recip-cross-results" role="listbox" aria-label="Matching accounts and contacts" style="display:flex;flex-direction:column;gap:4px;margin-top:6px;"></div>
+            </div>
             <div class="ic-field-row">
               <div class="ic-field">
                 <label for="recip-name">Exact display name *</label>
@@ -484,11 +585,22 @@ export function createDeviceWorkspace({
                 <input id="recip-group" name="group_identifier" type="text" maxlength="160" placeholder="e.g. Bench Group A">
               </div>
             </div>
-            <div class="ic-field">
-              <label for="recip-peer-account">Linked account on another phone (optional)</label>
-              <select id="recip-peer-account" name="target_account_id" aria-describedby="recip-peer-help"><option value="">No linked account</option></select>
-              <p id="recip-peer-help" class="ic-muted">Choose the matching account if the plan specifies a target phone.</p>
+            <div class="ic-field-row">
+              <div class="ic-field">
+                <label for="recip-link-phone">Link to phone (optional)</label>
+                <select id="recip-link-phone" name="target_device_id">${linkPhoneOpts}</select>
+                <p class="ic-muted" style="font-size:11.5px;margin:2px 0 0;">Lists all connected and previously known phones except this one.</p>
+              </div>
+              <div class="ic-field">
+                <label for="recip-peer-account">Linked account on another phone (optional)</label>
+                <select id="recip-peer-account" name="target_account_id" aria-describedby="recip-peer-help"><option value="">No linked account</option></select>
+                <p id="recip-peer-help" class="ic-muted" style="font-size:11.5px;margin:2px 0 0;">Choose the matching account if the plan specifies a target phone.</p>
+              </div>
             </div>
+            <label class="ic-field-inline" style="margin:2px 0 8px;">
+              <input type="checkbox" id="recip-create-target-account" name="create_target_account" value="1">
+              <span>Also save this handle onto the linked phone's account</span>
+            </label>
             <div class="ic-dialog-actions" style="margin-top:4px;">
               <button type="submit" class="ic-pill ic-pill-run">Add recipient</button>
             </div>`
@@ -647,7 +759,7 @@ export function createDeviceWorkspace({
     shell.innerHTML = `
       <div class="ic-dev-modal-head">
         <div class="ic-dev-head-id">
-          <span class="ic-dev-plat-box">${appLogo(platKey, 26)}</span>
+          <span class="ic-dev-plat-box">${platformLogo(platName, 26)}</span>
           <div class="ic-dev-head-copy">
             <div class="ic-dev-head-title-row">
               <h2 id="dev-modal-title">${esc(phoneDisplayName({...dev, alias: ov.alias || dev.alias}, state.devices))}</h2>
@@ -655,7 +767,7 @@ export function createDeviceWorkspace({
               <span class="ic-dev-badge">Profile rev ${Number(ws.profile_revision || 1)}</span>
               <span id="dev-modal-dirty-pill" class="ic-dev-dirty-pill"${devModal.dirty ? "" : " hidden"}>Unsaved changes</span>
             </div>
-            <div class="ic-dev-head-sub">${esc(mfgLine)}</div>
+            <div class="ic-dev-head-sub" style="display:inline-flex;align-items:center;gap:5px;">${platformLogo(platName, 13)}<span>${esc(mfgLine)}</span></div>
           </div>
         </div>
         <button type="button" class="ic-dialog-x" data-dev-close aria-label="Close">×</button>
@@ -702,11 +814,12 @@ export function createDeviceWorkspace({
           const handleSummary = Object.entries(p.handles || {}).map(([k, v]) =>
             `${k}: ${typeof v === "string" ? v : (v.display_name || v.login_identifier || "")}`
           ).join(" · ");
+          const defDev = p.default_device_id ? (state.devices || []).find((d) => d.id === p.default_device_id) : null;
           return `<div class="ic-dev-item-row">` +
             `<div class="ic-dev-item-main">` +
               `<span class="ic-dev-avatar" aria-hidden="true">${esc((p.name?.[0] || "P").toUpperCase())}</span>` +
               `<div style="min-width:0;">` +
-                `<div><strong>${esc(p.name)}</strong>${p.default_device_alias ? ` <span class="ic-dev-badge">${esc(p.default_device_alias)}</span>` : ""}</div>` +
+                `<div><strong>${esc(p.name)}</strong>${p.default_device_alias ? ` <span class="ic-dev-badge" style="display:inline-flex;align-items:center;gap:4px;">${defDev ? platformLogo(defDev.platform || "android", 12) : ""}${esc(p.default_device_alias)}</span>` : ""}</div>` +
                 `${p.notes ? `<div class="ic-muted">${esc(p.notes)}</div>` : ""}` +
                 `${handleSummary ? `<div class="ic-muted">Handles: <code>${esc(handleSummary)}</code></div>` : ""}` +
               `</div>` +

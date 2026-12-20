@@ -57,10 +57,10 @@ export function renderRunCheckDetails(val, phoneFor) {
   ];
   const execution = {
     not_run:"Not started", running:"Running", completed:"Runner finished",
-    completed_with_review:"Needs review", failed:"Run failed", stale:"From another plan revision"
+    completed_with_review:"Review here or in Journal", failed:"Run failed", stale:"From another plan revision"
   }[val.execution_status] || "Not established";
   const verification = {
-    untested:"Not checked", needs_review:"Needs review", returned_unconfirmed:"Returned; not confirmed",
+    untested:"Not checked", needs_review:"Review here or in Journal", returned_unconfirmed:"Returned; not confirmed",
     verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed", stale_test:"From another plan revision"
   }[val.verification_status] || "Not established";
   const list = (items) => items.map(i => {
@@ -190,12 +190,24 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       : !op.devices?.length ? "Assign a registered test phone to each action that needs one."
       : !operationalReady ? "Review the assigned phone and the readiness details below before running."
       : "Review the proposed action and named phones before you confirm a run.";
-    const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Needs review", failed:"Run failed"};
-    const outcomeLabel = {untested:"Not checked", needs_review:"Needs review", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
+    const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Review here or in Journal", failed:"Run failed"};
+    const outcomeLabel = {untested:"Not checked", needs_review:"Review here or in Journal", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
+    const teardownWarnings = Array.isArray(val.normal_run_readiness?.teardown_warnings) ? val.normal_run_readiness.teardown_warnings : [];
+    const teardownHtml = teardownWarnings.length ? `<section class="ic-quick-run-teardown-notice" role="status" aria-label="Previous session notice" style="background:var(--ic-warn-wash);border:1px solid var(--ic-warn-border);color:var(--ic-warn-ink);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12.5px;">
+      ${teardownWarnings.map((item) => {
+        if (item && typeof item === "object") {
+          const phoneName = item.phone || item.alias || (item.device_id ? reviewedPhone(item.device_id) : "this phone");
+          return `<div>Previous Appium session didn't close cleanly on ${esc(phoneName)} — check the screen is idle, then continue.</div>`;
+        }
+        return `<div>${esc(String(item || "Previous Appium session didn't close cleanly — check the screen is idle, then continue."))}</div>`;
+      }).join("")}
+      <div style="margin-top:4px;opacity:0.9;">Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active.</div>
+    </section>` : "";
 
 
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-check-next"><strong>Next:</strong> ${esc(nextStep)}</p>
+      ${teardownHtml}
       ${planReview}
       <div class="ic-check-summary">
         <div><div class="ic-check-kicker">Configuration</div><div class="ic-check-count ${cfgIssues ? "ic-check-bad" : "ic-check-ok"}">${esc(cfgLine)}</div></div>
@@ -212,7 +224,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       ${renderLayer("Required configuration", cfg)}
       ${renderCleanAppVersionSection(val, item => reviewedPhone(item.device_id), {liveCheck, fullPlan})}
       ${driverCards ? `<section class="ic-check-section"><h3>Assigned phones</h3><ul class="ic-driver-checks">${driverCards}</ul>
-        <p class="ic-muted">Read-only check; no phone session was opened.</p></section>` : ""}
+        <p class="ic-muted">Read-only check; no phone session was opened. Normal runs never wipe or reset phones — formal cleanup checks only apply to strict bench profiles.</p></section>` : ""}
       ${renderLayer("Device readiness", op, operationalReady ? "No issues found." : "This plan has not been cleared to run on a phone.")}
       <div class="ic-dialog-actions">${inventoryButton}</div>
     `;

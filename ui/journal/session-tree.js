@@ -4,6 +4,8 @@
  */
 
 const EDIT_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.77 1.77 0 0 1 2.5 2.5L5.2 13.8 2 14.5l.7-3.2L11.5 2.5z"/></svg>`;
+const DUP_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>`;
+const LOGS_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h10M3 7h7M3 10.5h9M3 13.5h5"/></svg>`;
 
 function fallbackEsc(value) {
   return String(value ?? "")
@@ -272,12 +274,16 @@ export function renderSessionTree({
         const liveRunCount = runEntryCounts.get(rid) || 0;
         const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
         return `
-          <button type="button" class="ov-tree-node is-nested${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
-            <span class="ov-tree-branch" aria-hidden="true">↳</span>
-            <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
-            ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
-            ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
-          </button>
+          <div class="ov-tree-run-row${rActive ? " is-active" : ""}" style="display:flex;align-items:center;gap:2px;min-width:0;font-family:var(--ov-font-sans);">
+            <button type="button" class="ov-tree-node is-nested${rActive ? " is-active" : ""}" style="flex:1 1 auto;min-width:0;font-family:var(--ov-font-sans);" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
+              <span class="ov-tree-branch" aria-hidden="true">↳</span>
+              <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
+              ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
+              ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
+            </button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-run-act" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;flex:0 0 22px;font-family:var(--ov-font-sans);" data-ov-dup-run="${e(rid)}" title="Duplicate to Build" aria-label="Duplicate ${e(rName)} to Build">${DUP_ICON_SVG}</button>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-run-act" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;flex:0 0 22px;font-family:var(--ov-font-sans);" data-ov-run-logs="${e(rid)}" title="Runner logs" aria-label="View runner logs for ${e(rName)}">${LOGS_ICON_SVG}</button>
+          </div>
         `;
       }).join("");
 
@@ -309,11 +315,15 @@ export function renderSessionTree({
       const liveRunCount = runEntryCounts.get(rid) || 0;
       const rCount = liveRunCount > 0 ? liveRunCount : Number(run?.entry_count || run?.step_count || run?.node_count || 0);
       return `
-        <button type="button" class="ov-tree-node${rActive ? " is-active" : ""}" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
-          <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
-          ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
-          ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
-        </button>
+        <div class="ov-tree-run-row${rActive ? " is-active" : ""}" style="display:flex;align-items:center;gap:2px;min-width:0;font-family:var(--ov-font-sans);">
+          <button type="button" class="ov-tree-node${rActive ? " is-active" : ""}" style="flex:1 1 auto;min-width:0;font-family:var(--ov-font-sans);" data-ov-filter-run="${e(rid)}" aria-pressed="${rActive ? "true" : "false"}">
+            <span class="ov-tree-label" title="${e(rName)}">${e(rName)}</span>
+            ${stLabel ? `<span class="ov-pill is-${e(runStatusTone(st))}">${e(stLabel)}</span>` : ""}
+            ${rCount !== "" ? `<span class="ov-tree-count">${e(rCount)}</span>` : ""}
+          </button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-run-act" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;flex:0 0 22px;font-family:var(--ov-font-sans);" data-ov-dup-run="${e(rid)}" title="Duplicate to Build" aria-label="Duplicate ${e(rName)} to Build">${DUP_ICON_SVG}</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-tree-run-act" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;flex:0 0 22px;font-family:var(--ov-font-sans);" data-ov-run-logs="${e(rid)}" title="Runner logs" aria-label="View runner logs for ${e(rName)}">${LOGS_ICON_SVG}</button>
+        </div>
       `;
     }).join("")
     : `<div class="ov-tree-empty">None</div>`;

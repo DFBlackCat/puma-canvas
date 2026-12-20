@@ -63,6 +63,123 @@ def _verify_recipient_scope(config, device_map):
         raise PermissionError("The target account or contact changed. Review that action again before sending.")
 
 
+def _supersede_previous_direct_markers(data_dir: Path, serials, attempt_id: str) -> None:
+    """When NO strict bench profile is active, archive prior non-bench direct .pending markers non-blockingly."""
+    from datetime import datetime, timezone
+    from device_ownership import _held_claims
+    from puma_canvas.normal_lifecycle import _keys, _read_small, _write, quarantine_root
+    from puma_canvas.normal_owned_dispatch import _strict_bench_active
+    if _strict_bench_active(data_dir):
+        return
+    keys = _keys(serials)
+    folder = quarantine_root(data_dir) / "normal-lifecycle"
+    with _held_claims(folder / "locks", keys):
+        existing = [k for k in keys if (folder / (k + ".pending")).exists()]
+        if not existing:
+            return
+        parsed = []
+        for k in existing:
+            mpath = folder / (k + ".pending")
+            try:
+                obj = json.loads(_read_small(mpath, 8192))
+            except (OSError, ValueError, TypeError):
+                return
+            if not isinstance(obj, dict):
+                return
+            if (obj.get("bench_profile_sha256")
+                    or obj.get("normal_bench_sha256")
+                    or obj.get("strict_bench") is True
+                    or obj.get("direct_local_run") is not True):
+                return
+            parsed.append((k, mpath, obj))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for k, _, obj in parsed:
+            _write(folder / (k + ".jsonl"), {
+                "attempt": str(obj.get("attempt") or ""),
+                "device_sha256": k,
+                "time": now_iso,
+                "stage": "direct_previous_marker_superseded_nonblocking",
+                "superseded_by_attempt": str(attempt_id or ""),
+                "direct_local_run": True,
+                "independent_cleanup_verified": False,
+            })
+        for _, mpath, _ in parsed:
+            mpath.unlink(missing_ok=True)
+
+
+def _retire_direct_marker_on_session_exit(data_dir: Path, keys, attempt_id: str, *,
+                                          scenario_run_id: str, owned_plan_digest: str,
+                                          hardware_sha256: str, clean_worker_exit: bool) -> bool:
+    """Retire direct .pending markers when quit_returned and session_absent_verified are both True, even if action failed."""
+    import re
+    from datetime import datetime, timezone
+    from device_ownership import _held_claims
+    from puma_canvas.normal_lifecycle import (
+        _keys, _latest_direct_session_exit, _read_marker, _write, quarantine_root,
+    )
+    from puma_canvas.normal_owned_dispatch import _strict_bench_active
+    if _strict_bench_active(data_dir):
+        return False
+    norm_keys = sorted({str(k) for k in (keys or []) if isinstance(k, str) and re.fullmatch(r"[a-f0-9]{64}", k)})
+    asset_key = _keys(["physical-asset:" + hardware_sha256])[0]
+    if len(norm_keys) < 2 or asset_key not in norm_keys:
+        return False
+    folder = quarantine_root(data_dir) / "normal-lifecycle"
+    with _held_claims(folder / "locks", norm_keys):
+        marker = lambda k: folder / (k + ".pending")
+        if not all(marker(k).exists() for k in norm_keys):
+            return False
+        marker_shas = {}
+        try:
+            for key in norm_keys:
+                obj, digest, _ = _read_marker(marker(key), key)
+                if (obj.get("attempt") != attempt_id
+                        or obj.get("scenario_run_id") != scenario_run_id
+                        or obj.get("owned_plan_digest") != owned_plan_digest
+                        or obj.get("hardware_sha256") != hardware_sha256
+                        or obj.get("bench_profile_sha256")
+                        or obj.get("normal_bench_sha256")
+                        or obj.get("strict_bench") is True
+                        or not isinstance(obj.get("keys"), list) or sorted(obj["keys"]) != norm_keys):
+                    return False
+                marker_shas[key] = digest
+            evidence = _latest_direct_session_exit(
+                folder, attempt=attempt_id, marker_shas=marker_shas,
+                hardware_sha256=hardware_sha256, scenario_run_id=scenario_run_id,
+                owned_plan_digest=owned_plan_digest,
+            )
+            if not (
+                evidence
+                and evidence.get("quit_returned") is True
+                and evidence.get("session_absent_verified") is True
+                and isinstance(evidence.get("session_id_sha256"), str)
+                and re.fullmatch(r"[a-f0-9]{64}", evidence["session_id_sha256"])
+            ):
+                return False
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return False
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for key in norm_keys:
+            _write(folder / (key + ".jsonl"), {
+                "attempt": attempt_id,
+                "device_sha256": key,
+                "time": now_iso,
+                "stage": "direct_run_marker_retired",
+                "scenario_run_id": scenario_run_id,
+                "owned_plan_digest": owned_plan_digest,
+                "hardware_sha256": hardware_sha256,
+                "retired_marker_sha256": marker_shas[key],
+                "session_id_sha256": evidence["session_id_sha256"],
+                "clean_worker_exit": clean_worker_exit is True,
+                "quit_returned": True,
+                "action_returned_normally": evidence.get("action_returned_normally") is True,
+                "session_absent_verified": True,
+            })
+        for key in norm_keys:
+            marker(key).unlink(missing_ok=True)
+        return True
+
+
 def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_s: int,
                            cancel_event: threading.Event) -> _RunnerCompletion:
     """Execute one compiled node config via action_runner.py inside puma .venv."""
@@ -163,6 +280,11 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     elif outer_bench is not None and _srun_id and _owned_digest:
         from puma_canvas.normal_bench import is_v2_profile
         _allow_same_run = bool(is_v2_profile(outer_bench))
+    if is_direct:
+        try:
+            _supersede_previous_direct_markers(wb.DATA, serials, attempt)
+        except (OSError, ValueError, PermissionError, DeviceBusy):
+            pass
     quarantine = begin(
         wb.DATA, serials, attempt,
         scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
@@ -224,15 +346,27 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     clean_exit = bool((bench or is_direct) and rc == 0 and not termination_reason and not cancel_event.is_set())
     finish(wb.DATA, quarantine, attempt, stage=termination_reason or "host_runner_returned",
            clean_worker_exit=clean_exit)
-    if is_direct and clean_exit and _srun_id and _owned_digest and direct_hw_sha:
-        try:
-            retire_direct_marker(
-                wb.DATA, quarantine, attempt,
-                scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
-                hardware_sha256=direct_hw_sha,
-            )
-        except (OSError, ValueError, PermissionError):
-            pass
+    if is_direct and _srun_id and _owned_digest and direct_hw_sha:
+        retired = False
+        if clean_exit:
+            try:
+                retired = bool(retire_direct_marker(
+                    wb.DATA, quarantine, attempt,
+                    scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
+                    hardware_sha256=direct_hw_sha,
+                ))
+            except (OSError, ValueError, PermissionError):
+                retired = False
+        if not retired:
+            try:
+                _retire_direct_marker_on_session_exit(
+                    wb.DATA, quarantine, attempt,
+                    scenario_run_id=_srun_id, owned_plan_digest=_owned_digest,
+                    hardware_sha256=direct_hw_sha,
+                    clean_worker_exit=clean_exit,
+                )
+            except (OSError, ValueError, PermissionError):
+                pass
     return _RunnerCompletion(rc, log_text, termination_reason)
 
 

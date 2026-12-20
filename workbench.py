@@ -586,6 +586,115 @@ def _adb(*arguments: str, timeout: int = 15) -> str:
     return process.stdout.strip()
 
 
+def _probe_device_clock(serial: str, existing_tz: str = "") -> dict:
+    """Read Android device epoch clock and timezone via bounded ADB commands."""
+    import time as _time
+    out: dict = {}
+    tz_val = str(existing_tz or "").strip()
+    try:
+        t_before = _time.time()
+        raw_epoch = _adb("-s", serial, "shell", "date", "+%s", timeout=5)
+        t_after = _time.time()
+        host_epoch = (t_before + t_after) / 2.0
+        m = re.search(r"(\d{9,12})", raw_epoch)
+        if m:
+            dev_epoch = int(m.group(1))
+            out["clock_observed_utc"] = now()
+            out["clock_offset_ms"] = int(round((dev_epoch - host_epoch) * 1000.0))
+            out["clock_source"] = "adb"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    if not tz_val:
+        try:
+            tz_val = str(_adb("-s", serial, "shell", "getprop", "persist.sys.timezone", timeout=5) or "").strip()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            tz_val = ""
+    if tz_val:
+        out["timezone"] = tz_val
+    return out
+
+
+_MANUAL_CLOCK_KEYS = (
+    "manual_timezone",
+    "manual_clock_iso",
+    "manual_clock_offset_ms",
+    "manual_clock_set_at",
+)
+
+
+def set_device_clock(device_id: str, payload: dict) -> dict:
+    """Persist or clear a practitioner's manual clock/timezone override on a device."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    did = str(device_id or "").strip()
+    if not did:
+        raise ValueError("Device ID is required.")
+    if not isinstance(payload, dict):
+        raise ValueError("Clock override payload must be a JSON object.")
+    clear_flag = payload.get("clear") is True
+    with transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT id, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+        if not row:
+            raise LookupError(f"Device '{did}' not found.")
+        det = row_data(row, "details")
+        if clear_flag:
+            for key in _MANUAL_CLOCK_KEYS:
+                det.pop(key, None)
+        else:
+            raw_tz = payload.get("timezone")
+            raw_custom = payload.get("custom_time_iso")
+            tz_str = str(raw_tz or "").strip()
+            custom_str = str(raw_custom or "").strip()
+            if not tz_str and not custom_str:
+                raise ValueError("Provide a timezone, a custom_time_iso timestamp, or set clear: true.")
+            tz_obj = None
+            from puma_canvas import timezones as canvas_tz
+            if tz_str:
+                if not canvas_tz.is_valid_timezone(tz_str):
+                    raise ValueError(f"Invalid IANA timezone: {tz_str!r}.")
+                tz_obj = canvas_tz._resolve_zoneinfo(tz_str)
+                det["manual_timezone"] = tz_str
+            if custom_str:
+                candidate = custom_str[:-1] + "+00:00" if custom_str.endswith(("Z", "z")) else custom_str
+                try:
+                    parsed = datetime.fromisoformat(candidate)
+                except ValueError as err:
+                    raise ValueError(f"Invalid ISO-8601 custom_time_iso: {custom_str!r}.") from err
+                if parsed.tzinfo is None:
+                    fallback_tz = tz_obj
+                    if fallback_tz is None:
+                        existing_tz = str(det.get("manual_timezone") or det.get("timezone") or "").strip()
+                        if existing_tz and canvas_tz.is_valid_timezone(existing_tz):
+                            fallback_tz = canvas_tz._resolve_zoneinfo(existing_tz)
+                    if fallback_tz is not None:
+                        parsed = parsed.replace(tzinfo=fallback_tz)
+                        parsed_utc = parsed.astimezone(timezone.utc)
+                    else:
+                        use_tz = tz_str or str(det.get("manual_timezone") or det.get("timezone") or "UTC").strip()
+                        _, _, off_min = canvas_tz.convert_utc_datetime(parsed.replace(tzinfo=timezone.utc), use_tz)
+                        parsed_utc = parsed.replace(tzinfo=timezone.utc) - timedelta(minutes=off_min)
+                else:
+                    parsed_utc = parsed.astimezone(timezone.utc)
+                now_utc = datetime.now(timezone.utc)
+                det["manual_clock_iso"] = parsed_utc.isoformat(timespec="milliseconds")
+                det["manual_clock_offset_ms"] = int(round((parsed_utc - now_utc).total_seconds() * 1000.0))
+            det["manual_clock_set_at"] = now()
+        db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(det), did))
+    has_manual = any(det.get(k) not in (None, "") for k in _MANUAL_CLOCK_KEYS)
+    return {
+        "ok": True,
+        "device_id": did,
+        "clock_source": "manual" if has_manual else ("adb" if det.get("clock_source") == "adb" else ""),
+        "timezone": det.get("timezone", ""),
+        "clock_observed_utc": det.get("clock_observed_utc", ""),
+        "clock_offset_ms": det.get("clock_offset_ms"),
+        "manual_timezone": det.get("manual_timezone", ""),
+        "manual_clock_iso": det.get("manual_clock_iso", ""),
+        "manual_clock_offset_ms": det.get("manual_clock_offset_ms"),
+        "manual_clock_set_at": det.get("manual_clock_set_at", ""),
+    }
+
+
 def _properties(serial: str) -> dict:
     properties = _adb("-s", serial, "shell", "getprop")
     fields = dict(re.findall(r"(?m)^\[([^\]]+)\]: \[([^\r\n]*)\]$", properties))
@@ -1018,9 +1127,15 @@ def discover_devices() -> list[dict]:
                     details["battery"] = int(level.group(1)) if level and int(level.group(1)) <= 100 else None
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     details["battery"] = None
+                clock_info = _probe_device_clock(serial, existing_tz=str(details.get("timezone") or ""))
+                if clock_info:
+                    details.update(clock_info)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 details.pop("hardware", None)
                 details["state"] = "unavailable"
+            for mkey in _MANUAL_CLOCK_KEYS:
+                if mkey in previous and mkey not in details:
+                    details[mkey] = previous[mkey]
         prior_scan = seen.get(identity)
         if not prior_scan:
             seen[identity] = (serial, details, hw, [serial])

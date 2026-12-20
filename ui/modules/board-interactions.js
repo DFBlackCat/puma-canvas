@@ -321,8 +321,42 @@ export function bindBoardInteractions({
     });
   };
 
-  // Capture-phase timeline NLE controls so clicks never bubble into toolbar-interactions openNodeConfig.
+  // Capture-phase timeline NLE and long-run prompt controls so clicks never bubble into openNodeConfig.
   vp.addEventListener("click", (event) => {
+    const lrLog = event.target.closest("[data-long-run-log]");
+    if (lrLog) {
+      event.preventDefault();
+      event.stopPropagation();
+      const targetNode = (state.scenario.nodes || []).find((n) => n.id === lrLog.dataset.longRunLog);
+      if (lrLog.dataset.longRunKey) dismissLongRunPrompt(lrLog.dataset.longRunKey);
+      lrLog.closest(".ic-long-run-float")?.remove();
+      if (targetNode) openOperatorNoteDialog(targetNode);
+      return;
+    }
+    const lrStop = event.target.closest("[data-long-run-stop]");
+    if (lrStop) {
+      event.preventDefault();
+      event.stopPropagation();
+      $("#cancel-btn")?.click();
+      return;
+    }
+    const lrDismiss = event.target.closest("[data-long-run-dismiss]");
+    if (lrDismiss) {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissLongRunPrompt(lrDismiss.dataset.longRunDismiss);
+      lrDismiss.closest(".ic-long-run-float")?.remove();
+      playSound?.("ui", "modal_close");
+      return;
+    }
+    const lrReopen = event.target.closest("[data-long-run-reopen]");
+    if (lrReopen) {
+      event.preventDefault();
+      event.stopPropagation();
+      reopenLongRunPrompt(lrReopen.dataset.longRunReopen);
+      renderCanvas();
+      return;
+    }
     const lockBtn = event.target.closest("[data-lane-lock]");
     if (lockBtn) {
       event.preventDefault();
@@ -453,12 +487,73 @@ export function bindBoardInteractions({
   });
   const dropLane = event => event.target.closest("section[data-phone-lane]");
   const clearLaneHighlights = () => {
-    $$(".ic-phone-lane.is-drop-target").forEach(lane => lane.classList.remove("is-drop-target"));
-    $$(".ic-timeline-cell.is-retime-target").forEach(cell => cell.classList.remove("is-retime-target"));
+    $$(".ic-phone-lane.is-drop-target, .ic-phone-lane.is-lane-drop-target").forEach(lane => {
+      lane.classList.remove("is-drop-target", "is-lane-drop-target");
+    });
+    $$(".ic-timeline-cell.is-retime-target, .ic-timeline-cell.is-lane-drop-target").forEach(cell => {
+      cell.classList.remove("is-retime-target", "is-lane-drop-target");
+    });
+  };
+  const assignUnassignedNodeToLane = (nodeId, targetDeviceId, targetStageCol) => {
+    if (!nodeId || !targetDeviceId) return false;
+    if (guardMatchingRunOverlayEdit("assign step to phone lane")) return false;
+    const node = (state.scenario.nodes || []).find((n) => n.id === nodeId);
+    if (!node) return false;
+    if (isNodeLocked(node) || getTrackControl(targetDeviceId)?.locked) {
+      toast(LOCKED_TRACK_TOAST);
+      return false;
+    }
+    if (targetStageCol !== null && Number.isFinite(targetStageCol)) {
+      const moved = retimeTimelineNode(nodeId, targetDeviceId, targetStageCol);
+      if (moved) return true;
+    }
+    snapshotHistory();
+    if (node.kind === "blueprint") {
+      node.blueprint = node.blueprint || {};
+      node.blueprint.role_bindings = node.blueprint.role_bindings || {};
+      const firstRoleId = node.blueprint.pinned_snapshot?.roles?.[0]?.id || Object.keys(node.blueprint.role_bindings)[0] || "";
+      if (firstRoleId) {
+        node.blueprint.role_bindings[firstRoleId] = targetDeviceId;
+        if (node.blueprint.scenario_role_ids) {
+          delete node.blueprint.scenario_role_ids[firstRoleId];
+        }
+      }
+      node.device_id = targetDeviceId;
+    } else {
+      delete node.device_role_id;
+      node.device_id = targetDeviceId;
+    }
+    playSound("ui", "phone_pick");
+    renderCanvas();
+    void validateCurrentScenario(true);
+    void refreshNextCompat();
+    toast(`Assigned "${node.label}" to phone lane.`);
+    return true;
   };
   vp.addEventListener("dragstart", (e) => {
     if (e.target.closest?.("[data-retime-wait]")) {
       e.preventDefault();
+      return;
+    }
+    const unassignedCard = e.target.closest?.("[data-unassigned-drag-id]");
+    if (unassignedCard) {
+      const nid = unassignedCard.dataset.unassignedDragId || "";
+      if (!nid) return;
+      if (isNodeLockedById(nid)) {
+        e.preventDefault();
+        toast(LOCKED_TRACK_TOAST);
+        return;
+      }
+      if (isMatchingRunOverlayActive()) {
+        e.preventDefault();
+        guardMatchingRunOverlayEdit("assign step to phone lane");
+        return;
+      }
+      pointerState.draggingUnassignedNodeId = nid;
+      e.dataTransfer.setData("application/x-puma-unassigned-node", nid);
+      e.dataTransfer.setData("text/plain", nid);
+      e.dataTransfer.effectAllowed = "move";
+      unassignedCard.classList.add("is-dragging-timeline");
       return;
     }
     const card = e.target.closest?.("[data-timeline-node-id]");
@@ -482,20 +577,39 @@ export function bindBoardInteractions({
   });
   vp.addEventListener("dragend", () => {
     pointerState.draggingTimelineNodeId = "";
+    pointerState.draggingUnassignedNodeId = "";
     clearLaneHighlights();
     $$(".is-dragging-timeline").forEach(el => el.classList.remove("is-dragging-timeline"));
   });
   vp.addEventListener("dragover", (e) => {
+    const isUnassignedDrag = e.dataTransfer.types.includes("application/x-puma-unassigned-node") || Boolean(pointerState.draggingUnassignedNodeId);
+    if (isUnassignedDrag) {
+      e.preventDefault();
+      clearLaneHighlights();
+      const lane = dropLane(e);
+      const cell = e.target.closest?.("[data-phone-lane][data-stage-col]");
+      const targetDeviceId = cell?.dataset.phoneLane || lane?.dataset.phoneLane || "";
+      if (!targetDeviceId || getTrackControl(targetDeviceId)?.locked) {
+        e.dataTransfer.dropEffect = "none";
+        return;
+      }
+      lane?.classList.add("is-lane-drop-target", "is-drop-target");
+      cell?.classList.add("is-lane-drop-target", "is-retime-target");
+      e.dataTransfer.dropEffect = "move";
+      return;
+    }
     const isTimelineDrag = e.dataTransfer.types.includes("application/x-puma-timeline-node");
     if (isTimelineDrag) {
       e.preventDefault();
       clearLaneHighlights();
+      const lane = dropLane(e);
       const cell = e.target.closest?.("[data-phone-lane][data-stage-col]");
       if (!cell || getTrackControl(cell.dataset.phoneLane)?.locked) {
         e.dataTransfer.dropEffect = "none";
         return;
       }
-      cell.classList.add("is-retime-target");
+      lane?.classList.add("is-lane-drop-target");
+      cell.classList.add("is-lane-drop-target", "is-retime-target");
       e.dataTransfer.dropEffect = "move";
       return;
     }
@@ -516,7 +630,7 @@ export function bindBoardInteractions({
         e.dataTransfer.dropEffect = "none";
         return;
       }
-      lane?.classList.add("is-drop-target");
+      lane?.classList.add("is-drop-target", "is-lane-drop-target");
       e.dataTransfer.dropEffect = lane ? "copy" : "none";
       return;
     }
@@ -582,6 +696,20 @@ export function bindBoardInteractions({
       } else {
         toast("No file was opened. Drop one .portable.json plan, use the Blueprints tab, or Load to check a run ZIP.");
       }
+      return;
+    }
+    const unassignedNodeId = e.dataTransfer.getData("application/x-puma-unassigned-node") || pointerState.draggingUnassignedNodeId || "";
+    if (unassignedNodeId) {
+      e.preventDefault();
+      clearLaneHighlights();
+      $$(".is-dragging-timeline").forEach(el => el.classList.remove("is-dragging-timeline"));
+      pointerState.draggingUnassignedNodeId = "";
+      const lane = dropLane(e);
+      const cell = e.target.closest?.("[data-phone-lane][data-stage-col]");
+      const targetDeviceId = cell?.dataset.phoneLane || lane?.dataset.phoneLane || "";
+      if (!targetDeviceId) return;
+      const targetStageCol = cell ? Number(cell.dataset.stageCol) : null;
+      assignUnassignedNodeToLane(unassignedNodeId, targetDeviceId, targetStageCol);
       return;
     }
     const timelineNodeId = e.dataTransfer.getData("application/x-puma-timeline-node") || pointerState.draggingTimelineNodeId || "";
@@ -723,7 +851,7 @@ export function bindBoardInteractions({
 
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) return;
+    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen]")) return;
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) {
       return;
     }

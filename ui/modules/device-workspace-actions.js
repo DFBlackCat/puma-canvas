@@ -1,3 +1,5 @@
+import { esc, phoneDisplayName } from "/modules/text.js";
+
 export function createPhoneProfileLoader({
   $, state, devModal, api, seedDevModalDrafts, renderDeviceConfigModal,
   recomputeDevModalDirty, refreshLinkedRecipientChoices
@@ -121,6 +123,71 @@ export function createDeviceWorkspaceActions({
     const dlg = $("#device-config-modal");
     if (!dlg) return;
 
+    let crossSearchTimer = null;
+    let crossSearchSeq = 0;
+
+    async function runCrossPhoneSearch() {
+      const inp = $("#recip-cross-search");
+      const out = $("#recip-cross-results");
+      const help = $("#recip-cross-help");
+      if (!inp || !out) return;
+      const q = inp.value.trim();
+      const pkg = $("#recip-app-pkg")?.value || "";
+      const seq = ++crossSearchSeq;
+      if (!q) {
+        out.innerHTML = "";
+        if (help) help.textContent = "Matches across connected and previously known phones. Select a match to fill details below.";
+        return;
+      }
+      if (help) help.textContent = "Searching saved accounts and contacts…";
+      try {
+        const res = await api(`accounts?search_app=${encodeURIComponent(pkg)}&q=${encodeURIComponent(q)}`);
+        if (seq !== crossSearchSeq || !out.isConnected) return;
+        const rows = Array.isArray(res) ? res : (res?.matches || res?.items || res?.accounts || []);
+        if (!rows.length) {
+          out.innerHTML = "";
+          if (help) help.textContent = "No matching accounts or contacts found. You can enter details manually below.";
+          return;
+        }
+        const phoneName = (did, fallback) => {
+          const d = (state.devices || []).find((x) => x.id === did);
+          return d ? phoneDisplayName(d, state.devices) : (fallback || did || "Unknown phone");
+        };
+        out.innerHTML = rows.slice(0, 12).map((m) => {
+          const name = m.display_name || m.exact_display_name || m.name || "";
+          const ident = m.identifier || m.login_identifier || m.target_identifier || m.handle || "";
+          const did = m.source === "contact_binding"
+            ? (m.target_device_id || m.device_id || "")
+            : (m.device_id || m.target_device_id || "");
+          const acctId = m.source === "contact_binding"
+            ? (m.target_account_id || "")
+            : (m.account_id || m.id || "");
+          const devLabel = m.device_alias || m.alias || phoneName(did, m.phone_label);
+          const kindLabel = m.kind || m.source || (m.login_identifier ? "Account" : "Contact");
+          return `<button type="button" class="ic-dev-item-row" role="option" data-cross-fill="1"` +
+            ` data-fill-name="${esc(name)}"` +
+            ` data-fill-ident="${esc(ident)}"` +
+            ` data-fill-device="${esc(did)}"` +
+            ` data-fill-account="${esc(acctId)}"` +
+            ` data-fill-phone-label="${esc(devLabel)}"` +
+            ` style="width:100%;text-align:left;cursor:pointer;padding:6px 8px;background:var(--ic-surface,#fff);">` +
+            `<div class="ic-dev-item-main" style="min-width:0;">` +
+              `<div style="min-width:0;">` +
+                `<div><strong>${esc(name || ident || "Unnamed")}</strong>${ident && name ? ` <span class="ic-muted">· <code>${esc(ident)}</code></span>` : ""}</div>` +
+                `<div class="ic-muted" style="font-size:11px;">${esc(kindLabel)} · ${esc(devLabel)}</div>` +
+              `</div>` +
+            `</div>` +
+            `<span class="ic-dev-badge">Use</span>` +
+          `</button>`;
+        }).join("");
+        if (help) help.textContent = `${rows.length} match${rows.length === 1 ? "" : "es"} found across all phones. Click a match to fill details below.`;
+      } catch {
+        if (seq !== crossSearchSeq || !out.isConnected) return;
+        out.innerHTML = "";
+        if (help) help.textContent = "Could not search saved accounts right now. You can still enter details manually below.";
+      }
+    }
+
     dlg.addEventListener("close", () => {
       if (!dlg.open) devModal.loadGeneration++;
     });
@@ -226,6 +293,54 @@ export function createDeviceWorkspaceActions({
       }
       if (e.target.id === "dev-save-profile-btn") {
         await saveDeviceModalProfile(false);
+        return;
+      }
+      if (e.target.closest("[data-dev-clock-clear]")) {
+        if (!devModal.deviceId) return;
+        try {
+          await api(`devices/${encodeURIComponent(devModal.deviceId)}/clock`, {
+            timezone: "",
+            custom_time_iso: "",
+            clear: true,
+          });
+          await reloadDeviceModalWorkspace();
+          playSound("interface", "save");
+          toast("Phone clock reset to automatic (ADB observed).");
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      const crossFill = e.target.closest("[data-cross-fill]");
+      if (crossFill) {
+        const nameInp = $("#recip-name");
+        const identInp = $("#recip-ident");
+        const linkSel = $("#recip-link-phone");
+        const peerSel = $("#recip-peer-account");
+        const help = $("#recip-cross-help");
+        const out = $("#recip-cross-results");
+        const fillName = crossFill.dataset.fillName || "";
+        const fillIdent = crossFill.dataset.fillIdent || "";
+        const fillDev = crossFill.dataset.fillDevice || "";
+        const fillAcct = crossFill.dataset.fillAccount || "";
+        const fillPhoneLbl = crossFill.dataset.fillPhoneLabel || "";
+        if (nameInp && fillName) nameInp.value = fillName;
+        if (identInp) identInp.value = fillIdent;
+        if (linkSel) {
+          if (fillDev && Array.from(linkSel.options).some((opt) => opt.value === fillDev)) {
+            linkSel.value = fillDev;
+          } else if (fillDev === devModal.deviceId) {
+            linkSel.value = "";
+          }
+        }
+        if (peerSel && fillAcct && Array.from(peerSel.options).some((opt) => opt.value === fillAcct)) {
+          peerSel.value = fillAcct;
+        }
+        if (out) out.innerHTML = "";
+        if (help) {
+          help.textContent = fillPhoneLbl
+            ? `Filled from ${fillPhoneLbl}. Review the details below and select Add recipient.`
+            : "Filled from saved match. Review the details below and select Add recipient.";
+        }
+        nameInp?.focus();
         return;
       }
       const tabBtn = e.target.closest("[data-dev-tab]");
@@ -437,6 +552,11 @@ export function createDeviceWorkspaceActions({
         if (el) { el.focus(); el.setSelectionRange?.(pos, pos); }
         return;
       }
+      if (e.target.id === "recip-cross-search") {
+        if (crossSearchTimer) clearTimeout(crossSearchTimer);
+        crossSearchTimer = setTimeout(() => { void runCrossPhoneSearch(); }, 180);
+        return;
+      }
       if (e.target.dataset.phPkg !== undefined) {
         devModal.personaHandlesDraft[Number(e.target.dataset.phPkg)].pkg = e.target.value;
       } else if (e.target.dataset.phLogin !== undefined) {
@@ -500,12 +620,43 @@ export function createDeviceWorkspaceActions({
         const match = accts.find((a) => a.app_package === e.target.value);
         if (acctSel && match) acctSel.value = match.id;
         void refreshLinkedRecipientChoices();
+        if ($("#recip-cross-search")?.value?.trim()) {
+          void runCrossPhoneSearch();
+        }
+        return;
+      }
+      if (e.target.id === "recip-peer-account") {
+        const phoneId = e.target.selectedOptions?.[0]?.dataset?.phoneId || "";
+        const linkSel = $("#recip-link-phone");
+        if (linkSel && phoneId && Array.from(linkSel.options).some((opt) => opt.value === phoneId)) {
+          linkSel.value = phoneId;
+        }
         return;
       }
     });
 
     dlg.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (e.target.id === "dev-clock-form") {
+        if (!devModal.deviceId) return;
+        const fd = new FormData(e.target);
+        const tz = String(fd.get("timezone") || "").trim();
+        let customIso = String(fd.get("custom_time_iso") || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(customIso)) {
+          customIso = `${customIso}:00`;
+        }
+        try {
+          await api(`devices/${encodeURIComponent(devModal.deviceId)}/clock`, {
+            timezone: tz,
+            custom_time_iso: customIso,
+            clear: false,
+          });
+          await reloadDeviceModalWorkspace();
+          playSound("interface", "save");
+          toast("Saved phone clock & timezone settings.");
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
       if (e.target.id === "dev-acct-form") {
         const fd = new FormData(e.target);
         const acctId = String(fd.get("acct_id") || "").trim();
@@ -567,25 +718,40 @@ export function createDeviceWorkspaceActions({
       }
       if (e.target.id === "dev-recip-form") {
         const fd = new FormData(e.target);
+        const ownerAccountId = String(fd.get("owner_account_id") || "").trim();
+        if (!ownerAccountId) {
+          toast("Select an owner device account first.", true);
+          return;
+        }
         const grp = String(fd.get("group_identifier") || "").trim();
         const linked = $("#recip-peer-account")?.selectedOptions?.[0];
+        const explicitPhoneId = String(fd.get("target_device_id") || "").trim();
+        const targetDeviceId = explicitPhoneId || linked?.dataset?.phoneId || "";
+        const createTargetAccount = Boolean($("#recip-create-target-account")?.checked);
+        if (createTargetAccount && !targetDeviceId) {
+          toast("Choose a phone under 'Link to phone' to save this handle onto it.", true);
+          return;
+        }
         const payload = {
-          owner_account_id: String(fd.get("owner_account_id") || "").trim(),
+          owner_account_id: ownerAccountId,
           app_package: String(fd.get("app_package") || "").trim(),
           exact_display_name: String(fd.get("exact_display_name") || "").trim(),
           target_identifier: String(fd.get("target_identifier") || "").trim(),
           target_persona_id: String(fd.get("target_persona_id") || "").trim(),
           target_account_id: String(fd.get("target_account_id") || "").trim(),
-          target_device_id: linked?.dataset.phoneId || "",
+          target_device_id: targetDeviceId,
           group_identifier: grp,
           notes: grp,
+          ...(createTargetAccount ? { create_target_account: true } : {}),
         };
         try {
-          await api("contacts", payload);
+          await api(`accounts/${encodeURIComponent(ownerAccountId)}/contacts`, payload);
           await reloadDeviceModalWorkspace();
           scheduleValidation(20);
           playSound("interface", "save");
-          toast("Added recipient.");
+          toast(createTargetAccount
+            ? "Added recipient and requested saving the handle onto the linked phone."
+            : "Added recipient.");
         } catch (err) { toast(err.message, true); }
         return;
       }

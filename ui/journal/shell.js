@@ -108,6 +108,7 @@ export function renderShellSkeleton(mount) {
       <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Entry inspector"></aside>
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>
+    <div id="ov-modal-root" class="ov-modal-root" aria-live="polite"></div>
     <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
   return mount;
@@ -554,6 +555,7 @@ export function renderStatusBar({
   sortMode = "physical",
   recordScope = "effective_only",
   tz = "Europe/London",
+  liveClock = "",
   clockCount = 0,
   showAudit = false,
 } = {}) {
@@ -591,6 +593,7 @@ export function renderStatusBar({
       <span>Showing: ${esc(scopeText)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>
       <span>${esc(tzDisplay)}</span>
+      <span id="ov-live-clock" class="ov-live-clock" title="Current Journal reference time">${esc(liveClock)}</span>
       ${showAudit ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-flag">System events visible</span>` : ""}
       ${clockN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-warn">⚠ ${clockN} clock mismatch</span>` : ""}
       ${selN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-accent">Selected: <strong>${selN}</strong></span>` : ""}
