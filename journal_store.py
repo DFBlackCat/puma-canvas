@@ -2261,6 +2261,7 @@ def sync_from_existing_history() -> int:
                     details_obj["details"] = str(act["details"])
                 app_name = str(act.get("application") or "")
                 app_id = infer_app_id(app_name, str(act.get("app_id") or ""))
+                is_attempted_audit = isinstance(details_obj, dict) and details_obj.get("class") == "attempted_execution"
                 saved = _insert_entry_row(db, {
                     "entry_kind": kind,
                     "device_id": str(act.get("device_id") or ""),
@@ -2291,6 +2292,7 @@ def sync_from_existing_history() -> int:
                     "amendment_reason": "Backfilled session correction" if amends_id else "",
                     "recorded_at": str(act.get("recorded_at") or _now()),
                     "source_key": skey,
+                    "origin_class": "system_audit" if is_attempted_audit else _default_origin_class(kind),
                     "_skip_ledger": True,
                 })
                 id_by_source_key[skey] = saved["id"]
@@ -2579,6 +2581,7 @@ def list_entries(
     limit: int = 500,
     include_system_audit: bool = True,
     include_retracted: bool = True,
+    include_archived_epochs: bool = True,
     record_scope: str = "effective_only",
     where_clause: str = "",
     origin_class: str = "",
@@ -2619,6 +2622,13 @@ def list_entries(
             device_display_map=display_map,
             device_short_map=short_map,
         )
+        active_epoch_ids: set[str] | None = None
+        if not include_archived_epochs:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                active_epoch_ids = {str(r["id"]) for r in ep_rows if r["id"]}
+            except sqlite3.Error:
+                active_epoch_ids = None
         sessions_list = _enrich_sessions(db, hydrated)
 
     from_dt = _parse_iso(from_iso) if from_iso else None
@@ -2643,16 +2653,40 @@ def list_entries(
     kind_filter = str(entry_kind or "").strip().lower()
     origin_filter = str(origin_class or "").strip().lower()
 
+    snode_pairs = {
+        (str(it.get("scenario_run_id") or ""), str(it.get("node_id") or ""))
+        for it in hydrated
+        if str(it.get("source_key") or "").startswith("snode:")
+        and it.get("scenario_run_id")
+        and it.get("node_id")
+    }
     filtered: list[dict[str, Any]] = []
     for item in hydrated:
         if where_root_ids is not None and item["id"] not in where_root_ids:
             continue
         if not include_retracted and norm_scope != "all_including_tombstones" and item.get("effective_retracted"):
             continue
-        if not include_system_audit and (
-            item.get("effective_origin_class") == "system_audit" or item.get("entry_kind") == "lifecycle_event"
-        ):
-            continue
+        if active_epoch_ids:
+            item_ep = str(item.get("device_epoch_id") or "").strip()
+            if item_ep and item_ep not in active_epoch_ids:
+                continue
+        if not include_system_audit:
+            params_obj = item.get("effective_parameters") or item.get("parameters") or {}
+            is_attempted_class = isinstance(params_obj, dict) and params_obj.get("class") == "attempted_execution"
+            run_out_low = str(item.get("run_outcome") or "").strip().lower()
+            is_attempted_stub = is_attempted_class and (
+                run_out_low in {"", "not executed", "not_executed"}
+                or (
+                    str(item.get("source_key") or "").startswith("recact:")
+                    and (str(item.get("scenario_run_id") or ""), str(item.get("node_id") or "")) in snode_pairs
+                )
+            )
+            if (
+                item.get("effective_origin_class") == "system_audit"
+                or item.get("entry_kind") == "lifecycle_event"
+                or is_attempted_stub
+            ):
+                continue
         if origin_filter and str(item.get("effective_origin_class") or "").lower() != origin_filter:
             continue
         if has_screenshot and not _has_screenshot_ref(item):

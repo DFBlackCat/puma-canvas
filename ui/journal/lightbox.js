@@ -2325,7 +2325,19 @@ export function createEvidenceLightbox({
         .catch(() => toastCb("Could not copy log.", true));
     } else if (action === "amend") {
       const entry = currentItem()?.entry;
-      if (entry && amendCb) amendCb(entry);
+      if (entry && amendCb) {
+        const noteEl = dialogEl?.querySelector(".ov-review-note");
+        const liveNote = noteEl ? String(noteEl.value || "") : draftNote;
+        const patchedEntry = {
+          ...entry,
+          effective_note: liveNote,
+          practitioner_note: liveNote,
+        };
+        void (async () => {
+          try { await flushAutoSave(); } catch { /* ignore save error so modal still opens with live draft */ }
+          amendCb(patchedEntry);
+        })();
+      }
     } else if (action === "retract") {
       const entry = currentItem()?.entry;
       if (entry && retractCb) retractCb(entry);

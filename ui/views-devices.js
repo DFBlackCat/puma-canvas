@@ -254,7 +254,6 @@ function renderDeviceSummaryTab(ws) {
     ["Manufacturer / Model", `${safe(dev.manufacturer)} / ${safe(dev.model)}`],
     ["OS / Build / Security patch", `${safe(dev.android || dev.os_version)} / ${safe(dev.android_build)} / ${safe(dev.security_patch)}`],
     ["Connection / Transport", `${statusStamp(dev.state)} <small>${safe(dev.transport)}</small>`],
-    ["Custodian / Location", `${safe(dev.profile?.custodian)} / ${safe(dev.profile?.location)}`],
     ["Purpose", safe(dev.profile?.purpose)],
     ["Last activity", localTime(dev.last_activity_at)],
     ["Last successful run", ws.last_successful_run ? actionBtn(ws.last_successful_run.app_name + " · " + ws.last_successful_run.run_label, "open-run", ws.last_successful_run.id, "pf-btn-sm") : "None recorded"],
@@ -495,10 +494,6 @@ export function showRegisterDeviceModal() {
           <input name="primary_account" maxlength="160" placeholder="farm01@example.test"></label>
         <label class="pf-field"><span class="pf-field-label">Credential vault reference (no passwords)</span>
           <input name="vault_reference" maxlength="160" placeholder="vault://lab/pf-001"></label>
-        <label class="pf-field"><span class="pf-field-label">Custodian</span>
-          <input name="custodian" maxlength="100" placeholder="Forensic Lab A"></label>
-        <label class="pf-field"><span class="pf-field-label">Bench location</span>
-          <input name="location" maxlength="100" placeholder="Bench A / Port 1"></label>
         <label class="pf-field"><span class="pf-field-label">Purpose</span>
           <input name="purpose" maxlength="160" placeholder="Browser & messaging ground truth"></label>
       </div>
@@ -621,7 +616,7 @@ export function showEditConfigModal(deviceId, conflictState = null) {
   const dev = ws.device;
   const fieldsMap = Object.fromEntries(ws.config_fields.map((c) => [c.key, c]));
   const editableKeys = [
-    ["asset_tag", "Asset tag"], ["custodian", "Custodian"], ["location", "Test bench location"],
+    ["asset_tag", "Asset tag"],
     ["purpose", "Purpose"], ["category", "Category"], ["storage", "Storage config"],
     ["sim_config", "SIM configuration"], ["sd_card_config", "SD card configuration"],
     ["screen_lock", "Screen lock configuration"], ["developer_options", "Developer options"],

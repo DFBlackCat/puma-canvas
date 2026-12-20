@@ -172,16 +172,6 @@ export function createDeviceWorkspace({
               <input id="dev-ov-category" data-ov-field="category" type="text" maxlength="80" placeholder="Research phone" value="${esc(ov.category)}">
             </div>
           </div>
-          <div class="ic-field-row">
-            <div class="ic-field">
-              <label for="dev-ov-custodian">Custodian</label>
-              <input id="dev-ov-custodian" data-ov-field="custodian" type="text" maxlength="160" value="${esc(ov.custodian)}">
-            </div>
-            <div class="ic-field">
-              <label for="dev-ov-location">Bench location</label>
-              <input id="dev-ov-location" data-ov-field="location" type="text" maxlength="160" value="${esc(ov.location)}">
-            </div>
-          </div>
           <div class="ic-field">
             <label for="dev-ov-notes">Operational notes</label>
             <textarea id="dev-ov-notes" data-ov-field="notes" rows="2" maxlength="1200" placeholder="Non-secret bench setup notes…">${esc(ov.notes)}</textarea>
@@ -235,6 +225,46 @@ export function createDeviceWorkspace({
               <button type="button" class="ic-btn-xs" data-dev-clock-clear>Use auto (ADB)</button>
               <button type="submit" class="ic-pill ic-pill-run" data-dev-clock-save>Save clock</button>
             </div>
+          </div>
+        </form>
+
+        ${(ws.pending_version_changes || []).length ? `<div class="ic-dev-section-card" id="dev-version-changes-card">
+          <div class="ic-dev-section-head">
+            <h3>Detected app &amp; OS updates</h3>
+            <span class="ic-dev-badge ic-dev-badge-warn">${(ws.pending_version_changes || []).length} to confirm</span>
+          </div>
+          <p class="ic-muted" style="margin:0 0 8px;">Confirm when each update was installed so your Journal timeline matches the handset before extraction.</p>
+          ${(ws.pending_version_changes || []).map((vc) => {
+            const rawTs = String(vc.details?.adb_updated_at || vc.details?.observed_at || vc.created_at || "").trim();
+            const dtMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)/);
+            const dtLocalVal = dtMatch ? `${dtMatch[1]}T${dtMatch[2].length === 5 ? dtMatch[2] + ":00" : dtMatch[2]}` : "";
+            return `<div class="ic-dev-item-row" data-ver-row="${esc(vc.id)}" style="flex-direction:column;align-items:stretch;gap:8px;">
+              <div>
+                <strong>${esc(vc.title || "Update detected")}</strong>
+                ${vc.detail ? `<div class="ic-muted">${esc(vc.detail)}</div>` : ""}
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label class="ic-muted" for="ver-dt-${esc(vc.id)}" style="font-size:11.5px;">Installed at</label>
+                <input id="ver-dt-${esc(vc.id)}" type="datetime-local" step="1" data-ver-input="${esc(vc.id)}" value="${esc(dtLocalVal)}">
+                <button type="button" class="ic-btn-xs ic-btn-primary-xs" data-ver-confirm="${esc(vc.id)}">Save install date to Journal</button>
+                <button type="button" class="ic-btn-xs" data-ver-dismiss="${esc(vc.id)}">Dismiss</button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>` : ""}
+
+        <form id="dev-epoch-form" class="ic-dev-section-card">
+          <div class="ic-dev-section-head">
+            <h3>Factory wipe &amp; archive lifecycle</h3>
+            <span class="ic-dev-badge">Archive only · does not wipe phone</span>
+          </div>
+          <p class="ic-muted" style="margin:0 0 8px;">Canvas does not wipe the handset itself. After wiping or reprovisioning this phone, use this to close the current lifecycle, archive its previous logs, and start a fresh lifecycle.</p>
+          <div class="ic-field-row" style="align-items:end;">
+            <div class="ic-field" style="margin:0;">
+              <label for="dev-epoch-reason">Reason</label>
+              <input id="dev-epoch-reason" name="reason" type="text" maxlength="160" value="Factory wipe / reprovisioned" placeholder="Factory wipe / reprovisioned">
+            </div>
+            <button type="submit" class="ic-pill">Archive logs &amp; start new lifecycle</button>
           </div>
         </form>`;
     } else if (devModal.tab === "accounts") {
@@ -795,9 +825,19 @@ export function createDeviceWorkspace({
         return { pkg, login_identifier: val?.login_identifier || val?.handle || "", display_name: val?.display_name || "" };
       });
     }
+    const personaPkgSeen = new Set();
+    const personaPkgOpts = [];
+    for (const aid of (state.appIds || [])) {
+      const a = state.apps?.[aid];
+      if (a?.package && !personaPkgSeen.has(a.package)) {
+        personaPkgSeen.add(a.package);
+        personaPkgOpts.push(`<option value="${esc(a.package)}">${esc(inventoryAppName(a))}</option>`);
+      }
+    }
+    const personaPkgDatalist = `<datalist id="persona-pkg-list">${personaPkgOpts.join("")}</datalist>`;
     const handleRowsHtml = (devModal.personaHandlesDraft || []).map((h, idx) =>
       `<div class="ic-field-row" style="grid-template-columns:1fr 1fr 1fr auto;align-items:end;margin-bottom:6px;" data-per-handle-row="${idx}">` +
-        `<div class="ic-field" style="margin:0;"><label>App / package</label><input type="text" data-ph-pkg="${idx}" value="${esc(h.pkg)}" placeholder="com.whatsapp or whatsapp"></div>` +
+        `<div class="ic-field" style="margin:0;"><label>App / package</label><input type="text" list="persona-pkg-list" data-ph-pkg="${idx}" value="${esc(h.pkg)}" placeholder="com.whatsapp or whatsapp"></div>` +
         `<div class="ic-field" style="margin:0;"><label>Identifier / handle</label><input type="text" data-ph-login="${idx}" value="${esc(h.login_identifier)}" placeholder="+31600000001"></div>` +
         `<div class="ic-field" style="margin:0;"><label>Display name</label><input type="text" data-ph-disp="${idx}" value="${esc(h.display_name)}" placeholder="Alice"></div>` +
         `<button type="button" class="ic-btn-xs ic-pill-danger" data-ph-remove="${idx}" aria-label="Remove handle">×</button>` +
@@ -891,6 +931,7 @@ export function createDeviceWorkspace({
               <button type="button" class="ic-btn-xs" data-ph-add>+ Add handle</button>
             </div>
             <div id="per-handles-wrap">${handleRowsHtml || `<div class="ic-muted">No per-app handles added.</div>`}</div>
+            ${personaPkgDatalist}
           </div>
           <div class="ic-dialog-actions">
             <button type="submit" class="ic-pill ic-pill-run">${editing ? "Update persona" : "Save persona"}</button>

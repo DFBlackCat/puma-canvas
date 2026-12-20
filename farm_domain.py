@@ -22,6 +22,7 @@ ACTIVITY_TYPES = [
     ("account_login_confirmed", "Account login confirmed"),
     ("app_installed", "Application installed"),
     ("app_updated", "Application updated"),
+    ("os_updated", "OS updated"),
     ("contact_added", "Contact added"),
     ("message_sent", "Message sent"),
     ("message_received", "Message received"),
@@ -486,6 +487,16 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
     summary = {"model": details.get("model", ""), "manufacturer": details.get("manufacturer", "")}
     if selected_endpoint_observed and serial and details.get("state") == "device":
         summary["selected_endpoint_sha256"] = hashlib.sha256(serial.encode("utf-8")).hexdigest()
+    prev_snap = db.execute(
+        """SELECT os_version, os_build, security_patch
+           FROM discovery_snapshots
+           WHERE device_id = ? AND epoch_id = ?
+           ORDER BY observed_at DESC, rowid DESC LIMIT 1""",
+        (device_id, epoch_id),
+    ).fetchone()
+    new_os_ver = str(details.get("android") or "")
+    new_os_build = str(details.get("android_build") or "")
+    new_sec_patch = str(details.get("security_patch") or "")
     db.execute(
         """INSERT INTO discovery_snapshots
            (id, device_id, epoch_id, observed_at, source, connection_state, transport,
@@ -493,11 +504,51 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
            VALUES (?, ?, ?, ?, 'adb_discovery', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (f"ds-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts,
          str(details.get("state") or "unknown"), str(details.get("transport") or ""),
-         str(details.get("android") or ""), str(details.get("android_build") or ""),
-         str(details.get("api") or ""), str(details.get("security_patch") or ""),
+         new_os_ver, new_os_build,
+         str(details.get("api") or ""), new_sec_patch,
          str(details.get("locale") or ""), str(details.get("timezone") or ""),
          details.get("battery"), json.dumps(summary)),
     )
+    if prev_snap:
+        prev_os_ver = str(prev_snap["os_version"] or "").strip()
+        prev_os_build = str(prev_snap["os_build"] or "").strip()
+        prev_sec_patch = str(prev_snap["security_patch"] or "").strip()
+        os_diffs = []
+        if prev_os_ver and new_os_ver.strip() and prev_os_ver != new_os_ver.strip():
+            os_diffs.append(f"Android {prev_os_ver} → {new_os_ver.strip()}")
+        if prev_os_build and new_os_build.strip() and prev_os_build != new_os_build.strip():
+            os_diffs.append(f"build {prev_os_build} → {new_os_build.strip()}")
+        if prev_sec_patch and new_sec_patch.strip() and prev_sec_patch != new_sec_patch.strip():
+            os_diffs.append(f"security patch {prev_sec_patch} → {new_sec_patch.strip()}")
+        if os_diffs:
+            prev_label = " / ".join(x for x in (prev_os_ver, prev_sec_patch or prev_os_build) if x) or "unknown"
+            new_label = " / ".join(x for x in (new_os_ver.strip(), new_sec_patch.strip() or new_os_build.strip()) if x) or "unknown"
+            os_summary = f"OS updated ({', '.join(os_diffs)})"
+            db.execute(
+                """INSERT INTO activity_events
+                   (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
+                    source, actor, activity_type, summary, details_json)
+                   VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', 'adb_discovery', 'os_updated', ?, ?)""",
+                (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, os_summary,
+                 json.dumps({
+                     "prev_os_version": prev_os_ver,
+                     "os_version": new_os_ver.strip(),
+                     "prev_os_build": prev_os_build,
+                     "os_build": new_os_build.strip(),
+                     "prev_security_patch": prev_sec_patch,
+                     "security_patch": new_sec_patch.strip(),
+                     "observed_at": ts,
+                 })),
+            )
+            db.execute(
+                """INSERT INTO review_tasks
+                   (id, device_id, epoch_id, app_package, task_type, status, title, detail, created_at)
+                   VALUES (?, ?, ?, '', 'os_version_change', 'pending', ?, ?, ?)""",
+                (f"rt-{uuid.uuid4().hex[:12]}", device_id, epoch_id,
+                 f"OS updated: {prev_label} → {new_label}",
+                 f"Detected {', '.join(os_diffs)} during ADB scan at {ts}. Confirm when this update was installed to record it in Journal.",
+                 ts),
+            )
     _upsert_observed_config(db, device_id, epoch_id, {
         "model": details.get("model", ""),
         "manufacturer": details.get("manufacturer", ""),
@@ -563,22 +614,31 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
              compat, "review_required" if (changed_now or change) else "none", 1 if changed_now else 0),
         )
         if changed_now and pkg_name in tracked:
+            adb_updated_at = str(pkg.get("updated_at") or "").strip()
+            app_display_name = str(tracked[pkg_name] or pkg.get("name") or pkg_name)
+            prev_ver = str(prev_row["version_name"] or "")
             db.execute(
                 """INSERT INTO activity_events
                    (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
                     source, actor, activity_type, app_package, summary, details_json)
                    VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', 'adb_discovery', 'app_updated', ?, ?, ?)""",
                 (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, pkg_name,
-                 f"{tracked[pkg_name]} changed from {prev_row['version_name']} to {ver}",
-                 json.dumps({"previous_version": prev_row["version_name"], "current_version": ver})),
+                 f"{app_display_name} changed from {prev_ver} to {ver}",
+                 json.dumps({
+                     "previous_version": prev_ver,
+                     "current_version": ver,
+                     "adb_updated_at": adb_updated_at,
+                     "observed_at": ts,
+                 })),
             )
+            upd_hint = f" ADB lastUpdateTime: {adb_updated_at}." if adb_updated_at else ""
             db.execute(
                 """INSERT INTO review_tasks
                    (id, device_id, epoch_id, app_package, task_type, status, title, detail, created_at)
                    VALUES (?, ?, ?, ?, 'version_drift', 'pending', ?, ?, ?)""",
                 (f"rt-{uuid.uuid4().hex[:12]}", device_id, epoch_id, pkg_name,
-                 f"Regression review: {tracked[pkg_name]} updated to {ver}",
-                 f"Observed version changed from {prev_row['version_name']} to {ver} (compatibility: {compat}).", ts),
+                 f"App updated: {app_display_name} {prev_ver} → {ver}",
+                 f"Observed version changed from {prev_ver} to {ver} (compatibility: {compat}).{upd_hint}", ts),
             )
 
     if is_new:
@@ -1180,6 +1240,102 @@ def start_device_epoch(device_id: str, body: dict) -> dict:
         )
         _bump_version(db, "device", device_id, ts)
     return get_device_workspace(device_id, epoch_id=new_id)
+
+
+def confirm_version_change_to_journal(device_id: str, body: dict) -> dict:
+    """Resolve a pending app/OS version change task and optionally record the confirmed install date in Journal."""
+    if not isinstance(body, dict):
+        raise ValueError("Provide a JSON object.")
+    task_id = str(body.get("task_id") or "").strip()
+    if not task_id:
+        raise ValueError("Provide task_id.")
+    dismiss = bool(body.get("dismiss"))
+    installed_at_raw = str(body.get("installed_at") or "").strip()
+    note = str(body.get("note") or "").strip()
+    ts = wb.now()
+    with wb.transaction() as db:
+        row = db.execute(
+            """SELECT * FROM review_tasks
+               WHERE id = ? AND device_id = ? AND task_type IN ('version_drift', 'os_version_change')""",
+            (task_id, device_id),
+        ).fetchone()
+        if not row:
+            raise LookupError("Version change task not found for this device.")
+        task = dict(row)
+        app_info = None
+        if task.get("app_package"):
+            app_row = db.execute(
+                """SELECT app_name, previous_version, version_name, updated_at, change_detected_at
+                   FROM app_installations
+                   WHERE device_id = ? AND epoch_id = ? AND package = ?""",
+                (device_id, task.get("epoch_id") or "", task["app_package"]),
+            ).fetchone()
+            app_info = dict(app_row) if app_row else None
+        ev_details = {}
+        ev_type = "os_updated" if task["task_type"] == "os_version_change" else "app_updated"
+        ev_row = db.execute(
+            """SELECT details_json FROM activity_events
+               WHERE device_id = ? AND activity_type = ? AND app_package = ?
+               ORDER BY occurred_at DESC, rowid DESC LIMIT 1""",
+            (device_id, ev_type, task.get("app_package") or ""),
+        ).fetchone()
+        if ev_row and ev_row["details_json"]:
+            try:
+                ev_details = json.loads(ev_row["details_json"])
+            except Exception:
+                ev_details = {}
+        new_status = "dismissed" if dismiss else "resolved"
+        db.execute(
+            """UPDATE review_tasks
+               SET status = ?, resolved_at = ?, resolved_by = 'operator', resolution_note = ?
+               WHERE id = ?""",
+            (new_status, ts, note or (f"Dismissed by operator" if dismiss else f"Confirmed install date: {installed_at_raw or ts}"), task_id),
+        )
+        _bump_version(db, "device", device_id, ts)
+
+    entry = None
+    if not dismiss:
+        import journal_store
+        adb_upd = str((app_info or {}).get("updated_at") or ev_details.get("adb_updated_at") or "").strip()
+        effective_ts = installed_at_raw or adb_upd or str(task.get("created_at") or ts)
+        if task["task_type"] == "os_version_change":
+            action_label = "OS updated"
+            app_name = "Android OS"
+            params = {
+                "prev_os_version": ev_details.get("prev_os_version", ""),
+                "os_version": ev_details.get("os_version", ""),
+                "prev_os_build": ev_details.get("prev_os_build", ""),
+                "os_build": ev_details.get("os_build", ""),
+                "prev_security_patch": ev_details.get("prev_security_patch", ""),
+                "security_patch": ev_details.get("security_patch", ""),
+                "confirmed_installed_at": effective_ts,
+                "review_task_id": task_id,
+            }
+        else:
+            action_label = "App updated"
+            app_name = str((app_info or {}).get("app_name") or task.get("app_package") or "App")
+            params = {
+                "package": task.get("app_package") or "",
+                "previous_version": (app_info or {}).get("previous_version") or ev_details.get("previous_version", ""),
+                "current_version": (app_info or {}).get("version_name") or ev_details.get("current_version", ""),
+                "adb_updated_at": adb_upd,
+                "confirmed_installed_at": effective_ts,
+                "review_task_id": task_id,
+            }
+        desc = f"{task['title']} (installed {effective_ts})"
+        entry = journal_store.add_manual_entry({
+            "device_id": device_id,
+            "device_epoch_id": task.get("epoch_id") or "",
+            "app_name": app_name,
+            "app_package": task.get("app_package") or "",
+            "activity": action_label,
+            "intended_activity": desc,
+            "parameters": params,
+            "started_at": effective_ts,
+            "practitioner_outcome": "confirmed",
+            "practitioner_note": note or desc,
+        })
+    return {"ok": True, "task_id": task_id, "dismissed": dismiss, "entry": entry}
 
 
 def list_reconciliations(status: str = "pending") -> list[dict]:
@@ -2473,6 +2629,50 @@ def get_device_workspace(device_id: str, epoch_id: str = "", *, profile_only: bo
                 "SELECT * FROM discovery_snapshots WHERE device_id = ? AND epoch_id = ? ORDER BY observed_at DESC LIMIT 1",
                 (device_id, selected_ep),
             ).fetchone()
+        pending_ver_rows = db.execute(
+            """SELECT * FROM review_tasks
+               WHERE device_id = ? AND status = 'pending' AND task_type IN ('version_drift', 'os_version_change')
+               ORDER BY created_at DESC""",
+            (device_id,),
+        ).fetchall()
+        pending_version_changes = []
+        for pv in pending_ver_rows:
+            pitem = dict(pv)
+            details_map: dict = {}
+            if pitem["task_type"] == "version_drift" and pitem.get("app_package"):
+                inst_row = db.execute(
+                    """SELECT app_name, previous_version, version_name, updated_at, change_detected_at
+                       FROM app_installations
+                       WHERE device_id = ? AND epoch_id = ? AND package = ?""",
+                    (device_id, pitem.get("epoch_id") or selected_ep, pitem["app_package"]),
+                ).fetchone()
+                if inst_row:
+                    details_map.update({
+                        "app_name": inst_row["app_name"] or pitem["app_package"],
+                        "package_name": pitem["app_package"],
+                        "prev_version": inst_row["previous_version"] or "",
+                        "new_version": inst_row["version_name"] or "",
+                        "adb_updated_at": inst_row["updated_at"] or "",
+                        "observed_at": inst_row["change_detected_at"] or pitem.get("created_at") or "",
+                    })
+            ev_type = "os_updated" if pitem["task_type"] == "os_version_change" else "app_updated"
+            ev_row = db.execute(
+                """SELECT details_json, occurred_at FROM activity_events
+                   WHERE device_id = ? AND activity_type = ? AND app_package = ?
+                   ORDER BY occurred_at DESC, rowid DESC LIMIT 1""",
+                (device_id, ev_type, pitem.get("app_package") or ""),
+            ).fetchone()
+            if ev_row and ev_row["details_json"]:
+                try:
+                    ev_d = json.loads(ev_row["details_json"])
+                    for k, v in ev_d.items():
+                        details_map.setdefault(k, v)
+                    details_map.setdefault("observed_at", ev_row["occurred_at"] or pitem.get("created_at") or "")
+                except Exception:
+                    pass
+            pitem["details"] = details_map
+            pending_version_changes.append(pitem)
+
         ver_row = db.execute(
             "SELECT version FROM entity_versions WHERE entity_type = 'device' AND entity_id = ?",
             (device_id,),
@@ -2536,6 +2736,7 @@ def get_device_workspace(device_id: str, epoch_id: str = "", *, profile_only: bo
         "applications": apps,
         "recipients": recipients,
         "pending_reconciliations": pending_reconciliations,
+        "pending_version_changes": pending_version_changes,
         "profile_revision": profile_revision,
         "history": history,
     }

@@ -370,6 +370,49 @@ export function createDeviceWorkspaceActions({
         }
         return;
       }
+      const verConfirm = e.target.closest("[data-ver-confirm]");
+      if (verConfirm) {
+        if (!devModal.deviceId) return;
+        const tid = verConfirm.dataset.verConfirm;
+        const dtInput = dlg.querySelector(`[data-ver-input="${CSS.escape(tid)}"]`);
+        let installedAt = String(dtInput?.value || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(installedAt)) {
+          installedAt = `${installedAt}:00`;
+        }
+        verConfirm.disabled = true;
+        try {
+          await api(`devices/${encodeURIComponent(devModal.deviceId)}/version-changes`, {
+            task_id: tid,
+            installed_at: installedAt,
+            dismiss: false,
+          });
+          await reloadDeviceModalWorkspace();
+          playSound("interface", "save");
+          toast("Saved install date to Journal.");
+        } catch (err) {
+          toast(err.message, true);
+          if (verConfirm.isConnected) verConfirm.disabled = false;
+        }
+        return;
+      }
+      const verDismiss = e.target.closest("[data-ver-dismiss]");
+      if (verDismiss) {
+        if (!devModal.deviceId) return;
+        const tid = verDismiss.dataset.verDismiss;
+        verDismiss.disabled = true;
+        try {
+          await api(`devices/${encodeURIComponent(devModal.deviceId)}/version-changes`, {
+            task_id: tid,
+            dismiss: true,
+          });
+          await reloadDeviceModalWorkspace();
+          toast("Dismissed update notice.");
+        } catch (err) {
+          toast(err.message, true);
+          if (verDismiss.isConnected) verDismiss.disabled = false;
+        }
+        return;
+      }
       const recAssoc = e.target.closest("[data-rec-associate]");
       if (recAssoc) {
         await resolveReconciliationFromUi(recAssoc.dataset.recAssociate, "associate", recAssoc.dataset.recScope || "modal");
@@ -637,6 +680,19 @@ export function createDeviceWorkspaceActions({
 
     dlg.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (e.target.id === "dev-epoch-form") {
+        if (!devModal.deviceId) return;
+        const fd = new FormData(e.target);
+        const reason = String(fd.get("reason") || "").trim() || "Factory wipe / reprovisioned";
+        try {
+          const updatedWs = await api(`devices/${encodeURIComponent(devModal.deviceId)}/epochs`, { reason });
+          devModal.epochId = updatedWs?.active_epoch_id || "";
+          await reloadDeviceModalWorkspace({ preserveDirty: false });
+          playSound("interface", "save");
+          toast("Previous logs archived and new lifecycle started.");
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
       if (e.target.id === "dev-clock-form") {
         if (!devModal.deviceId) return;
         const fd = new FormData(e.target);

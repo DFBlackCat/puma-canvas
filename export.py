@@ -316,7 +316,6 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "", tz_name: str = "U
         ["OS / Build / Security patch", f"{dev.get('android') or dev.get('os_version') or 'Unknown'} / {dev.get('android_build') or '—'} / {dev.get('security_patch') or '—'}"],
         ["Connection status", dev.get("state", "unknown")],
         ["Selected lifecycle epoch", f"Lifecycle {sel_ep.get('epoch_number', 1)}: {sel_ep.get('label', '')}"],
-        ["Custodian / Bench location", f"{(dev.get('profile') or {}).get('custodian', '—')} / {(dev.get('profile') or {}).get('location', '—')}"],
         ["Purpose", (dev.get("profile") or {}).get("purpose", "—")],
         ["Primary account", dev.get("primary_account", "Unrecorded")],
         ["Readiness summary", ws["preflight"]["overall"]],
@@ -2115,9 +2114,11 @@ def _local_bound_to_utc_iso(raw_val: object, tz_name: str, *, is_end: bool = Fal
     return dt_utc.isoformat(timespec="milliseconds")
 
 
-def _safe_journal_stem(scope_key: str, *, device_id: str = "", scenario_run_id: str = "",
+def _safe_journal_stem(scope_key: str, *, device_id: str = "", device_count: int = 0, scenario_run_id: str = "",
                        session_id: str = "", entry_count: int = 0, from_iso: str = "", to_iso: str = "") -> str:
     if scope_key == "phone":
+        if device_count > 1:
+            return "puma-journal-phones"
         return f"puma-journal-phone-{_safe_archive_component(device_id[:16], fallback='device', max_len=24).lower()}"
     if scope_key == "run":
         return f"puma-journal-run-{_safe_archive_component(scenario_run_id.replace('srun-', '')[:16], fallback='run', max_len=24).lower()}"
@@ -2721,18 +2722,21 @@ def _collect_journal_export_context(
 
     explicit_sruns = list(dict.fromkeys([*([srun_id] if srun_id else []), *clean_srun_ids]))
     generated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    is_multi_phone = scope_key == "phone" and len(clean_dev_ids) > 1
     stem = _safe_journal_stem(
         scope_key,
         device_id=dev_id,
+        device_count=len(clean_dev_ids),
         scenario_run_id=srun_id or (explicit_sruns[0] if len(explicit_sruns) == 1 else ""),
         session_id=sess_id,
         entry_count=len(clean_ids) if clean_ids else len(raw_entries),
         from_iso=from_utc or from_iso,
         to_iso=to_utc or to_iso,
     )
+    scope_label = f"Selected phones ({len(clean_dev_ids)})" if is_multi_phone else _JOURNAL_SCOPE_LABELS[scope_key]
     return {
         "scope": scope_key,
-        "scope_label": _JOURNAL_SCOPE_LABELS[scope_key],
+        "scope_label": scope_label,
         "scope_detail": _scrub_text(scope_detail),
         "scope_params": _scrub_json_value(scope_params),
         "tz_name": canonical_tz,

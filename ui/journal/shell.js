@@ -444,6 +444,7 @@ export function renderSettingsPopover({
   const hoverPreview = Boolean(prefs?.hover_preview);
   const showAudit = Boolean(prefs?.show_system_audit);
   const showRetracted = Boolean(prefs?.show_retracted);
+  const hideArchivedEpochs = Boolean(prefs?.hide_archived_epochs);
   const hiddenCols = prefs?.hidden_columns;
 
   const tzDisplay = tzLabel || tz || timezone || "Europe/London";
@@ -523,12 +524,13 @@ export function renderSettingsPopover({
       <label class="ov-check-row"><input type="checkbox" id="ov-set-hover"${hoverPreview ? " checked" : ""}> Hover previews for evidence</label>
       <label class="ov-check-row"><input type="checkbox" id="ov-set-audit"${showAudit ? " checked" : ""}> Show system events</label>
       <label class="ov-check-row"><input type="checkbox" id="ov-set-retracted"${showRetracted ? " checked" : ""}> Show removed entries</label>
+      <label class="ov-check-row"><input type="checkbox" id="ov-set-hide-archived"${hideArchivedEpochs ? " checked" : ""}> Hide archived phone lifecycles</label>
     </div>
 
     <div class="ov-settings-sec">
       <div class="ov-settings-title-row">
         <div class="ov-settings-title">Visible columns</div>
-        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="reset-col-order">Reset order</button>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="reset-col-order">Reset columns</button>
       </div>
       <div class="ov-col-checklist">
         ${asArray(columns).map((c) => `

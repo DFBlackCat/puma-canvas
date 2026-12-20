@@ -417,6 +417,8 @@ class Handler(BaseHTTPRequestHandler):
             include_audit = raw_audit not in {"0", "false", "no"} if raw_audit else True
             raw_ret = str(query.get("include_retracted") if query.get("include_retracted") is not None else "").strip().lower()
             include_ret = raw_ret not in {"0", "false", "no"} if raw_ret else True
+            raw_arch = str(query.get("include_archived_epochs") if query.get("include_archived_epochs") is not None else "").strip().lower()
+            include_arch = raw_arch not in {"0", "false", "no"} if raw_arch else True
             has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
             raw_dids = str(query.get("device_ids") or "").strip()
             raw_srids = str(query.get("scenario_run_ids") or "").strip()
@@ -435,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit=limit,
                 include_system_audit=include_audit,
                 include_retracted=include_ret,
+                include_archived_epochs=include_arch,
                 record_scope=str(query.get("record_scope") or "effective_only"),
                 where_clause=str(query.get("where") or ""),
                 origin_class=str(query.get("origin_class") or ""),
@@ -1206,6 +1209,8 @@ class Handler(BaseHTTPRequestHandler):
                 })
             elif len(parts) == 5 and parts[4] == "epochs":
                 self._json(farm_domain.start_device_epoch(dev_id, body), 201)
+            elif len(parts) == 5 and parts[4] == "version-changes":
+                self._json(farm_domain.confirm_version_change_to_journal(dev_id, body), 201)
             elif len(parts) == 5 and parts[4] == "activities":
                 self._json(farm_domain.log_activity(dev_id, body), 201)
             elif len(parts) == 5 and parts[4] == "clock":

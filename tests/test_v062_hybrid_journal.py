@@ -1273,6 +1273,138 @@ class TestV062StaticUiInvariants(unittest.TestCase):
             finally:
                 wb.DATA = old_data
 
+    def test_cycle8d_fixes(self):
+        import tempfile
+        import export as exp_mod
+        import farm_domain
+        import journal_store
+        import workbench as wb
+
+        repo_root = Path(__file__).resolve().parent.parent
+        # 1. Custodian & Bench location inputs removed from device UI files
+        for rel in ("ui/modules/device-workspace.js", "ui/views-devices.js"):
+            src = (repo_root / rel).read_text(encoding="utf-8")
+            self.assertNotIn('data-ov-field="custodian"', src, rel)
+            self.assertNotIn('data-ov-field="location"', src, rel)
+            self.assertNotIn('name="custodian"', src, rel)
+            self.assertNotIn('name="location"', src, rel)
+            self.assertNotIn("Custodian / Location", src, rel)
+        exp_src = (repo_root / "export.py").read_text(encoding="utf-8")
+        self.assertNotIn("Custodian / Bench location", exp_src)
+
+        old_data = wb.DATA
+        with tempfile.TemporaryDirectory() as td:
+            wb.DATA = Path(td)
+            try:
+                wb.setup()
+                d1 = "c" * 64
+                d2 = "d" * 64
+                with wb.transaction() as db:
+                    for did, ser, alias in [(d1, "SER-C8D-1", "Moto Alpha"), (d2, "SER-C8D-2", "Moto Beta")]:
+                        db.execute(
+                            "INSERT OR REPLACE INTO devices (id, serial, alias, last_seen, details) VALUES (?, ?, ?, ?, ?)",
+                            (did, ser, alias, "2026-12-20T00:00:00+00:00", json.dumps({"platform": "android", "android": "13"})),
+                        )
+                        db.execute(
+                            "INSERT OR REPLACE INTO device_epochs (id, device_id, epoch_number, label, reason, started_at, is_active, os_version, os_build, security_patch, created_by) VALUES (?, ?, 1, 'Initial', 'Test', '2026-12-20T00:00:00+00:00', 1, '13', 'BUILD1', '2024-01-01', 'practitioner')",
+                            (f"ep-{did[:8]}", did),
+                        )
+                    # Seed snode + duplicate recact attempted_execution + standalone not_executed attempted_execution
+                    journal_store.ensure_schema(db)
+                    journal_store._insert_entry_row(db, {
+                        "entry_kind": "automated_action",
+                        "device_id": d1,
+                        "device_label": "Moto Alpha",
+                        "device_epoch_id": f"ep-{d1[:8]}",
+                        "scenario_run_id": "srun-test8d",
+                        "node_id": "n-1",
+                        "action_label": "Send message",
+                        "run_outcome": "uncertain",
+                        "source_key": "snode:srun-test8d:n-1:i1:r1:a1",
+                        "_skip_ledger": True,
+                    })
+                    journal_store._insert_entry_row(db, {
+                        "entry_kind": "automated_action",
+                        "device_id": d1,
+                        "device_label": "Moto Alpha",
+                        "device_epoch_id": f"ep-{d1[:8]}",
+                        "scenario_run_id": "srun-test8d",
+                        "node_id": "n-1",
+                        "action_label": "Send message",
+                        "run_outcome": "returned, unconfirmed",
+                        "parameters": {"class": "attempted_execution"},
+                        "source_key": "recact:ra-dup-1",
+                        "_skip_ledger": True,
+                    })
+                    journal_store._insert_entry_row(db, {
+                        "entry_kind": "automated_action",
+                        "device_id": d1,
+                        "device_label": "Moto Alpha",
+                        "device_epoch_id": f"ep-{d1[:8]}",
+                        "scenario_run_id": "srun-test8d",
+                        "node_id": "n-2",
+                        "action_label": "Send snap",
+                        "run_outcome": "not executed",
+                        "parameters": {"class": "attempted_execution"},
+                        "source_key": "recact:ra-notexec-2",
+                        "_skip_ledger": True,
+                    })
+
+                # 2. attempted_execution stubs hidden when include_system_audit=False, visible when True
+                clean_rows = journal_store.list_entries(include_system_audit=False)["entries"]
+                all_rows = journal_store.list_entries(include_system_audit=True)["entries"]
+                self.assertEqual(len(clean_rows), 1)
+                self.assertEqual(clean_rows[0]["source_key"], "snode:srun-test8d:n-1:i1:r1:a1")
+                self.assertEqual(len(all_rows), 3)
+
+                # 3. include_archived_epochs=False hides entries from closed epochs
+                farm_domain.start_device_epoch(d1, {"reason": "Factory wipe / test"})
+                after_wipe_all = journal_store.list_entries(include_system_audit=False, include_archived_epochs=True)["entries"]
+                after_wipe_active = journal_store.list_entries(include_system_audit=False, include_archived_epochs=False)["entries"]
+                self.assertEqual(len(after_wipe_all), 1)
+                self.assertEqual(len(after_wipe_active), 0)
+
+                # 4. OS update detection + confirm_version_change_to_journal writes confirmed Journal entry
+                with wb.transaction() as db:
+                    farm_domain.record_discovery_for_device(db, d2, "SER-C8D-2", {
+                        "state": "device",
+                        "transport": "USB ADB",
+                        "android": "13",
+                        "android_build": "T1S1",
+                        "security_patch": "2024-01-01",
+                        "packages": [],
+                    }, "2026-12-20T00:01:00+00:00", {})
+                    farm_domain.record_discovery_for_device(db, d2, "SER-C8D-2", {
+                        "state": "device",
+                        "transport": "USB ADB",
+                        "android": "14",
+                        "android_build": "U2S1",
+                        "security_patch": "2025-02-01",
+                        "packages": [],
+                    }, "2026-12-20T00:02:00+00:00", {})
+                ws2 = farm_domain.get_device_workspace(d2)
+                pending = ws2.get("pending_version_changes") or []
+                os_tasks = [p for p in pending if p["task_type"] == "os_version_change"]
+                self.assertEqual(len(os_tasks), 1)
+                res = farm_domain.confirm_version_change_to_journal(d2, {
+                    "task_id": os_tasks[0]["id"],
+                    "installed_at": "2026-12-19T09:15:00+00:00",
+                    "note": "Verified on handset settings",
+                })
+                self.assertTrue(res["ok"])
+                self.assertFalse(res["dismissed"])
+                self.assertEqual(res["entry"]["practitioner_outcome"], "confirmed")
+                self.assertEqual(res["entry"]["started_at"], "2026-12-19T09:15:00+00:00")
+                ws2_after = farm_domain.get_device_workspace(d2)
+                self.assertEqual(len([p for p in (ws2_after.get("pending_version_changes") or []) if p["task_type"] == "os_version_change"]), 0)
+
+                # 5. Multi-phone export uses "Selected phones (2)" and stem "puma-journal-phones"
+                ctx = exp_mod._collect_journal_export_context(scope="phone", device_ids=[d1, d2], tz_name="Europe/London")
+                self.assertEqual(ctx["scope_label"], "Selected phones (2)")
+                self.assertEqual(ctx["stem"], "puma-journal-phones")
+            finally:
+                wb.DATA = old_data
+
 
 if __name__ == "__main__":
     unittest.main()

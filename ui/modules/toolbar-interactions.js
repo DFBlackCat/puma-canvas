@@ -231,6 +231,7 @@ export function bindToolbarInteractions({
       state.defaultDeviceId = pickBtn.dataset.pickDevice;
       closePhones(true);
       renderDeviceControl();
+      renderCanvas();
     }
   });
   const discover = $("#discover-btn");

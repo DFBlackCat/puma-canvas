@@ -457,6 +457,7 @@ export function createJournalWorkspace({
       hover_preview: localPrefs.hover_preview !== false,
       show_system_audit: Boolean(localPrefs.show_system_audit),
       show_retracted: localPrefs.show_retracted !== false,
+      hide_archived_epochs: Boolean(localPrefs.hide_archived_epochs),
       hidden_columns: new Set(hiddenColsInitial),
       column_order: colOrderInitial,
       column_widths_by_density: (localPrefs.column_widths_by_density && typeof localPrefs.column_widths_by_density === "object") ? localPrefs.column_widths_by_density : { clean: {}, detailed: {}, technical: {} },
@@ -824,6 +825,7 @@ export function createJournalWorkspace({
       ...currentPrefsPayload(),
       tree_open: Boolean(jState.treeOpen),
       show_retracted: Boolean(jState.prefs.show_retracted),
+      hide_archived_epochs: Boolean(jState.prefs.hide_archived_epochs),
       column_widths_by_density: jState.prefs.column_widths_by_density,
     });
     clearTimeout(prefsTimer);
@@ -1251,6 +1253,7 @@ export function createJournalWorkspace({
         qs.set("sort_mode", jState.prefs.sort_mode);
         qs.set("include_system_audit", jState.prefs.show_system_audit ? "1" : "0");
         qs.set("include_retracted", (jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones") ? "1" : "0");
+        qs.set("include_archived_epochs", jState.prefs.hide_archived_epochs ? "0" : "1");
         data = await api(`journal?${qs.toString()}`);
         if (mySeq !== journalReqSeq) return;
         jState.queryMeta = null;
@@ -1802,7 +1805,12 @@ export function createJournalWorkspace({
         onAmendRequested: (entry) => {
           if (entry?.id) {
             jState.focusedEntryId = entry.id;
-            openModal({ type: "amend", entryId: entry.id });
+            const latestNote = entry.effective_note ?? entry.practitioner_note;
+            openModal({
+              type: "amend",
+              entryId: entry.id,
+              ...(typeof latestNote === "string" ? { initialNote: latestNote } : {}),
+            });
           }
         },
         onRetractRequested: (entry) => {
@@ -2241,7 +2249,7 @@ export function createJournalWorkspace({
             </div>
             <div class="ov-filters-checklist" id="ov-exp-runs">
               <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-run-all="1"${jState.runs.length && ec.scenario_run_ids.size === jState.runs.length ? " checked" : ""}><span class="ov-filters-opt-label">All runs</span></label>
-              ${jState.runs.map((r) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-run="${esc(r.id)}"${ec.scenario_run_ids.has(r.id) ? " checked" : ""}><span class="ov-filters-opt-label">${esc(r.scenario_name || r.id)}</span></label>`).join("") || `<div class="ov-tree-empty">No scenario runs yet.</div>`}
+              ${jState.runs.map((r) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-run="${esc(r.id)}"${ec.scenario_run_ids.has(r.id) ? " checked" : ""}><span class="ov-filters-opt-label">${esc(`${r.scenario_name || r.id} · ${String(r.id).slice(0, 12)}${r.started_at ? " · " + formatPractitionerTimestamp(r.started_at, getDisplayTimezone()) : ""}`)}</span></label>`).join("") || `<div class="ov-tree-empty">No scenario runs yet.</div>`}
             </div>
           </div>
         ` : ec.scope === "session" ? `
@@ -2399,6 +2407,10 @@ export function createJournalWorkspace({
           void loadJournal();
         } else if (t.id === "ov-set-retracted") {
           jState.prefs.show_retracted = Boolean(t.checked);
+          schedulePersistPrefs();
+          void loadJournal();
+        } else if (t.id === "ov-set-hide-archived") {
+          jState.prefs.hide_archived_epochs = Boolean(t.checked);
           schedulePersistPrefs();
           void loadJournal();
         } else if (t.dataset?.ovColToggle) {
@@ -2740,7 +2752,7 @@ export function createJournalWorkspace({
           </div>
           <div class="ov-form-field is-full">
             <label for="ov-am-note">Notes</label>
-            <textarea class="ov-textarea" id="ov-am-note" name="note">${esc(entry ? effNote(entry) : "")}</textarea>
+            <textarea class="ov-textarea" id="ov-am-note" name="note">${esc(typeof m.initialNote === "string" ? m.initialNote : (entry ? effNote(entry) : ""))}</textarea>
           </div>
           <div class="ov-form-field is-full">
             <label for="ov-manual-files">Attach additional evidence files</label>

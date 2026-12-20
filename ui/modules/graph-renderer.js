@@ -1258,7 +1258,7 @@ export function createGraphRenderer({
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
         badgesHtml +
         `<strong>${esc(n.label)}</strong>` +
-        `<span class="ic-projection-meta"><span class="ic-proj-phone-dot" style="background:${phoneColor}" aria-hidden="true"></span>${esc([app, device].filter(Boolean).join(" · "))}</span>` +
+        `<span class="ic-projection-meta"><span class="ic-proj-phone-dot" style="background:${phoneColor}" aria-hidden="true"></span>${esc([app, shortLabels.get(laneId) || device].filter(Boolean).join(" · "))}</span>` +
         (payload ? `<span class="ic-projection-payload">${esc(payload)}</span>` : "") +
         exec.rowHtml +
         sliverHtml +
