@@ -829,6 +829,21 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         registry_rules=reg_snap.get("rules"),
         cancel_check=require_owned_transport if supervised else None,
     )
+    try:
+        from contextlib import ExitStack, nullcontext
+        from puma_canvas.compatibility.adapters import apply_runtime_adapters as _apply_runtime_adapters
+    except Exception:
+        from contextlib import ExitStack, nullcontext
+        _apply_runtime_adapters = None
+    try:
+        from puma_canvas.compatibility.diagnostics import diagnose_failure as _diagnose_failure
+    except Exception:
+        _diagnose_failure = None
+
+    adapter_applied: list[str] = []
+    adapter_ctx_obj = None
+    adapter_stack = ExitStack()
+    metadata["compatibility_adapters_applied"] = adapter_applied
     total = len(config["steps"])
     try:
         if supervised and ledger is None:
@@ -843,6 +858,28 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             if ledger:
                 ledger.append("driver_preparation_started", {"intended_action_attempted": False})
                 ledger.write_manifest()
+            if _apply_runtime_adapters is not None:
+                adapter_ctx_obj = adapter_stack.enter_context(
+                    _apply_runtime_adapters(
+                        config["id"],
+                        os_version=str(android or ""),
+                        app_version=str(version or ""),
+                        locale=str(config.get("device_locale") or ""),
+                        environment_kind=str(config.get("environment_kind") or "unknown"),
+                        allow_fre_dismiss=bool(config.get("allow_fre_dismiss", False)),
+                    )
+                )
+                adapter_applied[:] = list(getattr(adapter_ctx_obj, "applied_adapter_ids", None) or [])
+                metadata["compatibility_adapters_applied"] = list(adapter_applied)
+                if ledger and adapter_applied:
+                    ledger.append("compatibility_adapters_applied", {
+                        "app_id": config["id"],
+                        "os_version": str(android or ""),
+                        "app_version": str(version or ""),
+                        "adapters_applied": list(adapter_applied),
+                    })
+            else:
+                adapter_stack.enter_context(nullcontext(None))
             app = cls(device, appium_server=config["appium"], **session)
             if owned_dispatch:
                 driver = _remote(app)
@@ -892,10 +929,24 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
                 "observation_code": reason, "retry_eligible": False,
                 "reconciliation_reason": reason,
+                "compatibility_adapters_applied": list(adapter_applied),
                 "diagnostics": {"exception_type": type(err).__name__, "exception_message": detail,
                                 "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
-                                "reconciliation_reason": reason, "retry_eligible": False},
+                                "reconciliation_reason": reason, "retry_eligible": False,
+                                "compatibility_adapters_applied": list(adapter_applied)},
             }
+            if _diagnose_failure is not None and "unknown state, cannot recover" in detail.lower():
+                _ds_diag = _diagnose_failure(
+                    app_id=config["id"],
+                    error_text=detail,
+                    os_version=str(android or ""),
+                    installed_version=str(version or ""),
+                    reference_version=str(config.get("version") or ""),
+                    manufacturer=str(config.get("device_manufacturer") or ""),
+                    locale=str(config.get("device_locale") or ""),
+                ).to_dict()
+                row["compatibility_diagnostic"] = _ds_diag
+                row["diagnostics"]["compatibility_diagnostic"] = _ds_diag
             scenarios["driver-start"] = row
             _write_report(output, metadata, scenarios)
             if ledger:
@@ -977,6 +1028,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "retry_eligible": False,
                 "reconciliation_reason": "",
                 "interruptions": step_interruptions,
+                "compatibility_adapters_applied": list(adapter_applied),
             }
             scenarios[name] = row
             if ledger:
@@ -1163,6 +1215,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     )
 
                 ui_xml = ""
+                raw_xml = ""
                 if app is not None and not supervised:
                     ui_t0 = time.monotonic()
                     try:
@@ -1173,6 +1226,23 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         logging.debug("UI XML snapshot capture skipped for %s: %s", name, exc)
                     ui_xml_elapsed += time.monotonic() - ui_t0
                 tb_excerpt = _redact_text(traceback.format_exc()[-2500:])
+                compat_diag = None
+                if _diagnose_failure is not None and (
+                    "unknown state, cannot recover" in exc_msg.lower()
+                    or "unknown state, cannot recover" in appium_err.lower()
+                ):
+                    compat_diag = _diagnose_failure(
+                        app_id=config["id"],
+                        error_text=exc_msg,
+                        page_source=raw_xml or ui_xml,
+                        os_version=str(android or ""),
+                        installed_version=str(version or ""),
+                        reference_version=str(config.get("version") or ""),
+                        manufacturer=str(config.get("device_manufacturer") or ""),
+                        locale=str(config.get("device_locale") or ""),
+                        expected_state=str(row.get("predicted_entry_state") or ""),
+                        actual_state=",".join(obs_states),
+                    ).to_dict()
                 row.update(
                     status=status_val,
                     outcome_status=outcome_st,
@@ -1181,6 +1251,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     observation_code=(f"{exc_type}: {exc_msg}" if exc_msg else exc_type)[:180],
                     error=f"{exc_type}: {exc_msg}",
                     pending_interruption=controller.last_pending_interruption,
+                    compatibility_adapters_applied=list(adapter_applied),
+                    **({"compatibility_diagnostic": compat_diag} if compat_diag is not None else {}),
                     diagnostics={
                         "exception_type": exc_type,
                         "exception_message": exc_msg,
@@ -1202,6 +1274,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         "interruptions": list(step_interruptions),
                         "pending_interruption": controller.last_pending_interruption,
                         "ui_hierarchy_xml": ui_xml,
+                        "compatibility_adapters_applied": list(adapter_applied),
+                        **({"compatibility_diagnostic": compat_diag} if compat_diag is not None else {}),
                     },
                 )
             finally:
@@ -1230,13 +1304,17 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     row["diagnostics"]["timing"] = dict(row["timing"])
                 _write_report(output, metadata, scenarios)
                 if ledger:
-                    ledger.append("outcome_reconciled", {
+                    reconcile_ev = {
                         "step": name, "status": row["status"], "execution_stage": row["execution_stage"],
                         "outcome_status": row["outcome_status"], "retry_eligible": row["retry_eligible"],
                         "reconciliation_reason": row["reconciliation_reason"],
                         "observed_states": row["observed_states"], "duration_ms": row["duration_ms"],
                         "timing": row["timing"],
-                    })
+                        "compatibility_adapters_applied": list(adapter_applied),
+                    }
+                    if isinstance(row.get("compatibility_diagnostic"), dict):
+                        reconcile_ev["compatibility_diagnostic"] = row["compatibility_diagnostic"]
+                    ledger.append("outcome_reconciled", reconcile_ev)
                     ledger.write_manifest()
             if row["status"] in {"FAIL", "INCONCLUSIVE"} and row.get("outcome_status") in {"uncertain_outcome", "interruption_blocked", "cancelled", "pre_activity_not_started"}:
                 print(f"Stopped after {row['outcome_status']}.", flush=True)
@@ -1256,6 +1334,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         ))
         return 0
     finally:
+        try:
+            adapter_stack.close()
+        except Exception as exc:
+            logging.warning("Compatibility adapter restore encountered error: %s", type(exc).__name__)
         root_logger.removeHandler(gtl_handler)
         try:
             gtl_handler.close()

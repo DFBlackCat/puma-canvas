@@ -32,7 +32,9 @@ import journal_store
 import location_provider
 import presentation_catalog
 from puma_canvas.app_artwork import read_asset as read_app_artwork
+from puma_canvas import farm_routes
 from puma_canvas import farm_service
+from puma_canvas import synthetic_studio
 from puma_canvas import timezones as canvas_tz
 
 import preview_seed
@@ -91,6 +93,7 @@ SERVE = {
     "/modules/trace-inspector.js": ("modules/trace-inspector.js", "text/javascript"),
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
+    "/modules/synthetic-drawer.js": ("modules/synthetic-drawer.js", "text/javascript"),
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
@@ -456,6 +459,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"snapshots": farm_service.list_snapshots(dev_id, limit=limit)})
             return
 
+        if farm_routes.handle_get(self, route, query):
+            return
+
+        if route.startswith("/api/synthetic-studio/"):
+            status, payload, ctype = synthetic_studio.handle_synthetic_studio_route(
+                "GET",
+                route,
+                query=query,
+                output_root=wb.DATA / "synthetic_studio",
+                import_fn=scenario_engine.import_synthetic_bundle,
+            )
+            if isinstance(payload, (bytes, bytearray)):
+                self._send(bytes(payload), ctype, status)
+            else:
+                self._json(payload, status)
+            return
+
         if route == "/api/journal/summary":
             self._json(journal_store.get_summary())
             return
@@ -501,6 +521,10 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/journal":
             raw_limit = query.get("limit")
             limit = 500 if raw_limit in (None, "") else int(raw_limit)
+            raw_offset = query.get("offset")
+            offset = 0 if raw_offset in (None, "") else max(0, int(raw_offset))
+            raw_max_seq = query.get("max_seq")
+            max_seq = None if raw_max_seq in (None, "") else max(0, int(raw_max_seq))
             include_am = str(query.get("include_amendments") or "").strip().lower() in {"1", "true", "yes"}
             raw_audit = str(query.get("include_system_audit") if query.get("include_system_audit") is not None else "").strip().lower()
             include_audit = raw_audit not in {"0", "false", "no"} if raw_audit else True
@@ -511,19 +535,40 @@ class Handler(BaseHTTPRequestHandler):
             has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
             raw_dids = str(query.get("device_ids") or "").strip()
             raw_srids = str(query.get("scenario_run_ids") or "").strip()
+            raw_aids = str(query.get("app_ids") or "").strip()
+            raw_outs = str(query.get("outcomes") or "").strip()
+            raw_cf = str(query.get("col_filters") or "").strip()
+            col_filters_obj = None
+            if raw_cf:
+                try:
+                    parsed_cf = json.loads(raw_cf)
+                    if isinstance(parsed_cf, dict):
+                        col_filters_obj = parsed_cf
+                except ValueError as err:
+                    raise ValueError(f"Invalid col_filters JSON: {err}") from err
             self._json(journal_store.list_entries(
                 device_id=str(query.get("device_id") or ""),
                 device_ids=[x.strip() for x in raw_dids.split(",") if x.strip()] if raw_dids else None,
                 scenario_run_id=str(query.get("scenario_run_id") or ""),
                 scenario_run_ids=[x.strip() for x in raw_srids.split(",") if x.strip()] if raw_srids else None,
                 session_id=str(query.get("session_id") or ""),
+                app_id=str(query.get("app_id") or ""),
+                app_ids=[x.strip() for x in raw_aids.split(",") if x.strip()] if raw_aids else None,
                 from_iso=str(query.get("from") or ""),
                 to_iso=str(query.get("to") or ""),
                 outcome=str(query.get("outcome") or ""),
+                outcomes=[x.strip() for x in raw_outs.split(",") if x.strip()] if raw_outs else None,
+                triage=str(query.get("triage") or ""),
+                evidence_mode=str(query.get("evidence_mode") or ""),
+                col_filters=col_filters_obj,
                 entry_kind=str(query.get("entry_kind") or ""),
                 search=str(query.get("search") or ""),
                 include_amendments=include_am,
                 limit=limit,
+                offset=offset,
+                sort_col=str(query.get("sort_col") or ""),
+                sort_dir=str(query.get("sort_dir") or ""),
+                max_seq=max_seq,
                 include_system_audit=include_audit,
                 include_retracted=include_ret,
                 include_archived_epochs=include_arch,
@@ -1801,6 +1846,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif route == "/api/synthetic/import-bundle":
             self._json(scenario_engine.import_synthetic_bundle(body), 201)
+        elif route.startswith("/api/synthetic-studio/"):
+            if self.server.preview and route in {"/api/synthetic-studio/provision", "/api/synthetic-studio/remove"}:
+                raise PermissionError("Controlled provisioning is disabled in demonstration mode.")
+            status, payload, ctype = synthetic_studio.handle_synthetic_studio_route(
+                "POST",
+                route,
+                body,
+                query=query,
+                output_root=wb.DATA / "synthetic_studio",
+                import_fn=scenario_engine.import_synthetic_bundle,
+            )
+            if isinstance(payload, (bytes, bytearray)):
+                self._send(bytes(payload), ctype, status)
+            else:
+                self._json(payload, status)
+        elif farm_routes.handle_post(self, route, body):
+            return
         elif route == "/api/scenarios/unlink-blueprint":
             self._json(scenario_engine.unlink_blueprint_node(
                 body.get("scenario") or body,
@@ -2148,6 +2210,7 @@ class Handler(BaseHTTPRequestHandler):
                 col_filters=_opt_dict(body.get("col_filters"), "col_filters"),
                 active_filters=_opt_dict(body.get("active_filters"), "active_filters"),
                 sort_mode=_opt_str(body.get("sort_mode")) or "physical",
+                evidence_mode=_opt_str(body.get("evidence_mode")),
             )
             receipt = None
             if isinstance(req_formats, list) and any(

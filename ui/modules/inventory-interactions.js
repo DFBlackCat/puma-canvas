@@ -7,6 +7,7 @@ export function bindInventoryInteractions({
   findSmartSnapAnchor = () => null,
   resolveSmartSnapPlacement = (_item, pt) => ({ x: pt.x, y: pt.y, connectFromId: "", snapped: false, anchor: null, incompatibleReason: "" }),
   revealEditedNode = () => {},
+  onOpenSyntheticStudio = () => {},
   spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast
 }) {
   function resolveLaneSnapArgs() {
@@ -89,6 +90,7 @@ export function bindInventoryInteractions({
   });
   $("#new-book-btn")?.addEventListener("click", () => openBookModal(null, { parentBookId: state.currentBookId || "" }));
   $("#bp-import-btn")?.addEventListener("click", openImportBlueprintModal);
+  $("#bp-synthetic-btn")?.addEventListener("click", () => onOpenSyntheticStudio?.());
   $("#save-bp-btn")?.addEventListener("click", openSaveBlueprintModal);
   setInventoryOpen(true);
   $("#inventory-toggle").addEventListener("click", () => setInventoryOpen($("#inventory").hidden));

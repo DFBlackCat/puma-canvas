@@ -192,7 +192,7 @@ function resolveTheme() {
 
 export function createFarmWorkspace({
   $, state, api, esc = defaultEsc, toast,
-  onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned,
+  onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned, onOpenSyntheticStudio,
 }) {
   const fState = {
     opened: false,
@@ -1094,6 +1094,7 @@ export function createFarmWorkspace({
         </div>
         <span class="fm-status-line">${esc(renderStatusLine())}</span>
         <div class="fm-topbar-right">
+          ${onOpenSyntheticStudio ? `<button type="button" class="fm-btn" data-fm-open-synthetic>Synthetic Studio</button>` : ""}
           <button type="button" class="fm-btn" data-fm-refresh>Refresh</button>
           <button type="button" class="fm-btn fm-btn-primary" data-fm-open-register>+ Register device</button>
         </div>
@@ -1390,6 +1391,10 @@ export function createFarmWorkspace({
           }
           return;
         }
+        if (btn.dataset.fmOpenSynthetic !== undefined) {
+          onOpenSyntheticStudio?.();
+          return;
+        }
         if (btn.dataset.fmOpenRegister !== undefined) {
           fState.registerOpen = !fState.registerOpen;
           render();
@@ -1675,5 +1680,5 @@ export function createFarmWorkspace({
     }
   }
 
-  return { open, close, syncTheme };
+  return { open, close, syncTheme, getDevices: () => fState.devices };
 }

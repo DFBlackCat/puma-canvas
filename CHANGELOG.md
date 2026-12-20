@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.0-beta.3 — 2026-12-20
+
+Ecosystem integration release merging `0.7.0-beta.4` Journal correctness and 100k-row scalability with **PUMA Farm** compatibility adapters, diagnostics, **Synthetic Studio**, and controlled disposable provisioning.
+
+### Compatibility Adapters, Diagnostics & Farm Completeness
+- **In-memory runtime compatibility adapters (`puma_canvas/compatibility/adapters.py`):** Non-invasive, unconditionally restored patches (zero modifications to third-party `puma/` files) covering Android 15 Settings (`search_action_bar_title` / `search_bar_title`, `Display & touch` / `Display` scrolling both directions, and `BRIGHTNESS_SLIDER` `com.android.systemui:id/slider` verification), Chrome `124.0.6367.219` (FRE detection with virtual-only opt-in dismissal, EEA ad-privacy popup handler preferring `no_button` / `'No thanks'` over `ack_button` / `'Turn it on'`, and Tab Overview XPath compatibility notes), and Google Maps `11.129.0103` (locale diagnostics plus `"Make it your map"` → `Button[@text="SKIP"]` onboarding note).
+- **Nine-category failure diagnostics & seven-state honesty matrix:** Wired `action_runner.py` to record `compatibility_adapters_applied` in `results.json` and the append-only ledger, attach plain-English `compatibility_diagnostic` summaries on `"Unknown state, cannot recover"` failures, and surface Farm compatibility readiness warnings in Canvas validation without weakening fail-closed physical handset transport or pledge guards.
+- **Farm HTTP routes & operations (`puma_canvas/farm_routes.py`):** Mounted compatibility matrix, record, readiness, local APK installation, and ADB reconnect endpoints in `server.py` (with Demo mode mutations disabled).
+
+### Synthetic Studio & Controlled Disposable Provisioning
+- **Offline Synthetic Studio (`puma_canvas/synthetic_studio.py`, `ui/modules/synthetic-drawer.js`):** Mounted `/api/synthetic-studio/*` in `server.py`, allowlisted `/modules/synthetic-drawer.js` with `X-PUMA-Token` authentication, and added **Synthetic Studio** entry buttons inside **Blueprints** and **Farm** opening the modal drawer without adding a fourth primary workspace tab.
+- **Merged `0.7.0-beta.4` Journal & Export improvements:** Preserved full server-side search/pagination, SQL planner fixes, bounded timezone caching, and streaming XLSX/temp-file ZIP exports.
+- **Packaging & upstream patches:** Updated `Install-PUMA-Canvas-Native.ps1`, `Review-PUMA-Canvas-Install.ps1`, and `pyproject.toml` for all new `0.8.0-beta.3` modules and `docs/upstream_contributions/*`.
+
+## 0.7.0-beta.4 — 2026-12-20
+
+Journal correctness, full-dataset server-side search/pagination, SQL planner fixes, bounded timezone caching, and streaming exports.
+
+### Journal Correctness & Server-Side Search / Pagination
+- **Resolved the 500-row client-side search ceiling:** Moved search, filtering (device, app, session, scenario run, execution outcome, practitioner verdict, triage, evidence availability, date range, column filters, `include_system_audit`, `include_retracted`, `include_archived_epochs`, `record_scope`), deterministic sorting (`started_at`/`occurred_at_us`, `seq`, `id`), and pagination (`limit`, `offset`, snapshot-pinned `max_seq`) server-side in `journal_store.py`, `journal_query.py`, `server.py`, and `ui/modules/journal-workspace.js`.
+- **Snapshot-pinned pagination & honest status banners:** Added `ov-pagination-bar` showing exact matching and total counts across the full dataset, server-computed summaries across both `GET /api/journal` and `POST /api/journal/query`, distinct `known_apps` across the whole dataset, snapshot-pinned `max_seq` paging for duplicate-free pagination during live recording, explicit error banners on backend failure (never masquerading as zero matches), and a unified `"page"` export scope alongside `"filtered"`, `"selected"`, and `"all_phones"`.
+
+### Database Planner & Streaming Exports
+- **SQL fast path & planner fixes:** Enabled `include_system_audit=False` (including exact `attempted_execution` stub exclusion), date bounds, archived-epoch filtering, and offset pagination on the SQL fast path; fixed the `manual_amend_cnt` `idx_journal_entries_kind_retracted` planner trap with unary `+entry_kind` (forcing PK lookup even without `ANALYZE`); replaced `get_summary()` full Python hydration with pure SQL aggregation; removed duplicate `list_entries(limit=0)` in `export.py` via `journal_store.count_entries()`.
+- **Bounded timezone caching:** Added `@lru_cache(maxsize=256)` to `puma_canvas.timezones._resolve_zoneinfo`, eliminating repeated uncached `ZoneInfo` / `importlib` filesystem lookups on Windows without `tzdata` while preserving exact historical/DST semantics.
+- **Streaming XLSX & temp-file ZIP assembly:** Switched `journal.xlsx` export to streaming `xlsxwriter(constant_memory=True)` with reused format objects, literal-string formula-injection protection, preserved leading zeros/Unicode/multiline content, and transparent disclosure on `Overview` when cells exceed Excel's 32,767-character limit (full text remains in CSV/JSONL/HTML/ZIP). Temp-file ZIP assembly ensures failed exports never emit partial archives.
+
 ## 0.7.0-beta.3 — 2026-12-20
 
 End-to-end runtime integration release connecting every `0.7.0` seam across live HTTP routes, execution runtime, Journal persistence, and exports.

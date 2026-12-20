@@ -6,7 +6,9 @@ import html
 import io
 import json
 import mimetypes
+import os
 import re
+import tempfile
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -57,11 +59,24 @@ _KV_SECRET_RE = re.compile(
 
 
 def _scrub_text(value: object) -> str:
-    text = str(value or "")
-    if _KV_SECRET_RE.search(text) or "BEGIN PRIVATE KEY" in text or "BEGIN RSA PRIVATE KEY" in text:
+    if value is None or value == "":
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    if not text:
+        return ""
+    has_sep = (":" in text) or ("=" in text)
+    has_slash = ("\\" in text) or ("/" in text)
+    if not has_sep and not has_slash:
+        if " " not in text:
+            return text
+        if "bearer" not in text.lower() and "PRIVATE KEY" not in text:
+            return text
+    if (has_sep and _KV_SECRET_RE.search(text)) or ("PRIVATE KEY" in text and ("BEGIN PRIVATE KEY" in text or "BEGIN RSA PRIVATE KEY" in text)):
         return "[REDACTED]"
-    text = _BEARER_HEADER_RE.sub("Bearer [REDACTED]", text)
-    text = _HOST_PATH_RE.sub("[PATH_REDACTED]", text)
+    if "bearer" in text.lower():
+        text = _BEARER_HEADER_RE.sub("Bearer [REDACTED]", text)
+    if has_slash:
+        text = _HOST_PATH_RE.sub("[PATH_REDACTED]", text)
     return text
 
 
@@ -404,10 +419,17 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "", tz_name: str = "U
 
 
 _FORMULA_PREFIX_RE = re.compile(r"^[\s\u0009\u000a\u000d]*(?:[=+\-@]|[\uff1d\uff0b\uff0d\uff20])")
+_NEWLINE_RE = re.compile(r"\r\n|\r|\n")
+_SAFE_FIRST_SKIP = frozenset("=+-@\t\r\n \uff1d\uff0b\uff0d\uff20")
 
 
 def _sanitize_formula_text(value: object) -> object:
     if not isinstance(value, str):
+        return value
+    if not value:
+        return value
+    ch = value[0]
+    if ch.isascii() and ch not in _SAFE_FIRST_SKIP:
         return value
     return ("'" + value) if _FORMULA_PREFIX_RE.match(value) else value
 
@@ -422,8 +444,11 @@ _CSV_TIMESTAMP_KEYS = frozenset({
 
 
 def _clean_csv_text(value: object) -> str:
-    text = str(value or "")
-    text = re.sub(r"\r\n|\r|\n", " | ", text)
+    if value is None or value == "":
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    if "\n" in text or "\r" in text:
+        text = _NEWLINE_RE.sub(" | ", text)
     return _sanitize_formula_text(text)
 
 
@@ -1944,19 +1969,29 @@ def _integrity_notes_bytes(ctx: dict) -> bytes | None:
 
 
 def _write_deterministic_zip(entries: list[tuple[str, bytes]]) -> bytes:
-    """Write a ZIP archive with safe POSIX paths and SHA256SUMS.txt covering every file."""
-    buf = io.BytesIO()
-    sha_lines: list[str] = []
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for arc_path, payload in sorted(entries, key=lambda pair: pair[0]):
-            clean_arc = arc_path.replace("\\", "/").lstrip("/")
-            if ".." in clean_arc.split("/") or ":" in clean_arc:
-                raise ValueError(f"Unsafe archive path rejected: {arc_path}")
-            zf.writestr(clean_arc, payload)
-            digest = hashlib.sha256(payload).hexdigest().lower()
-            sha_lines.append(f"{digest}  {clean_arc}")
-        zf.writestr("SHA256SUMS.txt", ("\n".join(sha_lines) + ("\n" if sha_lines else "")).encode("utf-8"))
-    return buf.getvalue()
+    """Write a ZIP archive with safe POSIX paths and SHA256SUMS.txt via a temp file so errors never emit partials."""
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(prefix="puma-zip-", suffix=".zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        sha_lines: list[str] = []
+        with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for arc_path, payload in sorted(entries, key=lambda pair: pair[0]):
+                clean_arc = arc_path.replace("\\", "/").lstrip("/")
+                if ".." in clean_arc.split("/") or ":" in clean_arc:
+                    raise ValueError(f"Unsafe archive path rejected: {arc_path}")
+                zf.writestr(clean_arc, payload)
+                digest = hashlib.sha256(payload).hexdigest().lower()
+                sha_lines.append(f"{digest}  {clean_arc}")
+            zf.writestr("SHA256SUMS.txt", ("\n".join(sha_lines) + ("\n" if sha_lines else "")).encode("utf-8"))
+        return tmp_path.read_bytes()
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _package_entries_from_ctx(ctx: dict, *, include_csv: bool = True, include_xlsx: bool = True,
@@ -2079,11 +2114,12 @@ def make_native_artifact_download(run_id: str, index: int) -> tuple[str, str, by
 
 # --- Wave 10+ Run Journal 7-Scope Export Engine ---
 
-_JOURNAL_SCOPES = frozenset({"phone", "run", "selected", "date_range", "session", "all_phones", "filtered"})
+_JOURNAL_SCOPES = frozenset({"phone", "run", "selected", "page", "date_range", "session", "all_phones", "filtered"})
 _JOURNAL_SCOPE_LABELS = {
     "phone": "Single phone",
     "run": "Scenario run",
     "selected": "Selected entries",
+    "page": "Current visible page",
     "date_range": "Date range",
     "session": "Named session",
     "all_phones": "All phones",
@@ -2836,6 +2872,7 @@ def _collect_journal_export_context(
     app_id: str = "",
     app_ids: list[str] | None = None,
     triage: str = "",
+    evidence_mode: str = "",
     col_filters: dict | None = None,
     active_filters: dict | None = None,
     sort_mode: str = "physical",
@@ -2905,15 +2942,18 @@ def _collect_journal_export_context(
             scope_params = {"scenario_run_ids": merged_sruns}
             scope_detail = f"{len(merged_sruns)} selected runs"
             query_kwargs = {"scenario_run_ids": merged_sruns}
-    elif scope_key == "selected":
+    elif scope_key in ("selected", "page"):
         if not isinstance(entry_ids, list) or not entry_ids:
-            raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
+            raise ValueError(f"entry_ids must be a non-empty list for '{scope_key}' scope.")
         deduped_ids = _clean_id_list(entry_ids, "entry_ids")
         if not deduped_ids:
-            raise ValueError("entry_ids must be a non-empty list for 'selected' scope.")
+            raise ValueError(f"entry_ids must be a non-empty list for '{scope_key}' scope.")
         clean_ids = deduped_ids
         scope_params = {"entry_ids": clean_ids}
-        scope_detail = f"{len(clean_ids)} selected entr{'y' if len(clean_ids) == 1 else 'ies'}"
+        if scope_key == "page":
+            scope_detail = f"Visible page ({len(clean_ids)} entr{'y' if len(clean_ids) == 1 else 'ies'})"
+        else:
+            scope_detail = f"{len(clean_ids)} selected entr{'y' if len(clean_ids) == 1 else 'ies'}"
         query_kwargs = {"entry_ids": clean_ids}
     elif scope_key == "date_range":
         from_raw = str(from_iso or "").strip()
@@ -2981,6 +3021,8 @@ def _collect_journal_export_context(
             query_kwargs["origin_class"] = norm_origin
         if has_screenshot:
             query_kwargs["has_screenshot"] = True
+        if str(evidence_mode or "").strip():
+            query_kwargs["evidence_mode"] = str(evidence_mode).strip().lower()
         if isinstance(entry_ids, list) and entry_ids:
             clean_ids = _clean_id_list(entry_ids, "entry_ids")
             if clean_ids:
@@ -2997,16 +3039,13 @@ def _collect_journal_export_context(
         query_kwargs["scenario_run_ids"] = clean_srun_ids
         scope_params["scenario_run_ids"] = clean_srun_ids
 
-    # Measure total dataset size before scope/filter narrowing so exclusions are explicit.
-    total_dataset_data = journal_store.list_entries(
-        include_amendments=False,
-        limit=0,
+    # Count total dataset size in SQL without double-hydrating all rows in Python.
+    total_matching_dataset = journal_store.count_entries(
+        record_scope=norm_record_scope,
         include_system_audit=True,
         include_retracted=True,
         include_archived_epochs=True,
-        record_scope=norm_record_scope,
     )
-    total_matching_dataset = int((total_dataset_data.get("summary") or {}).get("total") or 0)
 
     data = journal_store.list_entries(include_amendments=True, limit=0, **query_kwargs)
     raw_entries = sorted(
@@ -3130,7 +3169,7 @@ def _collect_journal_export_context(
         device_count=len(clean_dev_ids),
         scenario_run_id=srun_id or (explicit_sruns[0] if len(explicit_sruns) == 1 else ""),
         session_id=sess_id,
-        entry_count=len(clean_ids) if (scope_key == "selected" and clean_ids) else included_count,
+        entry_count=len(clean_ids) if (scope_key in ("selected", "page") and clean_ids) else included_count,
         from_iso=from_utc or from_iso,
         to_iso=to_utc or to_iso,
     )
@@ -3265,217 +3304,62 @@ def _journal_manifest_dict_from_ctx(ctx: dict, *, packaged_evidence: list[dict] 
     }
 
 
+_XLSX_MAX_CELL_CHARS = 32767
+_XLSX_TRUNC_SUFFIX = "… [truncated in XLSX; full value preserved in CSV/JSONL/HTML/package]"
+
+
+def _xlsx_argb_to_rgb(color: str) -> str:
+    raw = str(color or "").strip().lstrip("#")
+    if len(raw) == 8:
+        return "#" + raw[2:]
+    if len(raw) == 6:
+        return "#" + raw
+    return "#000000"
+
+
 def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
-    """Build the 4-sheet beautified Run Journal workbook (Overview, Journal Activities, Phones & Directions, Amendments)."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
+    """Build the 4-sheet Run Journal workbook via streaming xlsxwriter (constant_memory=True).
+
+    Preserves sheets Overview, Journal Activities, Phones & Directions, Amendments,
+    headers at row 4, Unicode, multiline text, leading zeros, exact IDs, and formula-injection
+    protection. Text exceeding Excel's 32,767-character cell limit is transparently truncated
+    with an explicit notice recorded on the Overview sheet (full text remains in CSV/JSONL/HTML/ZIP).
+    """
+    import tempfile
+    import xlsxwriter
 
     canonical_tz = ctx["tz_name"]
     date_num_fmt = canvas_tz.excel_date_number_format(canonical_tz)
     tz_caption = "Host clock UTC" if canonical_tz == "UTC" else f"Displayed in {canonical_tz} · source Host clock UTC"
 
-    thin_side = Side(style="thin", color="FFCBD5E1")
-    header_bottom = Side(style="medium", color="FF0F172A")
-    caption_bottom = Side(style="medium", color="FF2563EB")
-    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-    header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=header_bottom)
-    caption_border = Border(bottom=caption_bottom)
-
-    font_name = "Segoe UI"
-    body_font = Font(name=font_name, size=10, color="FF0F172A")
-    key_font = Font(name=font_name, size=10, bold=True, color="FF1E293B")
-    title_font = Font(name=font_name, size=14, bold=True, color="FFFFFFFF")
-    caption_font = Font(name=font_name, size=10, italic=True, color="FF334155")
-    header_font = Font(name=font_name, size=10.5, bold=True, color="FFFFFFFF")
-    section_font = Font(name=font_name, size=10.5, bold=True, color="FF1E3A5F")
-
-    title_fill = PatternFill("solid", fgColor="FF0F172A")
-    caption_fill = PatternFill("solid", fgColor="FFEFF6FF")
-    header_fill = PatternFill("solid", fgColor="FF1E3A5F")
-    header_fill_secondary = PatternFill("solid", fgColor="FF334155")
-    section_fill = PatternFill("solid", fgColor="FFE2E8F0")
-    zebra_fill = PatternFill("solid", fgColor="FFF8FAFC")
-    white_fill = PatternFill("solid", fgColor="FFFFFFFF")
-    summary_key_fill = PatternFill("solid", fgColor="FFF1F5F9")
-
-    title_align = Alignment(horizontal="left", vertical="center", indent=1)
-    caption_align = Alignment(horizontal="left", vertical="center", indent=1, wrap_text=True)
-    header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    date_align = Alignment(horizontal="left", vertical="center")
-    num_align = Alignment(horizontal="right", vertical="center")
-    wrap_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    badge_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-    def write_text(cell, value: object) -> None:
-        if value is not None:
-            cell.value = _sanitize_formula_text(str(value))
-            cell.data_type = "s"
-
-    def write_date_cell(cell, raw_ts: object) -> None:
-        serial = _excel_serial(raw_ts, tz_name=canonical_tz)
-        if serial is not None:
-            cell.value = serial
-            cell.number_format = date_num_fmt
-            cell.alignment = date_align
-        else:
-            write_text(cell, "" if raw_ts is None else raw_ts)
-            cell.number_format = "@"
-            cell.alignment = wrap_align
-
-    def write_badge_cell(cell, raw_val: object) -> None:
-        write_text(cell, raw_val)
-        cell.number_format = "@"
-        pal = _journal_badge_palette(raw_val)
-        if pal:
-            bg, fg = pal
-            cell.fill = PatternFill("solid", fgColor=bg)
-            cell.font = Font(name=font_name, size=10, bold=True, color=fg)
-            cell.alignment = badge_align
-        else:
-            cell.alignment = wrap_align
-
-    def apply_banner(ws, col_count: int, title: str, subtitle: str) -> None:
-        end_col = get_column_letter(col_count)
-        ws.sheet_view.showGridLines = False
-        ws.row_dimensions[1].height = 32
-        ws.row_dimensions[2].height = 24
-        ws.row_dimensions[3].height = 8
-        for r_no, val, r_font, r_fill, r_align, r_border in (
-            (1, title, title_font, title_fill, title_align, None),
-            (2, subtitle, caption_font, caption_fill, caption_align, caption_border),
-        ):
-            for c_idx in range(1, col_count + 1):
-                bc = ws.cell(r_no, c_idx)
-                bc.fill = r_fill
-                if r_border is not None:
-                    bc.border = r_border
-            ws.merge_cells(f"A{r_no}:{end_col}{r_no}")
-            cell = ws.cell(r_no, 1)
-            write_text(cell, val)
-            cell.font = r_font
-            cell.alignment = r_align
-
-    def configure_print(ws, title_rows: str = "1:4") -> None:
-        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
-        ws.page_setup.paperSize = ws.PAPERSIZE_A4
-        ws.sheet_properties.pageSetUpPr.fitToPage = True
-        ws.page_setup.fitToWidth = 1
-        ws.page_setup.fitToHeight = 0
-        ws.print_title_rows = title_rows
+    def safe_text(value: object, trunc_counter: list[int] | None = None) -> str:
+        raw = "" if value is None else str(value)
+        sanitized = str(_sanitize_formula_text(raw))
+        if len(sanitized) > _XLSX_MAX_CELL_CHARS:
+            if trunc_counter is not None:
+                trunc_counter[0] += 1
+            keep = _XLSX_MAX_CELL_CHARS - len(_XLSX_TRUNC_SUFFIX)
+            return sanitized[:keep] + _XLSX_TRUNC_SUFFIX
+        return sanitized
 
     def est_row_height(row_texts: list[str], col_widths: list[float]) -> float:
         max_lines = 1
         for txt, width in zip(row_texts, col_widths):
             if not txt:
                 continue
+            if "\n" not in txt and len(txt) <= width:
+                continue
             eff = max(int(width) - 2, 10)
             for part in txt.splitlines() or [""]:
                 max_lines = max(max_lines, int((len(part) + eff - 1) // eff))
             max_lines = max(max_lines, txt.count("\n") + 1)
-        return min(max(max_lines * 15 + 6, 22), 78)
+            if max_lines >= 5:
+                return 78.0
+        return float(min(max(max_lines * 15 + 6, 22), 78))
 
-    summary = ctx["summary"]
-    book = Workbook()
-    book.remove(book.active)
-
-    # --- Sheet 1: Overview ---
-    ws_ov = book.create_sheet(title="Overview")
-    ws_ov.sheet_properties.tabColor = "1E3A8A"
-    ov_rows = [
-        ("Scope", f"{ctx['scope_label']} ({ctx['scope']})", "text"),
-        ("Scope detail", ctx["scope_detail"], "text"),
-        ("Export version", str(ctx.get("export_version") or wb.CANVAS_BUILD), "text"),
-        ("Included count", int(ctx.get("included_count", len(ctx.get("entries") or []))), "int"),
-        ("Excluded count", int(ctx.get("excluded_count", 0)), "int"),
-        ("Total matching dataset", int(ctx.get("total_matching_dataset", len(ctx.get("entries") or []))), "int"),
-        ("Active filters", _format_active_filters_text(ctx.get("active_filters")), "text"),
-        ("Selected devices", _format_id_list_text(ctx.get("selected_devices"), "All devices"), "text"),
-        ("Selected sessions", _format_id_list_text(ctx.get("selected_sessions"), "All sessions"), "text"),
-        ("Timezone", canonical_tz, "text"),
-        ("Generated", ctx["generated_at"], "date"),
-        ("Participating phones", len(ctx["phones"]), "int"),
-        ("Directed interaction rows", len(ctx["directions"]), "int"),
-        ("Total", int(summary.get("total") or 0), "int"),
-        ("Returned", int(summary.get("returned") or 0), "int"),
-        ("Confirmed", int(summary.get("confirmed") or 0), "int"),
-        ("Partial", int(summary.get("partial") or 0), "int"),
-        ("Failed", int(summary.get("failed") or 0), "int"),
-        ("Unreviewed", int(summary.get("unreviewed") or 0), "int"),
-        ("Manual", int(summary.get("manual") or 0), "int"),
-        ("Amendments", int(summary.get("amendments") or 0), "int"),
-    ]
-    syn_entries_ov = [
-        e for e in (ctx.get("entries") or [])
-        if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
-    ]
-    if syn_entries_ov:
-        ov_rows.append(("Synthetic entries", len(syn_entries_ov), "int"))
-        syn_summaries = list(dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_entries_ov))
-        ov_rows.append(("Synthetic provenance", "; ".join(s for s in syn_summaries if s), "text"))
-    apply_banner(
-        ws_ov,
-        2,
-        "PUMA Canvas · Run Journal Overview",
-        f"Scope: {ctx['scope_label']} · {ctx['scope_detail']} · {tz_caption}",
-    )
-    ws_ov.row_dimensions[4].height = 28
-    ws_ov.freeze_panes = "A5"
-    for c_idx, hdr in enumerate(("Field", "Value"), 1):
-        hc = ws_ov.cell(4, c_idx)
-        write_text(hc, hdr)
-        hc.font = header_font
-        hc.fill = header_fill
-        hc.alignment = header_align
-        hc.border = header_border
-    ov_widths = [32.0, 56.0]
-    for r_off, (k_label, val, kind) in enumerate(ov_rows):
-        row_no = 5 + r_off
-        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
-        kc = ws_ov.cell(row_no, 1)
-        write_text(kc, k_label)
-        kc.font = key_font
-        kc.fill = summary_key_fill
-        kc.border = cell_border
-        kc.alignment = wrap_align
-        vc = ws_ov.cell(row_no, 2)
-        vc.font = body_font
-        vc.fill = r_fill
-        vc.border = cell_border
-        if kind == "date":
-            write_date_cell(vc, val)
-        elif kind == "int":
-            vc.value = int(val)
-            vc.number_format = "#,##0"
-            vc.alignment = num_align
-        else:
-            write_text(vc, val)
-            vc.number_format = "@"
-            vc.alignment = wrap_align
-        ws_ov.row_dimensions[row_no].height = est_row_height([k_label, str(val)], ov_widths)
-    ws_ov.column_dimensions["A"].width = ov_widths[0]
-    ws_ov.column_dimensions["B"].width = ov_widths[1]
-    ws_ov.auto_filter.ref = f"A4:B{4 + len(ov_rows)}"
-    configure_print(ws_ov)
-
-    # --- Sheet 2: Journal Activities ---
-    ws_ja = book.create_sheet(title="Journal Activities")
-    ws_ja.sheet_properties.tabColor = "2563EB"
-    ja_cols = [
-        "Seq", "Entry ID",
-        "Date & time (Journal)", "Phone date & time", "Phone timezone / offset",
-        "Finished", "Duration (s)",
-        "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
-        "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
-        "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
-        "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
-        "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
-    ]
-    ja_date_cols = {2, 5}  # 0-based indices for Date & time (Journal), Finished
-    ja_matrix: list[list] = []
-    for entry in ctx["entries"]:
+    def _entry_row_values(entry: dict) -> list:
         phone_dt_str, phone_tz_str = _format_phone_time_columns(entry)
-        ja_matrix.append([
+        return [
             int(entry.get("seq") or 0),
             str(entry.get("id") or ""),
             entry.get("started_at") or "",
@@ -3506,342 +3390,412 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             _entry_expected_artefact(entry),
             _entry_media_descriptor(entry),
             "Yes" if _entry_is_retracted(entry) else "No",
-        ])
+        ]
 
+    # Fast pre-scan only checks long-string truncation count & sample widths (constant memory).
+    entries = list(ctx.get("entries") or [])
+    amendment_rows = list(ctx.get("amendment_rows") or [])
+    ja_cols = [
+        "Seq", "Entry ID",
+        "Date & time (Journal)", "Phone date & time", "Phone timezone / offset",
+        "Finished", "Duration (s)",
+        "Phone", "Direction", "Counterparty", "App", "Action / Intended Activity", "Run Outcome",
+        "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
+        "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
+        "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
+        "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
+    ]
+    ja_date_cols = {2, 5}
+    ja_max_lens = [len(h) for h in ja_cols]
+    ja_sample = entries[:400]
+    for entry in ja_sample:
+        rv = _entry_row_values(entry)
+        for c_idx, val in enumerate(rv):
+            if c_idx in ja_date_cols:
+                continue
+            s = "" if val is None else str(val)
+            longest = max((len(p) for p in s.splitlines()), default=0) if "\n" in s else len(s)
+            if longest > ja_max_lens[c_idx]:
+                ja_max_lens[c_idx] = longest
     ja_widths: list[float] = []
-    for c_idx, hdr in enumerate(ja_cols):
+    for c_idx in range(len(ja_cols)):
         if c_idx in ja_date_cols or c_idx == 3:
             ja_widths.append(29.0)
-            continue
-        if c_idx == 4:
+        elif c_idx == 4:
             ja_widths.append(26.0)
-            continue
-        max_len = len(hdr)
-        for row_vals in ja_matrix:
-            s = str(row_vals[c_idx]) if row_vals[c_idx] is not None else ""
-            longest = max((len(p) for p in s.splitlines()), default=0)
-            max_len = max(max_len, longest)
-        cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28} else 44
-        ja_widths.append(min(max(max_len + 4, 12), cap))
+        else:
+            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28} else 44
+            ja_widths.append(float(min(max(ja_max_lens[c_idx] + 4, 12), cap)))
 
-    apply_banner(
-        ws_ja,
-        len(ja_cols),
-        "PUMA Canvas · Journal Activities",
-        f"{len(ja_matrix)} entr{'y' if len(ja_matrix) == 1 else 'ies'} · Primary columns A–M highlighted in navy · {tz_caption}",
-    )
-    ws_ja.row_dimensions[4].height = 28
-    ws_ja.freeze_panes = "A5"
-    for c_idx, hdr in enumerate(ja_cols, 1):
-        hc = ws_ja.cell(4, c_idx)
-        write_text(hc, hdr)
-        hc.font = header_font
-        hc.fill = header_fill if c_idx <= 13 else header_fill_secondary
-        hc.alignment = header_align
-        hc.border = header_border
-    for c_idx, w in enumerate(ja_widths, 1):
-        ws_ja.column_dimensions[get_column_letter(c_idx)].width = w
-    for r_off, row_vals in enumerate(ja_matrix):
-        row_no = 5 + r_off
-        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
-        text_lens: list[str] = []
-        for c_idx, val in enumerate(row_vals):
-            cell = ws_ja.cell(row_no, c_idx + 1)
-            cell.font = body_font
-            cell.fill = r_fill
-            cell.border = cell_border
-            if c_idx in ja_date_cols:
-                write_date_cell(cell, val)
-                text_lens.append("")
-            elif c_idx in {0, 20}:
-                cell.value = int(val)
-                cell.number_format = "#,##0"
-                cell.alignment = num_align
-                text_lens.append(str(val))
-            elif c_idx == 6:
-                cell.value = float(val)
-                cell.number_format = "#,##0.000"
-                cell.alignment = num_align
-                text_lens.append(str(val))
-            elif c_idx in {12, 13}:
-                write_badge_cell(cell, val)
-                text_lens.append(str(val))
+    # Pre-count cells exceeding Excel's 32,767-char limit across long text columns so Overview can disclose accurately.
+    trunc_estimate = 0
+    for entry in entries:
+        for raw_cand in (
+            entry.get("effective_note") or entry.get("practitioner_note") or "",
+            entry.get("effective_action_label") or entry.get("action_label") or "",
+            entry.get("effective_intended_activity") or entry.get("intended_activity") or "",
+            entry.get("effective_expected_artifact") or entry.get("expected_artifact") or "",
+            entry.get("effective_media_descriptor") or entry.get("media_descriptor") or "",
+        ):
+            if len(str(raw_cand)) >= _XLSX_MAX_CELL_CHARS - 2:
+                trunc_estimate += 1
+        params_obj = entry.get("effective_parameters") or entry.get("parameters")
+        if params_obj and len(str(params_obj)) >= _XLSX_MAX_CELL_CHARS - 2:
+            if len(str(_format_params_cell(params_obj))) > _XLSX_MAX_CELL_CHARS:
+                trunc_estimate += 1
+    for am in amendment_rows:
+        for raw_cand in (am.get("amendment_reason") or "", am.get("practitioner_note") or ""):
+            if len(str(raw_cand)) >= _XLSX_MAX_CELL_CHARS - 2:
+                trunc_estimate += 1
+
+    # Write workbook to temp file in constant_memory mode so peak RAM stays tiny and errors never emit partials.
+    fd, tmp_name = tempfile.mkstemp(prefix="puma-xlsx-", suffix=".xlsx")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    trunc_actual = [0]
+    try:
+        book = xlsxwriter.Workbook(
+            str(tmp_path),
+            {
+                "constant_memory": True,
+                "strings_to_formulas": False,
+                "strings_to_urls": False,
+                "strings_to_numbers": False,
+                "nan_inf_to_errors": True,
+            },
+        )
+        font_name = "Segoe UI"
+        border_color = "#CBD5E1"
+        base_b = {"border": 1, "border_color": border_color, "font_name": font_name, "font_size": 10, "font_color": "#0F172A"}
+
+        fmt_title = book.add_format({"font_name": font_name, "font_size": 14, "bold": True, "font_color": "#FFFFFF", "bg_color": "#0F172A", "align": "left", "valign": "vcenter", "indent": 1})
+        fmt_caption = book.add_format({"font_name": font_name, "font_size": 10, "italic": True, "font_color": "#334155", "bg_color": "#EFF6FF", "align": "left", "valign": "vcenter", "indent": 1, "text_wrap": True, "bottom": 2, "bottom_color": "#2563EB"})
+        fmt_hdr = book.add_format({"font_name": font_name, "font_size": 10.5, "bold": True, "font_color": "#FFFFFF", "bg_color": "#1E3A5F", "align": "left", "valign": "vcenter", "text_wrap": True, "left": 1, "right": 1, "top": 1, "bottom": 2, "border_color": border_color, "bottom_color": "#0F172A"})
+        fmt_hdr2 = book.add_format({"font_name": font_name, "font_size": 10.5, "bold": True, "font_color": "#FFFFFF", "bg_color": "#334155", "align": "left", "valign": "vcenter", "text_wrap": True, "left": 1, "right": 1, "top": 1, "bottom": 2, "border_color": border_color, "bottom_color": "#0F172A"})
+        fmt_section = book.add_format({"font_name": font_name, "font_size": 10.5, "bold": True, "font_color": "#1E3A5F", "bg_color": "#E2E8F0", "align": "left", "valign": "vcenter", "indent": 1, "border": 1, "border_color": border_color})
+        fmt_key = book.add_format({**base_b, "bold": True, "font_color": "#1E293B", "bg_color": "#F1F5F9", "align": "left", "valign": "vcenter", "text_wrap": True})
+
+        fmt_text = (
+            book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter", "text_wrap": True, "num_format": "@"}),
+            book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "left", "valign": "vcenter", "text_wrap": True, "num_format": "@"}),
+        )
+        fmt_int = (
+            book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+            book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+        )
+        fmt_float = (
+            book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0.000"}),
+            book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "right", "valign": "vcenter", "num_format": "#,##0.000"}),
+        )
+        fmt_date = (
+            book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter", "num_format": date_num_fmt}),
+            book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "left", "valign": "vcenter", "num_format": date_num_fmt}),
+        )
+        badge_fmt_cache: dict[tuple[str, str], object] = {}
+
+        def get_badge_fmt(val: object, zebra_idx: int):
+            pal = _journal_badge_palette(val)
+            if not pal:
+                return fmt_text[zebra_idx]
+            bg_hex, fg_hex = _xlsx_argb_to_rgb(pal[0]), _xlsx_argb_to_rgb(pal[1])
+            ck = (bg_hex, fg_hex)
+            existing = badge_fmt_cache.get(ck)
+            if existing is None:
+                existing = book.add_format({
+                    **base_b,
+                    "bold": True,
+                    "bg_color": bg_hex,
+                    "font_color": fg_hex,
+                    "align": "center",
+                    "valign": "vcenter",
+                    "text_wrap": True,
+                    "num_format": "@",
+                })
+                badge_fmt_cache[ck] = existing
+            return existing
+
+        def apply_banner(ws, col_count: int, title: str, subtitle: str) -> None:
+            ws.hide_gridlines(2)
+            ws.set_row(0, 32)
+            ws.set_row(1, 24)
+            ws.set_row(2, 8)
+            ws.merge_range(0, 0, 0, col_count - 1, safe_text(title), fmt_title)
+            ws.merge_range(1, 0, 1, col_count - 1, safe_text(subtitle), fmt_caption)
+
+        def configure_print(ws, repeat_end_row: int = 3) -> None:
+            ws.set_landscape()
+            ws.set_paper(9)  # A4
+            ws.fit_to_pages(1, 0)
+            ws.repeat_rows(0, repeat_end_row)
+
+        def write_date_cell(ws, r: int, c: int, raw_ts: object, z: int) -> None:
+            serial = _excel_serial(raw_ts, tz_name=canonical_tz)
+            if serial is not None:
+                ws.write_number(r, c, serial, fmt_date[z])
             else:
-                write_text(cell, val)
-                cell.number_format = "@"
-                cell.alignment = wrap_align
-                text_lens.append(str(val))
-        ws_ja.row_dimensions[row_no].height = est_row_height(text_lens, ja_widths)
-    if ja_matrix:
-        ws_ja.auto_filter.ref = f"A4:{get_column_letter(len(ja_cols))}{4 + len(ja_matrix)}"
-    configure_print(ws_ja)
+                ws.write_string(r, c, safe_text("" if raw_ts is None else raw_ts, trunc_actual), fmt_text[z])
 
-    # --- Sheet 3: Phones & Directions (two stacked tables) ---
-    ws_pd = book.create_sheet(title="Phones & Directions")
-    ws_pd.sheet_properties.tabColor = "0F766E"
-    phone_cols = [
-        "Phone", "Device ID", "Total Actions", "Outbound", "Inbound", "Bidirectional",
-        "Local", "System", "Returned", "Partial", "Failed", "First Seen", "Last Seen",
-    ]
-    dir_cols = [
-        "Source Phone → Target Phone", "Direction", "App", "Count",
-        "Returned", "Partial", "Failed", "First Seen", "Last Seen",
-    ]
-    total_pd_cols = len(phone_cols)
-    phone_rows_data = [
-        [
-            str(p.get("device_label") or p.get("device_id") or "Unassigned"),
-            str(p.get("device_id") or ""),
-            int(p.get("total_actions") or 0),
-            int(p.get("outbound") or 0),
-            int(p.get("inbound") or 0),
-            int(p.get("bidirectional") or 0),
-            int(p.get("local") or 0),
-            int(p.get("system") or 0),
-            int(p.get("returned") or 0),
-            int(p.get("partial") or 0),
-            int(p.get("failed") or 0),
-            p.get("first_seen") or "",
-            p.get("last_seen") or "",
+        # --- Sheet 1: Overview ---
+        summary = ctx["summary"]
+        ws_ov = book.add_worksheet("Overview")
+        ws_ov.set_tab_color("#1E3A8A")
+        ws_ov.set_column(0, 0, 32.0)
+        ws_ov.set_column(1, 1, 56.0)
+        ov_rows = [
+            ("Scope", f"{ctx['scope_label']} ({ctx['scope']})", "text"),
+            ("Scope detail", ctx["scope_detail"], "text"),
+            ("Export version", str(ctx.get("export_version") or wb.CANVAS_BUILD), "text"),
+            ("Included count", int(ctx.get("included_count", len(entries))), "int"),
+            ("Excluded count", int(ctx.get("excluded_count", 0)), "int"),
+            ("Total matching dataset", int(ctx.get("total_matching_dataset", len(entries))), "int"),
+            ("Active filters", _format_active_filters_text(ctx.get("active_filters")), "text"),
+            ("Selected devices", _format_id_list_text(ctx.get("selected_devices"), "All devices"), "text"),
+            ("Selected sessions", _format_id_list_text(ctx.get("selected_sessions"), "All sessions"), "text"),
+            ("Timezone", canonical_tz, "text"),
+            ("Generated", ctx["generated_at"], "date"),
+            ("Participating phones", len(ctx["phones"]), "int"),
+            ("Directed interaction rows", len(ctx["directions"]), "int"),
+            ("Total", int(summary.get("total") or 0), "int"),
+            ("Returned", int(summary.get("returned") or 0), "int"),
+            ("Confirmed", int(summary.get("confirmed") or 0), "int"),
+            ("Partial", int(summary.get("partial") or 0), "int"),
+            ("Failed", int(summary.get("failed") or 0), "int"),
+            ("Unreviewed", int(summary.get("unreviewed") or 0), "int"),
+            ("Manual", int(summary.get("manual") or 0), "int"),
+            ("Amendments", int(summary.get("amendments") or 0), "int"),
         ]
-        for p in ctx["phones"]
-    ]
-    dir_rows_data = [
-        [
-            f"{d.get('source_label') or d.get('source_device_id') or 'Unassigned'} → {d.get('target_label') or d.get('target_device_id') or 'External / Local'}",
-            str(d.get("data_direction") or ""),
-            str(d.get("app_name") or ""),
-            int(d.get("action_count") or 0),
-            int(d.get("returned") or 0),
-            int(d.get("partial") or 0),
-            int(d.get("failed") or 0),
-            d.get("first_at") or "",
-            d.get("last_at") or "",
+        syn_entries_ov = [
+            e for e in entries
+            if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True
         ]
-        for d in ctx["directions"]
-    ]
+        if syn_entries_ov:
+            ov_rows.append(("Synthetic entries", len(syn_entries_ov), "int"))
+            syn_summaries = list(dict.fromkeys(_format_synthetic_provenance_cell(e.get("synthetic_provenance")) for e in syn_entries_ov))
+            ov_rows.append(("Synthetic provenance", "; ".join(s for s in syn_summaries if s), "text"))
+        if trunc_estimate > 0:
+            ov_rows.append(("XLSX truncated cells (est.)", trunc_estimate, "int"))
+            ov_rows.append((
+                "XLSX text truncation notice",
+                f"One or more cells exceed Excel's {_XLSX_MAX_CELL_CHARS:,}-character limit and are truncated with a notice. Full text is preserved in CSV, JSONL, HTML dossier, and ZIP package exports.",
+                "text",
+            ))
+        apply_banner(ws_ov, 2, "PUMA Canvas · Run Journal Overview", f"Scope: {ctx['scope_label']} · {ctx['scope_detail']} · {tz_caption}")
+        ws_ov.set_row(3, 28)
+        ws_ov.freeze_panes(4, 0)
+        ws_ov.write_string(3, 0, "Field", fmt_hdr)
+        ws_ov.write_string(3, 1, "Value", fmt_hdr)
+        for r_off, (k_label, val, kind) in enumerate(ov_rows):
+            r_no = 4 + r_off
+            z = r_off % 2
+            ws_ov.set_row(r_no, est_row_height([k_label, str(val)], [32.0, 56.0]))
+            ws_ov.write_string(r_no, 0, safe_text(k_label), fmt_key)
+            if kind == "date":
+                write_date_cell(ws_ov, r_no, 1, val, z)
+            elif kind == "int":
+                ws_ov.write_number(r_no, 1, int(val), fmt_int[z])
+            else:
+                ws_ov.write_string(r_no, 1, safe_text(val, trunc_actual), fmt_text[z])
+        ws_ov.autofilter(3, 0, 3 + len(ov_rows), 1)
+        configure_print(ws_ov)
 
-    pd_widths = [12.0] * total_pd_cols
-    for c_idx in range(total_pd_cols):
-        w = len(phone_cols[c_idx]) + 4
-        if c_idx in {11, 12}:
-            w = max(w, 29)
-        for rv in phone_rows_data:
-            if c_idx not in {11, 12}:
-                w = max(w, len(str(rv[c_idx])) + 4)
-        if c_idx < len(dir_cols):
-            w = max(w, len(dir_cols[c_idx]) + 4)
-            if c_idx in {7, 8}:
+        # --- Sheet 2: Journal Activities ---
+        ws_ja = book.add_worksheet("Journal Activities")
+        ws_ja.set_tab_color("#2563EB")
+        for c_idx, w in enumerate(ja_widths):
+            ws_ja.set_column(c_idx, c_idx, w)
+        apply_banner(
+            ws_ja,
+            len(ja_cols),
+            "PUMA Canvas · Journal Activities",
+            f"{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} · Primary columns A–M highlighted in navy · {tz_caption}",
+        )
+        ws_ja.set_row(3, 28)
+        ws_ja.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(ja_cols):
+            ws_ja.write_string(3, c_idx, hdr, fmt_hdr if c_idx < 13 else fmt_hdr2)
+        for r_off, entry in enumerate(entries):
+            r_no = 4 + r_off
+            z = r_off % 2
+            row_vals = _entry_row_values(entry)
+            ws_ja.set_row(r_no, 22)
+            for c_idx, val in enumerate(row_vals):
+                if c_idx in ja_date_cols:
+                    write_date_cell(ws_ja, r_no, c_idx, val, z)
+                elif c_idx in {0, 20}:
+                    ws_ja.write_number(r_no, c_idx, int(val), fmt_int[z])
+                elif c_idx == 6:
+                    ws_ja.write_number(r_no, c_idx, float(val), fmt_float[z])
+                elif c_idx in {12, 13}:
+                    ws_ja.write_string(r_no, c_idx, safe_text(val, trunc_actual), get_badge_fmt(val, z))
+                else:
+                    ws_ja.write_string(r_no, c_idx, safe_text(val, trunc_actual), fmt_text[z])
+        if entries:
+            ws_ja.autofilter(3, 0, 3 + len(entries), len(ja_cols) - 1)
+        configure_print(ws_ja)
+
+        # --- Sheet 3: Phones & Directions ---
+        ws_pd = book.add_worksheet("Phones & Directions")
+        ws_pd.set_tab_color("#0F766E")
+        phone_cols = [
+            "Phone", "Device ID", "Total Actions", "Outbound", "Inbound", "Bidirectional",
+            "Local", "System", "Returned", "Partial", "Failed", "First Seen", "Last Seen",
+        ]
+        dir_cols = [
+            "Source Phone → Target Phone", "Direction", "App", "Count",
+            "Returned", "Partial", "Failed", "First Seen", "Last Seen",
+        ]
+        total_pd_cols = len(phone_cols)
+        phone_rows_data = [
+            [
+                str(p.get("device_label") or p.get("device_id") or "Unassigned"),
+                str(p.get("device_id") or ""),
+                int(p.get("total_actions") or 0),
+                int(p.get("outbound") or 0),
+                int(p.get("inbound") or 0),
+                int(p.get("bidirectional") or 0),
+                int(p.get("local") or 0),
+                int(p.get("system") or 0),
+                int(p.get("returned") or 0),
+                int(p.get("partial") or 0),
+                int(p.get("failed") or 0),
+                p.get("first_seen") or "",
+                p.get("last_seen") or "",
+            ]
+            for p in ctx["phones"]
+        ]
+        dir_rows_data = [
+            [
+                f"{d.get('source_label') or d.get('source_device_id') or 'Unassigned'} → {d.get('target_label') or d.get('target_device_id') or 'External / Local'}",
+                str(d.get("data_direction") or ""),
+                str(d.get("app_name") or ""),
+                int(d.get("action_count") or 0),
+                int(d.get("returned") or 0),
+                int(d.get("partial") or 0),
+                int(d.get("failed") or 0),
+                d.get("first_at") or "",
+                d.get("last_at") or "",
+            ]
+            for d in ctx["directions"]
+        ]
+        pd_widths = [12.0] * total_pd_cols
+        for c_idx in range(total_pd_cols):
+            w = len(phone_cols[c_idx]) + 4
+            if c_idx in {11, 12}:
                 w = max(w, 29)
-            for rv in dir_rows_data:
-                if c_idx not in {7, 8}:
+            for rv in phone_rows_data:
+                if c_idx not in {11, 12}:
                     w = max(w, len(str(rv[c_idx])) + 4)
-        pd_widths[c_idx] = min(max(w, 12.0), 46.0)
-
-    apply_banner(
-        ws_pd,
-        total_pd_cols,
-        "PUMA Canvas · Phones & Directions",
-        f"{len(phone_rows_data)} participating phone(s) · {len(dir_rows_data)} directed interaction row(s) · {tz_caption}",
-    )
-    ws_pd.freeze_panes = "A6"
-    for c_idx, w in enumerate(pd_widths, 1):
-        ws_pd.column_dimensions[get_column_letter(c_idx)].width = w
-
-    # Table 1 section banner (row 4) + headers (row 5)
-    ws_pd.merge_cells(f"A4:{get_column_letter(total_pd_cols)}4")
-    sec1 = ws_pd.cell(4, 1)
-    write_text(sec1, "Participating Phones")
-    sec1.font = section_font
-    sec1.alignment = title_align
-    for c_idx in range(1, total_pd_cols + 1):
-        sc = ws_pd.cell(4, c_idx)
-        sc.fill = section_fill
-        sc.border = cell_border
-    ws_pd.row_dimensions[4].height = 24
-
-    ws_pd.row_dimensions[5].height = 28
-    for c_idx, hdr in enumerate(phone_cols, 1):
-        hc = ws_pd.cell(5, c_idx)
-        write_text(hc, hdr)
-        hc.font = header_font
-        hc.fill = header_fill
-        hc.alignment = header_align
-        hc.border = header_border
-
-    cur_row = 6
-    if phone_rows_data:
-        for r_off, rv in enumerate(phone_rows_data):
-            r_fill = zebra_fill if r_off % 2 == 1 else white_fill
-            for c_idx, val in enumerate(rv):
-                cell = ws_pd.cell(cur_row, c_idx + 1)
-                cell.font = body_font
-                cell.fill = r_fill
-                cell.border = cell_border
-                if c_idx in {11, 12}:
-                    write_date_cell(cell, val)
-                elif 2 <= c_idx <= 10:
-                    cell.value = int(val)
-                    cell.number_format = "#,##0"
-                    cell.alignment = num_align
-                else:
-                    write_text(cell, val)
-                    cell.number_format = "@"
-                    cell.alignment = wrap_align
-            ws_pd.row_dimensions[cur_row].height = est_row_height([str(rv[0]), str(rv[1])], pd_widths[:2])
-            cur_row += 1
-        ws_pd.auto_filter.ref = f"A5:{get_column_letter(total_pd_cols)}{cur_row - 1}"
-    else:
-        ws_pd.merge_cells(f"A{cur_row}:{get_column_letter(total_pd_cols)}{cur_row}")
-        ec = ws_pd.cell(cur_row, 1)
-        write_text(ec, "No participating phones in this scope.")
-        ec.font = body_font
-        ec.alignment = wrap_align
-        for c_idx in range(1, total_pd_cols + 1):
-            ws_pd.cell(cur_row, c_idx).border = cell_border
-        ws_pd.row_dimensions[cur_row].height = 24
-        cur_row += 1
-
-    # Spacer row + Table 2: Directed Interactions Matrix
-    ws_pd.row_dimensions[cur_row].height = 14
-    cur_row += 1
-    dir_end_col = get_column_letter(len(dir_cols))
-    ws_pd.merge_cells(f"A{cur_row}:{dir_end_col}{cur_row}")
-    sec2 = ws_pd.cell(cur_row, 1)
-    write_text(sec2, "Directed Interactions Matrix (Source Phone → Target Phone)")
-    sec2.font = section_font
-    sec2.alignment = title_align
-    for c_idx in range(1, len(dir_cols) + 1):
-        sc = ws_pd.cell(cur_row, c_idx)
-        sc.fill = section_fill
-        sc.border = cell_border
-    ws_pd.row_dimensions[cur_row].height = 24
-    cur_row += 1
-
-    ws_pd.row_dimensions[cur_row].height = 28
-    for c_idx, hdr in enumerate(dir_cols, 1):
-        hc = ws_pd.cell(cur_row, c_idx)
-        write_text(hc, hdr)
-        hc.font = header_font
-        hc.fill = header_fill_secondary
-        hc.alignment = header_align
-        hc.border = header_border
-    cur_row += 1
-
-    if dir_rows_data:
-        for r_off, rv in enumerate(dir_rows_data):
-            r_fill = zebra_fill if r_off % 2 == 1 else white_fill
-            for c_idx, val in enumerate(rv):
-                cell = ws_pd.cell(cur_row, c_idx + 1)
-                cell.font = body_font
-                cell.fill = r_fill
-                cell.border = cell_border
+            if c_idx < len(dir_cols):
+                w = max(w, len(dir_cols[c_idx]) + 4)
                 if c_idx in {7, 8}:
-                    write_date_cell(cell, val)
-                elif 3 <= c_idx <= 6:
-                    cell.value = int(val)
-                    cell.number_format = "#,##0"
-                    cell.alignment = num_align
-                else:
-                    write_text(cell, val)
-                    cell.number_format = "@"
-                    cell.alignment = wrap_align
-            ws_pd.row_dimensions[cur_row].height = est_row_height([str(rv[0]), str(rv[2])], [pd_widths[0], pd_widths[2]])
+                    w = max(w, 29)
+                for rv in dir_rows_data:
+                    if c_idx not in {7, 8}:
+                        w = max(w, len(str(rv[c_idx])) + 4)
+            pd_widths[c_idx] = float(min(max(w, 12.0), 46.0))
+        for c_idx, w in enumerate(pd_widths):
+            ws_pd.set_column(c_idx, c_idx, w)
+        apply_banner(
+            ws_pd,
+            total_pd_cols,
+            "PUMA Canvas · Phones & Directions",
+            f"{len(phone_rows_data)} participating phone(s) · {len(dir_rows_data)} directed interaction row(s) · {tz_caption}",
+        )
+        ws_pd.freeze_panes(5, 0)
+        ws_pd.set_row(3, 24)
+        ws_pd.merge_range(3, 0, 3, total_pd_cols - 1, "Participating Phones", fmt_section)
+        ws_pd.set_row(4, 28)
+        for c_idx, hdr in enumerate(phone_cols):
+            ws_pd.write_string(4, c_idx, hdr, fmt_hdr)
+        cur_row = 5
+        if phone_rows_data:
+            for r_off, rv in enumerate(phone_rows_data):
+                z = r_off % 2
+                ws_pd.set_row(cur_row, est_row_height([str(rv[0]), str(rv[1])], pd_widths[:2]))
+                for c_idx, val in enumerate(rv):
+                    if c_idx in {11, 12}:
+                        write_date_cell(ws_pd, cur_row, c_idx, val, z)
+                    elif 2 <= c_idx <= 10:
+                        ws_pd.write_number(cur_row, c_idx, int(val), fmt_int[z])
+                    else:
+                        ws_pd.write_string(cur_row, c_idx, safe_text(val, trunc_actual), fmt_text[z])
+                cur_row += 1
+            ws_pd.autofilter(4, 0, cur_row - 1, total_pd_cols - 1)
+        else:
+            ws_pd.set_row(cur_row, 24)
+            ws_pd.merge_range(cur_row, 0, cur_row, total_pd_cols - 1, "No participating phones in this scope.", fmt_text[0])
             cur_row += 1
-    else:
-        ws_pd.merge_cells(f"A{cur_row}:{dir_end_col}{cur_row}")
-        ec = ws_pd.cell(cur_row, 1)
-        write_text(ec, "No directed interactions in this scope.")
-        ec.font = body_font
-        ec.alignment = wrap_align
-        for c_idx in range(1, len(dir_cols) + 1):
-            ws_pd.cell(cur_row, c_idx).border = cell_border
-        ws_pd.row_dimensions[cur_row].height = 24
-    configure_print(ws_pd, title_rows="1:3")
+        ws_pd.set_row(cur_row, 14)
+        cur_row += 1
+        ws_pd.set_row(cur_row, 24)
+        ws_pd.merge_range(cur_row, 0, cur_row, len(dir_cols) - 1, "Directed Interactions Matrix (Source Phone → Target Phone)", fmt_section)
+        cur_row += 1
+        ws_pd.set_row(cur_row, 28)
+        for c_idx, hdr in enumerate(dir_cols):
+            ws_pd.write_string(cur_row, c_idx, hdr, fmt_hdr2)
+        cur_row += 1
+        if dir_rows_data:
+            for r_off, rv in enumerate(dir_rows_data):
+                z = r_off % 2
+                ws_pd.set_row(cur_row, est_row_height([str(rv[0]), str(rv[2])], [pd_widths[0], pd_widths[2]]))
+                for c_idx, val in enumerate(rv):
+                    if c_idx in {7, 8}:
+                        write_date_cell(ws_pd, cur_row, c_idx, val, z)
+                    elif 3 <= c_idx <= 6:
+                        ws_pd.write_number(cur_row, c_idx, int(val), fmt_int[z])
+                    else:
+                        ws_pd.write_string(cur_row, c_idx, safe_text(val, trunc_actual), fmt_text[z])
+                cur_row += 1
+        else:
+            ws_pd.set_row(cur_row, 24)
+            ws_pd.merge_range(cur_row, 0, cur_row, len(dir_cols) - 1, "No directed interactions in this scope.", fmt_text[0])
+        configure_print(ws_pd, repeat_end_row=2)
 
-    # --- Sheet 4: Amendments ---
-    ws_am = book.create_sheet(title="Amendments")
-    ws_am.sheet_properties.tabColor = "475569"
-    am_cols = [
-        "Seq", "Amendment ID", "Amends Entry ID", "Phone", "Reason",
-        "Updated Outcome", "Updated Note", "Amended At", "Ledger Hash",
-    ]
-    am_matrix = [
-        [
-            int(a.get("seq") or 0),
-            str(a.get("id") or ""),
-            str(a.get("amends_entry_id") or ""),
-            str(a.get("device_label") or a.get("device_id") or ""),
-            _scrub_text(a.get("amendment_reason") or ""),
-            str(a.get("practitioner_outcome") or "unreviewed"),
-            _scrub_text(a.get("practitioner_note") or ""),
-            a.get("recorded_at") or "",
-            str(a.get("ledger_hash") or ""),
+        # --- Sheet 4: Amendments ---
+        ws_am = book.add_worksheet("Amendments")
+        ws_am.set_tab_color("#475569")
+        am_cols = [
+            "Seq", "Amendment ID", "Amends Entry ID", "Phone", "Reason",
+            "Updated Outcome", "Updated Note", "Amended At", "Ledger Hash",
         ]
-        for a in ctx["amendment_rows"]
-    ]
-    am_widths: list[float] = []
-    for c_idx, hdr in enumerate(am_cols):
-        if c_idx == 7:
-            am_widths.append(29.0)
-            continue
-        max_len = len(hdr)
-        for rv in am_matrix:
-            s = str(rv[c_idx]) if rv[c_idx] is not None else ""
-            longest = max((len(p) for p in s.splitlines()), default=0)
-            max_len = max(max_len, longest)
-        am_widths.append(min(max(max_len + 4, 12), 52 if c_idx in {4, 6} else 44))
+        am_widths = [12.0, 22.0, 22.0, 20.0, 32.0, 18.0, 36.0, 29.0, 44.0]
+        for c_idx, w in enumerate(am_widths):
+            ws_am.set_column(c_idx, c_idx, w)
+        apply_banner(
+            ws_am,
+            len(am_cols),
+            "PUMA Canvas · Amendments Audit Log",
+            f"{len(amendment_rows)} append-only amendment row(s) · Original journal entries are never overwritten · {tz_caption}",
+        )
+        ws_am.set_row(3, 28)
+        ws_am.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(am_cols):
+            ws_am.write_string(3, c_idx, hdr, fmt_hdr)
+        for r_off, a in enumerate(amendment_rows):
+            r_no = 4 + r_off
+            z = r_off % 2
+            ws_am.set_row(r_no, 22)
+            ws_am.write_number(r_no, 0, int(a.get("seq") or 0), fmt_int[z])
+            ws_am.write_string(r_no, 1, safe_text(a.get("id") or "", trunc_actual), fmt_text[z])
+            ws_am.write_string(r_no, 2, safe_text(a.get("amends_entry_id") or "", trunc_actual), fmt_text[z])
+            ws_am.write_string(r_no, 3, safe_text(a.get("device_label") or a.get("device_id") or "", trunc_actual), fmt_text[z])
+            ws_am.write_string(r_no, 4, safe_text(_scrub_text(a.get("amendment_reason") or ""), trunc_actual), fmt_text[z])
+            u_out = str(a.get("practitioner_outcome") or "unreviewed")
+            ws_am.write_string(r_no, 5, safe_text(u_out, trunc_actual), get_badge_fmt(u_out, z))
+            ws_am.write_string(r_no, 6, safe_text(_scrub_text(a.get("practitioner_note") or ""), trunc_actual), fmt_text[z])
+            write_date_cell(ws_am, r_no, 7, a.get("recorded_at") or "", z)
+            ws_am.write_string(r_no, 8, safe_text(a.get("ledger_hash") or "", trunc_actual), fmt_text[z])
+        if amendment_rows:
+            ws_am.autofilter(3, 0, 3 + len(amendment_rows), len(am_cols) - 1)
+        configure_print(ws_am)
 
-    apply_banner(
-        ws_am,
-        len(am_cols),
-        "PUMA Canvas · Amendments Audit Log",
-        f"{len(am_matrix)} append-only amendment row(s) · Original journal entries are never overwritten · {tz_caption}",
-    )
-    ws_am.row_dimensions[4].height = 28
-    ws_am.freeze_panes = "A5"
-    for c_idx, hdr in enumerate(am_cols, 1):
-        hc = ws_am.cell(4, c_idx)
-        write_text(hc, hdr)
-        hc.font = header_font
-        hc.fill = header_fill
-        hc.alignment = header_align
-        hc.border = header_border
-    for c_idx, w in enumerate(am_widths, 1):
-        ws_am.column_dimensions[get_column_letter(c_idx)].width = w
-    for r_off, rv in enumerate(am_matrix):
-        row_no = 5 + r_off
-        r_fill = zebra_fill if r_off % 2 == 1 else white_fill
-        text_lens = []
-        for c_idx, val in enumerate(rv):
-            cell = ws_am.cell(row_no, c_idx + 1)
-            cell.font = body_font
-            cell.fill = r_fill
-            cell.border = cell_border
-            if c_idx == 7:
-                write_date_cell(cell, val)
-                text_lens.append("")
-            elif c_idx == 0:
-                cell.value = int(val)
-                cell.number_format = "#,##0"
-                cell.alignment = num_align
-                text_lens.append(str(val))
-            elif c_idx == 5:
-                write_badge_cell(cell, val)
-                text_lens.append(str(val))
-            else:
-                write_text(cell, val)
-                cell.number_format = "@"
-                cell.alignment = wrap_align
-                text_lens.append(str(val))
-        ws_am.row_dimensions[row_no].height = est_row_height(text_lens, am_widths)
-    if am_matrix:
-        ws_am.auto_filter.ref = f"A4:{get_column_letter(len(am_cols))}{4 + len(am_matrix)}"
-    configure_print(ws_am)
-
-    output = io.BytesIO()
-    book.save(output)
-    return output.getvalue()
+        book.close()
+        return tmp_path.read_bytes()
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _render_journal_open_first_html(ctx: dict, included_files: list[str], evidence_items: list[dict]) -> bytes:
@@ -5158,6 +5112,7 @@ def export_journal_bundle(
     app_id: str = "",
     app_ids: list[str] | None = None,
     triage: str = "",
+    evidence_mode: str = "",
     col_filters: dict | None = None,
     active_filters: dict | None = None,
     sort_mode: str = "physical",
@@ -5198,6 +5153,7 @@ def export_journal_bundle(
         app_id=app_id,
         app_ids=app_ids,
         triage=triage,
+        evidence_mode=evidence_mode,
         col_filters=col_filters,
         active_filters=active_filters,
         sort_mode=sort_mode,
@@ -5241,87 +5197,159 @@ def export_journal_bundle(
     include_html_dossier = only_pkg or ("html_dossier" in deduped)
     include_jsonld = only_pkg or ("jsonld" in deduped)
 
-    zip_entries: list[tuple[str, bytes]] = []
+    # Write ZIP directly to temp file, streaming each member one at a time so peak RAM stays bounded
+    # and failed/cancelled exports never emit a partial archive.
+    fd, tmp_zip_name = tempfile.mkstemp(prefix="puma-pkg-", suffix=".zip")
+    os.close(fd)
+    tmp_zip_path = Path(tmp_zip_name)
     used_arc_names: set[str] = set()
-
-    def _add_entry(arc_name: str, payload: bytes) -> None:
-        if arc_name not in used_arc_names:
-            used_arc_names.add(arc_name)
-            zip_entries.append((arc_name, payload))
-
-    explicit_sruns = list(ctx.get("explicit_scenario_run_ids") or [])
-    entry_sruns = list(dict.fromkeys(
-        str(e.get("scenario_run_id") or "").strip()
-        for e in ctx["entries"]
-        if str(e.get("scenario_run_id") or "").strip()
-    ))
-    target_run_ids = explicit_sruns if explicit_sruns else entry_sruns
-    single_run_parity = bool(has_pkg and len(explicit_sruns) == 1)
-
+    sha_entries: list[tuple[str, str]] = []
     evidence_items: list[dict] = []
-    if has_pkg:
-        if single_run_parity:
-            try:
-                run_ctx = _collect_scenario_run_export_context(explicit_sruns[0])
-                for r_name, r_bytes in _package_entries_from_ctx(run_ctx, tz_name=ctx["tz_name"]):
-                    _add_entry(r_name, r_bytes)
-            except (LookupError, ValueError, KeyError, OSError):
-                single_run_parity = False
-        ev_files, evidence_items = _collect_journal_evidence_files(ctx["entries"])
-        for ev_name, ev_bytes in ev_files:
-            _add_entry(ev_name, ev_bytes)
-        if not single_run_parity and target_run_ids:
-            for rid in target_run_ids:
-                try:
-                    run_ctx = _collect_scenario_run_export_context(rid)
-                except (LookupError, ValueError, KeyError, OSError):
-                    continue
-                prefix = f"runs/{_safe_archive_component(rid, fallback='run')}/"
-                if run_ctx.get("rev_snapshot") is not None:
-                    _add_entry(
-                        f"{prefix}scenario-revision.json",
-                        json.dumps(run_ctx["rev_snapshot"], indent=2, ensure_ascii=False).encode("utf-8"),
+    try:
+        with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+            def _stream_bytes(arc_name: str, payload: bytes) -> None:
+                clean_arc = arc_name.replace("\\", "/").lstrip("/")
+                if ".." in clean_arc.split("/") or ":" in clean_arc:
+                    raise ValueError(f"Unsafe archive path rejected: {arc_name}")
+                if clean_arc in used_arc_names:
+                    return
+                used_arc_names.add(clean_arc)
+                zf.writestr(clean_arc, payload)
+                sha_entries.append((clean_arc, hashlib.sha256(payload).hexdigest().lower()))
+
+            def _stream_writer(arc_name: str, write_fn) -> None:
+                clean_arc = arc_name.replace("\\", "/").lstrip("/")
+                if ".." in clean_arc.split("/") or ":" in clean_arc:
+                    raise ValueError(f"Unsafe archive path rejected: {arc_name}")
+                if clean_arc in used_arc_names:
+                    return
+                used_arc_names.add(clean_arc)
+                h = hashlib.sha256()
+
+                class _HashWrap:
+                    def __init__(self, inner) -> None:
+                        self._inner = inner
+
+                    def write(self, data: bytes) -> int:
+                        if data:
+                            h.update(data)
+                            return self._inner.write(data)
+                        return 0
+
+                with zf.open(clean_arc, "w", force_zip64=True) as member_fh:
+                    write_fn(_HashWrap(member_fh))
+                sha_entries.append((clean_arc, h.hexdigest().lower()))
+
+            explicit_sruns = list(ctx.get("explicit_scenario_run_ids") or [])
+            entry_sruns = list(dict.fromkeys(
+                str(e.get("scenario_run_id") or "").strip()
+                for e in ctx["entries"]
+                if str(e.get("scenario_run_id") or "").strip()
+            ))
+            target_run_ids = explicit_sruns if explicit_sruns else entry_sruns
+            single_run_parity = bool(has_pkg and len(explicit_sruns) == 1)
+
+            if has_pkg:
+                if single_run_parity:
+                    try:
+                        run_ctx = _collect_scenario_run_export_context(explicit_sruns[0])
+                        for r_name, r_bytes in _package_entries_from_ctx(run_ctx, tz_name=ctx["tz_name"]):
+                            _stream_bytes(r_name, r_bytes)
+                    except (LookupError, ValueError, KeyError, OSError):
+                        single_run_parity = False
+                ev_files, evidence_items = _collect_journal_evidence_files(ctx["entries"])
+                for ev_name, ev_bytes in ev_files:
+                    _stream_bytes(ev_name, ev_bytes)
+                del ev_files
+                if not single_run_parity and target_run_ids:
+                    for rid in target_run_ids:
+                        try:
+                            run_ctx = _collect_scenario_run_export_context(rid)
+                        except (LookupError, ValueError, KeyError, OSError):
+                            continue
+                        prefix = f"runs/{_safe_archive_component(rid, fallback='run')}/"
+                        if run_ctx.get("rev_snapshot") is not None:
+                            _stream_bytes(
+                                f"{prefix}scenario-revision.json",
+                                json.dumps(run_ctx["rev_snapshot"], indent=2, ensure_ascii=False).encode("utf-8"),
+                            )
+                        host_attempts = _host_attempt_receipts(run_ctx["srun"])
+                        if host_attempts:
+                            ha_lines = [
+                                json.dumps({"schema_version": "puma-canvas-host-attempt-v1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
+                                for rec in host_attempts
+                            ]
+                            _stream_bytes(f"{prefix}host-attempts.jsonl", "".join(ha_lines).encode("utf-8"))
+                        phone_obs = _phone_observation_rows(run_ctx["srun"])
+                        if phone_obs:
+                            po_lines = [
+                                json.dumps({"schema_version": "canvas.phone-observation/1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
+                                for rec in phone_obs
+                            ]
+                            _stream_bytes(f"{prefix}phone-observations.jsonl", "".join(po_lines).encode("utf-8"))
+                        notes = _integrity_notes_bytes(run_ctx)
+                        if notes is not None:
+                            _stream_bytes(f"{prefix}INTEGRITY_NOTES.txt", notes)
+
+            if include_csv:
+                def _write_csv(out) -> None:
+                    out.write(_journal_csv_bytes_from_ctx(ctx))
+                _stream_writer("journal.csv", _write_csv)
+            if include_jsonl:
+                def _write_jsonl(out) -> None:
+                    tz_val = ctx["tz_name"]
+                    for entry in ctx["entries"]:
+                        rec = {
+                            "schema_version": "puma-canvas-journal-record-v1",
+                            "display_timezone": tz_val,
+                            **_scrub_journal_entry(entry),
+                        }
+                        out.write((json.dumps(rec, ensure_ascii=False, allow_nan=False, default=str) + "\n").encode("utf-8"))
+                _stream_writer("journal.jsonl", _write_jsonl)
+            if include_xlsx:
+                _stream_bytes("journal.xlsx", _journal_xlsx_bytes_from_ctx(ctx))
+            if include_manifest:
+                man_arc = "journal-manifest.json" if single_run_parity else "manifest.json"
+
+                def _write_manifest(out) -> None:
+                    man = _journal_manifest_dict_from_ctx(
+                        {**ctx, "entries": [], "amendment_rows": []},
+                        packaged_evidence=evidence_items if has_pkg else None,
                     )
-                host_attempts = _host_attempt_receipts(run_ctx["srun"])
-                if host_attempts:
-                    ha_lines = [
-                        json.dumps({"schema_version": "puma-canvas-host-attempt-v1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
-                        for rec in host_attempts
-                    ]
-                    _add_entry(f"{prefix}host-attempts.jsonl", "".join(ha_lines).encode("utf-8"))
-                phone_obs = _phone_observation_rows(run_ctx["srun"])
-                if phone_obs:
-                    po_lines = [
-                        json.dumps({"schema_version": "canvas.phone-observation/1", **rec}, ensure_ascii=False, allow_nan=False) + "\n"
-                        for rec in phone_obs
-                    ]
-                    _add_entry(f"{prefix}phone-observations.jsonl", "".join(po_lines).encode("utf-8"))
-                notes = _integrity_notes_bytes(run_ctx)
-                if notes is not None:
-                    _add_entry(f"{prefix}INTEGRITY_NOTES.txt", notes)
+                    head_items = []
+                    for k, v in man.items():
+                        if k in ("entries", "amendments"):
+                            continue
+                        head_items.append(f'  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False, allow_nan=False, default=str)}')
+                    out.write(("{\n" + ",\n".join(head_items) + ',\n  "entries": [\n').encode("utf-8"))
+                    first = True
+                    for entry in ctx["entries"]:
+                        prefix = "" if first else ",\n"
+                        first = False
+                        out.write((prefix + "    " + json.dumps(_scrub_journal_entry(entry), ensure_ascii=False, allow_nan=False, default=str)).encode("utf-8"))
+                    out.write(b'\n  ],\n  "amendments": [\n')
+                    first = True
+                    for am in ctx["amendment_rows"]:
+                        prefix = "" if first else ",\n"
+                        first = False
+                        out.write((prefix + "    " + json.dumps(_scrub_journal_entry(am), ensure_ascii=False, allow_nan=False, default=str)).encode("utf-8"))
+                    out.write(b"\n  ]\n}\n")
 
-    if include_xlsx:
-        _add_entry("journal.xlsx", _journal_xlsx_bytes_from_ctx(ctx))
-    if include_csv:
-        _add_entry("journal.csv", _journal_csv_bytes_from_ctx(ctx))
-    if include_jsonl:
-        _add_entry("journal.jsonl", _journal_jsonl_bytes_from_ctx(ctx))
-    if include_manifest:
-        manifest_bytes = json.dumps(
-            _journal_manifest_dict_from_ctx(ctx, packaged_evidence=evidence_items if has_pkg else None),
-            indent=2,
-            ensure_ascii=False,
-            allow_nan=False,
-            default=str,
-        ).encode("utf-8")
-        _add_entry("journal-manifest.json" if single_run_parity else "manifest.json", manifest_bytes)
-    if include_html_dossier:
-        _add_entry("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items))
-    if include_jsonld:
-        _add_entry("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items))
-    if has_pkg and not single_run_parity:
-        included_names = [name for name, _ in zip_entries] + ["OPEN-FIRST.html"]
-        _add_entry("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items))
+                _stream_writer(man_arc, _write_manifest)
+            if include_html_dossier:
+                _stream_bytes("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items))
+            if include_jsonld:
+                _stream_bytes("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items))
+            if has_pkg and not single_run_parity:
+                included_names = sorted(used_arc_names | {"OPEN-FIRST.html"})
+                _stream_bytes("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items))
+            sha_lines = [f"{digest}  {name}" for name, digest in sorted(sha_entries, key=lambda p: p[0])]
+            zf.writestr("SHA256SUMS.txt", ("\n".join(sha_lines) + ("\n" if sha_lines else "")).encode("utf-8"))
 
-    suffix = "package" if only_pkg else "export-bundle"
-    return f"{ctx['stem']}-{suffix}.zip", "application/zip", _write_deterministic_zip(zip_entries)
+        suffix = "package" if only_pkg else "export-bundle"
+        return f"{ctx['stem']}-{suffix}.zip", "application/zip", tmp_zip_path.read_bytes()
+    finally:
+        try:
+            tmp_zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass

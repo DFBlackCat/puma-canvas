@@ -3019,6 +3019,409 @@ def _phones_and_directions_from_sql_rows(agg_rows: list[sqlite3.Row]) -> dict[st
     }
 
 
+_ALLOWED_LIST_SORT_COLS: dict[str, str] = {
+    "started_at": "j.started_at",
+    "timestamp": "j.started_at",
+    "ts": "j.started_at",
+    "seq": "j.seq",
+    "id": "j.id",
+    "app": "j.app_name",
+    "app_name": "j.app_name",
+    "device": "j.device_label",
+    "device_label": "j.device_label",
+    "phone": "j.device_label",
+    "outcome": "j.run_outcome",
+    "run_outcome": "j.run_outcome",
+    "state": "j.run_outcome",
+    "review": "j.practitioner_outcome",
+    "verdict": "j.practitioner_outcome",
+    "practitioner_outcome": "j.practitioner_outcome",
+    "duration_ms": "j.duration_ms",
+    "entry_kind": "j.entry_kind",
+}
+
+_KNOWN_APPS_CACHE: dict[tuple[str, int, int], list[dict[str, str]]] = {}
+
+
+_DATASET_META_CACHE: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+
+
+def _dataset_snapshot_key(db: sqlite3.Connection, *, max_seq: int | None = None) -> tuple[tuple[str, int, int, str], int, int]:
+    """Return ``(cache_key, cnt_val, seq_val)`` bound to append-only table state."""
+    if max_seq is not None:
+        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries WHERE seq <= ?", (int(max_seq),)).fetchone()
+    else:
+        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries").fetchone()
+    cnt_val = int(row[0] or 0)
+    seq_val = int(row[1] or 0)
+    tail = db.execute("SELECT id FROM journal_entries WHERE seq = ? LIMIT 1", (seq_val,)).fetchone() if seq_val else None
+    tail_id = str(tail[0] or "") if tail else ""
+    return (str(wb.DATA), cnt_val, seq_val, tail_id), cnt_val, seq_val
+
+
+def _get_dataset_meta_cached(
+    db: sqlite3.Connection,
+    *,
+    max_seq: int | None = None,
+    sup_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Return cached append-only metadata (sup_ids, raw_total, eff_total, known_apps, sess_counts, run_counts)."""
+    ckey, cnt_val, seq_val = _dataset_snapshot_key(db, max_seq=max_seq)
+    cached = _DATASET_META_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+    eff_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
+    seq_where = "WHERE seq <= ?" if max_seq is not None else ""
+    seq_binds = (int(max_seq),) if max_seq is not None else ()
+    # Single compact GROUP BY pass gathers known_apps AND session entry counts simultaneously!
+    apps_by_key: dict[str, dict[str, str]] = {}
+    sess_counts: dict[str, int] = {}
+    run_counts: dict[tuple[str, str], int] = {}
+    for r_aid, r_aname, r_sid, r_srun, r_ret, r_cnt in db.execute(
+        f"SELECT app_id, app_name, session_id, scenario_run_id, retracted, COUNT(*) "
+        f"FROM journal_entries {seq_where} GROUP BY app_id, app_name, session_id, scenario_run_id, retracted",
+        seq_binds,
+    ).fetchall():
+        name = str(r_aname or r_aid or "").strip()
+        if name:
+            aid = infer_app_id(name, str(r_aid or ""))
+            akey = aid or name.lower()
+            if akey not in apps_by_key:
+                apps_by_key[akey] = {"id": aid or name, "name": name or aid}
+        sid = str(r_sid or "")
+        if sid and not r_ret:
+            c = int(r_cnt or 0)
+            sess_counts[sid] = sess_counts.get(sid, 0) + c
+            srun = str(r_srun or "").strip()
+            if srun:
+                rk = (sid, srun)
+                run_counts[rk] = run_counts.get(rk, 0) + c
+    sup_in_scope = 0
+    if eff_sup:
+        sup_list = list(eff_sup)
+        for i in range(0, len(sup_list), 500):
+            chunk = sup_list[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            for sr_sid, sr_srun, sr_ret in db.execute(
+                f"SELECT session_id, scenario_run_id, retracted FROM journal_entries "
+                f"WHERE id IN ({ph})" + (" AND +seq <= ?" if max_seq is not None else ""),
+                (*chunk, *((int(max_seq),) if max_seq is not None else ())),
+            ).fetchall():
+                sup_in_scope += 1
+                if sr_ret:
+                    continue
+                sid = str(sr_sid or "")
+                if sid:
+                    sess_counts[sid] = max(0, sess_counts.get(sid, 0) - 1)
+                    srun = str(sr_srun or "").strip()
+                    if srun:
+                        rk = (sid, srun)
+                        run_counts[rk] = max(0, run_counts.get(rk, 0) - 1)
+    known_apps = sorted(apps_by_key.values(), key=lambda a: a["name"].lower())
+    meta = {
+        "sup_ids": eff_sup,
+        "raw_total": cnt_val,
+        "eff_total": max(0, cnt_val - sup_in_scope),
+        "snapshot_max_seq": seq_val,
+        "known_apps": known_apps,
+        "sess_counts": sess_counts,
+        "run_counts": run_counts,
+    }
+    if len(_DATASET_META_CACHE) > 12:
+        _DATASET_META_CACHE.clear()
+    _DATASET_META_CACHE[ckey] = meta
+    return meta
+
+
+def _sessions_from_meta(db: sqlite3.Connection, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    counts = meta["sess_counts"]
+    run_counts = meta["run_counts"]
+    runs_by_sess: dict[str, set[str]] = {}
+    for (sid, srun), cnt in run_counts.items():
+        if cnt > 0:
+            runs_by_sess.setdefault(sid, set()).add(srun)
+    sessions_list: list[dict[str, Any]] = []
+    try:
+        for r in db.execute("SELECT * FROM canvas_recording_sessions ORDER BY started_at DESC").fetchall():
+            d = dict(r)
+            sid = str(d.get("id") or "")
+            sessions_list.append({
+                "id": sid,
+                "name": str(d.get("name") or ""),
+                "status": str(d.get("status") or ""),
+                "started_at": str(d.get("started_at") or ""),
+                "stopped_at": str(d.get("stopped_at") or ""),
+                "dataset_purpose": str(d.get("dataset_purpose") or "actions_exploratory"),
+                "environment_snapshot": _safe_json_loads(d.get("environment_snapshot_json"), {}),
+                "entry_count": counts.get(sid, 0),
+                "run_ids": sorted(runs_by_sess.get(sid, set())),
+            })
+    except sqlite3.Error:
+        pass
+    return sessions_list
+
+
+def _known_apps_sql(db: sqlite3.Connection, *, max_seq: int | None = None) -> list[dict[str, str]]:
+    """Return distinct apps across the entire Journal (via snapshot metadata cache)."""
+    try:
+        return list(_get_dataset_meta_cached(db, max_seq=max_seq)["known_apps"])
+    except sqlite3.Error:
+        return []
+
+
+def _compute_dataset_total_sql(
+    db: sqlite3.Connection,
+    *,
+    record_scope: str = "effective_only",
+    sup_ids: set[str] | None = None,
+    max_seq: int | None = None,
+) -> tuple[int, int]:
+    """Return ``(scope_total_rows, raw_total_rows)`` using SQL without Python hydration."""
+    if max_seq is not None:
+        raw_total = int(db.execute("SELECT COUNT(*) FROM journal_entries WHERE seq <= ?", (int(max_seq),)).fetchone()[0] or 0)
+    else:
+        raw_total = int(db.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0] or 0)
+    if record_scope in ("effective_only", "all_including_tombstones"):
+        eff_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
+        sup_cnt = 0
+        if eff_sup:
+            sup_list = list(eff_sup)
+            for i in range(0, len(sup_list), 500):
+                chunk = sup_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                if max_seq is not None:
+                    sup_cnt += int(
+                        db.execute(
+                            f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +seq <= ?",
+                            (*chunk, int(max_seq)),
+                        ).fetchone()[0]
+                        or 0
+                    )
+                else:
+                    sup_cnt += len(chunk)
+        return max(0, raw_total - sup_cnt), raw_total
+    where_sql, binds, _, _ = journal_query.compile_journal_query(
+        {"record_scope": record_scope, **({"max_seq": max_seq} if max_seq is not None else {})}
+    )
+    from_sql = journal_query.FROM_JOIN_SQL if "t." in where_sql else "FROM journal_entries j"
+    sc_total = int(db.execute(f"SELECT COUNT(*) {from_sql} {where_sql}", binds).fetchone()[0] or 0)
+    return sc_total, raw_total
+
+
+def _compute_summary_and_pnd_sql(
+    db: sqlite3.Connection,
+    *,
+    clauses: list[str],
+    binds: list[Any],
+    sup_ids: set[str],
+    from_sql: str = "FROM journal_entries j",
+    include_pnd: bool = True,
+) -> tuple[dict[str, int], dict[str, list[dict[str, Any]]]]:
+    """Compute exact effective-row summary counters and phone/direction aggregates in SQL."""
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    has_filters = bool(clauses)
+    root_expr = (
+        "CASE WHEN j.entry_kind = 'amendment' "
+        "THEN COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+        "ELSE j.id END"
+    )
+    grp_rows = db.execute(
+        f"""SELECT
+              j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+              j.data_direction, j.app_name, j.app_id,
+              j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind,
+              COUNT(*),
+              MIN(j.started_at),
+              MAX(j.started_at)
+            {from_sql}
+            {where_sql}
+            GROUP BY j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                     j.data_direction, j.app_name, j.app_id,
+                     j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind""",
+        binds,
+    ).fetchall()
+    sum_total = sum_ret = sum_part = sum_fail = sum_conf = sum_unab = sum_unrev = sum_retracted = sum_manual = 0
+    pnd_buckets: dict[tuple[str, ...], list[Any]] = {}
+    for gr in grp_rows:
+        ro, po, ret, ek, cnt = str(gr[7] or ""), str(gr[8] or ""), int(gr[9] or 0), str(gr[10] or ""), int(gr[11] or 0)
+        sum_total += cnt
+        if ro == "returned":
+            sum_ret += cnt
+        if ro == "partial" or po == "partial":
+            sum_part += cnt
+        if ro == "failed" or po == "failed":
+            sum_fail += cnt
+        if po == "confirmed":
+            sum_conf += cnt
+        if po == "unable_to_confirm":
+            sum_unab += cnt
+        if po == "unreviewed":
+            sum_unrev += cnt
+        if ret:
+            sum_retracted += cnt
+        if ek == "manual_activity":
+            sum_manual += cnt
+        if include_pnd:
+            key = (
+                str(gr[0] or ""), str(gr[1] or ""), str(gr[2] or ""), str(gr[3] or ""),
+                str(gr[4] or ""), str(gr[5] or ""), str(gr[6] or ""), ro,
+            )
+            mn, mx = str(gr[12] or ""), str(gr[13] or "")
+            cur = pnd_buckets.get(key)
+            if cur is None:
+                pnd_buckets[key] = [*key, cnt, mn, mx]
+            else:
+                cur[8] += cnt
+                if mn and (not cur[9] or mn < cur[9]):
+                    cur[9] = mn
+                if mx and (not cur[10] or mx > cur[10]):
+                    cur[10] = mx
+
+    if sup_ids:
+        sup_list = list(sup_ids)
+        sup_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+        sup_from = (
+            "FROM journal_entries j LEFT JOIN journal_entry_time_index t ON t.entry_id = j.id"
+            if "t." in sup_where
+            else "FROM journal_entries j"
+        )
+        for i in range(0, len(sup_list), 500):
+            chunk = sup_list[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            for sr in db.execute(
+                f"""SELECT
+                      j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                      j.data_direction, j.app_name, j.app_id,
+                      j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind
+                    {sup_from}
+                    WHERE j.id IN ({ph}) {sup_where}""",
+                (*chunk, *binds),
+            ).fetchall():
+                ro, po, ret, ek = str(sr[7] or ""), str(sr[8] or ""), int(sr[9] or 0), str(sr[10] or "")
+                sum_total -= 1
+                if ro == "returned":
+                    sum_ret -= 1
+                if ro == "partial" or po == "partial":
+                    sum_part -= 1
+                if ro == "failed" or po == "failed":
+                    sum_fail -= 1
+                if po == "confirmed":
+                    sum_conf -= 1
+                if po == "unable_to_confirm":
+                    sum_unab -= 1
+                if po == "unreviewed":
+                    sum_unrev -= 1
+                if ret:
+                    sum_retracted -= 1
+                if ek == "manual_activity":
+                    sum_manual -= 1
+                if include_pnd:
+                    key = (
+                        str(sr[0] or ""), str(sr[1] or ""), str(sr[2] or ""), str(sr[3] or ""),
+                        str(sr[4] or ""), str(sr[5] or ""), str(sr[6] or ""), ro,
+                    )
+                    cur = pnd_buckets.get(key)
+                    if cur is not None:
+                        cur[8] -= 1
+
+    # Count active amendments whose root is manual_activity using unary '+' to force PK lookup.
+    manual_amend_cnt = 0
+    am_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+    am_rows = db.execute(
+        f"""SELECT j.id, {root_expr} AS rid
+            {from_sql}
+            WHERE j.entry_kind = 'amendment' {am_where}""",
+        binds,
+    ).fetchall()
+    eff_am_rids = [str(r[1]) for r in am_rows if str(r[0]) not in sup_ids and r[1]]
+    if eff_am_rids:
+        for i in range(0, len(eff_am_rids), 500):
+            chunk = eff_am_rids[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            manual_amend_cnt += int(
+                db.execute(
+                    f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +entry_kind = 'manual_activity'",
+                    chunk,
+                ).fetchone()[0]
+                or 0
+            )
+
+    if has_filters:
+        amend_cnt = 0
+        if eff_am_rids:
+            eff_am_set = set(eff_am_rids)
+            all_am_links = db.execute(
+                "SELECT a.amends_entry_id, COUNT(*) "
+                "FROM journal_entries a "
+                "WHERE a.entry_kind = 'amendment' AND a.amends_entry_id != '' "
+                "GROUP BY a.amends_entry_id"
+            ).fetchall()
+            amend_cnt = sum(int(r[1]) for r in all_am_links if str(r[0]) in eff_am_set)
+    else:
+        amend_cnt = int(
+            db.execute(
+                "SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+            ).fetchone()[0]
+            or 0
+        )
+
+    summary = {
+        "total": max(0, sum_total),
+        "returned": max(0, sum_ret),
+        "partial": max(0, sum_part),
+        "failed": max(0, sum_fail),
+        "confirmed": max(0, sum_conf),
+        "unable": max(0, sum_unab),
+        "unreviewed": max(0, sum_unrev),
+        "retracted": max(0, sum_retracted),
+        "manual": max(0, sum_manual) + manual_amend_cnt,
+        "amendments": amend_cnt,
+    }
+    if include_pnd:
+        live_pnd = [v for v in pnd_buckets.values() if v[8] > 0]
+        pnd = _phones_and_directions_from_sql_rows(live_pnd)
+    else:
+        pnd = {"phones": [], "directions": []}
+    return summary, pnd
+
+
+def count_entries(
+    *,
+    record_scope: str = "effective_only",
+    include_system_audit: bool = True,
+    include_retracted: bool = True,
+    include_archived_epochs: bool = True,
+    max_seq: int | None = None,
+) -> int:
+    """Count Journal entries in SQL without hydrating rows in Python."""
+    norm_scope = str(record_scope or "effective_only").strip()
+    if norm_scope not in journal_query.RECORD_SCOPES:
+        norm_scope = "effective_only"
+    with wb.transaction() as db:
+        ensure_schema(db)
+        if include_system_audit and include_retracted and include_archived_epochs:
+            sc_total, _ = _compute_dataset_total_sql(db, record_scope=norm_scope, max_seq=max_seq)
+            return sc_total
+        params_in: dict[str, Any] = {
+            "record_scope": norm_scope,
+            "include_system_audit": bool(include_system_audit),
+            "include_retracted": bool(include_retracted),
+        }
+        if max_seq is not None:
+            params_in["max_seq"] = int(max_seq)
+        if not include_archived_epochs:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                if ep_ids:
+                    params_in["active_epoch_ids"] = ep_ids
+            except sqlite3.Error:
+                pass
+        where_sql, binds, _, _ = journal_query.compile_journal_query(params_in)
+        from_sql = journal_query.FROM_JOIN_SQL if "t." in where_sql else "FROM journal_entries j"
+        return int(db.execute(f"SELECT COUNT(*) {from_sql} {where_sql}", binds).fetchone()[0] or 0)
+
+
 def list_entries(
     *,
     device_id: str = "",
@@ -3026,14 +3429,24 @@ def list_entries(
     scenario_run_id: str = "",
     scenario_run_ids: list[str] | None = None,
     session_id: str = "",
+    app_id: str = "",
+    app_ids: list[str] | None = None,
     from_iso: str = "",
     to_iso: str = "",
     outcome: str = "",
+    outcomes: list[str] | None = None,
+    triage: str = "",
+    evidence_mode: str = "",
+    col_filters: dict[str, Any] | None = None,
     entry_kind: str = "",
     search: str = "",
     include_amendments: bool = False,
     entry_ids: list[str] | None = None,
     limit: int = 500,
+    offset: int = 0,
+    sort_col: str = "",
+    sort_dir: str = "",
+    max_seq: int | None = None,
     include_system_audit: bool = True,
     include_retracted: bool = True,
     include_archived_epochs: bool = True,
@@ -3050,6 +3463,8 @@ def list_entries(
     if norm_sort not in {"physical", "causal"}:
         norm_sort = "physical"
     where_expr = str(where_clause or "").strip()
+    norm_offset = max(0, int(offset or 0))
+    norm_max_seq = max(0, int(max_seq)) if max_seq not in (None, "") else None
 
     from_dt = _parse_iso(from_iso) if from_iso else None
     to_dt = _parse_iso(to_iso) if to_iso else None
@@ -3068,24 +3483,42 @@ def list_entries(
             srun_id_filter = cleaned_sruns
     if scenario_run_id:
         srun_id_filter = (srun_id_filter or set()) | {str(scenario_run_id).strip()}
-    q = str(search or "").strip().lower()
+    app_filter: set[str] = set()
+    if app_ids:
+        app_filter.update(str(x).strip().lower() for x in app_ids if str(x).strip())
+    if app_id and str(app_id).strip():
+        app_filter.add(str(app_id).strip().lower())
+    out_filter_set: set[str] = set()
+    if outcomes:
+        out_filter_set.update(str(x).strip().lower() for x in outcomes if str(x).strip())
     out_filter = str(outcome or "").strip().lower()
+    if out_filter:
+        out_filter_set.add(out_filter)
+    triage_key = str(triage or "").strip().lower()
+    ev_mode = str(evidence_mode or "").strip().lower()
+    if has_screenshot:
+        ev_mode = "screenshot"
+    cf_dict = col_filters if isinstance(col_filters, dict) else {}
+    q = str(search or "").strip().lower()
     kind_filter = str(entry_kind or "").strip().lower()
     origin_filter = str(origin_class or "").strip().lower()
+    norm_sort_col = str(sort_col or "").strip().lower()
+    norm_sort_dir = "ASC" if str(sort_dir or "").strip().lower() == "asc" else "DESC"
+    sort_sql_expr = _ALLOWED_LIST_SORT_COLS.get(norm_sort_col, "j.started_at")
+    if not norm_sort_col:
+        norm_sort_dir = "DESC"
 
-    # Fast SQL-driven path for bounded physical pages (avoids hydrating 100k rows in Python).
+    # Fast SQL-driven path for bounded physical pages (including include_system_audit=False,
+    # date bounds, offset pagination, and all server-side toolbar/column filters).
     can_use_sql_fast_path = (
         bool(limit and limit > 0)
         and norm_sort == "physical"
         and not include_amendments
         and norm_scope in ("effective_only", "all_including_tombstones")
-        and include_system_audit
-        and include_archived_epochs
         and not where_expr
-        and not from_dt
-        and not to_dt
         and not kind_filter
         and id_filter is None
+        and not bool(cf_dict.get("clock_skew_only"))
     )
 
     if can_use_sql_fast_path:
@@ -3093,17 +3526,58 @@ def list_entries(
             ensure_schema(db)
             devices_list, display_map, short_map = _build_device_display_maps(db)
             clock_map = _build_device_clock_map(db)
-            sup_ids = journal_query._superseded_id_set(db)
+            meta = _get_dataset_meta_cached(db, max_seq=norm_max_seq)
+            snapshot_max_seq = norm_max_seq if norm_max_seq is not None else int(meta["snapshot_max_seq"])
+            sup_ids = meta["sup_ids"]
+            known_apps = list(meta["known_apps"])
+            if norm_scope in ("effective_only", "all_including_tombstones"):
+                scope_total_rows, raw_total_rows = int(meta["eff_total"]), int(meta["raw_total"])
+            else:
+                scope_total_rows, raw_total_rows = _compute_dataset_total_sql(
+                    db,
+                    record_scope=norm_scope,
+                    sup_ids=sup_ids,
+                    max_seq=norm_max_seq,
+                )
 
             clauses: list[str] = []
             binds: list[Any] = []
+            needs_time_join = False
+            if norm_max_seq is not None:
+                clauses.append("j.seq <= ?")
+                binds.append(norm_max_seq)
             if not include_retracted and norm_scope != "all_including_tombstones":
                 clauses.append("j.retracted = 0")
+            if not include_system_audit:
+                clauses.append(journal_query.system_audit_exclusion_sql("j"))
+            if not include_archived_epochs:
+                try:
+                    ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                    active_ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                    if active_ep_ids:
+                        ph = ",".join("?" for _ in active_ep_ids)
+                        clauses.append(f"(j.device_epoch_id = '' OR j.device_epoch_id IN ({ph}))")
+                        binds.extend(active_ep_ids)
+                except sqlite3.Error:
+                    pass
+            if from_dt or to_dt:
+                journal_query.sync_time_index(db)
+                needs_time_join = True
+                if from_dt:
+                    clauses.append("t.occurred_at_us >= ?")
+                    binds.append(journal_query.parse_iso_to_utc_us(from_dt.isoformat()))
+                if to_dt:
+                    clauses.append("t.occurred_at_us <= ?")
+                    binds.append(journal_query.parse_iso_to_utc_us(to_dt.isoformat()))
             if origin_filter:
                 clauses.append("LOWER(j.origin_class) = ?")
                 binds.append(origin_filter)
-            if has_screenshot:
+            if ev_mode == "screenshot":
                 clauses.append(journal_query.VIRTUAL_BOOL_SQL["has_screenshot"])
+            elif ev_mode == "any":
+                clauses.append("(j.evidence_refs_json != '' AND j.evidence_refs_json != '[]')")
+            elif ev_mode == "none":
+                clauses.append("(j.evidence_refs_json = '' OR j.evidence_refs_json = '[]')")
             if dev_id_filter is not None:
                 dev_list = sorted(dev_id_filter)
                 ph = ",".join("?" for _ in dev_list)
@@ -3117,6 +3591,12 @@ def list_entries(
                 binds.extend(dev_list)
                 binds.extend(dev_list)
                 binds.extend(dev_list)
+            if app_filter:
+                app_list = sorted(app_filter)
+                ph = ",".join("?" for _ in app_list)
+                clauses.append(f"(LOWER(j.app_id) IN ({ph}) OR LOWER(j.app_name) IN ({ph}))")
+                binds.extend(app_list)
+                binds.extend(app_list)
             if srun_id_filter is not None:
                 sr_list = sorted(srun_id_filter)
                 ph = ",".join("?" for _ in sr_list)
@@ -3131,51 +3611,128 @@ def list_entries(
                     ")))"
                 )
                 binds.extend([session_id, session_id])
-            if out_filter:
-                clauses.append("(LOWER(j.practitioner_outcome) = ? OR LOWER(j.run_outcome) = ?)")
-                binds.extend([out_filter, out_filter])
+            if out_filter_set:
+                out_list = sorted(out_filter_set)
+                ph = ",".join("?" for _ in out_list)
+                exec_sql, exec_binds = journal_query.exec_state_sql_clause(out_list, "j")
+                clauses.append(f"(LOWER(j.practitioner_outcome) IN ({ph}) OR LOWER(j.run_outcome) IN ({ph}) OR {exec_sql})")
+                binds.extend(out_list)
+                binds.extend(out_list)
+                binds.extend(exec_binds)
+            if triage_key:
+                if triage_key == "confirmed":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'confirmed'")
+                elif triage_key == "partial":
+                    clauses.append("(LOWER(j.practitioner_outcome) = 'partial' OR LOWER(j.run_outcome) = 'partial')")
+                elif triage_key == "failed":
+                    clauses.append("(LOWER(j.practitioner_outcome) = 'failed' OR LOWER(j.run_outcome) = 'failed')")
+                elif triage_key == "unable":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'unable_to_confirm'")
+                elif triage_key == "unreviewed":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'unreviewed'")
+                elif triage_key == "manual":
+                    clauses.append(
+                        "(j.entry_kind = 'manual_activity' OR (j.entry_kind = 'amendment' AND EXISTS ("
+                        "SELECT 1 FROM journal_entries r WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                        "AND +r.entry_kind = 'manual_activity')))"
+                    )
+                elif triage_key == "amendments":
+                    clauses.append("(j.entry_kind = 'amendment' OR j.revision_n > 1)")
+                elif triage_key == "retracted":
+                    clauses.append("j.retracted = 1")
+            if cf_dict:
+                if cf_dict.get("hide_skipped"):
+                    clauses.append("LOWER(COALESCE(j.run_outcome, '')) NOT IN ('skipped', 'not executed', 'not_executed', 'cancelled')")
+                cf_exec = [str(x).strip().lower() for x in (cf_dict.get("exec_states") or []) if str(x).strip()]
+                if cf_exec:
+                    ex_sql, ex_binds = journal_query.exec_state_sql_clause(cf_exec, "j")
+                    if ex_sql:
+                        clauses.append(ex_sql)
+                        binds.extend(ex_binds)
+                cf_verd = [str(x).strip().lower() for x in (cf_dict.get("verdicts") or []) if str(x).strip()]
+                if cf_verd:
+                    ph = ",".join("?" for _ in cf_verd)
+                    clauses.append(f"LOWER(j.practitioner_outcome) IN ({ph})")
+                    binds.extend(cf_verd)
+                cf_ev = str(cf_dict.get("evidence_mode") or "").strip().lower()
+                if cf_ev and not ev_mode:
+                    if cf_ev == "screenshot":
+                        clauses.append(journal_query.VIRTUAL_BOOL_SQL["has_screenshot"])
+                    elif cf_ev == "any":
+                        clauses.append("(j.evidence_refs_json != '' AND j.evidence_refs_json != '[]')")
+                    elif cf_ev == "none":
+                        clauses.append("(j.evidence_refs_json = '' OR j.evidence_refs_json = '[]')")
+                cf_id = str(cf_dict.get("id") or "").strip().lower()
+                if cf_id:
+                    esc_id = journal_query._escape_like_literal(cf_id)
+                    clauses.append("(LOWER(j.id) LIKE ? ESCAPE '\\' OR LOWER(printf('jrn-%04d', j.seq)) LIKE ? ESCAPE '\\')")
+                    binds.extend([f"%{esc_id}%", f"%{esc_id}%"])
+                cf_act = str(cf_dict.get("activity") or "").strip().lower()
+                if cf_act:
+                    pat_act = f"%{journal_query._escape_like_literal(cf_act)}%"
+                    act_cols = ("j.action_label", "j.intended_activity", "j.action_id", "j.session_name", "j.scenario_name", "j.parameters_json")
+                    clauses.append("(" + " OR ".join(f"LOWER(COALESCE({c}, '')) LIKE ? ESCAPE '\\'" for c in act_cols) + ")")
+                    binds.extend([pat_act] * len(act_cols))
+                cf_notes = str(cf_dict.get("notes") or "").strip().lower()
+                if cf_notes:
+                    pat_n = f"%{journal_query._escape_like_literal(cf_notes)}%"
+                    clauses.append("LOWER(COALESCE(j.practitioner_note, '')) LIKE ? ESCAPE '\\'")
+                    binds.append(pat_n)
             if q:
                 escaped_q = journal_query._escape_like_literal(q)
                 pat = f"%{escaped_q}%"
                 search_cols = (
+                    "j.id",
                     "j.device_label",
                     "j.scenario_name",
                     "j.app_name",
+                    "j.app_package",
                     "j.action_label",
                     "j.intended_activity",
                     "j.practitioner_note",
+                    "j.amendment_reason",
                     "j.session_name",
                     "j.expected_artifact",
                     "j.media_descriptor",
                     "j.parameters_json",
                 )
-                ors = " OR ".join(f"LOWER({col}) LIKE ? ESCAPE '\\'" for col in search_cols)
+                ors = " OR ".join(f"LOWER(COALESCE({col}, '')) LIKE ? ESCAPE '\\'" for col in search_cols)
                 clauses.append(f"({ors})")
                 binds.extend([pat] * len(search_cols))
 
+            from_sql = (
+                "FROM journal_entries j LEFT JOIN journal_entry_time_index t ON t.entry_id = j.id"
+                if needs_time_join
+                else "FROM journal_entries j"
+            )
             where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            has_filters = bool(clauses)
             root_expr = (
                 "CASE WHEN j.entry_kind = 'amendment' "
                 "THEN COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
                 "ELSE j.id END"
             )
+            if sort_sql_expr == "j.id":
+                order_sql = f"ORDER BY j.id {norm_sort_dir}, j.seq DESC"
+            elif sort_sql_expr == "j.seq":
+                order_sql = f"ORDER BY j.seq {norm_sort_dir}, j.id ASC"
+            else:
+                order_sql = f"ORDER BY {sort_sql_expr} {norm_sort_dir}, j.seq DESC, j.id ASC"
 
             if q:
-                # Single scan for search queries so LIKE runs once instead of five times.
+                # Single scan for search queries so LIKE runs once instead of multiple times.
                 raw_matches = db.execute(
                     f"""SELECT j.id, {root_expr} AS rid, j.entry_kind,
                                j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
                                j.data_direction, j.app_name, j.app_id,
                                j.run_outcome, j.practitioner_outcome, j.retracted,
                                COALESCE(NULLIF(j.started_at, ''), j.recorded_at) AS ts, j.seq
-                        FROM journal_entries j
+                        {from_sql}
                         {where_sql}
-                        ORDER BY j.started_at DESC, j.seq DESC""",
+                        {order_sql}""",
                     binds,
                 ).fetchall()
                 eff_matches = [r for r in raw_matches if str(r[0]) not in sup_ids]
-                top_root_ids = [str(r[1]) for r in eff_matches[: int(limit)] if r[1]]
+                top_root_ids = [str(r[1]) for r in eff_matches[norm_offset : norm_offset + int(limit)] if r[1]]
                 matched_rids = [str(r[1]) for r in eff_matches if r[1]]
                 amend_rids = [str(r[1]) for r in eff_matches if r[2] == "amendment" and r[1]]
                 manual_amend_cnt = 0
@@ -3185,9 +3742,10 @@ def list_entries(
                         ph = ",".join("?" for _ in chunk)
                         manual_amend_cnt += int(
                             db.execute(
-                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'manual_activity' AND id IN ({ph})",
+                                f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +entry_kind = 'manual_activity'",
                                 chunk,
                             ).fetchone()[0]
+                            or 0
                         )
                 amend_cnt = 0
                 if matched_rids:
@@ -3199,6 +3757,7 @@ def list_entries(
                                 f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id IN ({ph})",
                                 chunk,
                             ).fetchone()[0]
+                            or 0
                         )
                 summary = {
                     "total": len(eff_matches),
@@ -3230,16 +3789,18 @@ def list_entries(
                             cur[10] = ts_val
                 pnd = _phones_and_directions_from_sql_rows(list(pnd_map.values()))
             else:
-                # Reverse index scan for top `limit` effective rows (sub-millisecond when unfiltered).
+                # Reverse/forward ordered scan for exact effective page window (skipping `norm_offset` effective rows).
                 top_root_ids = []
-                batch_limit = max(int(limit) * 2, 200)
+                eff_skipped = 0
+                target_needed = int(limit)
+                batch_limit = max((norm_offset + target_needed) if norm_offset > 0 else target_needed * 2, 200)
                 offset_scan = 0
-                while len(top_root_ids) < int(limit):
+                while len(top_root_ids) < target_needed:
                     batch = db.execute(
                         f"""SELECT j.id, {root_expr} AS rid
-                            FROM journal_entries j
+                            {from_sql}
                             {where_sql}
-                            ORDER BY j.started_at DESC, j.seq DESC
+                            {order_sql}
                             LIMIT ? OFFSET ?""",
                         (*binds, batch_limit, offset_scan),
                     ).fetchall()
@@ -3247,171 +3808,29 @@ def list_entries(
                         break
                     for bid, brid in batch:
                         if str(bid) not in sup_ids and brid:
+                            if eff_skipped < norm_offset:
+                                eff_skipped += 1
+                                continue
                             top_root_ids.append(str(brid))
-                            if len(top_root_ids) >= int(limit):
+                            if len(top_root_ids) >= target_needed:
                                 break
                     if len(batch) < batch_limit:
                         break
                     offset_scan += batch_limit
+                    batch_limit = max(target_needed * 2, 500)
 
-                # Single GROUP BY pass over matching rows, then subtract superseded rows by PK.
-                grp_rows = db.execute(
-                    f"""SELECT
-                          j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
-                          j.data_direction, j.app_name, j.app_id,
-                          j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind,
-                          COUNT(*),
-                          MIN(j.started_at),
-                          MAX(j.started_at)
-                        FROM journal_entries j
-                        {where_sql}
-                        GROUP BY j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
-                                 j.data_direction, j.app_name, j.app_id,
-                                 j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind""",
-                    binds,
-                ).fetchall()
-                sum_total = sum_ret = sum_part = sum_fail = sum_conf = sum_unab = sum_unrev = sum_retracted = sum_manual = 0
-                pnd_buckets: dict[tuple[str, ...], list[Any]] = {}
-                for gr in grp_rows:
-                    ro, po, ret, ek, cnt = str(gr[7] or ""), str(gr[8] or ""), int(gr[9] or 0), str(gr[10] or ""), int(gr[11] or 0)
-                    sum_total += cnt
-                    if ro == "returned":
-                        sum_ret += cnt
-                    if ro == "partial" or po == "partial":
-                        sum_part += cnt
-                    if ro == "failed" or po == "failed":
-                        sum_fail += cnt
-                    if po == "confirmed":
-                        sum_conf += cnt
-                    if po == "unable_to_confirm":
-                        sum_unab += cnt
-                    if po == "unreviewed":
-                        sum_unrev += cnt
-                    if ret:
-                        sum_retracted += cnt
-                    if ek == "manual_activity":
-                        sum_manual += cnt
-                    key = (
-                        str(gr[0] or ""), str(gr[1] or ""), str(gr[2] or ""), str(gr[3] or ""),
-                        str(gr[4] or ""), str(gr[5] or ""), str(gr[6] or ""), ro,
-                    )
-                    mn, mx = str(gr[12] or ""), str(gr[13] or "")
-                    cur = pnd_buckets.get(key)
-                    if cur is None:
-                        pnd_buckets[key] = [*key, cnt, mn, mx]
-                    else:
-                        cur[8] += cnt
-                        if mn and (not cur[9] or mn < cur[9]):
-                            cur[9] = mn
-                        if mx and (not cur[10] or mx > cur[10]):
-                            cur[10] = mx
-
-                if sup_ids:
-                    sup_list = list(sup_ids)
-                    sup_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
-                    for i in range(0, len(sup_list), 500):
-                        chunk = sup_list[i : i + 500]
-                        ph = ",".join("?" for _ in chunk)
-                        # Omit GROUP BY on id IN (...) so SQLite always uses PRIMARY KEY lookup.
-                        for sr in db.execute(
-                            f"""SELECT
-                                  j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
-                                  j.data_direction, j.app_name, j.app_id,
-                                  j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind
-                                FROM journal_entries j
-                                WHERE j.id IN ({ph}) {sup_where}""",
-                            (*chunk, *binds),
-                        ).fetchall():
-                            ro, po, ret, ek = str(sr[7] or ""), str(sr[8] or ""), int(sr[9] or 0), str(sr[10] or "")
-                            sum_total -= 1
-                            if ro == "returned":
-                                sum_ret -= 1
-                            if ro == "partial" or po == "partial":
-                                sum_part -= 1
-                            if ro == "failed" or po == "failed":
-                                sum_fail -= 1
-                            if po == "confirmed":
-                                sum_conf -= 1
-                            if po == "unable_to_confirm":
-                                sum_unab -= 1
-                            if po == "unreviewed":
-                                sum_unrev -= 1
-                            if ret:
-                                sum_retracted -= 1
-                            if ek == "manual_activity":
-                                sum_manual -= 1
-                            key = (
-                                str(sr[0] or ""), str(sr[1] or ""), str(sr[2] or ""), str(sr[3] or ""),
-                                str(sr[4] or ""), str(sr[5] or ""), str(sr[6] or ""), ro,
-                            )
-                            cur = pnd_buckets.get(key)
-                            if cur is not None:
-                                cur[8] -= 1
-
-                # Count active amendments whose root is manual_activity.
-                manual_amend_cnt = 0
-                am_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
-                am_rows = db.execute(
-                    f"""SELECT j.id, {root_expr} AS rid
-                        FROM journal_entries j
-                        WHERE j.entry_kind = 'amendment' {am_where}""",
-                    binds,
-                ).fetchall()
-                eff_am_rids = [str(r[1]) for r in am_rows if str(r[0]) not in sup_ids and r[1]]
-                if eff_am_rids:
-                    for i in range(0, len(eff_am_rids), 500):
-                        chunk = eff_am_rids[i : i + 500]
-                        ph = ",".join("?" for _ in chunk)
-                        manual_amend_cnt += int(
-                            db.execute(
-                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'manual_activity' AND id IN ({ph})",
-                                chunk,
-                            ).fetchone()[0]
-                        )
-
-                if has_filters:
-                    amend_rids_set = {str(r[1]) for r in am_rows if r[1]}
-                    amend_cnt = 0
-                    if amend_rids_set:
-                        # Count all amendments linked to matching effective roots.
-                        all_am_links = db.execute(
-                            f"""SELECT a.amends_entry_id, COUNT(*)
-                                FROM journal_entries a
-                                WHERE a.entry_kind = 'amendment' AND a.amends_entry_id != ''
-                                GROUP BY a.amends_entry_id"""
-                        ).fetchall()
-                        # Check which amends_entry_id roots survive in our filtered set.
-                        cand_rids = [str(r[0]) for r in all_am_links if str(r[0]) in amend_rids_set]
-                        if cand_rids:
-                            # Effective amendments for those roots were already captured in eff_am_rids.
-                            eff_am_set = set(eff_am_rids)
-                            amend_cnt = sum(int(r[1]) for r in all_am_links if str(r[0]) in eff_am_set)
-                else:
-                    amend_cnt = int(
-                        db.execute(
-                            "SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
-                        ).fetchone()[0]
-                        or 0
-                    )
-
-                summary = {
-                    "total": max(0, sum_total),
-                    "returned": max(0, sum_ret),
-                    "partial": max(0, sum_part),
-                    "failed": max(0, sum_fail),
-                    "confirmed": max(0, sum_conf),
-                    "unable": max(0, sum_unab),
-                    "unreviewed": max(0, sum_unrev),
-                    "retracted": max(0, sum_retracted),
-                    "manual": max(0, sum_manual) + manual_amend_cnt,
-                    "amendments": amend_cnt,
-                }
-                live_pnd = [v for v in pnd_buckets.values() if v[8] > 0]
-                pnd = _phones_and_directions_from_sql_rows(live_pnd)
+                summary, pnd = _compute_summary_and_pnd_sql(
+                    db,
+                    clauses=clauses,
+                    binds=binds,
+                    sup_ids=sup_ids,
+                    from_sql=from_sql,
+                    include_pnd=True,
+                )
 
             lineage_rows = _fetch_lineages(db, top_root_ids)
             rel_rows = _fetch_relationships_for_roots(db, top_root_ids)
-            sessions_list = _enrich_sessions_sql(db, sup_ids=sup_ids)
+            sessions_list = _sessions_from_meta(db, meta)
 
         hydrated_page = _hydrate_with_amendments(
             lineage_rows,
@@ -3422,23 +3841,49 @@ def list_entries(
         timeline = analyze_causal_timeline(hydrated_page, rel_rows)
         _annotate_discrepancies(hydrated_page, timeline["discrepancies"])
         _annotate_device_clock(hydrated_page, clock_map)
-        hydrated_page.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
+        order_pos = {rid: idx for idx, rid in enumerate(top_root_ids)}
+        hydrated_page.sort(key=lambda r: order_pos.get(r["id"], len(order_pos)))
+        page_entries = hydrated_page[: int(limit)]
         return {
-            "entries": hydrated_page[: int(limit)],
+            "entries": page_entries,
             "summary": summary,
+            "filtered_total": summary["total"],
+            "total_rows": scope_total_rows,
+            "raw_total_rows": raw_total_rows,
+            "pagination": {
+                "offset": norm_offset,
+                "limit": int(limit),
+                "returned": len(page_entries),
+                "filtered_total": summary["total"],
+                "total_rows": scope_total_rows,
+                "raw_total_rows": raw_total_rows,
+                "has_more": (norm_offset + len(page_entries)) < summary["total"],
+                "snapshot_max_seq": snapshot_max_seq,
+            },
             "phones": pnd["phones"],
             "directions": pnd["directions"],
             "known_devices": devices_list,
             "known_sessions": sessions_list,
+            "known_apps": known_apps,
             "clock_discrepancies": timeline["discrepancies"],
         }
 
     with wb.transaction() as db:
         ensure_schema(db)
-        rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
+        snapshot_max_seq = (
+            norm_max_seq
+            if norm_max_seq is not None
+            else int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM journal_entries").fetchone()[0] or 0)
+        )
+        if norm_max_seq is not None:
+            rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries WHERE seq <= ? ORDER BY seq ASC", (norm_max_seq,)).fetchall()]
+        else:
+            rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
         rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
+        known_apps = _known_apps_sql(db, max_seq=snapshot_max_seq)
+        scope_total_rows, raw_total_rows = _compute_dataset_total_sql(db, record_scope=norm_scope, max_seq=norm_max_seq)
         where_root_ids: set[str] | None = None
         if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
             q_res = journal_query.run_journal_query(
@@ -3447,6 +3892,7 @@ def list_entries(
                     "where_clause": where_expr,
                     "record_scope": norm_scope,
                     "limit": 0,
+                    **({"max_seq": norm_max_seq} if norm_max_seq is not None else {}),
                 },
             )
             where_root_ids = {
@@ -3508,22 +3954,60 @@ def list_entries(
                 continue
         if origin_filter and str(item.get("effective_origin_class") or "").lower() != origin_filter:
             continue
-        if has_screenshot and not _has_screenshot_ref(item):
+        if ev_mode == "screenshot" and not _has_screenshot_ref(item):
+            continue
+        if ev_mode == "any" and not (item.get("evidence_refs") or []):
+            continue
+        if ev_mode == "none" and (item.get("evidence_refs") or []):
             continue
         if id_filter is not None and item["id"] not in id_filter:
             continue
         if dev_id_filter is not None and item["device_id"] not in dev_id_filter and item["counterparty_device_id"] not in dev_id_filter:
             continue
+        if app_filter:
+            e_aid = str(item.get("app_id") or "").lower()
+            e_an = str(item.get("app_name") or "").lower()
+            if e_aid not in app_filter and e_an not in app_filter:
+                continue
         if srun_id_filter is not None and item["scenario_run_id"] not in srun_id_filter:
             continue
         if session_id and item.get("effective_session_id") != session_id and item["session_id"] != session_id:
             continue
         if kind_filter and item["entry_kind"] != kind_filter:
             continue
-        if out_filter:
+        if out_filter_set:
             eff_p = str(item.get("effective_practitioner_outcome") or "unreviewed").lower()
             ro = str(item.get("run_outcome") or "").lower()
-            if out_filter != eff_p and out_filter != ro:
+            if eff_p not in out_filter_set and ro not in out_filter_set:
+                continue
+        if triage_key:
+            eff_p = str(item.get("effective_practitioner_outcome") or "unreviewed").lower()
+            ro = str(item.get("run_outcome") or "").lower()
+            if triage_key == "confirmed" and eff_p != "confirmed":
+                continue
+            if triage_key == "partial" and eff_p != "partial" and ro != "partial":
+                continue
+            if triage_key == "failed" and eff_p != "failed" and ro != "failed":
+                continue
+            if triage_key == "unable" and eff_p != "unable_to_confirm":
+                continue
+            if triage_key == "unreviewed" and eff_p != "unreviewed":
+                continue
+            if triage_key == "manual" and item.get("entry_kind") != "manual_activity":
+                continue
+            if triage_key == "amendments" and int(item.get("amendment_count") or 0) <= 0 and item.get("entry_kind") != "amendment":
+                continue
+            if triage_key == "retracted" and not item.get("effective_retracted"):
+                continue
+        if cf_dict:
+            ro_low = str(item.get("run_outcome") or "").lower()
+            if cf_dict.get("hide_skipped") and ro_low in {"skipped", "not executed", "not_executed", "cancelled"}:
+                continue
+            cf_verd = {str(x).strip().lower() for x in (cf_dict.get("verdicts") or []) if str(x).strip()}
+            if cf_verd and str(item.get("effective_practitioner_outcome") or "unreviewed").lower() not in cf_verd:
+                continue
+            cf_notes = str(cf_dict.get("notes") or "").strip().lower()
+            if cf_notes and cf_notes not in str(item.get("effective_note") or "").lower():
                 continue
         if from_dt or to_dt:
             item_dt = _parse_iso(item.get("started_at") or item.get("recorded_at"))
@@ -3535,13 +4019,16 @@ def list_entries(
                 continue
         if q:
             hay = " ".join([
+                str(item.get("id") or ""),
                 item.get("device_label", ""),
                 item.get("device_display_label", ""),
                 item.get("scenario_name", ""),
                 item.get("app_name", ""),
+                item.get("app_package", ""),
                 item.get("effective_action_label", ""),
                 item.get("effective_intended_activity", ""),
                 item.get("effective_note", ""),
+                item.get("amendment_reason", ""),
                 item.get("effective_session_name", ""),
                 item.get("session_name", ""),
                 item.get("effective_expected_artifact", ""),
@@ -3552,18 +4039,25 @@ def list_entries(
                 continue
         filtered.append(item)
 
-    timeline = analyze_causal_timeline(filtered, rel_rows)
-    _annotate_discrepancies(filtered, timeline["discrepancies"])
+    if rel_rows:
+        timeline = analyze_causal_timeline(filtered, rel_rows)
+        _annotate_discrepancies(filtered, timeline["discrepancies"])
+        disc_list = timeline["discrepancies"]
+    else:
+        timeline = {"causal_topological_order": [], "discrepancies": []}
+        disc_list = []
     _annotate_device_clock(filtered, clock_map)
+    if cf_dict.get("clock_skew_only"):
+        filtered = [e for e in filtered if e.get("clock_discrepancy")]
 
-    if norm_sort == "causal":
+    if norm_sort == "causal" and rel_rows:
         order_idx = {rid: idx for idx, rid in enumerate(timeline["causal_topological_order"])}
         filtered.sort(key=lambda r: order_idx.get(r["id"], len(order_idx)))
     else:
-        filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
+        filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0, r.get("id") or ""), reverse=True)
 
     total_matching = len(filtered)
-    sliced = filtered[: int(limit)] if (limit and limit > 0) else filtered
+    sliced = filtered[norm_offset : norm_offset + int(limit)] if (limit and limit > 0) else filtered
 
     summary = {
         "total": total_matching,
@@ -3581,10 +4075,24 @@ def list_entries(
     result: dict[str, Any] = {
         "entries": sliced,
         "summary": summary,
+        "filtered_total": total_matching,
+        "total_rows": scope_total_rows,
+        "raw_total_rows": raw_total_rows,
+        "pagination": {
+            "offset": norm_offset,
+            "limit": int(limit),
+            "returned": len(sliced),
+            "filtered_total": total_matching,
+            "total_rows": scope_total_rows,
+            "raw_total_rows": raw_total_rows,
+            "has_more": (norm_offset + len(sliced)) < total_matching if (limit and limit > 0) else False,
+            "snapshot_max_seq": snapshot_max_seq,
+        },
         "phones": pnd["phones"],
         "directions": pnd["directions"],
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+        "known_apps": known_apps,
         "clock_discrepancies": timeline["discrepancies"],
     }
     if include_amendments:
@@ -3601,9 +4109,18 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     if sort_mode not in {"physical", "causal"}:
         sort_mode = "physical"
 
+    q_params = dict(body)
     with wb.transaction() as db:
         ensure_schema(db)
-        q_res = journal_query.run_journal_query(db, body)
+        if q_params.get("include_archived_epochs") is False:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                if ep_ids:
+                    q_params["active_epoch_ids"] = ep_ids
+            except sqlite3.Error:
+                pass
+        q_res = journal_query.run_journal_query(db, q_params)
         matched_root_ids = list(dict.fromkeys(
             str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
             for r in q_res["rows"]
@@ -3619,7 +4136,45 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
             device_short_map=short_map,
         )
         hydrated_by_root = {item["id"]: item for item in hydrated_all}
-        sessions_list = _enrich_sessions_sql(db)
+        meta = _get_dataset_meta_cached(
+            db,
+            max_seq=q_res["snapshot_max_seq"] if q_params.get("max_seq") not in (None, "") else None,
+        )
+        sessions_list = _sessions_from_meta(db, meta)
+        known_apps = list(meta["known_apps"])
+        # Compute full server-side summary across ALL matching rows (not just the loaded page!).
+        w_sql, w_binds, _, _ = journal_query.compile_journal_query(q_params)
+        sum_from = journal_query.FROM_JOIN_SQL if "t." in w_sql else "FROM journal_entries j"
+        sum_row = db.execute(
+            f"""SELECT
+                  COUNT(*),
+                  SUM(CASE WHEN j.run_outcome = 'returned' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.run_outcome = 'partial' OR j.practitioner_outcome = 'partial' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.run_outcome = 'failed' OR j.practitioner_outcome = 'failed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'confirmed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'unable_to_confirm' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'unreviewed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.retracted = 1 THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.entry_kind = 'manual_activity' OR (j.entry_kind = 'amendment' AND EXISTS (
+                      SELECT 1 FROM journal_entries r
+                      WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id)
+                      AND +r.entry_kind = 'manual_activity')) THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.entry_kind = 'amendment' THEN CASE WHEN j.revision_n > 1 THEN j.revision_n - 1 ELSE 1 END ELSE 0 END)
+                {sum_from} {w_sql}""",
+            w_binds,
+        ).fetchone()
+        server_summary = {
+            "total": int(sum_row[0] or 0),
+            "returned": int(sum_row[1] or 0),
+            "partial": int(sum_row[2] or 0),
+            "failed": int(sum_row[3] or 0),
+            "confirmed": int(sum_row[4] or 0),
+            "unable": int(sum_row[5] or 0),
+            "unreviewed": int(sum_row[6] or 0),
+            "retracted": int(sum_row[7] or 0),
+            "manual": int(sum_row[8] or 0),
+            "amendments": int(sum_row[9] or 0),
+        }
 
     rows_out: list[dict[str, Any]] = []
     matched_roots: dict[str, dict[str, Any]] = {}
@@ -3686,11 +4241,26 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     if body.get("record_history", True) and q_res["preview"] != "<none>":
         record_query_history(body, q_res["preview"])
 
+    q_offset = int(q_res["offset"])
+    q_limit = int(q_res["limit"])
+    q_filtered_total = int(q_res["filtered_total"])
+    q_total_rows = int(q_res["total_rows"])
+    q_snap_seq = int(q_res["snapshot_max_seq"])
     return {
         "rows": rows_out,
         "entries": rows_out,
-        "filtered_total": q_res["filtered_total"],
-        "total_rows": q_res["total_rows"],
+        "summary": server_summary,
+        "filtered_total": q_filtered_total,
+        "total_rows": q_total_rows,
+        "pagination": {
+            "offset": q_offset,
+            "limit": q_limit,
+            "returned": len(rows_out),
+            "filtered_total": q_filtered_total,
+            "total_rows": q_total_rows,
+            "has_more": (q_offset + len(rows_out)) < q_filtered_total if q_limit > 0 else False,
+            "snapshot_max_seq": q_snap_seq,
+        },
         "preview": q_res["preview"],
         "query_ms": q_res["query_ms"],
         "record_scope": q_res["record_scope"],
@@ -3699,6 +4269,7 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         "causal_timeline": timeline,
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+        "known_apps": known_apps,
     }
 
 
@@ -3831,12 +4402,27 @@ def capture_phone_screenshot(device_id: str, *, timeout: int = 15) -> dict[str, 
 
 
 def get_summary() -> dict[str, Any]:
-    data = list_entries(limit=0)
+    """Compute Journal summary and participating phones/directions directly in SQL."""
+    with wb.transaction() as db:
+        ensure_schema(db)
+        devices_list, _, _ = _build_device_display_maps(db)
+        meta = _get_dataset_meta_cached(db)
+        summary, pnd = _compute_summary_and_pnd_sql(
+            db,
+            clauses=[],
+            binds=[],
+            sup_ids=meta["sup_ids"],
+            from_sql="FROM journal_entries j",
+            include_pnd=True,
+        )
+        sessions_list = _sessions_from_meta(db, meta)
+        known_apps = list(meta["known_apps"])
     return {
-        "summary": data["summary"],
-        "phones": data["phones"],
-        "directions": data["directions"],
-        "known_devices": data["known_devices"],
-        "known_sessions": data["known_sessions"],
-        "clock_discrepancies": data["clock_discrepancies"],
+        "summary": summary,
+        "phones": pnd["phones"],
+        "directions": pnd["directions"],
+        "known_devices": devices_list,
+        "known_sessions": sessions_list,
+        "known_apps": known_apps,
+        "clock_discrepancies": [],
     }

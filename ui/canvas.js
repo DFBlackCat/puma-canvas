@@ -6,6 +6,7 @@ import { createRunOverlay } from "/modules/run-overlay.js";
 import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
 import { createJournalWorkspace } from "/modules/journal-workspace.js";
 import { createFarmWorkspace } from "/modules/farm-workspace.js";
+import { createSyntheticDrawer } from "/modules/synthetic-drawer.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
 import { createRecorderControls } from "/modules/recorder-controls.js";
 import { createRunControls } from "/modules/run-controls.js";
@@ -2180,6 +2181,7 @@ const farmWorkspace = createFarmWorkspace({
     void journalWorkspace?.open?.({ tab: "timeline", deviceId });
   },
   onDevicesChanged: refreshDevicesAndReconciliations,
+  onOpenSyntheticStudio: () => void syntheticDrawer.open({ sourceContext: "farm" }),
   onRoleAssigned: (deviceId, roleLabel) => {
     const cleanRole = String(roleLabel || "").trim();
     if (!cleanRole || !state.scenario) return;
@@ -2198,6 +2200,46 @@ const farmWorkspace = createFarmWorkspace({
       });
     }
     if (typeof renderCanvas === "function") renderCanvas();
+  },
+});
+
+const syntheticDrawer = createSyntheticDrawer({
+  esc,
+  fetchJson: async (url, options = {}) => {
+    const method = String(options.method || (options.body ? "POST" : "GET")).toUpperCase();
+    const headers = {
+      ...(options.headers || {}),
+      "Content-Type": "application/json",
+      ...(method === "GET" ? {} : { "X-PUMA-Token": state.config?.token || "" }),
+    };
+    const res = await fetch(url, { ...options, method, headers });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text || `HTTP ${res.status}` };
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status})`);
+    }
+    return data;
+  },
+  getFarmDevices: () => {
+    const farmDevs = farmWorkspace?.getDevices?.();
+    if (Array.isArray(farmDevs) && farmDevs.length) return farmDevs;
+    return state.devices || [];
+  },
+  onScenarioImported: async (result) => {
+    try {
+      const list = await api("scenarios");
+      if (Array.isArray(list)) state.savedScenarios = list;
+      renderLoadChoices();
+    } catch { /* ignore refresh failure */ }
+    if (result?.scenario && (!isScenarioDirty() || confirmUnsavedScenarioChanges())) {
+      applyLoadedScenario(result.scenario);
+    }
+    toast?.(`Synthetic scenario "${result?.scenario?.name || "Synthetic Scenario"}" imported.`);
   },
 });
 
@@ -2495,6 +2537,7 @@ function setupEvents() {
     readInventoryPref, refreshBlueprintLibrary, refreshNextCompat, renderBlueprintInventory, renderInventory,
     renderQuickSearchList, resolveAppSelection, saveInventoryPref, screenToCanvas, setInventoryOpen, lanePlacementView, placePhoneLaneItem,
     findSmartSnapAnchor, resolveSmartSnapPlacement, revealEditedNode,
+    onOpenSyntheticStudio: () => void syntheticDrawer.open({ sourceContext: "blueprints" }),
     spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast,
   });
 

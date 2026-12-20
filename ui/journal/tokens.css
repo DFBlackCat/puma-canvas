@@ -2305,6 +2305,57 @@ dialog.ov-modal * {
   flex-wrap: wrap;
 }
 
+/* Pagination Bar */
+.ov-pagination-bar {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--ov-bg-surface);
+  border-top: 1px solid var(--ov-border);
+  font: 500 var(--ov-text-xs)/1.2 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--ov-text-secondary);
+  overflow: hidden;
+}
+.ov-pagination-bar[hidden] {
+  display: none !important;
+}
+.ov-page-left,
+.ov-page-right,
+.ov-page-controls,
+.ov-page-size-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ov-page-left {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-page-banner.is-error,
+.ov-status-metric.is-error {
+  color: var(--ov-bad);
+  font-weight: 600;
+}
+.ov-page-size {
+  height: 22px;
+  min-width: 58px;
+  padding: 0 6px;
+  font-size: var(--ov-text-xs);
+}
+.ov-page-indicator {
+  padding: 0 4px;
+  font-family: var(--ov-font-mono);
+  font-size: var(--ov-text-xs);
+  color: var(--ov-text-secondary);
+}
+
 /* Bottom Status Bar */
 .ov-status-bar {
   flex: 0 0 28px;

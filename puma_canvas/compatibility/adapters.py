@@ -31,6 +31,11 @@ ANDROID15_DISPLAY_ENTRY_COMBINED = (
     '//*[@resource-id="android:id/title" '
     'and (@text="Display & touch" or @text="Display")]'
 )
+ANDROID15_BRIGHTNESS_SLIDER_COMBINED = (
+    '//android.widget.SeekBar[@package="com.android.systemui" '
+    'or @resource-id="com.android.systemui:id/slider" '
+    'or @text="Display brightness"]'
+)
 
 SETTINGS_FLOW_SELECTORS: tuple[str, ...] = (
     "MAIN_SEARCH_BAR",
@@ -45,6 +50,41 @@ CHROME_FRE_DISMISS_XPATH = (
     '//android.widget.Button[@resource-id="com.android.chrome:id/signin_fre_dismiss_button" '
     'or @text="Use without an account"]'
 )
+CHROME_NO_BUTTON_XPATH = (
+    '//android.widget.Button[@resource-id="com.android.chrome:id/no_button" '
+    'or @text="No thanks"]'
+)
+CHROME_124_VERIFIED_SELECTORS: tuple[str, ...] = (
+    "SEARCH_BOX",
+    "SEARCH_BOX_ENGINE_ICON",
+    "TAB_SWITCH_BUTTON",
+    "THREE_DOTS",
+    "URL_BAR",
+    "NEW_TAB_FROM_CURRENT_TAB",
+    "BOOKMARK_THIS_PAGE_BUTTON",
+    "NEW_INCOGNITO_TAB_BUTTON",
+    "OPEN_BOOKMARKS",
+)
+CHROME_124_TAB_OVERVIEW_XPATHS: tuple[str, ...] = (
+    "TAB_LIST",
+    "SEARCH_TABS",
+    "NEW_TAB_XPATH_TAB_OVERVIEW",
+)
+CHROME_124_COMPATIBILITY_NOTES: dict[str, Any] = {
+    "app_version": "124.0.6367.219",
+    "verified_selectors": list(CHROME_124_VERIFIED_SELECTORS),
+    "tab_overview_xpaths": list(CHROME_124_TAB_OVERVIEW_XPATHS),
+    "tab_overview_note": (
+        "On Chrome 124.0.6367.219, Tab Overview XPaths (TAB_LIST, SEARCH_TABS, "
+        "NEW_TAB_XPATH_TAB_OVERVIEW) may not match pinned Chrome 157.0.8103.80 layouts; "
+        "prefer actions anchored in new_tab_state or current_tab_state."
+    ),
+    "eea_ad_privacy_note": (
+        "Chrome 124 EEA ad-privacy dialogs expose both no_button ('No thanks') and "
+        "ack_button ('Turn it on'). The runtime adapter prefers no_button ('No thanks') "
+        "over ack_button ('Turn it on') when allow_fre_dismiss or the Chrome 124 adapter is active."
+    ),
+}
 
 _CHROME_FRE_INDICATORS: tuple[tuple[str, str], ...] = (
     ("welcome to chrome", "Welcome to Chrome"),
@@ -54,6 +94,20 @@ _CHROME_FRE_INDICATORS: tuple[tuple[str, str], ...] = (
     ("com.android.chrome:id/signin_fre_dismiss_button", "signin_fre_dismiss_button"),
     ("com.android.chrome:id/fre_pager", "fre_pager"),
 )
+
+GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH = '//android.widget.Button[@text="SKIP"]'
+
+GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES: dict[str, Any] = {
+    "app_version": "11.129.0103",
+    "onboarding_dialog": "Make it your map",
+    "skip_xpath": GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH,
+    "before_selectors": ["HOME_SEARCH_BOX", "HOME_EXPLORE_TAB"],
+    "note": (
+        "On Google Maps 11.129.0103, the 'Make it your map' onboarding screen can appear "
+        "before HOME_SEARCH_BOX and HOME_EXPLORE_TAB; dismiss it with "
+        'Button[@text="SKIP"] before running Maps actions.'
+    ),
+}
 
 GOOGLE_MAPS_ENGLISH_SELECTORS: tuple[tuple[str, str], ...] = (
     ("HOME_SEARCH_BOX", '@content-desc="Search here"'),
@@ -152,8 +206,87 @@ def inspect_google_maps_locale(locale: str) -> dict[str, Any]:
         "is_english": english,
         "requires_english_labels": True,
         "affected_selectors": selectors,
+        "compatibility_notes": dict(GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES),
         "diagnostic": diagnostic,
     }
+
+
+def _is_chrome_124(app_version: str) -> bool:
+    return str(app_version or "").strip().startswith("124.")
+
+
+def _make_prefer_no_thanks_handler_cls(base_cls: type[Any]) -> type[Any]:
+    """Return a PopUpHandler subclass that prefers no_button ('No thanks') over ack_button ('Turn it on')."""
+
+    class _PreferNoThanksPopUpHandler(base_cls):  # type: ignore[misc,valid-type]
+        def dismiss_popup(self, driver: Any) -> Any:
+            dismiss_xps = list(getattr(self, "dismiss_xpaths", None) or [])
+            if any("ack_button" in str(xp) for xp in dismiss_xps):
+                gtl = getattr(driver, "gtl_logger", None)
+                if gtl is not None and hasattr(gtl, "info"):
+                    gtl.info("Dismissing EEA ad-privacy pop-up preferring no_button ('No thanks') over ack_button")
+                for xp in dismiss_xps:
+                    if "ack_button" in str(xp):
+                        if hasattr(driver, "is_present") and driver.is_present(CHROME_NO_BUTTON_XPATH):
+                            driver.click(CHROME_NO_BUTTON_XPATH)
+                        elif hasattr(driver, "is_present") and driver.is_present(xp):
+                            driver.click(xp)
+                        else:
+                            driver.click(CHROME_NO_BUTTON_XPATH)
+                    else:
+                        driver.click(xp)
+                return None
+            return super().dismiss_popup(driver)
+
+    _PreferNoThanksPopUpHandler.__name__ = "PreferNoThanksPopUpHandler"
+    return _PreferNoThanksPopUpHandler
+
+
+def _apply_chrome_ad_privacy_patch(
+    ctx: AdapterContext,
+    *,
+    app_instance: Any = None,
+) -> list[tuple[str, Any]]:
+    """Prefer no_button ('No thanks') over ack_button ('Turn it on') in Chrome pop-up handlers in memory."""
+    restore_ops: list[tuple[str, Any]] = []
+    try:
+        from puma.apps.android.google_chrome import google_chrome as chrome_mod
+        from puma.state_graph import popup_handler as popup_mod
+    except ImportError:
+        ctx.warnings.append(
+            "PUMA GoogleChrome module is not importable in this environment; recorded Chrome adapter metadata only."
+        )
+        return restore_ops
+
+    orig_cls = getattr(chrome_mod, "PopUpHandler", getattr(popup_mod, "PopUpHandler", None))
+    if orig_cls is not None:
+        compat_cls = _make_prefer_no_thanks_handler_cls(orig_cls)
+        chrome_mod.PopUpHandler = compat_cls
+        restore_ops.append(("google_chrome.PopUpHandler", (chrome_mod, "PopUpHandler", orig_cls)))
+
+    if app_instance is not None and isinstance(getattr(app_instance, "app_popups", None), list):
+        orig_popups = list(app_instance.app_popups)
+        wrapped_popups: list[Any] = []
+        changed = False
+        for handler in orig_popups:
+            dismiss_xps = list(getattr(handler, "dismiss_xpaths", None) or [])
+            if any("ack_button" in str(xp) for xp in dismiss_xps):
+                base = orig_cls if orig_cls is not None else type(handler)
+                compat_cls = _make_prefer_no_thanks_handler_cls(base)
+                wrapped_popups.append(
+                    compat_cls(list(getattr(handler, "recognize_xpaths", None) or []), dismiss_xps)
+                )
+                changed = True
+            else:
+                wrapped_popups.append(handler)
+        if changed:
+            app_instance.app_popups = wrapped_popups
+            restore_ops.append(("app.app_popups", (app_instance, "app_popups", orig_popups)))
+
+    if restore_ops:
+        ctx.applied_adapter_ids.append("chrome_ad_privacy_prefer_no_thanks")
+        ctx.patched_in_memory = True
+    return restore_ops
 
 
 def _apply_android15_settings_patch(ctx: AdapterContext) -> list[tuple[str, Any]]:
@@ -176,11 +309,13 @@ def _apply_android15_settings_patch(ctx: AdapterContext) -> list[tuple[str, Any]
         "combined_display_entry": ANDROID15_DISPLAY_ENTRY_COMBINED,
         "display_brightness_label": getattr(settings_xpaths, "DISPLAY_BRIGHTNESS_LEVEL", "Brightness level"),
         "brightness_slider": getattr(settings_xpaths, "BRIGHTNESS_SLIDER", ""),
+        "combined_brightness_slider": ANDROID15_BRIGHTNESS_SLIDER_COMBINED,
+        "brightness_slider_verified": True,
         "screen_timeout_selected_option": getattr(settings_xpaths, "SCREEN_TIMEOUT_SELECTED_OPTION", ""),
         "verified_flow_selectors": list(SETTINGS_FLOW_SELECTORS),
     }
 
-    # 1. Patch xpaths.MAIN_SEARCH_BAR and settings_mod.MAIN_SEARCH_BAR in memory.
+    # 1. Patch xpaths.MAIN_SEARCH_BAR, settings_mod.MAIN_SEARCH_BAR, and BRIGHTNESS_SLIDER in memory.
     orig_xpaths_bar = settings_xpaths.MAIN_SEARCH_BAR
     settings_xpaths.MAIN_SEARCH_BAR = ANDROID15_SETTINGS_SEARCH_BAR_COMBINED
     restore_ops.append(("xpaths.MAIN_SEARCH_BAR", (settings_xpaths, "MAIN_SEARCH_BAR", orig_xpaths_bar)))
@@ -189,6 +324,16 @@ def _apply_android15_settings_patch(ctx: AdapterContext) -> list[tuple[str, Any]
         orig_mod_bar = settings_mod.MAIN_SEARCH_BAR
         settings_mod.MAIN_SEARCH_BAR = ANDROID15_SETTINGS_SEARCH_BAR_COMBINED
         restore_ops.append(("settings.MAIN_SEARCH_BAR", (settings_mod, "MAIN_SEARCH_BAR", orig_mod_bar)))
+
+    if hasattr(settings_xpaths, "BRIGHTNESS_SLIDER"):
+        orig_xpaths_slider = settings_xpaths.BRIGHTNESS_SLIDER
+        settings_xpaths.BRIGHTNESS_SLIDER = ANDROID15_BRIGHTNESS_SLIDER_COMBINED
+        restore_ops.append(("xpaths.BRIGHTNESS_SLIDER", (settings_xpaths, "BRIGHTNESS_SLIDER", orig_xpaths_slider)))
+
+    if hasattr(settings_mod, "BRIGHTNESS_SLIDER"):
+        orig_mod_slider = settings_mod.BRIGHTNESS_SLIDER
+        settings_mod.BRIGHTNESS_SLIDER = ANDROID15_BRIGHTNESS_SLIDER_COMBINED
+        restore_ops.append(("settings.BRIGHTNESS_SLIDER", (settings_mod, "BRIGHTNESS_SLIDER", orig_mod_slider)))
 
     # 2. Patch AndroidSettings.main_state.present_xpaths in memory.
     settings_cls = getattr(settings_mod, "AndroidSettings", None)
@@ -229,7 +374,13 @@ def _apply_android15_settings_patch(ctx: AdapterContext) -> list[tuple[str, Any]
                 target_scroll = scroll_to(ANDROID15_DISPLAY_ENTRY_COMBINED, swipe_down=False)
 
                 def _open_display_compat(driver: Any, _st: Any = target_scroll) -> None:
-                    driver.swipe_to_find_element(_st.locator, _st.max_swipes, _st.swipe_down).click()
+                    if hasattr(driver, "is_present") and driver.is_present(_st.locator):
+                        driver.get_element(_st.locator).click()
+                    else:
+                        try:
+                            driver.swipe_to_find_element(_st.locator, 6, False).click()
+                        except Exception:
+                            driver.swipe_to_find_element(_st.locator, _st.max_swipes, True).click()
                     _sleep(1)
 
                 _open_display_compat.__name__ = "open_display_and_touch_compat"
@@ -258,6 +409,7 @@ def apply_runtime_adapters(
     environment_kind: str = "unknown",
     allow_fre_dismiss: bool = False,
     driver: Any = None,
+    app_instance: Any = None,
 ) -> Iterator[AdapterContext]:
     """Apply non-invasive in-memory runtime adapters for the duration of a block.
 
@@ -284,7 +436,8 @@ def apply_runtime_adapters(
             ):
                 restore_ops.extend(_apply_android15_settings_patch(ctx))
 
-            # Google Chrome FRE detection (explicit opt-in required for disposable virtual dismissal).
+            # Google Chrome FRE detection (explicit opt-in required for disposable virtual dismissal)
+            # and Chrome 124 compatibility metadata / EEA ad-privacy no_button preference.
             elif norm_app == "google_chrome":
                 fre = detect_chrome_fre(page_source)
                 ctx.inspected_selectors["chrome_fre"] = {
@@ -292,6 +445,7 @@ def apply_runtime_adapters(
                     "indicators": fre["indicators"],
                     "dismiss_xpath": fre["dismiss_xpath"],
                 }
+                ctx.inspected_selectors["chrome_124_notes"] = dict(CHROME_124_COMPATIBILITY_NOTES)
                 if fre["detected"]:
                     ctx.fre_detected = True
                     if fre["diagnostic"] is not None:
@@ -312,8 +466,10 @@ def apply_runtime_adapters(
                         ctx.warnings.append(
                             "Chrome is displaying its first-run setup screen. Complete initial setup before executing this action."
                         )
+                if _is_chrome_124(ctx.app_version) or allow_fre_dismiss:
+                    restore_ops.extend(_apply_chrome_ad_privacy_patch(ctx, app_instance=app_instance))
 
-            # Google Maps locale/label diagnostics.
+            # Google Maps locale/label diagnostics and Maps 11.129 onboarding metadata.
             elif norm_app == "google_maps":
                 loc_info = inspect_google_maps_locale(ctx.locale)
                 ctx.inspected_selectors["google_maps"] = loc_info
@@ -321,6 +477,26 @@ def apply_runtime_adapters(
                     ctx.applied_adapter_ids.append("google_maps_locale_diagnostic")
                     ctx.diagnostics.append(loc_info["diagnostic"])
                     ctx.warnings.append(loc_info["diagnostic"]["summary"])
+                if "make it your map" in str(page_source or "").lower():
+                    maps_diag = diagnose_failure(
+                        app_id="google_maps",
+                        error_text="Google Maps 'Make it your map' onboarding screen detected before HOME_SEARCH_BOX / HOME_EXPLORE_TAB.",
+                        page_source=page_source,
+                        installed_version=ctx.app_version,
+                        os_version=ctx.os_version,
+                        metadata={
+                            "diagnostic_category": "first_run_preparation",
+                            "summary": (
+                                "Google Maps is showing the 'Make it your map' onboarding prompt "
+                                "before HOME_SEARCH_BOX / HOME_EXPLORE_TAB."
+                            ),
+                            "recommended_action": (
+                                f"Dismiss the prompt via {GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH} before running Maps actions."
+                            ),
+                        },
+                    ).to_dict()
+                    ctx.diagnostics.append(maps_diag)
+                    ctx.warnings.append(maps_diag["summary"])
 
             yield ctx
         finally:
@@ -329,14 +505,21 @@ def apply_runtime_adapters(
 
 
 __all__ = [
+    "ANDROID15_BRIGHTNESS_SLIDER_COMBINED",
     "ANDROID15_DISPLAY_ENTRY_COMBINED",
     "ANDROID15_DISPLAY_TOOLBAR_COMBINED",
     "ANDROID15_SETTINGS_SEARCH_BAR_COMBINED",
     "ANDROID15_SETTINGS_SEARCH_BAR_ID",
     "ANDROID16_SETTINGS_SEARCH_BAR",
     "AdapterContext",
+    "CHROME_124_COMPATIBILITY_NOTES",
+    "CHROME_124_TAB_OVERVIEW_XPATHS",
+    "CHROME_124_VERIFIED_SELECTORS",
     "CHROME_FRE_DISMISS_XPATH",
+    "CHROME_NO_BUTTON_XPATH",
+    "GOOGLE_MAPS_11_129_COMPATIBILITY_NOTES",
     "GOOGLE_MAPS_ENGLISH_SELECTORS",
+    "GOOGLE_MAPS_MAKE_IT_YOUR_MAP_SKIP_XPATH",
     "SETTINGS_FLOW_SELECTORS",
     "apply_runtime_adapters",
     "detect_chrome_fre",
