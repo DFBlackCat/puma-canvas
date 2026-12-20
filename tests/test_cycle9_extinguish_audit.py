@@ -576,6 +576,20 @@ class Cycle9ExtinguishAuditTests(unittest.TestCase):
         self.assertIn("_driver.restart_app = _orig_restart_app", p1_block)
         self.assertIn("app.try_restart = not owned_dispatch", p2_head)
 
+    def test_cycle9d_masthead_and_switcher_logos_not_pixelated(self) -> None:
+        css = (REPO_ROOT / "ui" / "concept-shell.css").read_text(encoding="utf-8")
+        self.assertIn(".ic-masthead .ic-brand-mark { height:36px; width:auto; max-width:112px; object-fit:contain; flex:none; image-rendering:auto; }", css)
+        self.assertIn(".ic-suite-item-thumb { height:28px; width:auto; max-width:76px; object-fit:contain; flex:none; image-rendering:auto; }", css)
+        self.assertNotIn("image-rendering:pixelated", css)
+
+        html = (REPO_ROOT / "ui" / "canvas.html").read_text(encoding="utf-8")
+        self.assertIn('src="/assets/journal-mark.png" alt="" width="1590" height="666"', html)
+        self.assertIn('src="/assets/canvas-mark.png" alt="" width="745" height="401"', html)
+
+        canvas_js = (REPO_ROOT / "ui" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn('brandMark.setAttribute("width", isJournal ? "1590" : "745");', canvas_js)
+        self.assertIn('brandMark.setAttribute("height", isJournal ? "666" : "401");', canvas_js)
+
 
 if __name__ == "__main__":
     unittest.main()

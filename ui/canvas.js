@@ -962,7 +962,11 @@ function setWorkspaceMode(mode) {
   }
   const brandMark = $("#masthead-brand-mark");
   const brandName = $("#masthead-brand-name");
-  if (brandMark) brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
+  if (brandMark) {
+    brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
+    brandMark.setAttribute("width", isJournal ? "1590" : "745");
+    brandMark.setAttribute("height", isJournal ? "666" : "401");
+  }
   if (brandName) brandName.textContent = isJournal ? "PUMA Journal" : "PUMA Canvas";
   for (const btn of $$("[data-workspace-mode]")) {
     const active = btn.dataset.workspaceMode === target;
