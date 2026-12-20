@@ -1412,6 +1412,7 @@ export function createGraphRenderer({
       const badgesHtml = `<span class="ic-projection-badges">` +
         `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
         (phoneStepNum ? `<span class="ic-phone-step-num" title="Step ${phoneStepNum} on this phone">#${phoneStepNum}</span>` : "") +
+        (other ? `<span class="ic-bp-step-pill is-receiving-pill" title="Target/receiving phone — action runs on the sender handset; observation on this phone is not established">Receiving</span>` : "") +
         bpStepPillHtml +
         delayHtml +
         trackBadgesHtml(tc) +
@@ -1457,13 +1458,13 @@ export function createGraphRenderer({
         : "";
       const chainBarHtml = chainBtns ? `<div class="ic-chain-bar">${chainBtns}</div>` : "";
       const clickNodeId = isBpStep ? n._bpParentId : n.id;
-      const cardBtnHtml = `<button class="ic-projection-card${accentCls}${trackCls}${isBpStep ? " is-bp-step-card" : ""}" data-projection-node="${esc(clickNodeId)}" data-proj-step-id="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${dragAttrs}${cardStyle}>` +
+      const cardBtnHtml = `<button class="ic-projection-card${accentCls}${trackCls}${isBpStep ? " is-bp-step-card" : ""}${other ? " is-receiving-card" : ""}" data-projection-node="${esc(clickNodeId)}" data-proj-step-id="${esc(n.id)}" data-projection-lane="${esc(laneId)}"${dragAttrs}${cardStyle}>` +
         `<span class="ic-projection-glyph" aria-hidden="true">${n.kind === "blueprint"
           ? renderIconSlotGrid(n.blueprint?.pinned_snapshot?.icons || ["blueprint"], { compact: true })
           : manual ? "M" : appLogo(n.app_id || n.kind, 20)}</span>` +
         badgesHtml +
         `<strong>${esc(n.label)}</strong>` +
-        `<span class="ic-projection-meta"><span class="ic-proj-phone-dot" style="background:${phoneColor}" aria-hidden="true"></span>${esc([app, shortLabels.get(laneId) || device].filter(Boolean).join(" · "))}</span>` +
+        `<span class="ic-projection-meta"><span class="ic-proj-phone-dot" style="background:${phoneColor}" aria-hidden="true"></span>${esc([app, other ? "Receiving · not confirmed" : (shortLabels.get(laneId) || device)].filter(Boolean).join(" · "))}</span>` +
         (payload ? `<span class="ic-projection-payload">${esc(payload)}</span>` : "") +
         exec.rowHtml +
         sliverHtml +

@@ -4027,3 +4027,40 @@ dialog.ov-modal textarea {
   font-size: 10.5px;
   opacity: 0.8;
 }
+
+/* Cycle 9b: ensure Detailed & Technical fit cleanly at 1366×768 with zero verdict/timezone clipping */
+.ov-grid-table:not(.is-clean):not(.has-col-widths) {
+  table-layout: fixed;
+  width: 100%;
+  max-width: 100%;
+}
+.ov-grid-table:not(.is-clean) th,
+.ov-grid-table:not(.is-clean) td {
+  padding: 6px 7px;
+}
+.ov-grid-table:not(.is-clean) td.is-activity {
+  min-width: 0;
+  max-width: none;
+}
+.ov-grid-table:not(.is-clean) td.is-evidence {
+  overflow: hidden;
+  text-overflow: clip;
+}
+.ov-grid-table:not(.is-clean) td.is-verdict,
+.ov-grid-table:not(.is-clean) td.is-review {
+  overflow: visible;
+  text-overflow: clip;
+}
+.ov-activity-line {
+  max-width: 100%;
+  min-width: 0;
+}
+.ov-activity-line .ov-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-ts-stack .ov-ts-clean {
+  white-space: nowrap;
+}

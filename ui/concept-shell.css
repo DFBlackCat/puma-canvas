@@ -2817,3 +2817,22 @@ select {
     box-shadow: none;
   }
 }
+
+/* Cycle 9b: distinguish receiving/target peer cards in Phone Lanes */
+#plan-projection-content .ic-projection-card.is-receiving-card {
+  border-style: dashed;
+  opacity: 0.88;
+}
+.ic-bp-step-pill.is-receiving-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: var(--ic-surface-muted, #f1f5f9);
+  color: var(--ic-text-secondary, var(--ic-text));
+  border: 1px dashed var(--ic-border, #cbd5e1);
+  white-space: nowrap;
+}

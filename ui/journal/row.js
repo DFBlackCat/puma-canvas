@@ -345,7 +345,6 @@ function plainLabel(value) {
   s = s.replace(/\bDevice epoch\b/gi, "Phone baseline");
   s = s.replace(/\bSystem [Aa]udit\b/g, "System event");
   s = s.replace(/\bsystem audit\b/gi, "system event");
-  s = s.replace(/\bAudit\b/g, "System event");
   return s;
 }
 
@@ -731,10 +730,10 @@ function buildActivityCellHtml(entry, {
   }
 
   const sessionPill = sessId
-    ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(sessId)}" title="Filter to session">${esc(plainLabel(sessName || sessId))}</button>`
+    ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(sessId)}" title="Filter to session: ${esc(sessName || sessId)}">${esc(sessName || sessId)}</button>`
     : "";
   const runPill = entry?.scenario_run_id
-    ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run">${esc(plainLabel(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12)))}</button>`
+    ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run: ${esc(entry.scenario_name || entry.scenario_run_id)}">${esc(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12))}</button>`
     : "";
   const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${sessionPill}${runPill}</div>`;
 
@@ -858,15 +857,16 @@ export function renderEntryRow(entry, ctx = {}) {
 
       case "ts":
       case "timestamp": {
+        const rawTs = entry?.started_at || entry?.recorded_at;
+        const { dateStr, timeStr } = formatDateTimeClean(rawTs, tsStr, tz);
+        const timeTitle = [tsStr, dateStr, timeStr].filter(Boolean).join(" · ") || String(rawTs || "");
         if (density === "clean") {
-          const rawTs = entry?.started_at || entry?.recorded_at;
-          const { dateStr, timeStr } = formatDateTimeClean(rawTs, tsStr, tz);
-          const timeTitle = [dateStr, timeStr].filter(Boolean).join(" ") || tsStr || String(rawTs || "");
           const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
           const durHtml = durStr ? `<span class="ov-ts-sub">${esc(durStr)}</span>` : "";
           return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(timeTitle)}"${resizedStyle}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
         }
-        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-ts-stack"><span>${esc(tsStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
+        const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
+        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(timeTitle)}"${resizedStyle}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
       }
 
       case "phone":
