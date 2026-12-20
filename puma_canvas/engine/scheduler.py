@@ -83,12 +83,15 @@ def _incoming_join_satisfied(incoming: list[dict], results_snapshot: dict[str, d
 
 
 def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Event,
-                              node_executor=None, *, mode: str = "complete",
-                              iterations: int = 1, selected_node_ids: list[str] | None = None,
-                              fingerprint: str = "", exploratory_scope: str = "", exploratory_bindings=None,
-                              devices=None, skip_live_check: bool = False,
-                              confirmed_recipient_scopes=None, normal_bench_sha256="", planned_markers=None,
-                              owns_worker_tickets=False, normal_plan_digest="", direct_local_run: bool = False) -> None:
+                               node_executor=None, *, mode: str = "complete",
+                               iterations: int = 1, selected_node_ids: list[str] | None = None,
+                               fingerprint: str = "", exploratory_scope: str = "", exploratory_bindings=None,
+                               devices=None, skip_live_check: bool = False,
+                               confirmed_recipient_scopes=None, normal_bench_sha256="", planned_markers=None,
+                               owns_worker_tickets=False, normal_plan_digest="", direct_local_run: bool = False,
+                               device_snapshots: dict[str, dict] | None = None,
+                               device_epochs: dict[str, str] | None = None,
+                               synthetic_provenance: dict | None = None) -> None:
     from scenario_engine import (
         DispatchPrevented, _ACTIVE_SCENARIO_RUNS, _REAL_PHYSICAL_NODE_EXECUTOR, _SCENARIO_LOCK,
         _admit_dispatch, _apply_exploratory_policy, _assert_admitted_recipient, _capture_recording,
@@ -176,6 +179,18 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
         for n in active_nodes
     }
     runtime_outputs: dict[str, Any] = {}
+    produced_file_receipts_by_node: dict[str, list[dict[str, Any]]] = {}
+    eff_device_snapshots = copy.deepcopy(device_snapshots) if isinstance(device_snapshots, dict) else {}
+    eff_device_epochs = {str(k): str(v) for k, v in (device_epochs or {}).items() if str(k) and str(v)}
+    eff_syn_prov = (
+        copy.deepcopy(synthetic_provenance)
+        if isinstance(synthetic_provenance, dict) and synthetic_provenance.get("is_synthetic") is True
+        else (
+            copy.deepcopy(scn["synthetic_provenance"])
+            if isinstance(scn.get("synthetic_provenance"), dict) and scn["synthetic_provenance"].get("is_synthetic") is True
+            else None
+        )
+    )
     provenance_map: dict[str, dict] = {}
     state_lock = threading.Lock()
     imported_run_ids: list[str] = []
@@ -314,6 +329,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 source_key=f"snode:{srun_id}:{nid}:i{it_idx}:unatt:{seq}",
                 device_id=did,
                 device_label=dev_obj.get("alias", ""),
+                device_epoch_id=str(eff_device_epochs.get(did) or dev_obj.get("active_epoch_id") or ""),
+                **({"device_snapshot": copy.deepcopy(eff_device_snapshots[did])} if did in eff_device_snapshots else {}),
+                **({"synthetic_provenance": copy.deepcopy(eff_syn_prov)} if eff_syn_prov is not None else {}),
                 target_device_id=n.get("target_device_id", ""),
                 scenario_id=scn.get("id", ""),
                 scenario_name=scn.get("name", ""),
@@ -442,6 +460,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     source_key=f"snode:{srun_id}:{nid}:i{it_idx}:muted:{seq}",
                     device_id=did,
                     device_label=dev_obj.get("alias", ""),
+                    device_epoch_id=str(eff_device_epochs.get(did) or dev_obj.get("active_epoch_id") or ""),
+                    **({"device_snapshot": copy.deepcopy(eff_device_snapshots[did])} if did in eff_device_snapshots else {}),
+                    **({"synthetic_provenance": copy.deepcopy(eff_syn_prov)} if eff_syn_prov is not None else {}),
                     target_device_id=node.get("target_device_id", ""),
                     scenario_id=scn.get("id", ""),
                     scenario_name=scn.get("name", ""),
@@ -571,12 +592,19 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         with state_lock:
                             out_snap = dict(runtime_outputs)
                             st_snap = {k: v["state"] for k, v in node_results.items()}
+                            receipts_snap = copy.deepcopy(produced_file_receipts_by_node)
                         iter_seq = seq if repeat_count == 1 else (seq * 100 + action_iter)
                         cfg = compile_node_config(
                             node, scn, devs, iter_seq,
                             runtime_outputs=out_snap, runtime_states=st_snap, strict_runtime=True,
+                            produced_file_receipts=receipts_snap,
                             planned_markers=planned_markers, marker_iteration=it_idx, marker_repetition=action_iter,
                         )
+                        cfg.setdefault("provenance", {})["scenario_run_id"] = srun_id
+                        if eff_device_epochs.get(did):
+                            cfg["epoch_id"] = eff_device_epochs[did]
+                        elif not cfg.get("epoch_id") and dev.get("active_epoch_id"):
+                            cfg["epoch_id"] = str(dev["active_epoch_id"])
                         if normal_bench_sha256:
                             # Fresh saved facts at each owned boundary. This does not open a new session.
                             current_owned_plan(scn["id"], scn["revision"], expected=normal_plan_digest)
@@ -652,6 +680,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         if not admission.created:
                             raise PermissionError("This exact attempt was already admitted. Review the saved run; no action was started.")
                         receipt_id = admission.receipt_id
+                        cfg["attempt_receipt_id"] = receipt_id
                         with state_lock:
                             per_device_receipt_ids.setdefault(did, []).append(receipt_id)
                         t0 = time.monotonic()
@@ -677,6 +706,32 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             with state_lock:
                                 imported_run_ids.append(run_id)
                                 per_device_run_ids.setdefault(did, []).append(run_id)
+                        step_produced_receipts: list[dict[str, Any]] = []
+                        seen_rec_ids: set[str] = set()
+                        for rec_item in (diag.get("produced_file_receipts") or []):
+                            if isinstance(rec_item, dict) and rec_item.get("receipt_id"):
+                                rid_val = str(rec_item["receipt_id"])
+                                if rid_val not in seen_rec_ids:
+                                    seen_rec_ids.add(rid_val)
+                                    step_produced_receipts.append(dict(rec_item))
+                        try:
+                            from .device_file_chain import list_produced_files
+                            with wb.transaction() as _df_db:
+                                for rec_item in list_produced_files(_df_db, srun_id, nid):
+                                    rid_val = str(rec_item.get("receipt_id") or "")
+                                    if rid_val and rid_val not in seen_rec_ids:
+                                        seen_rec_ids.add(rid_val)
+                                        step_produced_receipts.append(rec_item)
+                        except Exception:
+                            pass
+                        if step_produced_receipts:
+                            with state_lock:
+                                produced_file_receipts_by_node[nid] = list(step_produced_receipts)
+                            diag["produced_file_receipts"] = list(step_produced_receipts)
+                        step_consumed_verifications = [
+                            dict(v) for v in (diag.get("consumed_file_verifications") or [])
+                            if isinstance(v, dict) and v.get("receipt_id")
+                        ]
                         out_st = resolution if final_state != "failed" else diag["outcome_status"] or resolution
                         err_msg = outcome_msg if final_state == "failed" else diag["exception_message"] if final_state == "inconclusive" else ""
                         if final_state == "passed" and result.verification_step_id:
@@ -750,6 +805,29 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "intended_activity": copy.deepcopy(prov.get("intended_activity")) if isinstance(prov.get("intended_activity"), dict) else None,
                         })
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(diag, shot_path, run_id)
+                        for rec_item in step_produced_receipts:
+                            evidence_refs.append({
+                                "kind": "device_file_receipt",
+                                "receipt_id": str(rec_item.get("receipt_id") or ""),
+                                "device_path": str(rec_item.get("device_path") or ""),
+                                "content_uri": str(rec_item.get("content_uri") or ""),
+                                "sha256": str(rec_item.get("sha256") or ""),
+                                "size_bytes": rec_item.get("size_bytes"),
+                                "port": str(rec_item.get("port") or "output"),
+                                "source": str(rec_item.get("source") or "device_produced_action"),
+                                "label": f"Produced file ({rec_item.get('port') or 'output'})",
+                            })
+                        for ver_item in step_consumed_verifications:
+                            evidence_refs.append({
+                                "kind": "verified_file_binding",
+                                "receipt_id": str(ver_item.get("receipt_id") or ""),
+                                "producer_node_id": str(ver_item.get("producer_node_id") or ""),
+                                "consumer_field": str(ver_item.get("consumer_field") or ""),
+                                "sha256": str(ver_item.get("sha256") or ""),
+                                "size_bytes": ver_item.get("size_bytes"),
+                                "live_probe_verified": bool(ver_item.get("live_probe_verified")),
+                                "label": f"Verified input ({ver_item.get('consumer_field') or ''})",
+                            })
                         if execution_channel == "synthetic":
                             detail = f"[Synthetic simulation] {detail}".strip()
                         _capture_recording_safe(
@@ -784,6 +862,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 source_key=f"snode:{srun_id}:{nid}:i{it_idx}:r{action_iter}:a{attempt}",
                                 device_id=did,
                                 device_label=dev.get("alias", ""),
+                                device_epoch_id=str(eff_device_epochs.get(did) or dev.get("active_epoch_id") or ""),
+                                **({"device_snapshot": copy.deepcopy(eff_device_snapshots[did])} if did in eff_device_snapshots else {}),
+                                **({"synthetic_provenance": copy.deepcopy(eff_syn_prov)} if eff_syn_prov is not None else {}),
                                 target_device_id=node.get("target_device_id", ""),
                                 scenario_id=scn.get("id", ""),
                                 scenario_name=scn.get("name", ""),
@@ -949,6 +1030,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 source_key=f"snode:{srun_id}:{nid}:i{it_idx}:r{action_iter}:a{attempt}:err",
                                 device_id=did,
                                 device_label=dev.get("alias", ""),
+                                device_epoch_id=str(eff_device_epochs.get(did) or dev.get("active_epoch_id") or ""),
+                                **({"device_snapshot": copy.deepcopy(eff_device_snapshots[did])} if did in eff_device_snapshots else {}),
+                                **({"synthetic_provenance": copy.deepcopy(eff_syn_prov)} if eff_syn_prov is not None else {}),
                                 target_device_id=node.get("target_device_id", ""),
                                 scenario_id=scn.get("id", ""),
                                 scenario_name=scn.get("name", ""),
@@ -1248,6 +1332,10 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             "node_repetition_outcomes": node_repetition_outcomes,
             "node_diagnostics": {nid: result["diagnostics"] for nid, result in node_results.items()
                                  if result.get("diagnostics")},
+            **({"device_snapshots": eff_device_snapshots} if eff_device_snapshots else {}),
+            **({"device_epochs": eff_device_epochs} if eff_device_epochs else {}),
+            **({"synthetic_provenance": eff_syn_prov} if eff_syn_prov is not None else {}),
+            **({"produced_file_receipts": produced_file_receipts_by_node} if produced_file_receipts_by_node else {}),
             **({"direct_local_run": True} if direct_local_run else {}),
         }
         if independent_reviewed_pair:

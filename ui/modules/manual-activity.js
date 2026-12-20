@@ -297,6 +297,8 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
     };
   }
   let resumeToken = "";
+  let verifiedFreshStateSha256 = String(boundary.verification?.fresh_state_sha256 || "").trim().toLowerCase();
+  let verifiedDeviceEpochId = String(boundary.verification?.device_epoch_id || boundary.epoch_id || "").trim();
   if (form) {
     form.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -326,6 +328,8 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
         }
         const res = await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/manual-boundary/verify`, payload);
         resumeToken = res.resume_token || "";
+        verifiedFreshStateSha256 = String(res.fresh_state_sha256 || payload.fresh_state_sha256 || "").trim().toLowerCase();
+        verifiedDeviceEpochId = String(res.device_epoch_id || res.epoch_id || payload.device_epoch_id || "").trim();
         status.textContent = "Boundary verified. Click Resume remaining steps to continue unentered steps only.";
         form.hidden = true;
         resumeBtn.hidden = !resumeToken;
@@ -374,10 +378,13 @@ export function renderManualBoundaryPanel(container, { scenarioRunId, boundary, 
     if (!resumeToken) return;
     resumeBtn.disabled = true;
     try {
-      const next = await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/resume`, {
+      const resumePayload = {
         node_id: boundary.node_id,
         resume_token: resumeToken,
-      });
+      };
+      if (verifiedFreshStateSha256) resumePayload.fresh_state_sha256 = verifiedFreshStateSha256;
+      if (verifiedDeviceEpochId) resumePayload.device_epoch_id = verifiedDeviceEpochId;
+      const next = await api(`scenario-runs/${encodeURIComponent(scenarioRunId)}/resume`, resumePayload);
       resumeToken = "";
       stopTimer();
       status.textContent = "Resuming remaining steps without replaying completed upstream nodes.";

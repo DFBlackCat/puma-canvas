@@ -545,6 +545,19 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             snap = _build_device_snapshot(db, snap_did)
             if snap is not None:
                 params_to_store["device_snapshot"] = snap
+    raw_syn_prov = row.get("synthetic_provenance")
+    if isinstance(raw_syn_prov, dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(raw_syn_prov)
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+    elif isinstance(params_to_store.get("synthetic_provenance"), dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(params_to_store["synthetic_provenance"])
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+        else:
+            params_to_store.pop("synthetic_provenance", None)
     if row.get("retrospective"):
         params_to_store["retrospective"] = True
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
@@ -734,6 +747,7 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     params_text = d.pop("parameters_json", "{}")
     if not params_text or params_text == "{}":
         d["device_snapshot"] = None
+        d["synthetic_provenance"] = None
         d["retrospective"] = False
         d["parameters"] = {}
     else:
@@ -741,11 +755,16 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_params, dict):
             snap_raw = raw_params.pop("device_snapshot", None)
             d["device_snapshot"] = dict(snap_raw) if isinstance(snap_raw, dict) else None
+            sp_raw = raw_params.pop("synthetic_provenance", None)
+            d["synthetic_provenance"] = (
+                dict(sp_raw) if isinstance(sp_raw, dict) and sp_raw.get("is_synthetic") is True else None
+            )
             retro_raw = raw_params.pop("retrospective", False)
             d["retrospective"] = bool(retro_raw)
             d["parameters"] = raw_params
         else:
             d["device_snapshot"] = None
+            d["synthetic_provenance"] = None
             d["retrospective"] = False
             d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
@@ -990,6 +1009,8 @@ def _discover_and_clean_evidence_refs(
                     scan_dirs.append(fp.parent)
             else:
                 out.append(dict(ref))
+        elif kind in {"device_file_receipt", "verified_file_binding"} and ref.get("receipt_id"):
+            out.append(dict(ref))
         elif rtext or rurl:
             out.append(dict(ref))
 
@@ -1179,6 +1200,8 @@ def record_automated_action(
     device_id: str = "",
     device_label: str = "",
     device_epoch_id: str = "",
+    device_snapshot: dict[str, Any] | None = None,
+    synthetic_provenance: dict[str, Any] | None = None,
     target_device_id: str = "",
     target_device_label: str = "",
     scenario_id: str = "",
@@ -1242,6 +1265,8 @@ def record_automated_action(
             "device_id": device_id,
             "device_label": device_label,
             "device_epoch_id": device_epoch_id,
+            **({"device_snapshot": dict(device_snapshot)} if isinstance(device_snapshot, dict) else {}),
+            **({"synthetic_provenance": dict(synthetic_provenance)} if isinstance(synthetic_provenance, dict) else {}),
             "scenario_id": scenario_id,
             "scenario_name": scenario_name,
             "scenario_revision": scenario_revision,
@@ -1575,6 +1600,8 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         }
         if next_device_id == latest_dict["device_id"]:
             amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
+        if isinstance(latest_dict.get("synthetic_provenance"), dict):
+            amend_row["synthetic_provenance"] = latest_dict["synthetic_provenance"]
         return _insert_entry_row(db, amend_row)
 
 
@@ -1621,6 +1648,7 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "intended_activity": latest_dict["intended_activity"],
             "parameters": latest_dict["parameters"],
             "device_snapshot": latest_dict.get("device_snapshot"),
+            **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
             "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -1703,6 +1731,7 @@ def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str =
                 "intended_activity": latest_dict["intended_activity"],
                 "parameters": latest_dict["parameters"],
                 "device_snapshot": latest_dict.get("device_snapshot"),
+                **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
                 "retrospective": bool(latest_dict.get("retrospective")),
                 "data_direction": latest_dict["data_direction"],
                 "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -2394,11 +2423,26 @@ def sync_from_existing_history() -> int:
                 app_name = app_id.replace("_", " ").title() if app_id else ""
                 act_id = str(node_meta.get("action_id") or "")
                 label = str(node_meta.get("label") or act_id or nid)
+                fit_obj = _safe_json_loads(sr.get("fitness_json"), {})
+                snap_obj = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
+                sync_sp = (
+                    fit_obj.get("synthetic_provenance")
+                    if isinstance(fit_obj, dict) and isinstance(fit_obj.get("synthetic_provenance"), dict)
+                    else (
+                        snap_obj.get("synthetic_provenance")
+                        if isinstance(snap_obj, dict) and isinstance(snap_obj.get("synthetic_provenance"), dict)
+                        else None
+                    )
+                )
+                sync_snaps = fit_obj.get("device_snapshots") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_snapshots"), dict) else {}
+                sync_epochs = fit_obj.get("device_epochs") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_epochs"), dict) else {}
                 saved = _insert_entry_row(db, {
                     "entry_kind": "automated_action",
                     "device_id": did,
                     "device_label": dev_names.get(did, did),
-                    "device_epoch_id": _lookup_active_epoch(db, did),
+                    "device_epoch_id": str(sync_epochs.get(did) or _lookup_active_epoch(db, did) or ""),
+                    **({"device_snapshot": dict(sync_snaps[did])} if isinstance(sync_snaps.get(did), dict) else {}),
+                    **({"synthetic_provenance": dict(sync_sp)} if isinstance(sync_sp, dict) and sync_sp.get("is_synthetic") is True else {}),
                     "scenario_id": str(sr.get("scenario_id") or ""),
                     "scenario_name": str(sr.get("scenario_name") or ""),
                     "scenario_revision": int(sr.get("scenario_revision") or 0),

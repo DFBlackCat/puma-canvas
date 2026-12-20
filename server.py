@@ -447,9 +447,19 @@ class Handler(BaseHTTPRequestHandler):
             ))
             return
 
+        def _list_api_devices():
+            from puma_canvas import device_provider
+            provider = device_provider.get_device_provider()
+            rows = (
+                provider.discover_devices()
+                if type(provider) is not device_provider.LocalAdbDeviceProvider
+                else wb.devices()
+            )
+            return [{**d, "color": scenario_engine.device_color(d["id"])} for d in rows]
+
         getters = {
             "/api/runs": wb.runs,
-            "/api/devices": lambda: [{**d, "color": scenario_engine.device_color(d["id"])} for d in wb.devices()],
+            "/api/devices": _list_api_devices,
             "/api/personas": farm_domain.list_personas,
             "/api/apps": wb.catalog,
             "/api/catalogue": lambda: action_catalog.full_registry(wb.RESEARCH),
@@ -1116,12 +1126,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(wb.import_runs(path, str(body.get("app_id") or "")))
         elif route == "/api/import-history":
             self._json(wb.import_history())
-        elif route == "/api/discover":
-            self._require_live("ADB discovery")
-            reviewed = [os.environ[key] for key in ("PUMA_NORMAL_PROBE_USB", "PUMA_NORMAL_PROBE_WIFI") if os.environ.get(key)]
-            for endpoint in reviewed:
-                wb.discover_reviewed_usb(endpoint)
-            self._json(wb.devices() if reviewed else wb.discover_devices())
+        elif route in {"/api/discover", "/api/devices/discover"}:
+            from puma_canvas import device_provider
+            provider = device_provider.get_device_provider()
+            if type(provider) is not device_provider.LocalAdbDeviceProvider:
+                self._json(provider.discover_devices())
+            else:
+                self._require_live("ADB discovery")
+                reviewed = [os.environ[key] for key in ("PUMA_NORMAL_PROBE_USB", "PUMA_NORMAL_PROBE_WIFI") if os.environ.get(key)]
+                for endpoint in reviewed:
+                    wb.discover_reviewed_usb(endpoint)
+                self._json(wb.devices() if reviewed else wb.discover_devices())
         elif route == "/api/devices":
             self._json(farm_domain.register_device(body), 201)
         elif re.fullmatch(r"/api/devices/[0-9a-f]{64}/clear-direct-hold", route):
@@ -1622,6 +1637,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith("/api/blueprints/") and route.endswith("/delete"):
             blueprints.delete_blueprint(route.split("/")[3])
             self._json({"ok": True})
+        elif route == "/api/synthetic/import-bundle":
+            self._json(scenario_engine.import_synthetic_bundle(body), 201)
         elif route == "/api/scenarios/unlink-blueprint":
             self._json(scenario_engine.unlink_blueprint_node(
                 body.get("scenario") or body,
@@ -1740,11 +1757,19 @@ class Handler(BaseHTTPRequestHandler):
                 entered_ids = list(raw_entered)
             else:
                 raise ValueError("entered_or_completed_node_ids must be a list of node ID strings.")
+            raw_fresh_sha = body.get("fresh_state_sha256")
+            if raw_fresh_sha is not None and not isinstance(raw_fresh_sha, str):
+                raise ValueError("fresh_state_sha256 must be a string when supplied.")
+            raw_epoch_id = body.get("device_epoch_id")
+            if raw_epoch_id is not None and not isinstance(raw_epoch_id, str):
+                raise ValueError("device_epoch_id must be a string when supplied.")
             res = scenario_engine.resume_mixed_plan(
                 parts[3],
                 str(body.get("node_id") or ""),
                 str(body.get("resume_token") or ""),
                 entered_or_completed_node_ids=entered_ids,
+                fresh_state_sha256=raw_fresh_sha,
+                device_epoch_id=raw_epoch_id,
             )
             self._json(res, 202)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/cancel"):
