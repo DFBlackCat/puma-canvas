@@ -18,7 +18,7 @@ from contextlib import ExitStack, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import action_catalog
 import compatibility_execution
@@ -32,6 +32,7 @@ import journal_store
 import location_provider
 import presentation_catalog
 from puma_canvas.app_artwork import read_asset as read_app_artwork
+from puma_canvas import farm_service
 from puma_canvas import timezones as canvas_tz
 
 import preview_seed
@@ -93,6 +94,8 @@ SERVE = {
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
+    "/modules/farm-workspace.js": ("modules/farm-workspace.js", "text/javascript"),
+    "/farm/farm.css": ("farm/farm.css", "text/css"),
     "/journal/tokens.css": ("journal/tokens.css", "text/css"),
     "/journal/journal-ui-contract.json": ("journal/journal-ui-contract.json", "application/json"),
     "/journal/shell.js": ("journal/shell.js", "text/javascript"),
@@ -366,6 +369,70 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/overview":
             self._json(farm_domain.overview_summary())
+            return
+
+        if route == "/api/farm/summary":
+            self._json(farm_service.get_summary())
+            return
+
+        if route == "/api/farm/devices":
+            inc_arch = str(query.get("include_archived") or "").strip().lower() in {"1", "true", "yes"}
+            self._json({
+                "devices": farm_service.list_devices(
+                    include_archived=inc_arch,
+                    environment_kind=str(query.get("kind") or query.get("environment_kind") or ""),
+                    availability=str(query.get("availability") or ""),
+                    search=str(query.get("q") or ""),
+                )
+            })
+            return
+
+        if route == "/api/farm/profiles":
+            self._json({"profiles": farm_service.list_profiles()})
+            return
+
+        if route == "/api/farm/leases":
+            self._json({"leases": farm_service.list_leases(status=str(query.get("status") or "active"))})
+            return
+
+        if route == "/api/farm/appium/status":
+            raw_probe = str(query.get("probe") if query.get("probe") is not None else "1").strip().lower()
+            want_probe = raw_probe not in {"0", "false", "no"} and not self.server.preview
+            self._json(farm_service.appium_status(probe=want_probe))
+            return
+
+        if route == "/api/farm/avds/sdk":
+            self._call_avd_manager("get_sdk_status")
+            return
+
+        if route == "/api/farm/avds":
+            self._call_avd_manager("list_all_avds", avd_home=wb.DATA / "farm-avds", include_host=True)
+            return
+
+        m_avd_snaps = re.fullmatch(r"/api/farm/avds/([^/]+)/snapshots", route)
+        if m_avd_snaps:
+            avd_name = unquote(m_avd_snaps.group(1))
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            raw_port = query.get("port")
+            kwargs = {}
+            if raw_port not in (None, ""):
+                kwargs["port"] = int(raw_port)
+            self._call_avd_manager("list_snapshots", **kwargs)
+            return
+
+        m_farm_apps = re.fullmatch(r"/api/farm/devices/([^/]+)/apps", route)
+        if m_farm_apps:
+            dev_id = unquote(m_farm_apps.group(1))
+            self._json(farm_service.get_app_compatibility(dev_id))
+            return
+
+        m_farm_snaps = re.fullmatch(r"/api/farm/devices/([^/]+)/snapshots", route)
+        if m_farm_snaps:
+            dev_id = unquote(m_farm_snaps.group(1))
+            raw_limit = query.get("limit")
+            limit = 50 if raw_limit in (None, "") else int(raw_limit)
+            self._json({"snapshots": farm_service.list_snapshots(dev_id, limit=limit)})
             return
 
         if route == "/api/journal/summary":
@@ -803,6 +870,43 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError(
                 f"Preview mode is isolated and execution-disabled: '{action_name}' cannot run on devices in preview mode."
             )
+
+    def _call_avd_manager(self, func_name: str, *args, status: int = 200, **kwargs) -> None:
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json(
+                {
+                    "error": "AVD manager module is not available in this build.",
+                    "available": False,
+                },
+                501,
+            )
+            return
+        fn = getattr(avd_manager, func_name, None)
+        if not callable(fn):
+            self._json(
+                {
+                    "error": f"AVD manager does not implement '{func_name}'.",
+                    "available": False,
+                },
+                501,
+            )
+            return
+        safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+        avd_exc = getattr(avd_manager, "AvdError", RuntimeError)
+        try:
+            result = fn(*args, **kwargs)
+        except safety_exc as err:
+            self._json({"error": str(err)}, 403)
+            return
+        except avd_exc as err:
+            self._json({"error": str(err)}, 400)
+            return
+        if isinstance(result, list) and func_name == "list_snapshots":
+            result = {"snapshots": result}
+        self._json(result, status)
 
     def _post(self, route: str, query: dict) -> None:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
@@ -2013,6 +2117,92 @@ class Handler(BaseHTTPRequestHandler):
             self._send(wb_bytes,
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        filename=fname)
+        elif route == "/api/farm/devices/register":
+            self._json(farm_service.register_device(body), 201)
+        elif route == "/api/farm/devices/refresh":
+            probe_adb = (body.get("probe_adb", True) is not False) and not self.server.preview
+            create_snaps = body.get("create_snapshots", True) is not False
+            self._json(farm_service.refresh_inventory(probe_adb=probe_adb, create_snapshots=create_snaps))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/update", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.update_device(dev_id, body))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/archive", route):
+            dev_id = unquote(route.split("/")[4])
+            archived_flag = body.get("archived", True) is not False
+            force_flag = body.get("force") is True
+            self._json(farm_service.archive_device(dev_id, archived=archived_flag, force=force_flag))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/snapshot", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.capture_snapshot(dev_id, reason=str(body.get("reason") or "manual")), 201)
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/check-profile", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.evaluate_prep_profile(dev_id, str(body.get("profile_id") or "")))
+        elif route == "/api/farm/leases/acquire":
+            ttl = body.get("ttl_seconds")
+            pref_port = body.get("preferred_port")
+            kwargs: dict = {}
+            if ttl not in (None, ""):
+                kwargs["ttl_seconds"] = int(ttl)
+            if pref_port not in (None, ""):
+                kwargs["preferred_port"] = int(pref_port)
+            self._json(
+                farm_service.acquire_lease(
+                    str(body.get("device_id") or ""),
+                    str(body.get("owner") or "practitioner"),
+                    **kwargs,
+                ),
+                201,
+            )
+        elif route == "/api/farm/leases/reap-stale":
+            self._json(farm_service.reap_stale_leases(now_iso=str(body.get("now_iso") or "")))
+        elif re.fullmatch(r"/api/farm/leases/([^/]+)/release", route):
+            lease_id = unquote(route.split("/")[4])
+            self._json(farm_service.release_lease(lease_id, reason=str(body.get("reason") or "released")))
+        elif route == "/api/farm/avds/create":
+            avd_home = wb.DATA / "farm-avds"
+            name = str(body.get("name") or "").strip()
+            system_image = str(body.get("system_image") or "").strip()
+            if not name or not system_image:
+                raise ValueError("Provide both an AVD name and a system image.")
+            kwargs = {}
+            if body.get("display_name"):
+                kwargs["display_name"] = str(body["display_name"]).strip()
+            if body.get("ram_mb") not in (None, ""):
+                kwargs["ram_mb"] = int(body["ram_mb"])
+            if body.get("cpu_cores") not in (None, ""):
+                kwargs["cpu_cores"] = int(body["cpu_cores"])
+            self._call_avd_manager("create_disposable_avd", name, system_image, avd_home, status=201, **kwargs)
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/start", route):
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            kwargs = {}
+            if body.get("port") not in (None, ""):
+                kwargs["port"] = int(body["port"])
+            if isinstance(body.get("headless"), bool):
+                kwargs["headless"] = body["headless"]
+            self._call_avd_manager("start_avd", avd_name, wb.DATA / "farm-avds", **kwargs)
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/stop", route):
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            kwargs = {"avd_home": wb.DATA / "farm-avds", "name": avd_name}
+            if body.get("port") not in (None, ""):
+                kwargs["port"] = int(body["port"])
+            self._call_avd_manager("stop_avd", **kwargs)
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            action = str(body.get("action") or "save").strip().lower()
+            snap_name = str(body.get("snapshot_name") or body.get("name") or "").strip()
+            kwargs = {}
+            if body.get("port") not in (None, ""):
+                kwargs["port"] = int(body["port"])
+            if action == "restore":
+                self._call_avd_manager("load_snapshot", snap_name, **kwargs)
+            else:
+                self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs)
         else:
             self._json({"error": "Action not found."}, 404)
 

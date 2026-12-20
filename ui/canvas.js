@@ -5,6 +5,7 @@ import { captureRunStatusScope, createRunStatus, rememberRunStatusCheck } from "
 import { createRunOverlay } from "/modules/run-overlay.js";
 import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
 import { createJournalWorkspace } from "/modules/journal-workspace.js";
+import { createFarmWorkspace } from "/modules/farm-workspace.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
 import { createRecorderControls } from "/modules/recorder-controls.js";
 import { createRunControls } from "/modules/run-controls.js";
@@ -1095,29 +1096,43 @@ function syncJournalChrome() {
 }
 
 function setWorkspaceMode(mode) {
-  const target = mode === "journal" ? "journal" : "build";
+  const target = mode === "journal" ? "journal" : mode === "farm" ? "farm" : "build";
+  const isBuild = target === "build";
   const isJournal = target === "journal";
+  const isFarm = target === "farm";
   state.workspaceMode = target;
   closePopovers();
   const buildWorkspace = $(".ic-workspace");
   const scenarioBar = $("#scenario-top-controls") || $(".ic-top-controls");
   const boardTools = $("#board-tools") || $(".ic-board-tools");
   const journalMount = $("#journal-workspace");
-  if (buildWorkspace) buildWorkspace.hidden = isJournal;
-  if (scenarioBar) scenarioBar.hidden = isJournal;
-  if (boardTools) boardTools.hidden = isJournal;
+  const farmMount = $("#farm-workspace");
+  if (buildWorkspace) buildWorkspace.hidden = !isBuild;
+  if (scenarioBar) scenarioBar.hidden = !isBuild;
+  if (boardTools) boardTools.hidden = !isBuild;
   if (journalMount) {
     if (!isJournal) journalWorkspace?.close?.();
     journalMount.hidden = !isJournal;
   }
+  if (farmMount) {
+    if (!isFarm) farmWorkspace?.close?.();
+    farmMount.hidden = !isFarm;
+  }
   const brandMark = $("#masthead-brand-mark");
+  const farmMark = $("#masthead-farm-mark");
   const brandName = $("#masthead-brand-name");
   if (brandMark) {
-    brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
-    brandMark.setAttribute("width", isJournal ? "1590" : "745");
-    brandMark.setAttribute("height", isJournal ? "666" : "401");
+    brandMark.hidden = isFarm;
+    if (!isFarm) {
+      brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
+      brandMark.setAttribute("width", isJournal ? "1590" : "745");
+      brandMark.setAttribute("height", isJournal ? "666" : "401");
+    }
   }
-  if (brandName) brandName.textContent = isJournal ? "PUMA Journal" : "PUMA Canvas";
+  if (farmMark) farmMark.toggleAttribute("hidden", !isFarm);
+  if (brandName) {
+    brandName.textContent = isJournal ? "PUMA Journal" : isFarm ? "PUMA Farm" : "PUMA Canvas";
+  }
   for (const btn of $$("[data-workspace-mode]")) {
     const active = btn.dataset.workspaceMode === target;
     btn.setAttribute("aria-pressed", String(active));
@@ -1129,7 +1144,7 @@ function setWorkspaceMode(mode) {
     item.classList.toggle("is-active", active);
   }
   syncJournalChrome();
-  if (!isJournal) {
+  if (isBuild) {
     requestAnimationFrame(() => {
       renderCanvas();
     });
@@ -2026,6 +2041,29 @@ const journalWorkspace = createJournalWorkspace({
   playSound, toast, onSwitchMode: setWorkspaceMode,
 });
 
+const farmWorkspace = createFarmWorkspace({
+  $, state, api, esc, toast,
+  onUseInCanvas: async (deviceId) => {
+    setWorkspaceMode("build");
+    if (!deviceById(deviceId)) {
+      await refreshDevicesAndReconciliations();
+    }
+    if (deviceById(deviceId)) {
+      state.defaultDeviceId = deviceId;
+      renderDeviceControl();
+      renderCanvas();
+      toast("Default device updated for new steps.");
+    } else {
+      toast("Device registered in Farm. Run Find connected phones in Build to link ADB hardware.", false);
+    }
+  },
+  onViewInJournal: (deviceId) => {
+    setWorkspaceMode("journal");
+    void journalWorkspace?.open?.({ tab: "timeline", deviceId });
+  },
+  onDevicesChanged: refreshDevicesAndReconciliations,
+});
+
 function openExecutionInspector(run, history, focusNodeId, opts) {
   const runId = typeof run === "string" ? run : (run?.id || "");
   if (runId && journalWorkspace?.open) {
@@ -2349,7 +2387,7 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
-    const inJournal = state.workspaceMode === "journal";
+    const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
       if (inJournal) return;
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
@@ -2524,9 +2562,11 @@ function setupEvents() {
       const modeBtn = e.target.closest("[data-suite-mode]");
       if (modeBtn) {
         suitePopup.dismiss(false);
-        const mode = modeBtn.dataset.suiteMode === "journal" ? "journal" : "build";
+        const rawMode = modeBtn.dataset.suiteMode;
+        const mode = rawMode === "journal" ? "journal" : rawMode === "farm" ? "farm" : "build";
         setWorkspaceMode(mode);
         if (mode === "journal") void journalWorkspace?.open?.();
+        if (mode === "farm") void farmWorkspace?.open?.();
         return;
       }
       const settingsBtn = e.target.closest("[data-open-settings-tab]");
@@ -2542,9 +2582,11 @@ function setupEvents() {
   }
   for (const modeBtn of $$("#workspace-mode-switch [data-workspace-mode]")) {
     modeBtn.addEventListener("click", () => {
-      const mode = modeBtn.dataset.workspaceMode === "journal" ? "journal" : "build";
+      const rawMode = modeBtn.dataset.workspaceMode;
+      const mode = rawMode === "journal" ? "journal" : rawMode === "farm" ? "farm" : "build";
       setWorkspaceMode(mode);
       if (mode === "journal") void journalWorkspace?.open?.();
+      if (mode === "farm") void farmWorkspace?.open?.();
     });
   }
   $("#build-rec-chip")?.addEventListener("click", () => {
