@@ -1,5 +1,6 @@
 """Persistence, ADB discovery, and Windows PUMA execution adapter."""
 
+import copy
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -22,7 +24,25 @@ import observations
 from device_ownership import DeviceBusy, claim_scenario_owner, require_qualified_physical_transport
 
 PROJECT = Path(__file__).resolve().parent
-RESEARCH = Path(os.environ.get("PUMA_RESEARCH_ROOT", PROJECT.parent)).resolve()
+_REGISTER_REL = Path("docs") / "puma_app_capabilities.json"
+
+
+def _resolve_research_root() -> Path:
+    """Resolve the root containing docs/puma_app_capabilities.json in priority order."""
+    env_raw = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
+    if env_raw:
+        env_root = Path(env_raw).resolve()
+        if (env_root / _REGISTER_REL).is_file():
+            return env_root
+    sibling_root = PROJECT.parent.resolve()
+    if (sibling_root / _REGISTER_REL).is_file():
+        return sibling_root
+    if (PROJECT / _REGISTER_REL).is_file():
+        return PROJECT.resolve()
+    return Path(env_raw).resolve() if env_raw else sibling_root
+
+
+RESEARCH = _resolve_research_root()
 DATA = Path(os.environ.get("PUMA_WORKBENCH_DATA", PROJECT / "local-data")).resolve()
 FIREFOX = RESEARCH / "firefox-upstream-candidate"
 PYTHON = RESEARCH / "puma" / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -87,6 +107,8 @@ def setup() -> None:
         session_recorder.ensure_schema(db)
         import journal_store
         journal_store.ensure_schema(db)
+        from puma_canvas import library_service
+        library_service.ensure_schema(db)
         from puma_canvas.engine.recovery import ensure_schema
         ensure_schema(db)
         from puma_canvas.engine.continuation import ensure_schema as ensure_tickets
@@ -482,7 +504,7 @@ def all_run_details() -> list[dict]:
 
 
 def catalog() -> list[dict]:
-    source = RESEARCH / "docs" / "puma_app_capabilities.json"
+    source = action_catalog.resolve_capability_register(RESEARCH)
     rows = json.loads(source.read_text(encoding="utf-8-sig")).get("applications", []) if source.is_file() else []
     available = action_catalog.definitions(RESEARCH)
     result = []
@@ -584,6 +606,210 @@ def _adb(*arguments: str, timeout: int = 15) -> str:
     if process.returncode:
         raise ValueError("ADB could not query the selected device. Check its connection and authorization.")
     return process.stdout.strip()
+
+
+_ORIG_ADB = _adb
+_DISCOVER_LOCK = threading.Lock()
+_DISCOVER_INFLIGHT: dict[str, dict] = {}
+_DISCOVER_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_DISCOVER_CACHE_TTL_SECONDS = 2.5
+
+FAST_BUNDLE_SHELL_CMD = (
+    "echo __PUMA_SEC_PROPS__; getprop; "
+    "echo __PUMA_SEC_MEM__; cat /proc/meminfo; "
+    "echo __PUMA_SEC_DF__; df -k /data; "
+    "echo __PUMA_SEC_WM__; wm size; "
+    "echo __PUMA_SEC_BATT__; dumpsys battery; "
+    "echo __PUMA_SEC_DATE__; date +%s; "
+    "echo __PUMA_END__"
+)
+
+_FAST_BUNDLE_SPLIT_RE = re.compile(r"(?m)^[ \t]*(__PUMA_SEC_[A-Z]+__|__PUMA_END__)[ \t]*\r?$")
+_PKG_BATCH_SHELL_CMD = (
+    "echo __PUMA_PKG_INST__; pm list packages --user current --show-versioncode; "
+    "echo __PUMA_PKG_3P__; pm list packages -3 --user current; "
+    "echo __PUMA_PKG_DUMP__; dumpsys package packages; "
+    "echo __PUMA_PKG_END__"
+)
+_PKG_BATCH_SPLIT_RE = re.compile(r"(?m)^[ \t]*(__PUMA_PKG_(?:INST|3P|DUMP|END)__)[ \t]*\r?$")
+
+
+def _parse_battery_text(text: str) -> dict:
+    level: int | None = None
+    ac = usb = wireless = False
+    status_code = ""
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if ":" not in s:
+            continue
+        key, val = (part.strip() for part in s.split(":", 1))
+        key_low = key.lower()
+        if key_low == "level":
+            try:
+                parsed = int(val)
+                if 0 <= parsed <= 100:
+                    level = parsed
+            except ValueError:
+                pass
+        elif key_low == "ac powered":
+            ac = val.lower() == "true"
+        elif key_low == "usb powered":
+            usb = val.lower() == "true"
+        elif key_low == "wireless powered":
+            wireless = val.lower() == "true"
+        elif key_low == "status":
+            status_code = val
+    if ac or usb or wireless or status_code in {"2", "5"}:
+        charging: bool | None = True
+    elif status_code in {"3", "4"}:
+        charging = False
+    else:
+        charging = None
+    return {"battery_pct": level, "charging": charging}
+
+
+def _parse_df_text(text: str) -> dict:
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if len(lines) < 2:
+        return {"storage_free_mb": None, "storage_total_gb": None}
+    header = lines[0].lower()
+    row = lines[-1].split()
+    if len(row) < 4:
+        return {"storage_free_mb": None, "storage_total_gb": None}
+    is_kb = "1k-blocks" in header or "1024-blocks" in header
+    free_digits = re.sub(r"[^0-9]", "", row[3])
+    total_digits = re.sub(r"[^0-9]", "", row[1])
+    free_mb: int | None = None
+    total_gb: float | None = None
+    if free_digits:
+        divisor = 1024 if is_kb else 1
+        free_mb = max(0, int(free_digits) // divisor)
+    if total_digits:
+        total_val = int(total_digits)
+        total_gb = round(total_val / (1024.0 * 1024.0), 2) if is_kb else round(total_val / 1024.0, 2)
+    return {"storage_free_mb": free_mb, "storage_total_gb": total_gb}
+
+
+def _parse_fast_bundle(raw_output: str, *, serial: str = "", host_epoch: float | None = None) -> dict | None:
+    """Parse a delimited single-shell fast device telemetry bundle."""
+    text = str(raw_output or "")
+    if "__PUMA_SEC_" not in text:
+        return None
+    parts = _FAST_BUNDLE_SPLIT_RE.split(text)
+    sections: dict[str, str] = {}
+    for marker, body in zip(parts[1::2], parts[2::2]):
+        if marker == "__PUMA_END__":
+            break
+        sections[marker] = body
+
+    if not sections:
+        return None
+
+    props_text = sections.get("__PUMA_SEC_PROPS__", "")
+    fields = dict(re.findall(r"(?m)^\[([^\]]+)\]: \[([^\r\n]*)\]$", props_text))
+    generic_serials = {str(s).casefold() for s in GENERIC_SERIALS}
+
+    props: dict[str, str] = {}
+    if fields:
+        props = {
+            "hardware": fields.get("ro.serialno") or fields.get("ro.boot.serialno") or serial,
+            "model": fields.get("ro.product.model", "Android device"),
+            "manufacturer": fields.get("ro.product.manufacturer", ""),
+            "security_patch": fields.get("ro.build.version.security_patch", ""),
+            "android": fields.get("ro.build.version.release", ""),
+            "api": fields.get("ro.build.version.sdk", ""),
+            "android_build": fields.get("ro.build.id", ""),
+            "locale": fields.get("persist.sys.locale", ""),
+            "timezone": fields.get("persist.sys.timezone", ""),
+        }
+
+    hw_profile: dict = {}
+    raw_serialno = str(fields.get("ro.serialno") or "").strip()
+    if raw_serialno and raw_serialno.casefold() not in generic_serials:
+        hw_profile["hardware_serial"] = raw_serialno[:120]
+    raw_abi = str(fields.get("ro.product.cpu.abi") or "").strip()
+    if raw_abi:
+        hw_profile["architecture"] = raw_abi[:200]
+    raw_disp = str(fields.get("ro.build.display.id") or "").strip()
+    if raw_disp:
+        hw_profile["os_build"] = raw_disp[:200]
+    raw_patch = str(fields.get("ro.build.version.security_patch") or "").strip()
+    if raw_patch:
+        hw_profile["security_patch"] = raw_patch[:200]
+    raw_boot = str(fields.get("ro.boot.verifiedbootstate") or "").strip()
+    if raw_boot:
+        hw_profile["bootloader_state"] = raw_boot[:200]
+    raw_sims = str(fields.get("gsm.sim.operator.alpha") or "").strip()
+    if raw_sims:
+        sims = [s.strip() for s in raw_sims.split(",")]
+        if len(sims) >= 1 and sims[0]:
+            hw_profile["carrier"] = sims[0][:120]
+        if len(sims) >= 2 and sims[1]:
+            hw_profile["carrier_2"] = sims[1][:120]
+
+    mem_text = sections.get("__PUMA_SEC_MEM__", "")
+    mem_match = re.search(r"(?im)^MemTotal:\s*(\d+)\s*kB\b", mem_text)
+    if mem_match:
+        kb = int(mem_match.group(1))
+        if kb > 0:
+            hw_profile["ram_gb"] = round(kb / (1024.0 * 1024.0), 2)
+
+    df_stats = _parse_df_text(sections.get("__PUMA_SEC_DF__", ""))
+    if df_stats["storage_free_mb"] is not None:
+        hw_profile["storage_free_mb"] = df_stats["storage_free_mb"]
+    if df_stats["storage_total_gb"] is not None:
+        hw_profile["storage_total_gb"] = df_stats["storage_total_gb"]
+
+    wm_text = sections.get("__PUMA_SEC_WM__", "")
+    wm_match = re.search(r"(\d{3,5}x\d{3,5})", wm_text)
+    resolution = wm_match.group(1) if wm_match else ""
+
+    battery = _parse_battery_text(sections.get("__PUMA_SEC_BATT__", ""))
+
+    build_fingerprint = str(
+        fields.get("ro.build.fingerprint") or fields.get("ro.system.build.fingerprint") or ""
+    ).strip()[:240]
+
+    clock: dict = {}
+    date_text = sections.get("__PUMA_SEC_DATE__", "")
+    date_match = re.search(r"(\d{9,12})", date_text)
+    if date_match and host_epoch is not None:
+        dev_epoch = int(date_match.group(1))
+        clock = {
+            "clock_observed_utc": now(),
+            "clock_offset_ms": int(round((dev_epoch - host_epoch) * 1000.0)),
+            "clock_source": "adb",
+            "device_time_utc": datetime.fromtimestamp(dev_epoch, tz=timezone.utc).isoformat(timespec="milliseconds"),
+            "host_time_utc": datetime.fromtimestamp(host_epoch, tz=timezone.utc).isoformat(timespec="milliseconds"),
+        }
+    tz_val = str(fields.get("persist.sys.timezone") or "").strip()
+    if tz_val:
+        clock["timezone"] = tz_val
+
+    return {
+        "props": props,
+        "hardware_profile": hw_profile,
+        "battery": battery,
+        "storage_free_mb": df_stats["storage_free_mb"],
+        "storage_total_gb": df_stats["storage_total_gb"],
+        "resolution": resolution,
+        "build_fingerprint": build_fingerprint,
+        "clock": clock,
+    }
+
+
+def probe_device_fast_bundle(serial: str, *, timeout: int = 10) -> dict | None:
+    """Run one batched ``adb shell`` call for props, RAM, storage, screen size, battery, and clock."""
+    if not serial:
+        return None
+    try:
+        t_before = time.time()
+        output = _adb("-s", serial, "shell", FAST_BUNDLE_SHELL_CMD, timeout=timeout)
+        t_after = time.time()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+    host_epoch = (t_before + t_after) / 2.0
+    return _parse_fast_bundle(output, serial=serial, host_epoch=host_epoch)
 
 
 def _probe_device_clock(serial: str, existing_tz: str = "") -> dict:
@@ -859,7 +1085,8 @@ def _package_inventory(installed: str, downloaded: str | None, dump: str, tracke
     if not installed_builds:
         raise ValueError("Android did not return an installed package list.")
     third_party = {key for key, _ in PACKAGE_LIST_ROW.findall(downloaded or "")}
-    sections = re.split(r"(?m)^[ \t]+Package \[([A-Za-z0-9_.]+)\][^\r\n]*", dump)
+    active_dump = re.split(r"(?m)^[ \t]*Hidden system packages:[ \t]*$", dump or "", maxsplit=1)[0]
+    sections = re.split(r"(?m)^[ \t]+Package \[([A-Za-z0-9_.\-]+)\][^\r\n]*", active_dump)
     versions = {}
     for package, description in zip(sections[1::2], sections[2::2]):
         if package not in installed_builds:
@@ -868,10 +1095,15 @@ def _package_inventory(installed: str, downloaded: str | None, dump: str, tracke
         installed_build = installed_builds[package]
         if not installed_build or installed_build == version["app_build"]:
             if package not in versions or not versions[package]["app_version"]:
-                for field, pattern in (("installed_at", "firstInstallTime"), ("updated_at", "lastUpdateTime")):
+                for fields_pair, pattern in (
+                    (("installed_at", "first_install_at"), "firstInstallTime"),
+                    (("updated_at", "last_update_at"), "lastUpdateTime"),
+                ):
                     found = re.search(rf"(?m)^[ \t]*{pattern}=(\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}})", description)
                     if found and found.group(1)[:4] != "1970":
-                        version[field] = found.group(1)
+                        stamp = found.group(1)
+                        for fkey in fields_pair:
+                            version[fkey] = stamp
                 versions[package] = version
     return sorted(({
         "package": package,
@@ -889,6 +1121,22 @@ def _package_inventory(installed: str, downloaded: str | None, dump: str, tracke
 
 def _device_packages(serial: str, tracked: dict[str, str]) -> list[dict]:
     prefix = ("-s", serial, "shell")
+    try:
+        batched = _adb(*prefix, _PKG_BATCH_SHELL_CMD, timeout=30)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        batched = ""
+    if "__PUMA_PKG_INST__" in batched and "__PUMA_PKG_DUMP__" in batched:
+        parts = _PKG_BATCH_SPLIT_RE.split(batched)
+        sections: dict[str, str] = {}
+        for marker, body in zip(parts[1::2], parts[2::2]):
+            if marker == "__PUMA_PKG_END__":
+                break
+            sections[marker] = body
+        installed = sections.get("__PUMA_PKG_INST__", "")
+        if PACKAGE_LIST_ROW.search(installed):
+            downloaded = sections["__PUMA_PKG_3P__"] if "__PUMA_PKG_3P__" in sections else None
+            dump = sections.get("__PUMA_PKG_DUMP__", "")
+            return _package_inventory(installed, downloaded, dump, tracked)
     installed = _adb(*prefix, "pm", "list", "packages", "--user", "current", "--show-versioncode")
     if not PACKAGE_LIST_ROW.search(installed):
         raise ValueError("Android did not return an installed package list.")
@@ -991,7 +1239,7 @@ def discover_reviewed_usb(serial: str) -> list[dict]:
     return devices()
 
 
-def discover_devices() -> list[dict]:
+def _discover_devices_impl() -> list[dict]:
     import farm_domain
 
     seen: dict[str, tuple[str, dict, str, list[str]]] = {}
@@ -1049,7 +1297,13 @@ def discover_devices() -> list[dict]:
 
         if state == "device":
             try:
-                props = dict(_properties(serial))
+                bundle = probe_device_fast_bundle(serial)
+                if bundle is not None and bundle.get("props"):
+                    props = dict(bundle["props"])
+                    details["fast_bundle_at"] = now()
+                else:
+                    details.pop("fast_bundle_at", None)
+                    props = dict(_properties(serial))
                 hw = str(props.pop("hardware", "") or "").strip()
                 # If mDNS TLS endpoint returned a generic/empty hardware serial, derive hardware ID from adb-<SERIAL>-<suffix>._adb-tls-*
                 if (not hw or hw == serial or hw.casefold() in GENERIC_SERIALS) and serial.startswith("adb-"):
@@ -1121,15 +1375,35 @@ def discover_devices() -> list[dict]:
                             if key in previous:
                                 details[key] = previous[key]
                     details["package_scan_error"] = True
-                try:
-                    battery = _adb("-s", serial, "shell", "dumpsys", "battery", timeout=5)
-                    level = re.search(r"(?m)^\s*level:\s*(\d{1,3})\s*$", battery)
-                    details["battery"] = int(level.group(1)) if level and int(level.group(1)) <= 100 else None
-                except (OSError, ValueError, subprocess.TimeoutExpired):
-                    details["battery"] = None
-                clock_info = _probe_device_clock(serial, existing_tz=str(details.get("timezone") or ""))
-                if clock_info:
-                    details.update(clock_info)
+                if bundle is not None:
+                    hw_prof = bundle.get("hardware_profile") or {}
+                    for hkey, hval in hw_prof.items():
+                        if hval not in (None, ""):
+                            details[hkey] = hval
+                    if bundle.get("resolution"):
+                        details["resolution"] = bundle["resolution"]
+                    if bundle.get("build_fingerprint"):
+                        details["build_fingerprint"] = bundle["build_fingerprint"]
+                    batt_info = bundle.get("battery") or {}
+                    details["battery"] = batt_info.get("battery_pct")
+                    if batt_info.get("charging") is not None:
+                        details["charging"] = batt_info["charging"]
+                    clock_info = {
+                        k: v for k, v in (bundle.get("clock") or {}).items()
+                        if k in {"clock_observed_utc", "clock_offset_ms", "clock_source", "timezone"} and v not in (None, "")
+                    }
+                    if clock_info:
+                        details.update(clock_info)
+                else:
+                    try:
+                        battery = _adb("-s", serial, "shell", "dumpsys", "battery", timeout=5)
+                        level = re.search(r"(?m)^\s*level:\s*(\d{1,3})\s*$", battery)
+                        details["battery"] = int(level.group(1)) if level and int(level.group(1)) <= 100 else None
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
+                        details["battery"] = None
+                    clock_info = _probe_device_clock(serial, existing_tz=str(details.get("timezone") or ""))
+                    if clock_info:
+                        details.update(clock_info)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 details.pop("hardware", None)
                 details["state"] = "unavailable"
@@ -1177,6 +1451,48 @@ def discover_devices() -> list[dict]:
         for serial, transport, model, props_dict, candidate_ids in ambiguous:
             farm_domain.record_identity_ambiguity(db, serial, transport, model, props_dict, candidate_ids, ts)
     return devices()
+
+
+def discover_devices(*, force: bool = False) -> list[dict]:
+    """Discover connected Android devices with thread-safe in-flight coalescing and short TTL caching."""
+    cache_key = str(DATA.resolve())
+    use_ttl = (not force) and (_adb is _ORIG_ADB)
+    while True:
+        owner = False
+        wait_slot: dict | None = None
+        my_slot: dict | None = None
+        with _DISCOVER_LOCK:
+            if use_ttl:
+                cached = _DISCOVER_CACHE.get(cache_key)
+                if cached and (time.monotonic() - cached[0]) < _DISCOVER_CACHE_TTL_SECONDS:
+                    return copy.deepcopy(cached[1])
+            existing_slot = _DISCOVER_INFLIGHT.get(cache_key)
+            if existing_slot is not None and not force:
+                wait_slot = existing_slot
+            else:
+                my_slot = {"event": threading.Event(), "done": False, "result": None}
+                _DISCOVER_INFLIGHT[cache_key] = my_slot
+                owner = True
+        if wait_slot is not None:
+            wait_slot["event"].wait(timeout=35.0)
+            if wait_slot["done"] and wait_slot["result"] is not None:
+                return copy.deepcopy(wait_slot["result"])
+            use_ttl = (not force) and (_adb is _ORIG_ADB)
+            continue
+        if owner and my_slot is not None:
+            try:
+                result = _discover_devices_impl()
+                my_slot["result"] = copy.deepcopy(result)
+                my_slot["done"] = True
+                with _DISCOVER_LOCK:
+                    if _adb is _ORIG_ADB:
+                        _DISCOVER_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+                return result
+            finally:
+                with _DISCOVER_LOCK:
+                    if _DISCOVER_INFLIGHT.get(cache_key) is my_slot:
+                        _DISCOVER_INFLIGHT.pop(cache_key, None)
+                my_slot["event"].set()
 
 
 def devices() -> list[dict]:

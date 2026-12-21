@@ -259,7 +259,7 @@ export function createWorkbenchSettings({
   $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
   onStackLinksChanged, openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
-  toast, validateCurrentScenario
+  toast, validateCurrentScenario, getAppearancePreference = () => "auto", applyAppearancePreference = () => {}
 }) {
   function quickGuideHtml() {
     return `<ol class="ic-quick-guide">
@@ -740,6 +740,15 @@ export function createWorkbenchSettings({
         <div class="ic-layer-card" data-settings-card="canvas">
           <h3 id="settings-section-canvas" tabindex="-1">Appearance</h3>
           <div class="ic-field">
+            <label for="settings-appearance">Colour mode</label>
+            <select id="settings-appearance">
+              <option value="auto">Auto (match system)</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+            <small class="ic-muted">Applies across Build, Journal, and Farm. Saves locally and syncs with Journal view options.</small>
+          </div>
+          <div class="ic-field">
             <label for="settings-board-skin">Board colours</label>
             <select id="settings-board-skin"><option value="standard">Standard</option><option value="blueprint">Blueprint blue</option></select>
             <small class="ic-muted">Changes only board and action-card colours. It does not alter plans or run records.</small>
@@ -899,6 +908,21 @@ export function createWorkbenchSettings({
     bindSettingsSoundPanel($("#settings-sound-panel"));
     dlg.addEventListener("close", cleanupSoundSubscription, { once: true });
 
+    const appearanceEl = $("#settings-appearance");
+    const syncAppearanceControl = () => {
+      if (!appearanceEl || !appearanceEl.isConnected) return;
+      const current = String(getAppearancePreference() || "auto").toLowerCase();
+      appearanceEl.value = current === "light" || current === "dark" ? current : "auto";
+    };
+    if (appearanceEl) {
+      syncAppearanceControl();
+      appearanceEl.onchange = () => {
+        applyAppearancePreference(appearanceEl.value, { persist: true, syncJournal: true });
+      };
+      const onAppearanceChanged = () => syncAppearanceControl();
+      window.addEventListener("puma:appearance-changed", onAppearanceChanged);
+      dlg.addEventListener("close", () => window.removeEventListener("puma:appearance-changed", onAppearanceChanged), { once: true });
+    }
     const skin = $("#settings-board-skin");
     skin.value = $("#app").dataset.boardSkin || "standard";
     skin.onchange = () => applyBoardSkin(skin.value, true);

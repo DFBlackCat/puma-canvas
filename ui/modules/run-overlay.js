@@ -4,6 +4,46 @@ import { appLogo } from "/icons.js";
 export const LONG_RUNNING_WARN_MS = 60_000;
 export const LONG_RUNNING_CRITICAL_MS = 120_000;
 
+export function formatStepStopReason(runNode) {
+  if (!runNode || typeof runNode !== "object") return "";
+  const diag = runNode.diagnostic_summary || {};
+  const st = String(runNode.state || "").toLowerCase();
+  const rawHeadline = String(diag.headline || runNode.error || runNode.outcome || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const exitCode = runNode.exit_code ?? diag.exit_code ?? null;
+  const hasExit = exitCode !== null && exitCode !== undefined && String(exitCode).trim() !== "";
+  const exitSuffix = hasExit && !/\bexit\s*-?\d+/i.test(rawHeadline) ? ` (exit ${exitCode})` : "";
+
+  let text = "";
+  if (/plan\s+changed|blueprint\s+changed/i.test(rawHeadline) && /stop|before|pre[- ]driver|reconcil/i.test(rawHeadline)) {
+    text = "Stopped before start: plan changed";
+  } else if (/stopped before (?:the )?(?:driver )?start|pre[- ]driver/i.test(rawHeadline) || diag.execution_stage === "pre_driver") {
+    const cleaned = rawHeadline.replace(/^stopped before (?:the )?(?:driver )?start[:\s—-]*/i, "").trim();
+    text = cleaned ? `Stopped before start: ${cleaned}` : "Stopped before driver start";
+  } else if (/could not recogni[sz]e|unknown screen|screen not recogni[sz]ed|unrecogni[sz]ed screen/i.test(rawHeadline)) {
+    text = `Could not recognise app screen${exitSuffix}`;
+  } else if (rawHeadline) {
+    text = (st === "failed" || st === "inconclusive") ? `${rawHeadline}${exitSuffix}` : rawHeadline;
+  } else if (st === "failed") {
+    text = `Execution failed${exitSuffix}`;
+  } else if (st === "inconclusive") {
+    text = "Stopped · review required";
+  } else if (st === "cancelled") {
+    text = "Stopped (cancelled)";
+  } else if (st === "not_attempted") {
+    text = "Not attempted";
+  } else if (st === "skipped") {
+    text = "Skipped";
+  }
+
+  text = text.replace(/!+/g, "").trim();
+  if (text.length > 90) {
+    return `${text.slice(0, 89).trimEnd()}…`;
+  }
+  return text;
+}
+
 export function evaluateLongRunningState(startedIso, nowMs = Date.now(), timeoutS = null) {
   const ts = typeof startedIso === "number" ? startedIso : Date.parse(String(startedIso || ""));
   if (!Number.isFinite(ts)) {
@@ -65,7 +105,7 @@ export function syncLongRunFloat(card, { nodeId, promptKey, elapsedText, isCriti
   return nextEl || null;
 }
 
-export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility }) {
+export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility, onOpenStepInJournal = null }) {
   let overlayElapsedTimer = null;
   let lastTrackedRunId = "";
   const flaggedLongRunningKeys = new Set();
@@ -527,14 +567,24 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     }
     const remainingCnt = Math.max(0, plannedTotal - doneCnt);
     const hasRejected = !isRunning && (srun.review_status === "contradicted" || rejectedCnt > 0 || Number(srun.review_counts?.contradicted || 0) > 0);
+    const needsReviewRun = st === "completed_with_review"
+      || (!isRunning && st !== "failed" && st !== "cancelled" && (
+        reviewCnt > 0
+        || Object.values(nodesMap).some((n) => n?.state === "inconclusive")
+      ));
     const allVerified = srun.execution_channel === "physical" && !isRunning && st === "completed" && !hasRejected && plannedTotal > 0 && verifiedCnt === plannedTotal;
     const allConfirmed = srun.execution_channel === "physical" && !isRunning && st === "completed" && !hasRejected && plannedTotal > 0 && (confirmedCnt + verifiedCnt) === plannedTotal;
     const dotCls = isRunning ? "ic-run-dot-running"
       : (st === "failed" || hasRejected) ? "ic-run-dot-failed"
       : allVerified ? "ic-run-dot-verified"
       : allConfirmed ? "ic-run-dot-passed"
+      : needsReviewRun ? "ic-run-dot-review"
       : st === "completed" ? "ic-run-dot-returned"
       : "ic-run-dot-review";
+    const haltedOrSkippedCnt = failedCnt + skippedCnt + cancelledCnt + remainingCnt;
+    const reviewHeadline = haltedOrSkippedCnt > 0
+      ? "Stopped · review required"
+      : "Finished · review required";
     const headline = interrupted ? "Interrupted · review required" : srun.fitness?.rehearsal_fixture
       ? (isRunning ? "Rehearsing…" : st === "failed" ? "Rehearsal failed" : st === "cancelled" ? "Rehearsal stopped" : "Review rehearsal")
       : st === "running" ? "Execution running…"
@@ -542,9 +592,24 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       : st === "failed" ? "Execution failed"
       : hasRejected ? "Execution finished · review rejected"
       : st === "cancelled" ? "Execution cancelled"
+      : needsReviewRun ? reviewHeadline
       : allVerified ? "Execution verified"
       : allConfirmed ? "Execution confirmed"
       : "Execution finished";
+    const firstIssueNodeId = allOrderedIds.find((id) => {
+      const n = nodesMap[id];
+      return n?.state === "failed" || n?.state === "inconclusive";
+    }) || allOrderedIds.find((id) => deriveExecNodeBadge(nodesMap[id]).key === "needs_review") || "";
+    const hasFailureOrReview = failedCnt > 0 || reviewCnt > 0;
+    const issueStopReason = (!isRunning && hasFailureOrReview && firstIssueNodeId)
+      ? formatStepStopReason(nodesMap[firstIssueNodeId])
+      : "";
+    const failureBtnStyle = failedCnt > 0
+      ? "background:var(--ic-bad-tint, var(--puma-bad-pill-bg));color:var(--ic-bad-ink, var(--puma-bad));border-color:var(--ic-bad-border, var(--puma-bad-border));font-weight:600;"
+      : "background:var(--ic-warn-tint, var(--puma-warn-pill-bg));color:var(--ic-warn-ink, var(--puma-warn));border-color:var(--ic-warn-border, var(--puma-warn-border));font-weight:600;";
+    const viewFailureBtnHtml = hasFailureOrReview
+      ? `<button type="button" id="run-overlay-view-failure-btn" class="ic-pill ic-run-failure-btn" style="${failureBtnStyle}" title="Open the failed or halted step and logs in Journal">View failure &amp; logs</button>`
+      : "";
 
     const countPills = [];
     if (interrupted) {
@@ -603,6 +668,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       elapsedTxt ? `<span id="run-overlay-elapsed">${esc(elapsedTxt)}</span>` : "",
       devChipsHtml,
       activeStepHtml,
+      issueStopReason ? `<span class="ic-run-stop-reason" title="${esc(issueStopReason)}">${esc(issueStopReason)}</span>` : "",
     ].filter(Boolean);
 
     const trackHtml = segItems.length && !interrupted
@@ -622,6 +688,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
         `<div class="ic-run-counts">${countPills.join(" ")}</div>` +
         `<div class="ic-run-overlay-actions">` +
+          viewFailureBtnHtml +
           `<button type="button" id="run-overlay-inspect-btn" class="ic-pill ic-pill-run">Inspect run</button>` +
           (isRunning
             ? `<button type="button" id="run-overlay-stop-btn" class="ic-pill ic-pill-danger"${st === "cancelling" ? " disabled" : ""}>${st === "cancelling" ? "Stopping…" : "Stop"}</button>`
@@ -630,6 +697,24 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
       `</div>` +
       trackHtml;
+
+    const failBtn = $("#run-overlay-view-failure-btn", pill);
+    if (failBtn) {
+      failBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof onOpenStepInJournal === "function") {
+          const issueNode = firstIssueNodeId ? nodesMap[firstIssueNodeId] : null;
+          onOpenStepInJournal({
+            runId: srun.id || state.activeRunId || "",
+            stepId: firstIssueNodeId,
+            nodeRunId: issueNode?.run_id || "",
+            focusTab: "evidence",
+          });
+        } else {
+          $("#run-overlay-inspect-btn")?.click();
+        }
+      });
+    }
 
     positionRunOverlayPill();
     syncRunTracker(srun?.id || state.activeRunId);
@@ -731,5 +816,5 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
   return { execBadgeIconSvg, parseActionRepetition, bpEntryRepIndex, deriveExecNodeBadge, derivePractitionerReviewSummary,
     computeRunElapsedText, runDeviceAliasesText, isRunHistoricalAgainstCanvas, humanNodeLabelFromRun,
     positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover,
-    dismissLongRunPrompt, isLongRunPromptDismissed, reopenLongRunPrompt };
+    dismissLongRunPrompt, isLongRunPromptDismissed, reopenLongRunPrompt, formatStepStopReason };
 }

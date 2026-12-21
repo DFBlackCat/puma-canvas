@@ -496,13 +496,30 @@ def consume_resume_authorization(
     node_id: str,
     resume_token: str,
     entered_or_completed_node_ids: Iterable[str],
+    fresh_state_sha256: str | None = None,
+    device_epoch_id: str | None = None,
 ) -> list[str]:
-    """Atomically consume the single-use resume token and return allowed remaining node IDs."""
+    """Atomically consume the single-use resume token and return allowed remaining node IDs.
+
+    When ``fresh_state_sha256`` or ``device_epoch_id`` is provided, both are
+    checked in constant time against the boundary and its immutable verification
+    record before consuming the token.
+    """
     scenario_run_id = _require_text(scenario_run_id, "scenario_run_id")
     node_id = _require_text(node_id, "node_id")
     if not isinstance(resume_token, str) or not resume_token or resume_token.strip() != resume_token:
         raise ValueError("resume_token must be a non-empty string.")
     caller_entered = set(_normalize_node_ids(entered_or_completed_node_ids, "entered_or_completed_node_ids"))
+    expected_fresh_sha = (
+        _require_hex64(fresh_state_sha256, "fresh_state_sha256")
+        if fresh_state_sha256 is not None
+        else None
+    )
+    expected_epoch = (
+        _require_text(device_epoch_id, "device_epoch_id")
+        if device_epoch_id is not None
+        else None
+    )
 
     if not _table_exists(db, "canvas_manual_boundaries"):
         raise ValueError(f"Manual boundary '{scenario_run_id}/{node_id}' not found.")
@@ -540,6 +557,30 @@ def consume_resume_authorization(
     ).hexdigest()
     if not rec["resume_token_sha256"] or not hmac.compare_digest(rec["resume_token_sha256"], token_hash):
         raise ValueError("Invalid resume authorization token for this manual boundary.")
+
+    if expected_epoch is not None and not hmac.compare_digest(rec["epoch_id"], expected_epoch):
+        raise ValueError(
+            f"Stale or mismatched device epoch: expected '{rec['epoch_id']}', got '{expected_epoch}'."
+        )
+    if expected_fresh_sha is not None or expected_epoch is not None:
+        if not _table_exists(db, "canvas_manual_boundary_verifications"):
+            raise ValueError("Manual boundary verification record is missing; refusing resume.")
+        vrow = db.execute(
+            """SELECT fresh_state_sha256, device_epoch_id
+                 FROM canvas_manual_boundary_verifications
+                WHERE verification_digest=? AND scenario_run_id=? AND node_id=?""",
+            (rec["verification_digest"], scenario_run_id, node_id),
+        ).fetchone()
+        if vrow is None:
+            raise ValueError("Manual boundary verification record is missing; refusing resume.")
+        if expected_fresh_sha is not None and not hmac.compare_digest(str(vrow[0] or ""), expected_fresh_sha):
+            raise ValueError(
+                "Fresh state SHA-256 mismatch: device state changed since manual boundary verification."
+            )
+        if expected_epoch is not None and not hmac.compare_digest(str(vrow[1] or ""), expected_epoch):
+            raise ValueError(
+                "Device epoch mismatch against manual boundary verification record."
+            )
 
     blocked = caller_entered | set(completed) | {node_id} | _entered_or_executed_nodes(db, scenario_run_id)
     overlap = sorted(set(remaining) & blocked)

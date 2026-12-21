@@ -1,5 +1,34 @@
 import { esc, phoneDisplayName } from "/modules/text.js";
 
+// High-contrast palette keyed by logical role index/ID so role colours stay stable even if phones are swapped.
+export const ROLE_COLOR_PALETTE = [
+  "#1d4ed8", // deep blue
+  "#b45309", // rich amber
+  "#0f766e", // deep teal
+  "#7e22ce", // deep violet
+  "#be123c", // crimson
+  "#15803d", // forest green
+  "#4338ca", // indigo
+  "#c2410c", // burnt orange
+];
+
+export function roleColorFor(roleIdOrIndex, roles = []) {
+  if (typeof roleIdOrIndex === "number" && Number.isInteger(roleIdOrIndex) && roleIdOrIndex >= 0) {
+    return ROLE_COLOR_PALETTE[roleIdOrIndex % ROLE_COLOR_PALETTE.length];
+  }
+  const key = String(roleIdOrIndex || "").trim();
+  if (!key) return ROLE_COLOR_PALETTE[0];
+  if (Array.isArray(roles) && roles.length) {
+    const idx = roles.findIndex((r) => (r?.role_id || r?.id) === key);
+    if (idx >= 0) return ROLE_COLOR_PALETTE[idx % ROLE_COLOR_PALETTE.length];
+  }
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = ((hash * 31) + key.charCodeAt(i)) >>> 0;
+  }
+  return ROLE_COLOR_PALETTE[hash % ROLE_COLOR_PALETTE.length];
+}
+
 // A labelled lane is explicit. No label, display name, or discovery position
 // can select a role for an ordinary free-board drop.
 export function assignedLaneRole(plan, deviceId) {
@@ -56,13 +85,22 @@ export function openPlanRoles({$, state, closePopovers, guardMatchingRunOverlayE
   closePopovers();
   $("#aux-dialog-title").textContent = "Phone roles";
   body.innerHTML = '<p>Give a phone a job, such as Sender. Pick that role on any step. You can assign a handset now or leave it for later.</p><div id="plan-role-rows"></div>' +
-    '<button type="button" class="ic-pill" id="plan-role-add">Add role</button><p id="plan-role-error" role="status"></p><div class="ic-dialog-actions"><button type="button" class="ic-pill" id="plan-role-cancel">Cancel</button><button type="button" class="ic-pill ic-pill-run" id="plan-role-apply">Apply to plan</button></div>';
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">' +
+    '<button type="button" class="ic-pill" id="plan-role-add">Add role</button>' +
+    '<button type="button" class="ic-pill" id="plan-role-swap" hidden>Swap phones</button>' +
+    '</div><p id="plan-role-error" role="status"></p><div class="ic-dialog-actions"><button type="button" class="ic-pill" id="plan-role-cancel">Cancel</button><button type="button" class="ic-pill ic-pill-run" id="plan-role-apply">Apply to plan</button></div>';
+  const swapBtn = $("#plan-role-swap");
   function draw() {
     $("#plan-role-rows").replaceChildren();
-    for (const r of roles) {
+    if (swapBtn) swapBtn.hidden = roles.length !== 2;
+    for (let idx = 0; idx < roles.length; idx += 1) {
+      const r = roles[idx];
+      const roleColor = roleColorFor(idx, roles);
       const group = document.createElement("div");
       group.className = "ic-dev-section-card";
-      group.innerHTML = `<label class="ic-field">Role name<input data-role-name value="${esc(r.label)}" maxlength="80" placeholder="e.g. Sender"></label>
+      group.style.borderLeft = `4px solid ${roleColor}`;
+      group.innerHTML = `<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;"><span class="ic-dot" style="background-color:${esc(roleColor)}" aria-hidden="true"></span><span style="font-size:12px;font-weight:700;color:${esc(roleColor)};">Role ${idx + 1}</span></div>` +
+        `<label class="ic-field">Role name<input data-role-name value="${esc(r.label)}" maxlength="80" placeholder="e.g. Sender"></label>
         <label class="ic-field">Assigned phone<select data-bind-role aria-label="Assigned phone for ${esc(r.label || "new role")}">${phoneChoices([], state.devices,"",r.device_id, "Leave unassigned")}</select></label>`;
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "ic-btn-xs"; remove.textContent = "Remove role";
@@ -82,6 +120,16 @@ export function openPlanRoles({$, state, closePopovers, guardMatchingRunOverlayE
       sel.onchange = () => { r.device_id = sel.value; };
       $("#plan-role-rows").append(group);
     }
+  }
+  if (swapBtn) {
+    swapBtn.onclick = () => {
+      if (roles.length !== 2) return;
+      const firstDevice = roles[0].device_id || "";
+      roles[0].device_id = roles[1].device_id || "";
+      roles[1].device_id = firstDevice;
+      draw();
+      $("#plan-role-error").textContent = `Swapped assigned phones between ${roles[0].label || "Role 1"} and ${roles[1].label || "Role 2"}. Apply to plan to save this draft; historical runs stay unchanged.`;
+    };
   }
   $("#plan-role-add").onclick = () => {
     if (roles.length >= 128) return;

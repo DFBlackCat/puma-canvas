@@ -5,6 +5,10 @@ import { captureRunStatusScope, createRunStatus, rememberRunStatusCheck } from "
 import { createRunOverlay } from "/modules/run-overlay.js";
 import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
 import { createJournalWorkspace } from "/modules/journal-workspace.js";
+import { createLibraryWorkspace } from "/modules/library-workspace.js";
+import { createFarmWorkspace } from "/modules/farm-workspace.js";
+import { createHomeLaunchpad, readShowHomePreference } from "/modules/home-launchpad.js";
+import { createSyntheticDrawer } from "/modules/synthetic-drawer.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
 import { createRecorderControls } from "/modules/recorder-controls.js";
 import { createRunControls } from "/modules/run-controls.js";
@@ -51,6 +55,125 @@ const RECIPIENT_FIELDS = new Set([
 const ACCOUNT_FIELDS = new Set(["own_username", "own_display"]);
 const IDENTITY_SESSION_FIELDS = ["own_username", "own_display", "peer_username", "peer_display", "approved_username"];
 
+const APPEARANCE_KEY = "puma.appearance.v1";
+const JOURNAL_PREFS_KEY = "puma.journal.workspace.prefs.v1";
+const JOURNAL_THEME_SELECTOR = [
+  "#journal-workspace",
+  ".ov-journal-root",
+  ".ov-settings-popover",
+  ".ov-hover-peek",
+  ".ov-peek-popover",
+  ".ov-lightbox-backdrop",
+  ".ov-palette-backdrop",
+  ".ov-cmd-backdrop",
+  ".ov-multi-pop",
+  ".ov-col-filter-pop",
+  ".ov-filters-pop",
+  "#ov-modal-root",
+  ".ov-modal-backdrop",
+  ".ov-dialog-backdrop",
+  ".ov-modal-scrim",
+  "dialog.ov-modal",
+].join(", ");
+
+let currentAppearancePref = "auto";
+let lastSeenJournalLocalTheme = "";
+let libraryWorkspace = null;
+
+function normalizeAppearance(value) {
+  const s = String(value || "auto").trim().toLowerCase();
+  return s === "light" || s === "dark" || s === "auto" ? s : "auto";
+}
+
+function readJournalLocalTheme() {
+  try {
+    const raw = localStorage.getItem(JOURNAL_PREFS_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw);
+    const t = String(parsed?.theme || "").trim().toLowerCase();
+    return t === "light" || t === "dark" || t === "auto" ? t : "";
+  } catch {
+    return "";
+  }
+}
+
+function writeJournalLocalTheme(pref) {
+  try {
+    const raw = localStorage.getItem(JOURNAL_PREFS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = parsed && typeof parsed === "object" ? { ...parsed, theme: pref } : { theme: pref };
+    localStorage.setItem(JOURNAL_PREFS_KEY, JSON.stringify(next));
+    lastSeenJournalLocalTheme = pref;
+  } catch { /* ignore storage restrictions */ }
+}
+
+function resolveEffectiveTheme(pref = currentAppearancePref) {
+  if (pref === "dark") return "dark";
+  if (pref === "light") return "light";
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function syncJournalThemeAttributes(effective) {
+  if (typeof document === "undefined") return;
+  for (const el of document.querySelectorAll(JOURNAL_THEME_SELECTOR)) {
+    el.dataset.journalTheme = effective;
+  }
+}
+
+function getAppearancePreference() {
+  return currentAppearancePref;
+}
+
+function applyAppearancePreference(value, { persist = true, syncJournal = true } = {}) {
+  const pref = normalizeAppearance(value);
+  const effective = resolveEffectiveTheme(pref);
+  currentAppearancePref = pref;
+  state.appearance = pref;
+  state.effectiveTheme = effective;
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    if (root) {
+      root.dataset.theme = effective;
+      root.dataset.appearance = pref;
+    }
+    const appEl = document.getElementById("app");
+    if (appEl) {
+      appEl.dataset.theme = effective;
+      appEl.dataset.appearance = pref;
+    }
+    syncJournalThemeAttributes(effective);
+  }
+  if (persist) {
+    try { localStorage.setItem(APPEARANCE_KEY, pref); } catch { /* ignore */ }
+    writeJournalLocalTheme(pref);
+  }
+  if (persist && syncJournal && typeof api === "function") {
+    void api("journal/workspace", { theme: pref }).catch(() => {});
+  }
+  try {
+    const libMount = typeof document !== "undefined" ? document.getElementById("library-workspace") : null;
+    if (libMount) libMount.dataset.libraryTheme = effective;
+    libraryWorkspace?.syncTheme?.();
+  } catch { /* ignore */ }
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("puma:appearance-changed", { detail: { appearance: pref, effective } }));
+  }
+  return pref;
+}
+
+function restoreAppearance() {
+  let saved = "";
+  try { saved = localStorage.getItem(APPEARANCE_KEY) || ""; } catch { saved = ""; }
+  const journalTheme = readJournalLocalTheme();
+  lastSeenJournalLocalTheme = journalTheme;
+  const pref = saved ? normalizeAppearance(saved) : (journalTheme || "auto");
+  applyAppearancePreference(pref, { persist: false, syncJournal: false });
+}
+
 const state = {
   config: null,
   apps: {},
@@ -71,6 +194,8 @@ const state = {
   workspaceMode: "build",
   nodeDensity: "detailed",
   smartSnapEnabled: true,
+  appearance: currentAppearancePref,
+  effectiveTheme: resolveEffectiveTheme(currentAppearancePref),
   savedScenarios: [],
   nodeConfigRequest: 0,
   savedTemplates: [],
@@ -130,7 +255,10 @@ const state = {
   repeatIterations: 3,
   undoStack: [],
   redoStack: [],
+  nodeClipboard: null,
 };
+
+restoreAppearance();
 
 
 const pointerState = {
@@ -147,10 +275,155 @@ const stoppedRunIds = new Set();
 const announcedBlueprintComplete = new Set();
 let enterSelectGroupMode = () => {};
 let exitSelectGroupMode = () => {};
+let homeLaunchpad = null;
 const reviewValidationSnapshots = new WeakMap();
 let latestAuthoringCheck = null;
 
 const REVIEWER_PREF_KEY = "puma.canvas.reviewer.v2";
+const DRAFT_AUTOSAVE_KEY = "puma_canvas_unsaved_draft_v1";
+const DRAFT_AUTOSAVE_DELAY_MS = 1200;
+const DRAFT_AUTOSAVE_MAX_CHARS = 1500000;
+let draftAutosaveTimer = null;
+let draftBootComplete = false;
+
+function clearSavedDraft() {
+  clearTimeout(draftAutosaveTimer);
+  draftAutosaveTimer = null;
+  try {
+    localStorage.removeItem(DRAFT_AUTOSAVE_KEY);
+  } catch { /* ignore storage errors */ }
+}
+
+function saveUnsavedDraftNow() {
+  clearTimeout(draftAutosaveTimer);
+  draftAutosaveTimer = null;
+  if (!draftBootComplete || !isScenarioDirty()) return false;
+  try {
+    const payload = {
+      schema: DRAFT_AUTOSAVE_KEY,
+      saved_at: new Date().toISOString(),
+      clean_snapshot: state.cleanScenarioSnapshot || "recovered-draft",
+      scenario: state.scenario,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > DRAFT_AUTOSAVE_MAX_CHARS) return false;
+    localStorage.setItem(DRAFT_AUTOSAVE_KEY, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleDraftAutosave() {
+  clearTimeout(draftAutosaveTimer);
+  if (!draftBootComplete || !isScenarioDirty()) return;
+  draftAutosaveTimer = setTimeout(() => {
+    saveUnsavedDraftNow();
+  }, DRAFT_AUTOSAVE_DELAY_MS);
+}
+
+function loadRecoverableDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_AUTOSAVE_KEY);
+    if (!raw || raw.length > DRAFT_AUTOSAVE_MAX_CHARS) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      parsed.schema !== DRAFT_AUTOSAVE_KEY ||
+      !parsed.scenario ||
+      typeof parsed.scenario !== "object" ||
+      !Array.isArray(parsed.scenario.nodes) ||
+      !Array.isArray(parsed.scenario.edges)
+    ) {
+      return null;
+    }
+    if (parsed.clean_snapshot && parsed.clean_snapshot === scenarioDirtyFingerprint(parsed.scenario)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function hideDraftRecoveryBanner() {
+  $("#draft-recovery-banner")?.remove();
+}
+
+function showDraftRecoveryBanner(draft) {
+  hideDraftRecoveryBanner();
+  const host = $("#canvas-viewport") || document.body;
+  if (!host) return;
+  const banner = document.createElement("div");
+  banner.id = "draft-recovery-banner";
+  banner.setAttribute("role", "status");
+  banner.setAttribute("aria-live", "polite");
+  banner.style.cssText = [
+    "position:absolute",
+    "top:12px",
+    "left:50%",
+    "transform:translateX(-50%)",
+    "z-index:45",
+    "display:flex",
+    "align-items:center",
+    "gap:10px",
+    "flex-wrap:wrap",
+    "max-width:min(680px,calc(100% - 24px))",
+    "padding:8px 12px",
+    "border-radius:10px",
+    "border:1px solid var(--ic-border,#cbd5e1)",
+    "background:var(--ic-surface,#ffffff)",
+    "color:var(--ic-text,#0f172a)",
+    "box-shadow:0 8px 24px rgba(15,23,42,0.12)",
+    "font-size:13px",
+  ].join(";");
+  const name = String(draft.scenario?.name || "Untitled scenario");
+  const savedLabel = draft.saved_at ? formatShortTimestamp(draft.saved_at) : "earlier";
+  banner.innerHTML =
+    `<span>Unsaved draft found for <strong>${esc(name)}</strong> (saved ${esc(savedLabel)}).</span>` +
+    `<button type="button" class="ic-pill ic-pill-run" data-draft-recover>Recover unsaved draft</button>` +
+    `<button type="button" class="ic-pill" data-draft-discard>Discard</button>`;
+  banner.querySelector("[data-draft-recover]")?.addEventListener("click", () => {
+    hideDraftRecoveryBanner();
+    const scn = draft.scenario;
+    if (state.workspaceMode !== "build") setWorkspaceMode("build");
+    resetPlanProjection();
+    state.undoStack = [];
+    state.redoStack = [];
+    state.scenario = scn;
+    exitSelectGroupMode();
+    state.editingGroupId = "";
+    state.selectedNodes.clear();
+    state.selectedEdgeId = "";
+    state.nodeIssues = {};
+    state.nodeFixes = {};
+    state.lastValidation = null;
+    latestAuthoringCheck = null;
+    state.nextCompat = null;
+    state.bpNextCompat = null;
+    state.activeRun = null;
+    state.activeRunId = "";
+    state.lastRunId = "";
+    state.activeTest = null;
+    closeExecNodePopover();
+    const recoveredFp = scenarioDirtyFingerprint(scn);
+    state.cleanScenarioSnapshot = (draft.clean_snapshot && draft.clean_snapshot !== recoveredFp)
+      ? draft.clean_snapshot
+      : "recovered-draft";
+    syncDirtyIndicator();
+    renderInventory();
+    renderCanvas();
+    fitPlan();
+    void validateCurrentScenario(true);
+    toast(`Recovered unsaved draft "${scn.name || "Untitled scenario"}".`);
+  });
+  banner.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
+    hideDraftRecoveryBanner();
+    clearSavedDraft();
+    toast("Unsaved draft discarded.");
+  });
+  host.appendChild(banner);
+}
 
 function getStoredReviewer() {
   try {
@@ -215,6 +488,10 @@ function syncDirtyIndicator() {
   if (dot) dot.hidden = !dirty;
   const baseTitle = state.canvasTabTitle || "PUMA Canvas";
   document.title = dirty ? `• ${baseTitle}` : baseTitle;
+  if (draftBootComplete) {
+    if (dirty) scheduleDraftAutosave();
+    else clearSavedDraft();
+  }
 }
 
 function markScenarioClean() {
@@ -259,6 +536,7 @@ function confirmUnsavedScenarioChanges(onProceed, onCancel = null) {
   };
   $("#unsaved-discard-btn").onclick = () => {
     dlg._onCancelCallback = null;
+    clearSavedDraft();
     dlg.close();
     void onProceed();
   };
@@ -418,6 +696,12 @@ function restoreSnapshot(rawJson) {
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();
+}
+
+function isRunActiveOrDispatching() {
+  if (typeof dispatchState !== "undefined" && dispatchState?.pending) return true;
+  const st = String(state.activeRun?.state || "").toLowerCase();
+  return ["running", "cancelling", "paused", "starting", "dispatching", "queued"].includes(st);
 }
 
 function isMatchingRunOverlayActive() {
@@ -944,30 +1228,96 @@ function syncJournalChrome() {
   try { journalWorkspace?.syncChrome?.(); } catch {}
 }
 
+function normalizeWorkspaceMode(mode) {
+  const raw = String(mode || "").trim().toLowerCase();
+  if (raw === "home") return "home";
+  if (raw === "library") return "library";
+  if (raw === "journal") return "journal";
+  if (raw === "farm") return "farm";
+  return "build";
+}
+
+function resolveInitialWorkspaceMode() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const raw = String(params.get("mode") || "").trim().toLowerCase();
+    if (raw === "home") return "home";
+    if (raw === "library") return "library";
+    if (raw === "farm") return "farm";
+    if (raw === "journal") return "journal";
+    if (raw === "build" || raw === "canvas") return "build";
+  } catch { /* ignore URL parsing errors */ }
+  return readShowHomePreference() ? "home" : "build";
+}
+
 function setWorkspaceMode(mode) {
-  const target = mode === "journal" ? "journal" : "build";
+  const target = normalizeWorkspaceMode(mode);
+  const isHome = target === "home";
+  const isLibrary = target === "library";
+  const isBuild = target === "build";
   const isJournal = target === "journal";
+  const isFarm = target === "farm";
   state.workspaceMode = target;
   closePopovers();
   const buildWorkspace = $(".ic-workspace");
   const scenarioBar = $("#scenario-top-controls") || $(".ic-top-controls");
   const boardTools = $("#board-tools") || $(".ic-board-tools");
+  const homeMount = $("#home-workspace");
+  const libraryMount = $("#library-workspace");
   const journalMount = $("#journal-workspace");
-  if (buildWorkspace) buildWorkspace.hidden = isJournal;
-  if (scenarioBar) scenarioBar.hidden = isJournal;
-  if (boardTools) boardTools.hidden = isJournal;
+  const farmMount = $("#farm-workspace");
+  if (buildWorkspace) buildWorkspace.hidden = !isBuild;
+  if (scenarioBar) scenarioBar.hidden = !isBuild;
+  if (boardTools) boardTools.hidden = !isBuild;
+  if (homeMount) {
+    if (!isHome) homeLaunchpad?.close?.();
+    homeMount.hidden = !isHome;
+    if (isHome) homeLaunchpad?.syncTheme?.();
+  }
+  if (libraryMount) {
+    if (!isLibrary) libraryWorkspace?.close?.();
+    libraryMount.hidden = !isLibrary;
+    if (isLibrary) {
+      libraryMount.dataset.libraryTheme = state.effectiveTheme || resolveEffectiveTheme();
+      libraryWorkspace?.syncTheme?.();
+    }
+  }
   if (journalMount) {
     if (!isJournal) journalWorkspace?.close?.();
     journalMount.hidden = !isJournal;
+    if (isJournal) syncJournalThemeAttributes(state.effectiveTheme || resolveEffectiveTheme());
+  }
+  if (farmMount) {
+    if (!isFarm) farmWorkspace?.close?.();
+    farmMount.hidden = !isFarm;
   }
   const brandMark = $("#masthead-brand-mark");
+  const farmMark = $("#masthead-farm-mark");
+  const homeMark = $("#masthead-home-mark");
+  const libraryMark = $("#masthead-library-mark");
   const brandName = $("#masthead-brand-name");
   if (brandMark) {
-    brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
-    brandMark.setAttribute("width", isJournal ? "1590" : "745");
-    brandMark.setAttribute("height", isJournal ? "666" : "401");
+    brandMark.hidden = isFarm || isHome || isLibrary;
+    if (!isFarm && !isHome && !isLibrary) {
+      brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
+      brandMark.setAttribute("width", isJournal ? "1590" : "745");
+      brandMark.setAttribute("height", isJournal ? "666" : "401");
+    }
   }
-  if (brandName) brandName.textContent = isJournal ? "PUMA Journal" : "PUMA Canvas";
+  if (farmMark) farmMark.toggleAttribute("hidden", !isFarm);
+  if (homeMark) homeMark.toggleAttribute("hidden", !isHome);
+  if (libraryMark) libraryMark.toggleAttribute("hidden", !isLibrary);
+  if (brandName) {
+    brandName.textContent = isHome
+      ? "PUMA Home"
+      : isLibrary
+        ? "PUMA Library"
+        : isJournal
+          ? "PUMA Journal"
+          : isFarm
+            ? "PUMA Device Manager"
+            : "PUMA Canvas";
+  }
   for (const btn of $$("[data-workspace-mode]")) {
     const active = btn.dataset.workspaceMode === target;
     btn.setAttribute("aria-pressed", String(active));
@@ -979,11 +1329,21 @@ function setWorkspaceMode(mode) {
     item.classList.toggle("is-active", active);
   }
   syncJournalChrome();
-  if (!isJournal) {
+  if (isBuild) {
     requestAnimationFrame(() => {
       renderCanvas();
     });
   }
+}
+
+function openWorkspaceMode(mode, opts = {}) {
+  const target = normalizeWorkspaceMode(mode);
+  setWorkspaceMode(target);
+  if (target === "home") void homeLaunchpad?.open?.(opts);
+  else if (target === "library") void libraryWorkspace?.open?.(opts);
+  else if (target === "journal") void journalWorkspace?.open?.(opts);
+  else if (target === "farm") void farmWorkspace?.open?.(opts);
+  return target;
 }
 
 function matchesOrigin(app) {
@@ -1110,6 +1470,112 @@ function appIdByPackage(pkg) {
   return "";
 }
 
+function isVirtualOrEmulatorDevice(d) {
+  if (!d || typeof d !== "object") return false;
+  const env = String(d.device_environment || d.environment_kind || "").trim().toLowerCase();
+  const recKind = String(d.recorded_device_kind || "").trim().toLowerCase();
+  const serial = String(d.serial || "").trim().toLowerCase();
+  return env === "virtual" || recKind === "emulator" || /^emulator-\d{4,5}$/.test(serial) || serial.startsWith("emulator-");
+}
+
+function insertEditableActionsFromContent(actionSpecs, meta = {}) {
+  const list = Array.isArray(actionSpecs) ? actionSpecs : [];
+  if (!list.length) return;
+  if (guardMatchingRunOverlayEdit("insert actions")) return;
+  if (!state.scenario) return;
+  if (!Array.isArray(state.scenario.nodes)) state.scenario.nodes = [];
+  if (!Array.isArray(state.scenario.edges)) state.scenario.edges = [];
+
+  snapshotHistory();
+
+  const origin = String(meta.content_origin || list[0]?.content_origin || "user_supplied").trim().toLowerCase();
+  const existingNodes = state.scenario.nodes;
+  let baseX = 120;
+  let baseY = 140;
+  if (existingNodes.length) {
+    baseX = Math.max(...existingNodes.map((n) => Number(n.x || 0))) + 340;
+    baseY = Number(existingNodes[0]?.y || 140);
+  }
+  const createdIds = [];
+  let prevId = "";
+  list.forEach((spec, idx) => {
+    const appId = String(spec?.app_id || "").trim();
+    const actionId = String(spec?.action_id || "").trim();
+    const app = appId ? state.apps?.[appId] : null;
+    const matchedAction = app?.actions?.find((a) => a.id === actionId) || null;
+    const useManual = !matchedAction && Boolean(spec?.as_manual_if_unsupported !== false);
+    if (!matchedAction && !useManual) return;
+
+    const nid = "n-" + Math.random().toString(36).slice(2, 8) + idx.toString(36);
+    const isManual = !matchedAction;
+    const inputs = {};
+    if (isManual) {
+      inputs.application = app?.name || appId || "Imported item";
+      inputs.activity = String(spec?.label || `${appId || "item"}.${actionId || "review"}`).slice(0, 140);
+      const rawInputs = spec?.inputs && typeof spec.inputs === "object" ? spec.inputs : {};
+      const detailParts = Object.entries(rawInputs)
+        .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "")
+        .map(([k, v]) => `${k}: ${String(v).slice(0, 120)}`);
+      if (detailParts.length) inputs.details = detailParts.join("; ");
+    } else if (spec?.inputs && typeof spec.inputs === "object") {
+      Object.assign(inputs, spec.inputs);
+    }
+
+    const node = {
+      id: nid,
+      kind: "action",
+      app_id: isManual ? "" : appId,
+      action_id: isManual ? "manual_checkpoint" : actionId,
+      label: isManual ? String(spec?.label || "Review imported item") : (matchedAction.label || spec?.label || actionId),
+      device_id: isManual ? "" : (state.defaultDeviceId || ""),
+      target_device_id: "",
+      x: Math.round(baseX + idx * 320),
+      y: Math.round(baseY),
+      inputs,
+      session_inputs: {},
+      overrides: [],
+      timing: { delay_before_ms: state.scenario.defaults?.delay_before_ms ?? 0, timeout_s: state.scenario.defaults?.timeout_s ?? 120 },
+      preconditions: { require_app_version: state.scenario.defaults?.require_app_version ?? true, require_logged_in: false },
+      assertions: { check: "manual", target: "", expected: "" },
+      retry: { max_attempts: state.scenario.defaults?.max_attempts ?? 1, backoff_ms: state.scenario.defaults?.backoff_ms ?? 500 },
+      repeat: { count: 1, delay_ms: 0 },
+      on_failure: state.scenario.defaults?.on_failure || "stop",
+      ground_truth: { capture_screenshot: state.scenario.defaults?.capture_screenshot ?? true, record_gtl: state.scenario.defaults?.record_gtl ?? true, tag: "" },
+      advanced: {
+        content_origin: origin,
+        ...(spec?.source_item_id ? { source_item_id: String(spec.source_item_id) } : {}),
+      },
+    };
+    state.scenario.nodes.push(node);
+    if (prevId) {
+      state.scenario.edges.push({
+        id: "e-" + Math.random().toString(36).slice(2, 7) + idx.toString(36),
+        from: prevId,
+        to: nid,
+        condition: "always",
+      });
+    }
+    prevId = nid;
+    createdIds.push(nid);
+  });
+
+  if (!createdIds.length) {
+    state.undoStack.pop();
+    toast("No compatible actions were added to the Canvas plan.", true);
+    return;
+  }
+
+  state.selectedNodes = new Set(createdIds);
+  state.selectedEdgeId = "";
+  renderCanvas();
+  fitPlan();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  const originLabel = origin === "generated" ? "Generated" : "User-supplied";
+  const noun = createdIds.length === 1 ? "editable action" : "editable actions";
+  toast(`Added ${createdIds.length} ${noun} (${originLabel}). Press Ctrl+Z to undo.`);
+}
+
 async function refreshDevicesAndReconciliations() {
   try {
     const [devs, personas, recs] = await Promise.all([
@@ -1121,7 +1587,7 @@ async function refreshDevicesAndReconciliations() {
     state.personas = Array.isArray(personas) ? personas : [];
     state.pendingReconciliations = Array.isArray(recs) ? recs : [];
     const onlinePhysicalCount = state.devices.filter((d) =>
-      d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && d.recorded_device_kind !== "emulator"
+      d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && !isVirtualOrEmulatorDevice(d)
     ).length;
     if (prevOnlinePhysicalCount !== null) {
       if (onlinePhysicalCount > prevOnlinePhysicalCount) playSound("devices", "connected");
@@ -1240,7 +1706,7 @@ function renderDeviceControl() {
         : isNewly
           ? `<span class="ic-dev-badge ic-dev-badge-warn">Newly discovered</span>`
           : isOnline
-            ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(d.recorded_device_kind === "emulator" ? "Emulator" : d.transport || "Transport not recorded")}</span>`
+            ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(isVirtualOrEmulatorDevice(d) ? "Virtual (Emulator)" : d.transport || "Transport not recorded")}</span>`
             : `<span class="ic-dev-badge ic-dev-badge-offline">Offline${d.last_seen ? ` · Last seen ${esc(formatShortTimestamp(d.last_seen))}` : ""} · unavailable for execution</span>`;
     const persona = personaForDevice(d);
     const personaBadge = persona
@@ -1562,17 +2028,30 @@ const { refreshNextCompat, spawnBlueprintNode, toggleBlueprintExpanded, expandAl
   scenarioDirtyFingerprint, scheduleValidation, snapshotHistory, toast, validateCurrentScenario,
 });
 
+function onOpenStepInJournal({ runId, stepId, nodeRunId, focusTab } = {}) {
+  const resolvedRunId = runId || state.activeRun?.id || state.lastRunId || state.activeRunId || "";
+  openWorkspaceMode("journal", {
+    tab: "timeline",
+    runId: resolvedRunId,
+    stepId: stepId || "",
+    nodeRunId: nodeRunId || "",
+    focusInspectorTab: focusTab || "",
+  });
+}
+
 const { execBadgeIconSvg, parseActionRepetition, bpEntryRepIndex, deriveExecNodeBadge, derivePractitionerReviewSummary,
     computeRunElapsedText, runDeviceAliasesText, isRunHistoricalAgainstCanvas, humanNodeLabelFromRun,
     positionRunOverlayPill, dismissExecutionOverlay, renderRunOverlayPill, closeExecNodePopover, positionExecNodePopover,
     dismissLongRunPrompt, isLongRunPromptDismissed, reopenLongRunPrompt } = createRunOverlay({
   $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas: () => renderCanvas(),
   syncStopButtonVisibility: () => syncStopButtonVisibility(),
+  onOpenStepInJournal,
 });
 
 const { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderTimingGridHtml,
     buildConciseDiagnosticText, copyDiagnosticSummary, renderConfigSnapshotHtml, renderStepReviewFormHtml,
-    submitStepReview, execToneClassForBadge, openExecNodePopover } = createExecutionDiagnostics({
+    submitStepReview, execToneClassForBadge, openExecNodePopover,
+    openExecStepContextMenu, closeExecStepContextMenu } = createExecutionDiagnostics({
   $, $$, state, api, captureDownloadUrl, closeExecNodePopover, closePopovers, deriveExecNodeBadge,
   derivePractitionerReviewSummary, deviceById, formatPractitionerTimestamp, formatTimestampSource,
   formatTimingOrNotRecorded, getStoredReviewer, openExecutionInspector: (...args) => openExecutionInspector(...args),
@@ -1580,6 +2059,7 @@ const { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderT
   refreshRecording: () => refreshRecording(), refreshRunsSummaryBadge: () => refreshRunsSummaryBadge(), renderCanvas: () => renderCanvas(),
   safeCaptureUrl, setStoredReviewer, toast,
   validateCurrentScenario,
+  onOpenStepInJournal,
 });
 
 const { effectiveNodeDensity, rememberView, restoreView, fitPlan, zoomAround, zoomAtCentre, applyCamera, renderPlanProjection, renderCanvas, resetPlanProjection, setPlanProjection, planProjectionActive } = createGraphRenderer({
@@ -1704,10 +2184,16 @@ function autoArrange() {
   renderCanvas();
 }
 
-async function saveCurrentScenario() {
+async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
   const button = $("#save-btn");
   if (button.disabled) return;
   const scenario = state.scenario;
+  const srun = state.activeRun;
+  const activeRunState = isRunActiveOrDispatching();
+  if (!allowDuringDispatch && activeRunState && (!srun?.scenario_id || srun.scenario_id === scenario.id)) {
+    toast("Run in progress — changes held locally so the active run is not interrupted.");
+    return null;
+  }
   scenario.name = $("#scenario-name").value.trim() || "Untitled scenario";
   const snapshot = JSON.stringify(scenario);
   const submitted = scenarioDirtyFingerprint(scenario);
@@ -1803,7 +2289,7 @@ const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmart
   onStackLinksChanged: renderSuiteSwitcherLinks,
   openDefaultsModal: (...args) => openDefaultsModal(...args), openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
-  toast, validateCurrentScenario,
+  toast, validateCurrentScenario, getAppearancePreference, applyAppearancePreference,
 });
 
 const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
@@ -1817,7 +2303,7 @@ const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, register
 });
 
 function applyLoadedScenario(scn, {draft = false} = {}) {
-  if (state.workspaceMode === "journal") setWorkspaceMode("build");
+  if (state.workspaceMode !== "build") setWorkspaceMode("build");
   rememberView();
   resetPlanProjection();
   // Undo belongs to one draft. Never insert a prior scenario into this ID.
@@ -1869,11 +2355,339 @@ const rawOpenExecutionInspector = createRunInspector({
   setStoredReviewer, showEvidencePreview, submitStepReview, toast, validateCurrentScenario,
 });
 
+async function jumpToCanvasStep(payload = {}) {
+  const { runId = "", scenarioId = "", stepId = "", entry = null } = payload && typeof payload === "object" ? payload : {};
+  const cleanRunId = String(runId || entry?.scenario_run_id || "").trim();
+  const cleanStepId = String(stepId || entry?.node_id || entry?.step_id || "").trim();
+  openWorkspaceMode("build");
+
+  let srun = null;
+  if (cleanRunId) {
+    try {
+      srun = await api("scenario-runs/" + encodeURIComponent(cleanRunId));
+    } catch {
+      srun = null;
+    }
+  }
+
+  const targetScenarioId = String(scenarioId || srun?.scenario_id || entry?.scenario_id || "").trim();
+  const finishJump = async () => {
+    if (targetScenarioId && targetScenarioId !== state.scenario?.id) {
+      try {
+        const scn = await api("scenarios/" + encodeURIComponent(targetScenarioId));
+        if (scn && scn.id) applyLoadedScenario(scn);
+      } catch (err) {
+        toast(err.message || "Could not open target scenario.", true);
+        return false;
+      }
+    }
+
+    if (srun && (!state.scenario?.id || !srun.scenario_id || srun.scenario_id === state.scenario.id)) {
+      state.activeRun = srun;
+      state.activeRunId = srun.id;
+      state.lastRunId = srun.id;
+      const isActive = ["running", "cancelling"].includes(String(srun.state || "").toLowerCase());
+      if ($("#run-btn")) $("#run-btn").hidden = isActive;
+      if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
+      if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
+      syncJournalChrome();
+      if (isActive) startRunPolling();
+    }
+
+    const nodes = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes : [];
+    let targetNode = null;
+    if (cleanStepId) {
+      const bpPrefix = cleanStepId.includes("::") ? cleanStepId.split("::")[0] : "";
+      targetNode = nodes.find((n) => n.id === cleanStepId)
+        || (bpPrefix ? nodes.find((n) => n.id === bpPrefix) : null)
+        || nodes.find((n) => Array.isArray(n.blueprint?.steps) && n.blueprint.steps.some((st) => st.id === cleanStepId))
+        || null;
+    }
+
+    if (targetNode) {
+      state.selectedNodes = new Set([targetNode.id]);
+      state.selectedEdgeId = "";
+      renderCanvas();
+      requestAnimationFrame(() => {
+        revealEditedNode?.(targetNode.id);
+        if (planProjectionActive?.()) {
+          const card = document.querySelector(
+            `#plan-projection-content [data-timeline-node-id="${CSS.escape(targetNode.id)}"], #plan-projection-content [data-projection-node="${CSS.escape(targetNode.id)}"]`,
+          );
+          card?.scrollIntoView?.({ block: "center", inline: "center", behavior: "smooth" });
+        }
+        if (srun && state.activeRun?.id === srun.id) {
+          openExecNodePopover?.(targetNode.id);
+        }
+      });
+      return true;
+    }
+    if (srun) {
+      renderCanvas();
+      return true;
+    }
+    if (cleanStepId) {
+      toast("Opened Canvas. Target step was not found in the current scenario.");
+    }
+    return true;
+  };
+
+  if (targetScenarioId && targetScenarioId !== state.scenario?.id && isScenarioDirty()) {
+    return new Promise((resolve) => {
+      confirmUnsavedScenarioChanges(
+        () => { void finishJump().then(resolve); },
+        () => {
+          toast("Save or discard changes before opening another scenario.");
+          resolve(false);
+        },
+      );
+    });
+  }
+  return finishJump();
+}
+
 const journalWorkspace = createJournalWorkspace({
   $, $$, state, api, esc, appLogo, deviceColor,
   applyLoadedScenario, confirmUnsavedScenarioChanges,
   openExecutionInspector: rawOpenExecutionInspector,
   playSound, toast, onSwitchMode: setWorkspaceMode,
+  onJumpToCanvasStep: (payload) => void jumpToCanvasStep(payload),
+});
+
+const farmWorkspace = createFarmWorkspace({
+  $, state, api, esc, toast,
+  getActiveRun: () => state.activeRun || null,
+  onOpenCanvas: () => openWorkspaceMode("build"),
+  onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
+  onUseInCanvas: async (deviceId) => {
+    setWorkspaceMode("build");
+    if (!deviceById(deviceId)) {
+      await refreshDevicesAndReconciliations();
+    }
+    if (deviceById(deviceId)) {
+      state.defaultDeviceId = deviceId;
+      renderDeviceControl();
+      renderCanvas();
+      toast("Default device updated for new steps.");
+    } else {
+      toast("Device registered in Device Manager. Run Find connected phones in Build to link ADB hardware.", false);
+    }
+  },
+  onViewInJournal: (deviceId) => {
+    setWorkspaceMode("journal");
+    void journalWorkspace?.open?.({ tab: "timeline", deviceId });
+  },
+  onDevicesChanged: refreshDevicesAndReconciliations,
+  onOpenSyntheticStudio: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
+  onRoleAssigned: (deviceId, roleLabel) => {
+    const cleanRole = String(roleLabel || "").trim();
+    if (!cleanRole || !state.scenario) return;
+    if (!Array.isArray(state.scenario.phone_roles)) state.scenario.phone_roles = [];
+    const existing = state.scenario.phone_roles.find(
+      (r) => String(r.label || "").trim().toLowerCase() === cleanRole.toLowerCase()
+    );
+    if (existing) {
+      existing.device_id = deviceId;
+    } else {
+      state.scenario.phone_roles.push({
+        role_id: "r-" + (globalThis.crypto?.randomUUID?.() || `${Date.now()}`),
+        label: cleanRole,
+        device_id: deviceId,
+        platform: "android",
+      });
+    }
+    if (typeof renderCanvas === "function") renderCanvas();
+  },
+});
+
+async function loadScenarioByIdIfNeeded(scenarioId, revision = null) {
+  const cleanId = String(scenarioId || "").trim();
+  if (!cleanId) return false;
+  const matchesLoaded = state.scenario?.id === cleanId
+    && (!revision || Number(state.scenario.revision) === Number(revision));
+  if (matchesLoaded) {
+    openWorkspaceMode("build");
+    return true;
+  }
+  try {
+    const loaded = await api(`scenarios/${encodeURIComponent(cleanId)}`);
+    if (!loaded?.id) {
+      toast("Scenario could not be loaded.", true);
+      return false;
+    }
+    applyLoadedScenario(loaded);
+    return true;
+  } catch (err) {
+    toast(err.message || "Could not load scenario.", true);
+    return false;
+  }
+}
+
+async function launchScenarioFromLibrary({ scenarioId, revision, deviceId, targetMode, datasetId } = {}) {
+  const proceed = async () => {
+    const ok = await loadScenarioByIdIfNeeded(scenarioId, revision);
+    if (!ok) return;
+    if (deviceId) {
+      if (!deviceById(deviceId)) {
+        await refreshDevicesAndReconciliations();
+      }
+      const targetDev = deviceById(deviceId);
+      if (targetDev) {
+        state.defaultDeviceId = deviceId;
+        const roles = Array.isArray(state.scenario.phone_roles) ? state.scenario.phone_roles : [];
+        if (roles.length === 1 && roles[0].device_id !== deviceId) {
+          roles[0].device_id = deviceId;
+          toast(`Selected ${phoneDisplayName(targetDev, state.devices)} — review and save before running.`);
+        } else if (roles.length === 0) {
+          const assignedIds = [...new Set((state.scenario.nodes || []).map((n) => n.device_id).filter(Boolean))];
+          if (assignedIds.length <= 1 && assignedIds[0] !== deviceId) {
+            for (const n of (state.scenario.nodes || [])) {
+              if (!n.kind || n.kind === "action") n.device_id = deviceId;
+            }
+            toast(`Selected ${phoneDisplayName(targetDev, state.devices)} — review and save before running.`);
+          }
+        }
+      } else {
+        toast("Chosen device is not currently linked in Build. Review phone assignments before running.");
+      }
+    }
+    if (datasetId) {
+      state.pendingLaunchDatasetId = String(datasetId);
+    }
+    renderDeviceControl();
+    renderCanvas();
+    await validateCurrentScenario(true);
+    if (targetMode === "dry_run") {
+      if (state.config?.preview && state.config?.rehearsal_available) {
+        await runScenario();
+      } else {
+        toast("Dry-run rehearsal is only available in preview mode. Review checks before running.");
+      }
+      return;
+    }
+    await runScenario();
+  };
+  const needsSwitch = scenarioId && (
+    state.scenario?.id !== scenarioId
+    || (Boolean(revision) && Number(state.scenario?.revision) !== Number(revision))
+  );
+  if (needsSwitch && isScenarioDirty()) {
+    confirmUnsavedScenarioChanges(proceed);
+    return;
+  }
+  await proceed();
+}
+
+libraryWorkspace = createLibraryWorkspace({
+  $, state, api, esc, toast,
+  onOpenInBuild: ({ kind, id, item } = {}) => {
+    if (kind === "scenario" && id) {
+      const doLoad = () => void loadScenarioByIdIfNeeded(id);
+      if (state.scenario?.id !== id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
+      else doLoad();
+      return;
+    }
+    if (kind === "blueprint" && id) {
+      openWorkspaceMode("build");
+      switchInventoryTab("blueprints");
+      void openInspectBlueprintModal(id);
+      return;
+    }
+    if (item?.scenario_id) {
+      const doLoad = () => void loadScenarioByIdIfNeeded(item.scenario_id);
+      if (state.scenario?.id !== item.scenario_id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
+      else doLoad();
+      return;
+    }
+    openWorkspaceMode("build");
+  },
+  onLaunchScenario: (payload) => launchScenarioFromLibrary(payload),
+  onOpenInJournal: (payload) => onOpenStepInJournal(payload),
+  onOpenDeviceManager: ({ deviceId } = {}) => openWorkspaceMode("farm", deviceId ? { deviceId } : {}),
+  onStageToVm: ({ bundleId, localPath, contentOrigin } = {}) => {
+    openWorkspaceMode("farm", {
+      tab: "devices",
+      section: "provision",
+      stageBundle: { bundleId, localPath, contentOrigin },
+    });
+  },
+  onCreateScenario: () => {
+    openWorkspaceMode("build");
+    confirmUnsavedScenarioChanges(() => resetToBlankScenario());
+  },
+});
+
+homeLaunchpad = createHomeLaunchpad({
+  $,
+  state,
+  api,
+  esc,
+  onOpenWorkspace: (mode, opts) => openWorkspaceMode(mode, opts),
+  onOpenLibrary: (opts) => openWorkspaceMode("library", opts),
+  onOpenFarmTab: (tab) => openWorkspaceMode("farm", tab ? { tab } : {}),
+  onOpenCanvas: () => openWorkspaceMode("build"),
+  onOpenJournal: (opts) => openWorkspaceMode("journal", opts),
+  onOpenSettings: () => openAboutModal(),
+});
+
+const syntheticDrawer = createSyntheticDrawer({
+  esc,
+  fetchJson: async (url, options = {}) => {
+    const method = String(options.method || (options.body ? "POST" : "GET")).toUpperCase();
+    const headers = {
+      ...(options.headers || {}),
+      "Content-Type": "application/json",
+      ...(method === "GET" ? {} : { "X-PUMA-Token": state.config?.token || "" }),
+    };
+    const res = await fetch(url, { ...options, method, headers });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text || `HTTP ${res.status}` };
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status})`);
+    }
+    return data;
+  },
+  getFarmDevices: () => {
+    const farmDevs = farmWorkspace?.getDevices?.();
+    if (Array.isArray(farmDevs) && farmDevs.length) return farmDevs;
+    return state.devices || [];
+  },
+  getSupportedActions: () => {
+    const map = {};
+    for (const [appId, app] of Object.entries(state.apps || {})) {
+      if (Array.isArray(app?.actions)) {
+        map[appId] = app.actions.map((a) => a.id).filter(Boolean);
+      }
+    }
+    return map;
+  },
+  onInsertActions: (specs, meta) => {
+    insertEditableActionsFromContent(specs, meta);
+  },
+  onOpenFarm: () => {
+    setWorkspaceMode("farm");
+    void farmWorkspace?.open?.();
+  },
+  onScenarioImported: async (result) => {
+    try {
+      const list = await api("scenarios");
+      if (Array.isArray(list)) state.savedScenarios = list;
+      renderLoadChoices();
+    } catch { /* ignore refresh failure */ }
+    if (result?.scenario) {
+      const openImported = () => {
+        applyLoadedScenario(result.scenario);
+        toast?.(`Opened generated scenario "${result?.scenario?.name || "Generated Scenario"}" in Canvas.`);
+      };
+      if (!isScenarioDirty()) openImported();
+      else confirmUnsavedScenarioChanges(openImported);
+    }
+  },
 });
 
 function openExecutionInspector(run, history, focusNodeId, opts) {
@@ -1970,16 +2784,52 @@ function startRunPolling() {
           v?.state === "inconclusive" || v?.review?.practitioner_review?.verification_outcome === "inconclusive"
         );
         const verStatus = srun.fitness?.verification_status || srun.verification_status;
+        const summarizeProblemStep = (runObj, predicate) => {
+          const entry = Object.entries(runObj.nodes || {}).find(([, nr]) => predicate(nr));
+          const stepId = entry ? entry[0] : "";
+          const nr = entry ? entry[1] : null;
+          const stepLabel = stepId
+            ? String(humanNodeLabelFromRun?.(runObj, stepId) || nr?.label || nr?.action_id || stepId).trim()
+            : "";
+          const rawHeadline = String(
+            nr?.diagnostics?.exception_message ||
+            nr?.diagnostics?.reconciliation_reason ||
+            nr?.error ||
+            nr?.observation ||
+            nr?.message ||
+            runObj.summary ||
+            "",
+          ).replace(/\s+/g, " ").trim();
+          const headline = rawHeadline.length > 96 ? `${rawHeadline.slice(0, 93)}…` : rawHeadline;
+          return { step: stepLabel, headline };
+        };
         if (srun.state === "cancelled") {
           playSound("execution", "stop");
+          toast(`Run cancelled: ${srun.summary || "Stopped by practitioner"}`);
         } else if (srun.state === "failed" || anyFailedNode) {
           playSound("alerts", "error");
+          const info = summarizeProblemStep(srun, (v) => v?.state === "failed" || v?.review?.practitioner_review?.verification_outcome === "contradicted");
+          toast(
+            info.step
+              ? `Run failed: ${info.step}${info.headline ? ` — ${info.headline}` : ""}`
+              : `Run failed: ${info.headline || srun.summary || "Inspect run in Journal."}`,
+            true,
+          );
         } else if (srun.state === "completed_with_review" || hasInconc || verStatus === "needs_review") {
           playSound("execution", "review");
+          const info = summarizeProblemStep(srun, (v) => v?.state === "inconclusive" || v?.review?.practitioner_review?.verification_outcome === "inconclusive");
+          toast(
+            info.step
+              ? `Run stopped · review required: ${info.step}${info.headline ? ` — ${info.headline}` : ""}`
+              : `Run stopped · review required${info.headline ? `: ${info.headline}` : ""}`,
+            true,
+          );
         } else if (srun.state === "completed") {
           playSound("execution", "complete");
+          toast(`Scenario finished: ${srun.summary}`);
+        } else {
+          toast(`Run ended (${srun.state || "stopped"}): ${srun.summary || ""}`);
         }
-        toast(`Scenario finished: ${srun.summary}`);
         void validateCurrentScenario(true);
         void refreshRecording();
         void refreshRunsSummaryBadge();
@@ -2144,13 +2994,8 @@ function openEvolutionModal() {
   $("#aux-dialog-body").innerHTML = `
     <p class="ic-muted">Evolutionary scenario generation and workspace control-flow status.</p>
     <section class="ic-form-section">
-      <h3>Control-flow blocks (unavailable)</h3>
-      <p class="ic-capability-note" style="margin-bottom:8px;">Loop, Condition, and Parallel blocks cannot be executed in this experimental alpha and are disabled. Use per-action <strong>Repeat</strong> overrides, <strong>Run ×N</strong>, or conditional edges (<code>on_success</code> / <code>on_failure</code>) instead.</p>
-      <div class="ic-chip-pool">
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="loop" disabled aria-disabled="true" title="Loop blocks cannot be executed in this alpha; use action Repeat overrides or Run ×N.">Loop</button>
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="condition" disabled aria-disabled="true" title="Condition blocks cannot be executed in this alpha; use edge conditions on connections.">Condition</button>
-        <button type="button" class="ic-chip is-unsupported" data-ctrl="parallel" disabled aria-disabled="true" title="Parallel blocks cannot be executed in this alpha.">Parallel</button>
-      </div>
+      <h3>Loops, parallel stages, and branching</h3>
+      <p class="ic-capability-note">To repeat steps, use per-action <strong>Repeat</strong> or scenario <strong>Run ×N</strong>. To run phones side by side, place steps in <strong>Phone Lanes</strong> parallel stages. To branch after a step, set <strong>Edge Conditions</strong> (<code>on_success</code>, <code>on_failure</code>, or <code>if_contains:</code>) on the connector.</p>
     </section>
     <section class="ic-form-section">
       <h3>Evolutionary generation</h3>
@@ -2166,6 +3011,343 @@ function openEvolutionModal() {
   $("#aux-dialog").showModal();
 }
 
+// --- Global Ctrl+K Quick Jump Palette (Home, Library, Device Manager, Build; Journal keeps its own Ctrl+K) ---
+const globalPalette = {
+  open: false,
+  query: "",
+  activeIdx: 0,
+  el: null,
+  returnFocus: null,
+};
+
+function closeGlobalPalette() {
+  globalPalette.open = false;
+  globalPalette.query = "";
+  globalPalette.activeIdx = 0;
+  if (globalPalette.el) {
+    globalPalette.el.remove();
+    globalPalette.el = null;
+  }
+  const ret = globalPalette.returnFocus;
+  globalPalette.returnFocus = null;
+  if (ret && ret.isConnected && typeof ret.focus === "function") {
+    try { ret.focus(); } catch { /* ignore */ }
+  }
+}
+
+function collectGlobalPaletteDevices() {
+  const byId = new Map();
+  const farmDevs = farmWorkspace?.getDevices?.();
+  for (const d of (Array.isArray(farmDevs) ? farmDevs : [])) {
+    if (d?.id) byId.set(d.id, d);
+  }
+  for (const d of (Array.isArray(state.devices) ? state.devices : [])) {
+    if (d?.id && !byId.has(d.id)) byId.set(d.id, d);
+  }
+  return [...byId.values()].filter((d) => !d.archived);
+}
+
+function buildGlobalPaletteItems(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const workspaces = [
+    {
+      section: "Workspaces",
+      label: "Home",
+      sub: "Launchpad and optional setup",
+      hint: "Workspace",
+      search: "home launchpad start overview",
+      run: () => openWorkspaceMode("home"),
+    },
+    {
+      section: "Workspaces",
+      label: "Go to Library",
+      sub: "Scenarios, blueprints, and test datasets",
+      hint: "Library",
+      search: "library scenarios blueprints datasets packs generate import",
+      run: () => openWorkspaceMode("library"),
+    },
+    {
+      section: "Workspaces",
+      label: "Go to Device Manager",
+      sub: "Connected phones, status, setup, and virtual phones",
+      hint: "Device Manager",
+      search: "device manager farm devices prep inventory physical quarantine maintenance",
+      run: () => openWorkspaceMode("farm", { tab: "devices" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Device Manager — Live operations",
+      sub: "Active screens, Appium connections, and hosts",
+      hint: "Device Manager",
+      search: "device manager farm live ops screen appium hosts",
+      run: () => openWorkspaceMode("farm", { tab: "live-ops" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Device Manager — Virtual phones",
+      sub: "Emulators, SDK tooling, and VM checkpoints",
+      hint: "Device Manager",
+      search: "device manager farm virtual phones avd emulator sdk",
+      run: () => openWorkspaceMode("farm", { tab: "virtual" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Canvas",
+      sub: "Visual scenario builder and executor",
+      hint: "Build",
+      search: "canvas build scenario editor flow",
+      run: () => openWorkspaceMode("build"),
+    },
+    {
+      section: "Workspaces",
+      label: "Journal",
+      sub: "Run history, inspection, outcomes, and exports",
+      hint: "Journal",
+      search: "journal runs timeline history export ledger",
+      run: () => openWorkspaceMode("journal", { tab: "timeline" }),
+    },
+  ];
+
+  if (state.activeRun && ["running", "cancelling", "paused"].includes(String(state.activeRun.state || "").toLowerCase())) {
+    workspaces.unshift({
+      section: "Active run",
+      label: state.activeRun.scenario_name || state.scenario?.name || "Active scenario run",
+      sub: `Jump to live run (${state.activeRun.state})`,
+      hint: "Live",
+      search: `active live run ${state.activeRun.id || ""} ${state.activeRun.scenario_name || ""}`,
+      run: () => void jumpToCanvasStep({ runId: state.activeRun.id, scenarioId: state.activeRun.scenario_id }),
+    });
+  }
+
+  const devices = collectGlobalPaletteDevices().map((d) => {
+    const label = String(d.friendly_name || d.alias || d.model || d.id);
+    const kind = String(d.device_environment || d.environment_kind || (String(d.serial || "").startsWith("emulator-") ? "virtual" : "")).trim();
+    const meta = [d.model, d.serial].filter(Boolean).join(" · ");
+    return {
+      section: "Devices",
+      label,
+      sub: meta,
+      hint: kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Device",
+      search: `${label} ${meta} ${kind} ${d.id}`.toLowerCase(),
+      run: () => openWorkspaceMode("farm", { deviceId: d.id }),
+    };
+  });
+
+  const scenarios = (Array.isArray(state.savedScenarios) ? state.savedScenarios : []).map((s) => ({
+    section: "Scenarios",
+    label: String(s.name || s.id || "Untitled scenario"),
+    sub: `r${s.revision || 1} · ${s.node_count || 0} action${s.node_count === 1 ? "" : "s"}`,
+    hint: "Canvas",
+    search: `${s.name || ""} ${s.id || ""} scenario`.toLowerCase(),
+    run: async () => {
+      openWorkspaceMode("build");
+      const doOpen = async () => {
+        try {
+          const loaded = await api("scenarios/" + encodeURIComponent(s.id));
+          if (loaded?.id) applyLoadedScenario(loaded);
+        } catch (err) {
+          toast(err.message || "Could not load scenario.", true);
+        }
+      };
+      if (state.scenario?.id !== s.id) {
+        if (isScenarioDirty()) confirmUnsavedScenarioChanges(() => void doOpen());
+        else await doOpen();
+      }
+    },
+  }));
+
+  const blueprints = (Array.isArray(state.blueprints) ? state.blueprints : []).map((bp) => ({
+    section: "Blueprints",
+    label: String(bp.name || bp.id || "Blueprint"),
+    sub: `${Array.isArray(bp.steps) ? bp.steps.length : 0} step${bp.steps?.length === 1 ? "" : "s"}`,
+    hint: "Blueprint",
+    search: `${bp.name || ""} ${bp.id || ""} ${bp.description || ""} blueprint`.toLowerCase(),
+    run: () => {
+      openWorkspaceMode("build");
+      switchInventoryTab("blueprints");
+      void openInspectBlueprintModal(bp.id);
+    },
+  }));
+
+  const actions = [
+    {
+      section: "Actions",
+      label: "Generate test data",
+      sub: "Open Library Datasets & Packs generator",
+      hint: "Library",
+      search: "generate test data synthetic dataset import fixtures packs",
+      run: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
+    },
+    {
+      section: "Actions",
+      label: "New blank scenario",
+      sub: "Start a fresh flow in Canvas",
+      hint: "Canvas",
+      search: "new blank scenario reset canvas",
+      run: () => {
+        openWorkspaceMode("build");
+        if (!isScenarioDirty()) resetToBlankScenario();
+        else confirmUnsavedScenarioChanges(() => resetToBlankScenario());
+      },
+    },
+  ];
+  if (state.workspaceMode === "build") {
+    actions.push({
+      section: "Actions",
+      label: "Save current scenario",
+      sub: state.scenario?.name || "Untitled scenario",
+      hint: "Ctrl+S",
+      search: "save scenario",
+      run: () => void saveCurrentScenario().catch((err) => toast(err.message, true)),
+    });
+  }
+  actions.push({
+    section: "Actions",
+    label: "Settings & about",
+    sub: "Appearance, sound, suite links, and diagnostics",
+    hint: "Settings",
+    search: "settings about theme appearance version",
+    run: () => openAboutModal(),
+  });
+
+  if (q) {
+    const rawTrim = String(rawQuery || "").trim();
+    const journalSearch = {
+      section: "Journal",
+      label: `Search Journal for "${rawTrim}"`,
+      sub: "Open Journal timeline filtered to this query",
+      hint: "Journal",
+      search: rawTrim.toLowerCase(),
+      run: async () => {
+        setWorkspaceMode("journal");
+        await journalWorkspace?.open?.({ tab: "timeline" });
+        requestAnimationFrame(() => {
+          const inp = $("#ov-flt-search");
+          if (inp) {
+            inp.value = rawTrim;
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.focus();
+          }
+        });
+      },
+    };
+    const matched = [...workspaces, ...devices, ...scenarios, ...blueprints, ...actions].filter((item) => (
+      item.label.toLowerCase().includes(q)
+      || String(item.sub || "").toLowerCase().includes(q)
+      || String(item.search || "").includes(q)
+    )).slice(0, 28);
+    return [...matched, journalSearch];
+  }
+
+  return [
+    ...workspaces,
+    ...devices.slice(0, 5),
+    ...scenarios.slice(0, 5),
+    ...blueprints.slice(0, 4),
+    ...actions,
+  ];
+}
+
+function renderGlobalPaletteList() {
+  const list = globalPalette.el?.querySelector("#puma-cmd-list");
+  if (!list) return;
+  const items = buildGlobalPaletteItems(globalPalette.query);
+  if (!items.length) {
+    list.innerHTML = `<div class="puma-cmd-empty">No matching workspaces, devices, scenarios, or blueprints.</div>`;
+    return;
+  }
+  if (globalPalette.activeIdx >= items.length) globalPalette.activeIdx = 0;
+  let lastSec = "";
+  list.innerHTML = items.map((item, idx) => {
+    const secHead = item.section !== lastSec ? `<div class="puma-cmd-sec">${esc(item.section)}</div>` : "";
+    lastSec = item.section;
+    return `${secHead}<button type="button" class="puma-cmd-item${idx === globalPalette.activeIdx ? " is-active" : ""}" data-puma-cmd-idx="${idx}">
+      <span class="puma-cmd-item-copy">
+        <span class="puma-cmd-item-label">${esc(item.label)}</span>
+        ${item.sub ? `<span class="puma-cmd-item-sub">${esc(item.sub)}</span>` : ""}
+      </span>
+      ${item.hint ? `<span class="puma-cmd-kbd">${esc(item.hint)}</span>` : ""}
+    </button>`;
+  }).join("");
+  const activeEl = list.querySelector(".puma-cmd-item.is-active");
+  activeEl?.scrollIntoView?.({ block: "nearest" });
+}
+
+function openGlobalPalette() {
+  if (globalPalette.open) return;
+  globalPalette.returnFocus = document.activeElement;
+  globalPalette.open = true;
+  globalPalette.query = "";
+  globalPalette.activeIdx = 0;
+  const bd = document.createElement("div");
+  bd.id = "puma-cmd-backdrop";
+  bd.className = "puma-cmd-backdrop";
+  bd.setAttribute("role", "dialog");
+  bd.setAttribute("aria-modal", "true");
+  bd.setAttribute("aria-label", "Quick command and search palette");
+  bd.innerHTML = `
+    <div class="puma-cmd-dialog">
+      <div class="puma-cmd-input-row">
+        <input id="puma-cmd-input" class="puma-cmd-input" type="search" aria-label="Jump to workspace, device, scenario, blueprint, or search Journal" placeholder="Jump to workspace, device, scenario, blueprint, or search Journal…">
+        <span class="puma-cmd-kbd" aria-hidden="true">Esc</span>
+      </div>
+      <div id="puma-cmd-list" class="puma-cmd-list"></div>
+      <div class="puma-cmd-foot">
+        <span>Use arrow keys to select and Enter to open</span>
+        <span class="puma-cmd-kbd" aria-hidden="true">Ctrl+K</span>
+      </div>
+    </div>`;
+  bd.addEventListener("click", (ev) => {
+    if (ev.target === bd) {
+      closeGlobalPalette();
+      return;
+    }
+    const btn = ev.target.closest("[data-puma-cmd-idx]");
+    if (btn) {
+      const items = buildGlobalPaletteItems(globalPalette.query);
+      const chosen = items[Number(btn.dataset.pumaCmdIdx)];
+      closeGlobalPalette();
+      void chosen?.run?.();
+    }
+  });
+  const input = bd.querySelector("#puma-cmd-input");
+  input?.addEventListener("input", (ev) => {
+    globalPalette.query = ev.target.value || "";
+    globalPalette.activeIdx = 0;
+    renderGlobalPaletteList();
+  });
+  input?.addEventListener("keydown", (ev) => {
+    const items = buildGlobalPaletteItems(globalPalette.query);
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      globalPalette.activeIdx = items.length ? (globalPalette.activeIdx + 1) % items.length : 0;
+      renderGlobalPaletteList();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      globalPalette.activeIdx = items.length ? (globalPalette.activeIdx - 1 + items.length) % items.length : 0;
+      renderGlobalPaletteList();
+    } else if (ev.key === "Enter" && items[globalPalette.activeIdx]) {
+      ev.preventDefault();
+      const chosen = items[globalPalette.activeIdx];
+      closeGlobalPalette();
+      void chosen.run?.();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeGlobalPalette();
+    }
+  });
+  document.body.append(bd);
+  globalPalette.el = bd;
+  renderGlobalPaletteList();
+  requestAnimationFrame(() => input?.focus());
+}
+
+function toggleGlobalPalette() {
+  if (globalPalette.open) closeGlobalPalette();
+  else openGlobalPalette();
+}
+
 // --- Event Wiring ---
 function setupEvents() {
   bindInventoryInteractions({
@@ -2175,6 +3357,7 @@ function setupEvents() {
     readInventoryPref, refreshBlueprintLibrary, refreshNextCompat, renderBlueprintInventory, renderInventory,
     renderQuickSearchList, resolveAppSelection, saveInventoryPref, screenToCanvas, setInventoryOpen, lanePlacementView, placePhoneLaneItem,
     findSmartSnapAnchor, resolveSmartSnapPlacement, revealEditedNode,
+    onOpenSyntheticStudio: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
     spawnActionNode, spawnBlueprintNode, switchInventoryTab, toast,
   });
 
@@ -2191,7 +3374,44 @@ function setupEvents() {
     getTrackControl, toggleTrackControl, retimeTimelineNode, adjustNodeWaitMs, rippleDeleteNodes, toggleTimelineRippleMode,
   });
 
+  // Delegated context menu on executed steps across Canvas, Step stack, and Phone lanes
+  $("#canvas-viewport")?.addEventListener("contextmenu", (e) => {
+    if (!isMatchingRunOverlayActive() || !state.activeRun?.nodes || typeof openExecStepContextMenu !== "function") return;
+    const card = e.target.closest?.(
+      "[data-inspect-exec-node], .ic-node[data-node-id], .ic-projection-card[data-proj-step-id], .ic-projection-card[data-projection-node]",
+    );
+    if (!card) return;
+    const nodesMap = state.activeRun.nodes;
+    let execNodeId = "";
+    const directExec = card.dataset?.inspectExecNode || "";
+    if (directExec && Object.prototype.hasOwnProperty.call(nodesMap, directExec)) {
+      execNodeId = directExec;
+    } else {
+      const candidateId = card.dataset?.nodeId || card.dataset?.projStepId || card.dataset?.projectionNode || "";
+      if (candidateId) {
+        if (Object.prototype.hasOwnProperty.call(nodesMap, candidateId)) {
+          execNodeId = candidateId;
+        } else {
+          const prefix = `${candidateId}__`;
+          const childKeys = Object.keys(nodesMap).filter((k) => k.startsWith(prefix));
+          if (childKeys.length) {
+            execNodeId =
+              childKeys.find((k) => nodesMap[k]?.state === "failed") ||
+              childKeys.find((k) => nodesMap[k]?.state === "inconclusive") ||
+              childKeys[0];
+          }
+        }
+      }
+    }
+    if (!execNodeId) return;
+    e.preventDefault();
+    openExecStepContextMenu({ event: e, execNodeId, anchorEl: card });
+  });
+
   window.addEventListener("beforeunload", (e) => {
+    if (draftBootComplete && isScenarioDirty()) {
+      saveUnsavedDraftNow();
+    }
     const hasUnsavedDev = Boolean($("#device-config-modal")?.open) && devModal.mode === "device" && devModal.dirty;
     if (isScenarioDirty() || isNodeCardDirty() || hasUnsavedDev) {
       e.preventDefault();
@@ -2201,7 +3421,22 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
-    const inJournal = state.workspaceMode === "journal";
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      if (state.workspaceMode === "journal") return;
+      if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
+      e.preventDefault();
+      toggleGlobalPalette();
+      return;
+    }
+    if (globalPalette.open) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeGlobalPalette();
+      }
+      return;
+    }
+    const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm" || state.workspaceMode === "home" || state.workspaceMode === "library";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
       if (inJournal) return;
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
@@ -2242,6 +3477,10 @@ function setupEvents() {
         return;
       }
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open) return;
+      if (isRunActiveOrDispatching() && (!state.activeRun?.scenario_id || state.activeRun.scenario_id === state.scenario?.id)) {
+        toast("Run in progress — changes held locally so the active run is not interrupted.");
+        return;
+      }
       if (!$("#node-card")?.hidden && isNodeCardDirty()) {
         const form = $("#node-config-form");
         if (form) {
@@ -2265,8 +3504,10 @@ function setupEvents() {
       const execPop = $("#exec-node-popover");
       if (execPop && !execPop.hidden) {
         closeExecNodePopover();
+        closeExecStepContextMenu?.();
         return;
       }
+      closeExecStepContextMenu?.();
       const toolbarPopup = $$(toolbarPopupSelector).find(panel => !panel.hidden);
       if (toolbarPopup) {
         e.preventDefault();
@@ -2312,8 +3553,22 @@ function setupEvents() {
         return;
       }
     }
-    if (inJournal || ($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || e.target.closest(`input,textarea,select,${toolbarPopupSelector}`)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    const targetEditable = Boolean(
+      e.target?.isContentEditable ||
+      e.target?.closest?.(`input,textarea,select,[contenteditable='true'],[contenteditable=''],${toolbarPopupSelector}`)
+    );
+    if (inJournal || ($("#node-card") && !$("#node-card").hidden) || $("#aux-dialog").open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open || targetEditable) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "c") {
+      if (state.selectedNodes.size && !(window.getSelection?.()?.toString())) {
+        e.preventDefault();
+        copySelected();
+      }
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      if (state.nodeClipboard?.nodes?.length) {
+        e.preventDefault();
+        pasteClipboard();
+      }
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
@@ -2362,9 +3617,7 @@ function setupEvents() {
       const modeBtn = e.target.closest("[data-suite-mode]");
       if (modeBtn) {
         suitePopup.dismiss(false);
-        const mode = modeBtn.dataset.suiteMode === "journal" ? "journal" : "build";
-        setWorkspaceMode(mode);
-        if (mode === "journal") void journalWorkspace?.open?.();
+        openWorkspaceMode(modeBtn.dataset.suiteMode);
         return;
       }
       const settingsBtn = e.target.closest("[data-open-settings-tab]");
@@ -2380,18 +3633,48 @@ function setupEvents() {
   }
   for (const modeBtn of $$("#workspace-mode-switch [data-workspace-mode]")) {
     modeBtn.addEventListener("click", () => {
-      const mode = modeBtn.dataset.workspaceMode === "journal" ? "journal" : "build";
-      setWorkspaceMode(mode);
-      if (mode === "journal") void journalWorkspace?.open?.();
+      openWorkspaceMode(modeBtn.dataset.workspaceMode);
     });
   }
   $("#build-rec-chip")?.addEventListener("click", () => {
-    setWorkspaceMode("journal");
-    void journalWorkspace?.open?.({ tab: "sessions" });
+    openWorkspaceMode("journal", { tab: "sessions" });
   });
   window.addEventListener("storage", (e) => {
     if (e.key === STACK_LINKS_KEY) renderSuiteSwitcherLinks();
+    if (e.key === APPEARANCE_KEY) {
+      applyAppearancePreference(e.newValue || "auto", { persist: false, syncJournal: false });
+    } else if (e.key === JOURNAL_PREFS_KEY) {
+      const nextTheme = readJournalLocalTheme();
+      if (nextTheme && nextTheme !== lastSeenJournalLocalTheme) {
+        lastSeenJournalLocalTheme = nextTheme;
+        applyAppearancePreference(nextTheme, { persist: true, syncJournal: false });
+      }
+    }
   });
+  try {
+    window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+      if (currentAppearancePref === "auto") {
+        applyAppearancePreference("auto", { persist: false, syncJournal: false });
+      }
+    });
+  } catch { /* ignore */ }
+  const journalThemeMount = $("#journal-workspace");
+  if (journalThemeMount && typeof MutationObserver === "function") {
+    new MutationObserver(() => {
+      const jTheme = readJournalLocalTheme();
+      if (jTheme && jTheme !== lastSeenJournalLocalTheme) {
+        lastSeenJournalLocalTheme = jTheme;
+        if (jTheme !== currentAppearancePref) {
+          applyAppearancePreference(jTheme, { persist: true, syncJournal: false });
+          return;
+        }
+      }
+      const eff = state.effectiveTheme || resolveEffectiveTheme();
+      if (journalThemeMount.dataset.journalTheme !== eff && !jTheme) {
+        syncJournalThemeAttributes(eff);
+      }
+    }).observe(journalThemeMount, { attributes: true, attributeFilter: ["data-journal-theme"] });
+  }
 
   const toolbarActions = bindToolbarInteractions({
     $, $$, state, api, applyLoadedScenario, autoArrange, closeExecNodePopover, closeNodeCard, closePopovers,
@@ -2444,6 +3727,74 @@ function deleteSelected() {
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();
+}
+
+function makeUniqueId(prefix, usedIds) {
+  let candidate = "";
+  do {
+    candidate = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+  } while (usedIds.has(candidate));
+  usedIds.add(candidate);
+  return candidate;
+}
+
+function copySelected() {
+  if (!state.selectedNodes.size) return 0;
+  const selectedIds = new Set(state.selectedNodes);
+  const nodes = (state.scenario.nodes || [])
+    .filter((n) => selectedIds.has(n.id))
+    .map((n) => {
+      const cloned = structuredClone(n);
+      delete cloned.operator_notes;
+      return cloned;
+    });
+  if (!nodes.length) return 0;
+  const copiedIds = new Set(nodes.map((n) => n.id));
+  const edges = (state.scenario.edges || [])
+    .filter((e) => copiedIds.has(e.from) && copiedIds.has(e.to))
+    .map((e) => structuredClone(e));
+  state.nodeClipboard = { nodes, edges, pasteCount: 0 };
+  toast(`Copied ${nodes.length} ${nodes.length === 1 ? "step" : "steps"}.`);
+  return nodes.length;
+}
+
+function pasteClipboard() {
+  const clip = state.nodeClipboard;
+  if (!clip?.nodes?.length) return 0;
+  if (guardMatchingRunOverlayEdit("paste steps")) return 0;
+  clip.pasteCount = (clip.pasteCount || 0) + 1;
+  const offset = 40 * clip.pasteCount;
+  snapshotHistory();
+  const usedNodeIds = new Set((state.scenario.nodes || []).map((n) => n.id));
+  const usedEdgeIds = new Set((state.scenario.edges || []).map((e) => e.id));
+  const remap = {};
+  const newSel = new Set();
+  for (const orig of clip.nodes) {
+    const copy = structuredClone(orig);
+    const prefix = orig.kind === "blueprint" ? "bp" : "n";
+    copy.id = makeUniqueId(prefix, usedNodeIds);
+    copy.x = Math.round((Number(orig.x) || 0) + offset);
+    copy.y = Math.round((Number(orig.y) || 0) + offset);
+    remap[orig.id] = copy.id;
+    newSel.add(copy.id);
+    state.scenario.nodes.push(copy);
+  }
+  for (const edge of clip.edges || []) {
+    if (remap[edge.from] && remap[edge.to]) {
+      const edgeCopy = structuredClone(edge);
+      edgeCopy.id = makeUniqueId("e", usedEdgeIds);
+      edgeCopy.from = remap[edge.from];
+      edgeCopy.to = remap[edge.to];
+      state.scenario.edges.push(edgeCopy);
+    }
+  }
+  state.selectedNodes = newSel;
+  state.selectedEdgeId = "";
+  renderCanvas();
+  scheduleValidation(40);
+  void refreshNextCompat();
+  toast(`Pasted ${newSel.size} ${newSel.size === 1 ? "step" : "steps"}.`);
+  return newSel.size;
 }
 
 function duplicateSelected() {
@@ -2615,6 +3966,7 @@ async function boot() {
       loadAppIconRegistry(),
     ]);
     installCatalog(config);
+    restoreAppearance();
     restoreBoardSkin();
     restoreSmartSnap();
     showStartupRuntimeReview(config.runtime_preflight);
@@ -2642,7 +3994,7 @@ async function boot() {
     bindRecorder();
     bindSoundControls();
     renderSuiteSwitcherLinks();
-    setWorkspaceMode("build");
+    openWorkspaceMode(resolveInitialWorkspaceMode());
     const legacyRunsBadge = $("#runs-review-badge");
     if (legacyRunsBadge && typeof MutationObserver === "function") {
       new MutationObserver(() => syncJournalChrome()).observe(legacyRunsBadge, {
@@ -2690,6 +4042,16 @@ async function boot() {
           toast("Reconnected to active execution.");
         }
       } catch { /* ignore stale active run reconnection failure */ }
+    }
+    const recoverableDraft = loadRecoverableDraft();
+    draftBootComplete = true;
+    if (recoverableDraft) {
+      const activeFp = scenarioDirtyFingerprint(state.scenario);
+      if (scenarioDirtyFingerprint(recoverableDraft.scenario) !== activeFp) {
+        showDraftRecoveryBanner(recoverableDraft);
+      } else {
+        clearSavedDraft();
+      }
     }
     if (state.config.preview) {
       const pBadge = $("#preview-mode-badge");

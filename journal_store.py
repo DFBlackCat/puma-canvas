@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import heapq
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 import uuid
 from collections import deque
@@ -35,6 +38,14 @@ class ConflictError(Exception):
     def __init__(self, message: str, current: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.current = current
+
+
+class ScreenshotCaptureError(Exception):
+    """Raised when capturing a live phone screenshot fails with an HTTP-mappable status."""
+
+    def __init__(self, message: str, status_code: int = 503) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
 
 
 VALID_ENTRY_KINDS = frozenset({"automated_action", "manual_activity", "lifecycle_event", "amendment"})
@@ -59,6 +70,61 @@ VALID_DATASET_PURPOSES = frozenset({
     "rehearsal",
 })
 
+VALID_CONTENT_ORIGINS = frozenset({
+    "generated",
+    "user_supplied",
+    "template_derived",
+    "real_observed",
+    "unknown",
+})
+VALID_EXECUTION_METHODS = frozenset({
+    "puma_behavioural",
+    "farm_provisioned",
+    "manual_user",
+    "assisted_hybrid",
+    "service_api",
+    "not_executed",
+})
+VALID_DEVICE_ENVIRONMENTS = frozenset({
+    "physical",
+    "virtual",
+    "none",
+    "unknown",
+})
+VALID_ACTIVITY_OUTCOMES = frozenset({
+    "succeeded",
+    "failed",
+    "partial",
+    "uncertain",
+    "skipped",
+    "not_attempted",
+    "planned",
+})
+VALID_PRACTITIONER_VERDICTS = frozenset({
+    "unreviewed",
+    "confirmed",
+    "discrepancy",
+    "inconclusive",
+    "not_applicable",
+})
+VALID_LIFECYCLE_EVENT_TYPES = frozenset({
+    "snapshot_restored",
+    "epoch_started",
+    "clock_measured",
+    "provisioning_started",
+    "provisioning_verified",
+    "provisioning_removed",
+    "run_started",
+    "run_interrupted",
+    "run_completed",
+    "manual_intervention",
+    "other",
+})
+
+_VIRTUAL_SERIAL_RE = re.compile(r"^(?:emulator-\d+|avd[:_-]|virtual[:_-])", re.I)
+_VIRTUAL_MODEL_TOKENS = ("sdk_gphone", "android sdk built for", "emulator", "generic_x86", "ranchu", "goldfish")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
 RELATION_TYPES = (
     "reply_to",
     "reacts_to",
@@ -77,7 +143,7 @@ CAUSAL_REVERSE_RELATIONS = frozenset({
     "caused_by", "reply_to", "reacts_to", "edits", "deletes", "unsends", "forwards",
 })
 
-_ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv"})
+_ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"})
 _IMAGE_MIME_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -243,6 +309,35 @@ CREATE TABLE IF NOT EXISTS journal_query_history (
   state_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS environment_lifecycle_events (
+  event_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  device_serial TEXT NOT NULL DEFAULT '',
+  device_environment TEXT NOT NULL DEFAULT 'unknown',
+  event_type TEXT NOT NULL,
+  previous_epoch_id TEXT NOT NULL DEFAULT '',
+  environment_epoch_id TEXT NOT NULL DEFAULT '',
+  clock_offset_ms INTEGER,
+  device_time_utc TEXT NOT NULL DEFAULT '',
+  host_time_utc TEXT NOT NULL DEFAULT '',
+  snapshot_name TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_run ON environment_lifecycle_events(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_device ON environment_lifecycle_events(device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_env_lifecycle_epoch ON environment_lifecycle_events(environment_epoch_id);
+CREATE TABLE IF NOT EXISTS run_expected_outcomes (
+  run_id TEXT PRIMARY KEY,
+  scenario_id TEXT NOT NULL DEFAULT '',
+  manifest_sha256 TEXT NOT NULL,
+  expected_outcomes_path TEXT NOT NULL DEFAULT '',
+  expected_outcomes_json TEXT NOT NULL DEFAULT '{}',
+  negative_space_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 """
 
 _OUTBOUND_TOKENS = (
@@ -266,6 +361,37 @@ def ensure_schema(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE journal_workspace_state ADD COLUMN column_order_json TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_root ON journal_entries(root_entry_id, revision_n)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes ON journal_entries(supersedes_entry_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_seq ON journal_entries(seq DESC)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_supersedes_ne "
+        "ON journal_entries(supersedes_entry_id) WHERE supersedes_entry_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_amends_kind_seq "
+        "ON journal_entries(amends_entry_id, seq, id) "
+        "WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_dev_app_outcome "
+        "ON journal_entries(device_id, app_name, practitioner_outcome)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_app_started ON journal_entries(app_name, started_at)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_journal_entries_outcome ON journal_entries(practitioner_outcome, run_outcome)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_kind_retracted ON journal_entries(entry_kind, retracted)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_session_ret "
+        "ON journal_entries(session_id, retracted, scenario_run_id) WHERE session_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_counterparty "
+        "ON journal_entries(counterparty_device_id) WHERE counterparty_device_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_time_us_desc_entry "
+        "ON journal_entry_time_index(occurred_at_us DESC, entry_id)"
+    )
 
     existing_triggers = {
         row[0]
@@ -309,6 +435,29 @@ def ensure_schema(db: sqlite3.Connection) -> None:
                BEFORE DELETE ON journal_entries
                BEGIN
                  SELECT RAISE(ABORT, 'Journal entries cannot be deleted; record a tombstone revision instead.');
+               END"""
+        )
+
+    env_triggers = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'environment_lifecycle_events'"
+        ).fetchall()
+    }
+    if "trg_env_lifecycle_no_update" not in env_triggers:
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_env_lifecycle_no_update
+               BEFORE UPDATE ON environment_lifecycle_events
+               BEGIN
+                 SELECT RAISE(ABORT, 'Environment lifecycle events are append-only.');
+               END"""
+        )
+    if "trg_env_lifecycle_no_delete" not in env_triggers:
+        db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_env_lifecycle_no_delete
+               BEFORE DELETE ON environment_lifecycle_events
+               BEGIN
+                 SELECT RAISE(ABORT, 'Environment lifecycle events cannot be deleted.');
                END"""
         )
 
@@ -386,6 +535,396 @@ def _default_truth_domain(entry_kind: str) -> str:
     return "execution_reported"
 
 
+def _is_virtual_device_indicator(
+    *,
+    serial: str = "",
+    device_id: str = "",
+    transport: str = "",
+    model: str = "",
+    is_emulator: Any = None,
+) -> bool:
+    if is_emulator is True:
+        return True
+    s_clean = str(serial or "").strip()
+    d_clean = str(device_id or "").strip()
+    if s_clean and _VIRTUAL_SERIAL_RE.match(s_clean):
+        return True
+    if d_clean and _VIRTUAL_SERIAL_RE.match(d_clean):
+        return True
+    tr_low = str(transport or "").strip().lower()
+    if tr_low in {"emulator", "avd", "virtual"}:
+        return True
+    mod_low = str(model or "").strip().lower()
+    if mod_low and any(tok in mod_low for tok in _VIRTUAL_MODEL_TOKENS):
+        return True
+    return False
+
+
+_PHYSICAL_TRANSPORT_TOKENS = frozenset({
+    "usb",
+    "usb adb",
+    "wireless adb",
+    "wi-fi",
+    "wifi",
+    "wireless",
+    "physical",
+    "hardware",
+})
+
+
+def _classify_origin_safe(
+    serial: str = "",
+    *,
+    transport: str = "",
+    props: dict[str, Any] | None = None,
+    is_synthetic: bool = False,
+) -> str:
+    try:
+        from farm_domain import classify_device_origin
+        return classify_device_origin(
+            serial,
+            transport=transport,
+            props=props,
+            is_synthetic=is_synthetic,
+        )
+    except Exception:
+        if is_synthetic:
+            return "synthetic"
+        if _is_virtual_device_indicator(serial=serial, transport=transport):
+            return "virtual"
+        return "physical"
+
+
+def infer_device_environment(
+    *,
+    serial: str = "",
+    device_snapshot: dict[str, Any] | None = None,
+    parameters: dict[str, Any] | None = None,
+    explicit: str = "",
+    device_id: str = "",
+    transport: str = "",
+    model: str = "",
+    is_emulator: Any = None,
+    device_origin: str = "",
+    origin_provenance: str = "",
+    is_synthetic: Any = None,
+) -> str:
+    """Resolve ``device_environment`` without ever classifying ``emulator-*`` serials as physical."""
+    snap = device_snapshot if isinstance(device_snapshot, dict) else {}
+    params = parameters if isinstance(parameters, dict) else {}
+
+    eff_serial = str(serial or snap.get("serial") or params.get("device_serial") or params.get("serial") or "").strip()
+    eff_transport = str(transport or snap.get("transport") or params.get("transport") or "").strip()
+    eff_model = str(model or snap.get("model") or params.get("model") or "").strip()
+    eff_is_emu = is_emulator if is_emulator is not None else (
+        snap.get("is_emulator") if "is_emulator" in snap else params.get("is_emulator")
+    )
+    eff_origin = str(device_origin or snap.get("device_origin") or params.get("device_origin") or "").strip().lower()
+    eff_prov = str(origin_provenance or snap.get("origin_provenance") or params.get("origin_provenance") or "").strip().lower()
+    eff_syn = bool(
+        is_synthetic is True
+        or snap.get("is_synthetic") is True
+        or params.get("is_synthetic") is True
+        or eff_origin == "synthetic"
+        or eff_prov == "synthetic_fixture"
+        or eff_transport.casefold() == "simulated fixture"
+    )
+
+    if _is_virtual_device_indicator(
+        serial=eff_serial,
+        device_id=device_id,
+        transport=eff_transport,
+        model=eff_model,
+        is_emulator=eff_is_emu,
+    ):
+        return "virtual"
+
+    for cand in (
+        explicit,
+        snap.get("device_environment"),
+        snap.get("environment_kind"),
+        params.get("device_environment"),
+        params.get("environment_kind"),
+    ):
+        norm = str(cand or "").strip().lower()
+        if norm in VALID_DEVICE_ENVIRONMENTS and norm != "unknown":
+            return norm
+
+    if eff_syn:
+        return "unknown"
+
+    if eff_is_emu is False:
+        return "physical"
+
+    if eff_prov == "manual_registration" or eff_origin == "unknown":
+        has_device = bool(str(device_id or "").strip() or eff_serial or snap.get("device_id"))
+        return "unknown" if has_device else "none"
+
+    tr_low = eff_transport.lower()
+    if (
+        tr_low in _PHYSICAL_TRANSPORT_TOKENS
+        or eff_origin == "physical"
+        or eff_prov == "adb_discovery"
+    ):
+        classified = _classify_origin_safe(
+            eff_serial,
+            transport=eff_transport,
+            props={
+                "model": eff_model,
+                "device_origin": eff_origin,
+                "origin_provenance": eff_prov,
+                "is_synthetic": eff_syn,
+            },
+            is_synthetic=eff_syn,
+        )
+        if classified == "virtual":
+            return "virtual"
+        if classified == "physical":
+            return "physical"
+
+    has_device = bool(str(device_id or "").strip() or eff_serial or snap.get("device_id"))
+    if not has_device:
+        return "none"
+    return "unknown"
+
+
+def _normalise_observed_evidence(evidence_refs: Any) -> dict[str, Any]:
+    refs = evidence_refs if isinstance(evidence_refs, list) else []
+    count = 0
+    kinds: set[str] = set()
+    has_material = False
+    for ref in refs:
+        if isinstance(ref, dict):
+            count += 1
+            kind = str(ref.get("kind") or ref.get("type") or "evidence").strip().lower()
+            if kind:
+                kinds.add(kind)
+            if any(str(ref.get(k) or "").strip() for k in ("sha256", "path", "url", "receipt_id", "absolute_path")):
+                has_material = True
+        elif ref not in (None, ""):
+            count += 1
+            kinds.add("evidence")
+    if count == 0:
+        status = "none"
+    elif has_material:
+        status = "present"
+    else:
+        status = "unverified"
+    return {
+        "count": count,
+        "types": sorted(kinds),
+        "status": status,
+    }
+
+
+def normalise_provenance_dimensions(
+    entry: dict[str, Any],
+    *,
+    raw_dimensions: dict[str, Any] | None = None,
+    device_serial: str = "",
+    device_environment_hint: str = "",
+    is_emulator_hint: Any = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Return a normalised 6-dimension provenance mapping for a journal entry."""
+    raw_in = raw_dimensions if isinstance(raw_dimensions, dict) else (
+        entry.get("provenance_dimensions") if isinstance(entry.get("provenance_dimensions"), dict) else {}
+    )
+    params = entry.get("effective_parameters") if isinstance(entry.get("effective_parameters"), dict) else (
+        entry.get("parameters") if isinstance(entry.get("parameters"), dict) else {}
+    )
+    snap = entry.get("device_snapshot") if isinstance(entry.get("device_snapshot"), dict) else None
+    entry_kind = str(entry.get("entry_kind") or "").strip().lower()
+    origin_class = str(entry.get("effective_origin_class") or entry.get("origin_class") or _default_origin_class(entry_kind)).strip().lower()
+    truth_domain = str(entry.get("effective_truth_domain") or entry.get("truth_domain") or _default_truth_domain(entry_kind)).strip().lower()
+    run_outcome = str(entry.get("run_outcome") or "").strip().lower()
+    prac_outcome = str(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed").strip().lower()
+    action_id = str(entry.get("action_id") or "").strip().lower()
+    syn_prov = entry.get("synthetic_provenance") if isinstance(entry.get("synthetic_provenance"), dict) else None
+
+    if strict:
+        for field_name, allowed in (
+            ("content_origin", VALID_CONTENT_ORIGINS),
+            ("execution_method", VALID_EXECUTION_METHODS),
+            ("device_environment", VALID_DEVICE_ENVIRONMENTS),
+            ("activity_outcome", VALID_ACTIVITY_OUTCOMES),
+            ("practitioner_verdict", VALID_PRACTITIONER_VERDICTS),
+        ):
+            val = raw_in.get(field_name)
+            if val not in (None, ""):
+                norm_v = str(val).strip().lower()
+                if norm_v not in allowed:
+                    raise ValueError(
+                        f"Invalid provenance_dimensions.{field_name}: {val!r}. "
+                        f"Choose one of: {', '.join(sorted(allowed))}."
+                    )
+
+    # 1. content_origin
+    raw_co = str(raw_in.get("content_origin") or params.get("content_origin") or "").strip().lower()
+    if raw_co in VALID_CONTENT_ORIGINS:
+        content_origin = raw_co
+    elif isinstance(syn_prov, dict) and syn_prov.get("is_synthetic") is True:
+        stage = str(syn_prov.get("provenance_stage") or "").strip().lower()
+        content_origin = "template_derived" if "template" in stage else "generated"
+    elif origin_class in {"manual_observation", "imported_artifact"} or entry_kind == "manual_activity":
+        content_origin = "user_supplied"
+    elif origin_class == "system_audit" or entry_kind == "lifecycle_event":
+        content_origin = "real_observed" if truth_domain == "observed" else "unknown"
+    elif truth_domain == "observed":
+        content_origin = "real_observed"
+    elif origin_class == "automated_synthesis" or entry_kind == "automated_action":
+        if params.get("template_id") or params.get("template_derived"):
+            content_origin = "template_derived"
+        else:
+            content_origin = "generated"
+    else:
+        content_origin = "unknown"
+
+    # 2. execution_method
+    raw_em = str(raw_in.get("execution_method") or params.get("execution_method") or "").strip().lower()
+    channel_low = str(entry.get("channel") or params.get("channel") or "").strip().lower()
+    if raw_em in VALID_EXECUTION_METHODS:
+        execution_method = raw_em
+    elif run_outcome in {"not_executed", "not executed", "not_attempted", "skipped", "cancelled", "canceled", "planned"} and entry_kind != "manual_activity":
+        execution_method = "not_executed"
+    elif channel_low == "farm" or params.get("farm_job_id") or params.get("provisioned") is True:
+        execution_method = "farm_provisioned"
+    elif channel_low == "service_api" or action_id.startswith("api_"):
+        execution_method = "service_api"
+    elif entry_kind == "manual_activity":
+        execution_method = "assisted_hybrid" if (params.get("assisted") or entry.get("scenario_run_id")) else "manual_user"
+    elif entry_kind == "automated_action":
+        execution_method = "puma_behavioural"
+    elif entry_kind == "lifecycle_event":
+        execution_method = "service_api"
+    elif entry_kind == "amendment":
+        execution_method = "manual_user"
+    else:
+        execution_method = "not_executed"
+
+    # 3. device_environment (emulator-* is ALWAYS virtual, never physical; ignore stale "unknown" when a stronger hint exists)
+    raw_env = str(raw_in.get("device_environment") or "").strip().lower()
+    hint_env = str(device_environment_hint or "").strip().lower()
+    explicit_env = raw_env if (raw_env and raw_env != "unknown") else (hint_env or raw_env)
+    device_environment = infer_device_environment(
+        serial=device_serial,
+        device_snapshot=snap,
+        parameters=params,
+        explicit=explicit_env,
+        device_id=str(entry.get("device_id") or ""),
+        is_emulator=is_emulator_hint,
+    )
+
+    # 4. activity_outcome
+    raw_ao = str(raw_in.get("activity_outcome") or params.get("activity_outcome") or "").strip().lower()
+    if raw_ao in VALID_ACTIVITY_OUTCOMES:
+        activity_outcome = raw_ao
+    elif run_outcome in {"returned", "passed", "ok", "success", "completed", "succeeded"}:
+        activity_outcome = "succeeded"
+    elif run_outcome in {"failed", "error", "rejected"}:
+        activity_outcome = "failed"
+    elif run_outcome in {"partial", "partial_completion"}:
+        activity_outcome = "partial"
+    elif run_outcome in {"uncertain", "inconclusive", "uncertain_outcome", "needs_review"}:
+        activity_outcome = "uncertain"
+    elif run_outcome in {"skipped", "cancelled", "canceled"}:
+        activity_outcome = "skipped"
+    elif run_outcome in {"not_attempted", "not_executed", "not executed"}:
+        activity_outcome = "not_attempted"
+    elif run_outcome in {"planned", "pending", "queued"}:
+        activity_outcome = "planned"
+    elif run_outcome == "manual":
+        if prac_outcome == "confirmed":
+            activity_outcome = "succeeded"
+        elif prac_outcome == "failed":
+            activity_outcome = "failed"
+        elif prac_outcome == "partial":
+            activity_outcome = "partial"
+        else:
+            activity_outcome = "uncertain"
+    elif not run_outcome:
+        activity_outcome = "not_attempted"
+    else:
+        activity_outcome = "uncertain"
+
+    # 5. observed_evidence
+    observed_evidence = _normalise_observed_evidence(entry.get("evidence_refs"))
+
+    # 6. practitioner_verdict
+    raw_pv = str(raw_in.get("practitioner_verdict") or "").strip().lower()
+    if raw_pv in VALID_PRACTITIONER_VERDICTS and (raw_pv != "unreviewed" or prac_outcome == "unreviewed"):
+        practitioner_verdict = raw_pv
+    elif prac_outcome == "confirmed":
+        practitioner_verdict = "confirmed"
+    elif prac_outcome in {"failed", "partial"}:
+        practitioner_verdict = "discrepancy"
+    elif prac_outcome == "unable_to_confirm":
+        practitioner_verdict = "inconclusive"
+    elif entry_kind == "lifecycle_event" and prac_outcome == "unreviewed":
+        practitioner_verdict = "not_applicable"
+    else:
+        practitioner_verdict = "unreviewed"
+
+    return {
+        "content_origin": content_origin,
+        "execution_method": execution_method,
+        "device_environment": device_environment,
+        "activity_outcome": activity_outcome,
+        "observed_evidence": observed_evidence,
+        "practitioner_verdict": practitioner_verdict,
+    }
+
+
+def summarize_provenance_dimensions(entries: Any) -> dict[str, Any]:
+    """Aggregate 6-dimension provenance counts in a single streaming pass."""
+    entry_count = 0
+    synthetic_count = 0
+    entries_with_evidence = 0
+    content_origin_counts: dict[str, int] = {}
+    execution_method_counts: dict[str, int] = {}
+    device_environment_counts: dict[str, int] = {}
+    activity_outcome_counts: dict[str, int] = {}
+    practitioner_verdict_counts: dict[str, int] = {}
+    evidence_status_counts: dict[str, int] = {}
+
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        entry_count += 1
+        sp = entry.get("synthetic_provenance")
+        if isinstance(sp, dict) and sp.get("is_synthetic") is True:
+            synthetic_count += 1
+        dims = normalise_provenance_dimensions(entry)
+        co = dims["content_origin"]
+        em = dims["execution_method"]
+        de = dims["device_environment"]
+        ao = dims["activity_outcome"]
+        pv = dims["practitioner_verdict"]
+        ev = dims["observed_evidence"]
+        ev_status = str(ev.get("status") or "none")
+        content_origin_counts[co] = content_origin_counts.get(co, 0) + 1
+        execution_method_counts[em] = execution_method_counts.get(em, 0) + 1
+        device_environment_counts[de] = device_environment_counts.get(de, 0) + 1
+        activity_outcome_counts[ao] = activity_outcome_counts.get(ao, 0) + 1
+        practitioner_verdict_counts[pv] = practitioner_verdict_counts.get(pv, 0) + 1
+        evidence_status_counts[ev_status] = evidence_status_counts.get(ev_status, 0) + 1
+        if int(ev.get("count") or 0) > 0:
+            entries_with_evidence += 1
+
+    return {
+        "entry_count": entry_count,
+        "has_synthetic_entries": synthetic_count > 0,
+        "synthetic_entry_count": synthetic_count,
+        "content_origin_counts": dict(sorted(content_origin_counts.items())),
+        "execution_method_counts": dict(sorted(execution_method_counts.items())),
+        "device_environment_counts": dict(sorted(device_environment_counts.items())),
+        "activity_outcome_counts": dict(sorted(activity_outcome_counts.items())),
+        "practitioner_verdict_counts": dict(sorted(practitioner_verdict_counts.items())),
+        "observed_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
+        "entries_with_evidence_count": entries_with_evidence,
+    }
+
+
 def _short_device_id(device_id: str) -> str:
     did = str(device_id or "").strip()
     if not did:
@@ -432,7 +971,9 @@ def _normalise_run_outcome(state: str = "", execution_outcome: str = "") -> str:
         return "failed"
     if s in {"cancelled", "canceled"}:
         return "cancelled"
-    if s in {"skipped", "not_attempted"}:
+    if s == "not_attempted":
+        return "not_attempted"
+    if s == "skipped":
         return "skipped"
     if s in {"inconclusive", "uncertain", "uncertain_outcome", "needs_review"}:
         return "uncertain"
@@ -491,6 +1032,64 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     if entry_kind not in VALID_ENTRY_KINDS:
         raise ValueError(f"Unsupported entry_kind: {entry_kind}")
     params = row.get("parameters") if isinstance(row.get("parameters"), dict) else _safe_json_loads(row.get("parameters_json"), {})
+    params_to_store = dict(params) if isinstance(params, dict) else {}
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    raw_snap = row.get("device_snapshot")
+    if isinstance(raw_snap, dict):
+        params_to_store["device_snapshot"] = dict(raw_snap)
+    elif "device_snapshot" not in row and not isinstance(params_to_store.get("device_snapshot"), dict):
+        snap_did = str(row.get("device_id") or "").strip()
+        if snap_did:
+            snap = _build_device_snapshot(db, snap_did)
+            if snap is not None:
+                params_to_store["device_snapshot"] = snap
+    raw_syn_prov = row.get("synthetic_provenance")
+    if isinstance(raw_syn_prov, dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(raw_syn_prov)
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+    elif isinstance(params_to_store.get("synthetic_provenance"), dict):
+        from puma_canvas.engine.provenance import normalize_synthetic_provenance
+        clean_sp = normalize_synthetic_provenance(params_to_store["synthetic_provenance"])
+        if clean_sp is not None:
+            params_to_store["synthetic_provenance"] = clean_sp
+        else:
+            params_to_store.pop("synthetic_provenance", None)
+    if row.get("retrospective"):
+        params_to_store["retrospective"] = True
+    raw_pd = row.get("provenance_dimensions")
+    if isinstance(raw_pd, dict) or row.get("device_environment") or row.get("device_serial"):
+        prov_probe = {
+            **row,
+            "entry_kind": entry_kind,
+            "device_snapshot": params_to_store.get("device_snapshot"),
+            "synthetic_provenance": params_to_store.get("synthetic_provenance"),
+            "parameters": params_to_store,
+            "evidence_refs": row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), []),
+        }
+        params_to_store["provenance_dimensions"] = normalise_provenance_dimensions(
+            prov_probe,
+            raw_dimensions=raw_pd if isinstance(raw_pd, dict) else None,
+            device_serial=str(row.get("device_serial") or ""),
+            device_environment_hint=str(row.get("device_environment") or ""),
+            strict=isinstance(raw_pd, dict),
+        )
+    elif isinstance(params_to_store.get("provenance_dimensions"), dict):
+        prov_probe = {
+            **row,
+            "entry_kind": entry_kind,
+            "device_snapshot": params_to_store.get("device_snapshot"),
+            "synthetic_provenance": params_to_store.get("synthetic_provenance"),
+            "parameters": params_to_store,
+            "evidence_refs": row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), []),
+        }
+        params_to_store["provenance_dimensions"] = normalise_provenance_dimensions(
+            prov_probe,
+            raw_dimensions=params_to_store["provenance_dimensions"],
+            strict=True,
+        )
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
     relations = row.get("relations") if isinstance(row.get("relations"), list) else _safe_json_loads(row.get("relations_json"), [])
     started_at = str(row.get("started_at") or "").strip()
@@ -529,8 +1128,6 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     retracted = 1 if row.get("retracted") else 0
     retraction_reason = str(row.get("retraction_reason") or "").strip()
 
-    if not db.in_transaction:
-        db.execute("BEGIN IMMEDIATE")
     seq = _next_seq(db)
     payload_for_hash = {
         "id": entry_id,
@@ -630,7 +1227,7 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             str(row.get("action_id") or ""),
             str(row.get("action_label") or ""),
             str(row.get("intended_activity") or ""),
-            json.dumps(params, ensure_ascii=False, default=str),
+            json.dumps(params_to_store, ensure_ascii=False, default=str),
             direction,
             str(row.get("counterparty_device_id") or ""),
             str(row.get("counterparty_device_label") or ""),
@@ -677,9 +1274,37 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
 
 def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
-    d["parameters"] = _safe_json_loads(d.pop("parameters_json", "{}"), {})
-    d["evidence_refs"] = _safe_json_loads(d.pop("evidence_refs_json", "[]"), [])
-    d["relations"] = _safe_json_loads(d.pop("relations_json", "[]"), [])
+    params_text = d.pop("parameters_json", "{}")
+    pd_raw: dict[str, Any] | None = None
+    if not params_text or params_text == "{}":
+        d["device_snapshot"] = None
+        d["synthetic_provenance"] = None
+        d["retrospective"] = False
+        d["parameters"] = {}
+    else:
+        raw_params = _safe_json_loads(params_text, {})
+        if isinstance(raw_params, dict):
+            snap_raw = raw_params.pop("device_snapshot", None)
+            d["device_snapshot"] = dict(snap_raw) if isinstance(snap_raw, dict) else None
+            sp_raw = raw_params.pop("synthetic_provenance", None)
+            d["synthetic_provenance"] = (
+                dict(sp_raw) if isinstance(sp_raw, dict) and sp_raw.get("is_synthetic") is True else None
+            )
+            pd_cand = raw_params.pop("provenance_dimensions", None)
+            pd_raw = dict(pd_cand) if isinstance(pd_cand, dict) else None
+            retro_raw = raw_params.pop("retrospective", False)
+            d["retrospective"] = bool(retro_raw)
+            d["parameters"] = raw_params
+        else:
+            d["device_snapshot"] = None
+            d["synthetic_provenance"] = None
+            d["retrospective"] = False
+            d["parameters"] = {}
+    d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
+    ev_text = d.pop("evidence_refs_json", "[]")
+    d["evidence_refs"] = [] if (not ev_text or ev_text == "[]") else _safe_json_loads(ev_text, [])
+    rel_text = d.pop("relations_json", "[]")
+    d["relations"] = [] if (not rel_text or rel_text == "[]") else _safe_json_loads(rel_text, [])
     d["retracted"] = bool(d.get("retracted", 0))
     d["revision_n"] = int(d.get("revision_n") or 1)
     d["root_entry_id"] = str(d.get("root_entry_id") or d.get("amends_entry_id") or d.get("id") or "")
@@ -689,6 +1314,7 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d["expected_artifact"] = str(d.get("expected_artifact") or "")
     d["media_descriptor"] = str(d.get("media_descriptor") or "")
     d["retraction_reason"] = str(d.get("retraction_reason") or "")
+    d["provenance_dimensions"] = normalise_provenance_dimensions(d, raw_dimensions=pd_raw)
     return d
 
 
@@ -720,20 +1346,44 @@ def _lookup_device_label(db: sqlite3.Connection, device_id: str, fallback: str =
     return str(det.get("model") or fallback or device_id)
 
 
+def _load_farm_device_env_rows(db: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    try:
+        rows = db.execute("SELECT id, environment_kind, serial, connection_type FROM farm_devices").fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        did = str(r["id"] or "").strip()
+        if not did:
+            continue
+        out[did] = {
+            "environment_kind": str(r["environment_kind"] or "").strip().lower(),
+            "serial": str(r["serial"] or "").strip(),
+            "connection_type": str(r["connection_type"] or "").strip(),
+        }
+    return out
+
+
 def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, str]], dict[str, str], dict[str, str]]:
     """Return known_devices, device_display_map, and device_short_map using persistent aliases."""
     raw_rows = db.execute("SELECT id, serial, alias, details FROM devices ORDER BY alias ASC").fetchall()
-    parsed: list[dict[str, str]] = []
+    farm_env_rows = _load_farm_device_env_rows(db)
+    parsed: list[dict[str, Any]] = []
     alias_counts: dict[str, int] = {}
     for r in raw_rows:
         did = str(r["id"] or "")
-        serial = str(r["serial"] or "").strip()
+        farm_info = farm_env_rows.get(did) or {}
+        serial = str(r["serial"] or farm_info.get("serial") or "").strip()
         alias = str(r["alias"] or "").strip()
         det = _safe_json_loads(r["details"], {})
         model = str(det.get("model") or "").strip()
         os_version = str(det.get("os_version") or det.get("android_version") or det.get("release") or "").strip()
         platform = str(det.get("platform") or "android").strip()
-        transport = str(det.get("transport") or "").strip()
+        transport = str(det.get("transport") or farm_info.get("connection_type") or "").strip()
+        device_origin = str(det.get("device_origin") or "").strip().lower()
+        origin_provenance = str(det.get("origin_provenance") or "").strip().lower()
+        is_synthetic = bool(det.get("is_synthetic") or device_origin == "synthetic" or transport.casefold() == "simulated fixture")
+        env_kind = str(det.get("device_environment") or farm_info.get("environment_kind") or "").strip().lower()
         base = alias or model or did
         parsed.append({
             "id": did,
@@ -744,12 +1394,17 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
             "os_version": os_version,
             "platform": platform,
             "transport": transport,
+            "device_origin": device_origin,
+            "origin_provenance": origin_provenance,
+            "environment_kind": env_kind,
+            "is_synthetic": is_synthetic,
+            "is_emulator": det.get("is_emulator") if "is_emulator" in det else None,
         })
         ak = base.strip().lower()
         if ak:
             alias_counts[ak] = alias_counts.get(ak, 0) + 1
 
-    known_devices: list[dict[str, str]] = []
+    known_devices: list[dict[str, Any]] = []
     display_map: dict[str, str] = {}
     short_map: dict[str, str] = {}
     for item in parsed:
@@ -760,6 +1415,17 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
         disp = f"{base} · ID {short_id}" if (collides and short_id) else base
         short_map[did] = short_id
         display_map[did] = disp
+        env_resolved = infer_device_environment(
+            serial=item["serial"],
+            explicit=item["environment_kind"],
+            device_id=did,
+            transport=item["transport"],
+            model=item["model"],
+            is_emulator=item["is_emulator"],
+            device_origin=item["device_origin"],
+            origin_provenance=item["origin_provenance"],
+            is_synthetic=item["is_synthetic"],
+        )
         known_devices.append({
             "id": did,
             "alias": item["alias"],
@@ -769,6 +1435,12 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
             "os_version": item["os_version"],
             "platform": item["platform"],
             "transport": item["transport"],
+            "device_origin": item["device_origin"],
+            "origin_provenance": item["origin_provenance"],
+            "environment_kind": env_resolved,
+            "device_environment": env_resolved,
+            "is_synthetic": item["is_synthetic"],
+            "is_emulator": item["is_emulator"],
             "short_id": short_id,
             "display_label": disp,
         })
@@ -917,6 +1589,8 @@ def _discover_and_clean_evidence_refs(
                     scan_dirs.append(fp.parent)
             else:
                 out.append(dict(ref))
+        elif kind in {"device_file_receipt", "verified_file_binding"} and ref.get("receipt_id"):
+            out.append(dict(ref))
         elif rtext or rurl:
             out.append(dict(ref))
 
@@ -944,6 +1618,115 @@ def _discover_and_clean_evidence_refs(
             pass
 
     return out, detected_exit_code, detected_error
+
+
+def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, Any] | None:
+    """Capture an immutable point-in-time snapshot of a device's identity and clock calibration."""
+    did = str(device_id or "").strip()
+    if not did:
+        return None
+    try:
+        row = db.execute("SELECT id, serial, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+    except sqlite3.Error:
+        return None
+    farm_env_rows = _load_farm_device_env_rows(db)
+    farm_info = farm_env_rows.get(did) or {}
+    if not row:
+        if not farm_info:
+            return None
+        serial = farm_info.get("serial", "")
+        transport = farm_info.get("connection_type", "")
+        env_kind = farm_info.get("environment_kind", "")
+        is_emu = _is_virtual_device_indicator(serial=serial, device_id=did, transport=transport)
+        dev_env = infer_device_environment(
+            serial=serial,
+            explicit=env_kind,
+            device_id=did,
+            transport=transport,
+        )
+        return {
+            "device_id": did,
+            "alias": "",
+            "model": "",
+            "manufacturer": "",
+            "android_version": "",
+            "device_environment": dev_env,
+            "is_emulator": is_emu,
+            "clock_offset_ms": None,
+            "timezone": "",
+            "clock_measured_at": "",
+            "clock_source": "",
+        }
+    serial = str(row["serial"] or farm_info.get("serial") or "").strip()
+    det = _safe_json_loads(row["details"], {})
+    alias = str(row["alias"] or "").strip()
+    model = str(det.get("model") or "").strip()
+    manufacturer = str(det.get("manufacturer") or "").strip()
+    transport = str(det.get("transport") or farm_info.get("connection_type") or "").strip()
+    device_origin = str(det.get("device_origin") or "").strip().lower()
+    origin_provenance = str(det.get("origin_provenance") or "").strip().lower()
+    is_synthetic = bool(det.get("is_synthetic") or device_origin == "synthetic" or transport.casefold() == "simulated fixture")
+    is_emu = _is_virtual_device_indicator(
+        serial=serial,
+        device_id=did,
+        transport=transport,
+        model=model,
+        is_emulator=det.get("is_emulator"),
+    )
+    explicit_env = str(det.get("device_environment") or farm_info.get("environment_kind") or "").strip()
+    dev_env = infer_device_environment(
+        serial=serial,
+        explicit=explicit_env,
+        device_id=did,
+        transport=transport,
+        model=model,
+        is_emulator=det.get("is_emulator"),
+        device_origin=device_origin,
+        origin_provenance=origin_provenance,
+        is_synthetic=is_synthetic,
+    )
+    android_version = str(
+        det.get("android_version") or det.get("os_version") or det.get("android") or det.get("release") or ""
+    ).strip()
+    manual_tz = str(det.get("manual_timezone") or "").strip()
+    manual_offset = det.get("manual_clock_offset_ms")
+    manual_iso = str(det.get("manual_clock_iso") or "").strip()
+    adb_tz = str(det.get("timezone") or "").strip()
+    adb_offset = det.get("clock_offset_ms")
+    has_manual = manual_offset is not None or bool(manual_tz) or bool(manual_iso)
+    if has_manual:
+        clock_source = "manual"
+        tz_val = manual_tz or adb_tz
+        if isinstance(manual_offset, (int, float)) and not isinstance(manual_offset, bool):
+            off_val: int | None = int(manual_offset)
+        elif isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool):
+            off_val = int(adb_offset)
+        else:
+            off_val = None
+        measured_at = str(det.get("clock_observed_utc") or manual_iso or det.get("clock_measured_at") or "").strip()
+    elif adb_offset is not None or adb_tz or det.get("clock_source") == "adb":
+        clock_source = "adb"
+        tz_val = adb_tz
+        off_val = int(adb_offset) if isinstance(adb_offset, (int, float)) and not isinstance(adb_offset, bool) else None
+        measured_at = str(det.get("clock_observed_utc") or det.get("clock_measured_at") or "").strip()
+    else:
+        clock_source = ""
+        tz_val = ""
+        off_val = None
+        measured_at = ""
+    return {
+        "device_id": did,
+        "alias": alias,
+        "model": model,
+        "manufacturer": manufacturer,
+        "android_version": android_version,
+        "device_environment": dev_env,
+        "is_emulator": is_emu,
+        "clock_offset_ms": off_val,
+        "timezone": tz_val,
+        "clock_measured_at": measured_at,
+        "clock_source": clock_source,
+    }
 
 
 def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -983,21 +1766,522 @@ def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]
     return clock_map
 
 
+def _device_env_map_from_known_devices(devices_list: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    env_map: dict[str, dict[str, Any]] = {}
+    for dev in devices_list or []:
+        did = str(dev.get("id") or "").strip()
+        if not did:
+            continue
+        serial = str(dev.get("serial") or "").strip()
+        transport = str(dev.get("transport") or "").strip()
+        model = str(dev.get("model") or "").strip()
+        device_origin = str(dev.get("device_origin") or "").strip().lower()
+        origin_provenance = str(dev.get("origin_provenance") or "").strip().lower()
+        is_synthetic = bool(dev.get("is_synthetic"))
+        is_emu = _is_virtual_device_indicator(
+            serial=serial,
+            device_id=did,
+            transport=transport,
+            model=model,
+            is_emulator=dev.get("is_emulator"),
+        )
+        explicit_env = str(dev.get("device_environment") or dev.get("environment_kind") or "").strip().lower()
+        env = infer_device_environment(
+            serial=serial,
+            explicit=explicit_env,
+            device_id=did,
+            transport=transport,
+            model=model,
+            is_emulator=True if is_emu else dev.get("is_emulator"),
+            device_origin=device_origin,
+            origin_provenance=origin_provenance,
+            is_synthetic=is_synthetic,
+        )
+        env_map[did] = {"serial": serial, "device_environment": env, "is_emulator": is_emu}
+    return env_map
+
+
+def _build_run_step_lookup(db: sqlite3.Connection, entries: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Map ``(scenario_run_id, node_id)`` to 1-based ``step_index``, 0-based ``stage_index``, and scenario metadata."""
+    srun_ids = sorted({
+        str(item.get("scenario_run_id") or "").strip()
+        for item in (entries or [])
+        if str(item.get("scenario_run_id") or "").strip()
+    })
+    if not srun_ids:
+        return {}
+    lookup: dict[tuple[str, str], dict[str, Any]] = {}
+    for i in range(0, len(srun_ids), 200):
+        chunk = srun_ids[i : i + 200]
+        ph = ",".join("?" for _ in chunk)
+        try:
+            rows = db.execute(
+                f"""SELECT sr.id, sr.scenario_id,
+                           COALESCE(rev.name, sc.name, '') AS scenario_name,
+                           COALESCE(rev.body, sc.body, '{{}}') AS scenario_body
+                      FROM scenario_runs sr
+                      LEFT JOIN scenario_revisions rev
+                        ON rev.scenario_id = sr.scenario_id AND rev.revision = sr.scenario_revision
+                      LEFT JOIN scenarios sc
+                        ON sc.id = sr.scenario_id
+                     WHERE sr.id IN ({ph})""",
+                chunk,
+            ).fetchall()
+        except sqlite3.Error:
+            return lookup
+        for r in rows:
+            srun_id = str(r["id"] or "").strip()
+            scn_id = str(r["scenario_id"] or "").strip()
+            scn_name = str(r["scenario_name"] or "").strip()
+            body = _safe_json_loads(r["scenario_body"], {})
+            nodes = body.get("nodes") if isinstance(body, dict) and isinstance(body.get("nodes"), list) else []
+            step_idx = 0
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                nid = str(node.get("id") or "").strip()
+                if not nid:
+                    continue
+                if node.get("kind") in (None, "", "action", "blueprint", "check", "manual"):
+                    stage_idx = step_idx
+                    step_idx += 1
+                    cur_step = step_idx
+                else:
+                    stage_idx = None
+                    cur_step = None
+                lookup[(srun_id, nid)] = {
+                    "step_index": cur_step,
+                    "stage_index": stage_idx,
+                    "scenario_id": scn_id,
+                    "scenario_name": scn_name,
+                    "action_label": str(node.get("label") or "").strip(),
+                }
+            lookup[(srun_id, "")] = {
+                "step_index": None,
+                "stage_index": None,
+                "scenario_id": scn_id,
+                "scenario_name": scn_name,
+                "action_label": "",
+            }
+    return lookup
+
+
+def _annotate_run_step_linkage(entries: list[dict[str, Any]], step_lookup: dict[tuple[str, str], dict[str, Any]] | None = None) -> None:
+    """Ensure automated entries expose consistent run_id, scenario_id, scenario_name, step_id, step_index, and stage_index."""
+    smap = step_lookup or {}
+    for item in entries:
+        srun_id = str(item.get("scenario_run_id") or "").strip()
+        node_id = str(item.get("node_id") or item.get("step_id") or "").strip()
+        if not item.get("run_id") and srun_id:
+            item["run_id"] = srun_id
+        meta = smap.get((srun_id, node_id)) or smap.get((srun_id, "")) or {}
+        if not item.get("scenario_id") and meta.get("scenario_id"):
+            item["scenario_id"] = meta["scenario_id"]
+        if not item.get("scenario_name") and meta.get("scenario_name"):
+            item["scenario_name"] = meta["scenario_name"]
+        item["step_id"] = node_id
+        if "step_index" not in item or item.get("step_index") is None:
+            item["step_index"] = meta.get("step_index")
+        if "stage_index" not in item or item.get("stage_index") is None:
+            item["stage_index"] = meta.get("stage_index")
+
+
+def _annotate_provenance_dimensions(entries: list[dict[str, Any]], env_map: dict[str, dict[str, Any]]) -> None:
+    for item in entries:
+        did = str(item.get("device_id") or "").strip()
+        info = env_map.get(did) or {}
+        existing_pd = item.get("provenance_dimensions") if isinstance(item.get("provenance_dimensions"), dict) else None
+        raw_pd = dict(existing_pd) if existing_pd else None
+        # Only pass device_environment_hint if existing snapshot/entry doesn't already pin a stronger value
+        # (infer_device_environment still enforces virtual for emulator-* serials).
+        hint = str(info.get("device_environment") or "")
+        if raw_pd and raw_pd.get("device_environment") not in (None, "", "unknown") and not info.get("is_emulator"):
+            hint = str(raw_pd.get("device_environment"))
+        dims = normalise_provenance_dimensions(
+            item,
+            raw_dimensions=raw_pd,
+            device_serial=str(info.get("serial") or ""),
+            device_environment_hint=hint,
+            is_emulator_hint=True if info.get("is_emulator") else None,
+        )
+        item["provenance_dimensions"] = dims
+        item["device_environment"] = dims["device_environment"]
+
+
+def _lifecycle_row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    raw_details = d.pop("details_json", "{}")
+    d["details"] = _safe_json_loads(raw_details, {})
+    return d
+
+
+def append_environment_lifecycle_event(
+    *,
+    event_type: str,
+    run_id: str = "",
+    device_id: str = "",
+    device_serial: str = "",
+    device_environment: str = "",
+    previous_epoch_id: str = "",
+    environment_epoch_id: str = "",
+    clock_offset_ms: int | None = None,
+    device_time_utc: str = "",
+    host_time_utc: str = "",
+    snapshot_name: str = "",
+    details: dict[str, Any] | None = None,
+    event_id: str = "",
+    created_at: str = "",
+) -> dict[str, Any]:
+    """Append an immutable environment lifecycle event and guard against stale epochs/clocks."""
+    norm_type = str(event_type or "").strip().lower()
+    if norm_type not in VALID_LIFECYCLE_EVENT_TYPES:
+        raise ValueError(
+            f"Unsupported lifecycle event_type {event_type!r}. "
+            f"Choose one of: {', '.join(sorted(VALID_LIFECYCLE_EVENT_TYPES))}."
+        )
+    did = str(device_id or "").strip()
+    serial = str(device_serial or "").strip()
+    prev_ep = str(previous_epoch_id or "").strip()
+    new_ep = str(environment_epoch_id or "").strip()
+    dev_time = str(device_time_utc or "").strip()
+    host_time = str(host_time_utc or "").strip()
+    snap = str(snapshot_name or "").strip()
+    det = dict(details) if isinstance(details, dict) else {}
+
+    if clock_offset_ms is not None:
+        if isinstance(clock_offset_ms, bool) or not isinstance(clock_offset_ms, (int, float)):
+            raise ValueError("clock_offset_ms must be an integer millisecond offset or None.")
+        norm_offset: int | None = int(clock_offset_ms)
+    else:
+        norm_offset = None
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        if did and not serial:
+            drow = db.execute("SELECT serial FROM devices WHERE id = ?", (did,)).fetchone()
+            if drow and drow["serial"]:
+                serial = str(drow["serial"]).strip()
+
+        norm_env = infer_device_environment(
+            serial=serial,
+            explicit=str(device_environment or "").strip(),
+            device_id=did,
+        )
+
+        # Look up the most recent lifecycle event for this device to enforce epoch monotonicity on restore.
+        last_row = None
+        if did:
+            last_row = db.execute(
+                "SELECT * FROM environment_lifecycle_events WHERE device_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (did,),
+            ).fetchone()
+        elif serial:
+            last_row = db.execute(
+                "SELECT * FROM environment_lifecycle_events WHERE device_serial = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (serial,),
+            ).fetchone()
+
+        if norm_type == "snapshot_restored":
+            if not new_ep:
+                raise ValueError("snapshot_restored requires a new non-empty environment_epoch_id.")
+            if prev_ep and new_ep == prev_ep:
+                raise ValueError(
+                    f"snapshot_restored cannot reuse previous_epoch_id {prev_ep!r}; allocate a new epoch ID."
+                )
+            if last_row is not None:
+                last_ep = str(last_row["environment_epoch_id"] or "").strip()
+                if not prev_ep and last_ep:
+                    prev_ep = last_ep
+                if last_ep and new_ep == last_ep:
+                    raise ValueError(
+                        f"snapshot_restored cannot reuse active epoch {last_ep!r}; allocate a new epoch ID."
+                    )
+            if det.get("copied_clock_offset") is True or det.get("stale_clock_offset") is True or det.get("clock_measured_fresh") is False:
+                raise ValueError(
+                    "snapshot_restored cannot reuse a stale copied clock_offset_ms; re-measure the device clock in the new epoch."
+                )
+            if norm_offset is not None and last_row is not None and last_row["clock_offset_ms"] is not None:
+                last_off = int(last_row["clock_offset_ms"])
+                last_dev_time = str(last_row["device_time_utc"] or "").strip()
+                if (
+                    norm_offset == last_off
+                    and det.get("fresh_clock_measurement") is not True
+                    and (not dev_time or dev_time == last_dev_time)
+                ):
+                    raise ValueError(
+                        "snapshot_restored appears to copy a stale clock_offset_ms without a fresh device_time_utc measurement."
+                    )
+
+        eid = str(event_id or f"elc-{uuid.uuid4().hex[:14]}").strip()
+        ts = str(created_at or _now()).strip()
+        db.execute(
+            """INSERT INTO environment_lifecycle_events (
+                 event_id, run_id, device_id, device_serial, device_environment,
+                 event_type, previous_epoch_id, environment_epoch_id,
+                 clock_offset_ms, device_time_utc, host_time_utc,
+                 snapshot_name, details_json, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                eid,
+                str(run_id or "").strip(),
+                did,
+                serial,
+                norm_env,
+                norm_type,
+                prev_ep,
+                new_ep,
+                norm_offset,
+                dev_time,
+                host_time,
+                snap,
+                json.dumps(det, ensure_ascii=False, sort_keys=True, default=str),
+                ts,
+            ),
+        )
+        saved = db.execute("SELECT * FROM environment_lifecycle_events WHERE event_id = ?", (eid,)).fetchone()
+        out = _lifecycle_row_to_dict(saved)
+
+    _append_ledger_event("env_lifecycle", {
+        "event_id": out["event_id"],
+        "run_id": out["run_id"],
+        "device_id": out["device_id"],
+        "device_environment": out["device_environment"],
+        "event_type": out["event_type"],
+        "previous_epoch_id": out["previous_epoch_id"],
+        "environment_epoch_id": out["environment_epoch_id"],
+        "clock_offset_ms": out["clock_offset_ms"],
+        "snapshot_name": out["snapshot_name"],
+        "created_at": out["created_at"],
+    })
+    return out
+
+
+def list_environment_lifecycle_events(
+    *,
+    run_id: str = "",
+    run_ids: list[str] | None = None,
+    device_id: str = "",
+    device_serial: str = "",
+    environment_epoch_id: str = "",
+    event_type: str = "",
+    limit: int = 0,
+) -> list[dict[str, Any]]:
+    """Query the append-only environment lifecycle events ledger."""
+    clauses: list[str] = []
+    binds: list[Any] = []
+    clean_rids = [str(r).strip() for r in (run_ids or []) if str(r).strip()]
+    if run_id and str(run_id).strip():
+        clean_rids = list(dict.fromkeys([str(run_id).strip(), *clean_rids]))
+    if len(clean_rids) == 1:
+        clauses.append("run_id = ?")
+        binds.append(clean_rids[0])
+    elif len(clean_rids) > 1:
+        ph = ",".join("?" for _ in clean_rids)
+        clauses.append(f"run_id IN ({ph})")
+        binds.extend(clean_rids)
+    if device_id and str(device_id).strip():
+        clauses.append("device_id = ?")
+        binds.append(str(device_id).strip())
+    if device_serial and str(device_serial).strip():
+        clauses.append("device_serial = ?")
+        binds.append(str(device_serial).strip())
+    if environment_epoch_id and str(environment_epoch_id).strip():
+        clauses.append("environment_epoch_id = ?")
+        binds.append(str(environment_epoch_id).strip())
+    if event_type and str(event_type).strip():
+        clauses.append("event_type = ?")
+        binds.append(str(event_type).strip().lower())
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_sql = f"LIMIT {max(1, int(limit))}" if limit and int(limit) > 0 else ""
+    with wb.transaction() as db:
+        ensure_schema(db)
+        rows = db.execute(
+            f"SELECT * FROM environment_lifecycle_events {where_sql} ORDER BY created_at ASC, rowid ASC {limit_sql}",
+            binds,
+        ).fetchall()
+    return [_lifecycle_row_to_dict(r) for r in rows]
+
+
+def attach_expected_outcomes(
+    run_id: str,
+    *,
+    manifest_sha256: str,
+    scenario_id: str = "",
+    expected_outcomes_path: str = "",
+    expected_outcomes_json: dict[str, Any] | str | None = None,
+    negative_space_json: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
+    """Attach hash-locked expected-outcomes metadata to a run without bloating journal_entries."""
+    clean_run_id = str(run_id or "").strip()
+    if not clean_run_id:
+        raise ValueError("run_id must be a non-empty string.")
+    norm_sha = str(manifest_sha256 or "").strip().lower()
+    if not _HEX64_RE.fullmatch(norm_sha):
+        raise ValueError("manifest_sha256 must be a 64-character lowercase hexadecimal SHA-256 digest.")
+
+    if isinstance(expected_outcomes_json, str):
+        manifest_obj = _safe_json_loads(expected_outcomes_json, {})
+    elif isinstance(expected_outcomes_json, dict):
+        manifest_obj = dict(expected_outcomes_json)
+    else:
+        manifest_obj = {}
+    if manifest_obj:
+        from puma_canvas.expected_outcomes import verify_manifest_integrity
+        verify_manifest_integrity(manifest_obj, norm_sha, raise_on_mismatch=True)
+
+    if isinstance(negative_space_json, str):
+        neg_obj = _safe_json_loads(negative_space_json, {})
+    elif isinstance(negative_space_json, dict):
+        neg_obj = dict(negative_space_json)
+    else:
+        neg_obj = {}
+
+    now_iso = _now()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        existing = db.execute(
+            "SELECT * FROM run_expected_outcomes WHERE run_id = ?",
+            (clean_run_id,),
+        ).fetchone()
+        if existing is not None:
+            existing_sha = str(existing["manifest_sha256"] or "").strip().lower()
+            if existing_sha != norm_sha:
+                raise ConflictError(
+                    f"Run '{clean_run_id}' is already locked to expected_outcomes_manifest_sha256 {existing_sha}."
+                )
+            merged_manifest = manifest_obj if manifest_obj else _safe_json_loads(existing["expected_outcomes_json"], {})
+            merged_neg = neg_obj if neg_obj else _safe_json_loads(existing["negative_space_json"], {})
+            merged_path = str(expected_outcomes_path or existing["expected_outcomes_path"] or "").strip()
+            merged_sc = str(scenario_id or existing["scenario_id"] or "").strip()
+            db.execute(
+                """UPDATE run_expected_outcomes
+                      SET scenario_id = ?, expected_outcomes_path = ?,
+                          expected_outcomes_json = ?, negative_space_json = ?, updated_at = ?
+                    WHERE run_id = ?""",
+                (
+                    merged_sc,
+                    merged_path,
+                    json.dumps(merged_manifest, ensure_ascii=False, sort_keys=True, default=str),
+                    json.dumps(merged_neg, ensure_ascii=False, sort_keys=True, default=str),
+                    now_iso,
+                    clean_run_id,
+                ),
+            )
+        else:
+            db.execute(
+                """INSERT INTO run_expected_outcomes (
+                     run_id, scenario_id, manifest_sha256, expected_outcomes_path,
+                     expected_outcomes_json, negative_space_json, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    clean_run_id,
+                    str(scenario_id or "").strip(),
+                    norm_sha,
+                    str(expected_outcomes_path or "").strip(),
+                    json.dumps(manifest_obj, ensure_ascii=False, sort_keys=True, default=str),
+                    json.dumps(neg_obj, ensure_ascii=False, sort_keys=True, default=str),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+        saved = db.execute("SELECT * FROM run_expected_outcomes WHERE run_id = ?", (clean_run_id,)).fetchone()
+    return _expected_outcomes_row_to_dict(saved)
+
+
+def _expected_outcomes_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "run_id": str(row["run_id"] or ""),
+        "scenario_id": str(row["scenario_id"] or ""),
+        "expected_outcomes_manifest_sha256": str(row["manifest_sha256"] or ""),
+        "manifest_sha256": str(row["manifest_sha256"] or ""),
+        "expected_outcomes_path": str(row["expected_outcomes_path"] or ""),
+        "expected_outcomes_json": _safe_json_loads(row["expected_outcomes_json"], {}),
+        "negative_space_json": _safe_json_loads(row["negative_space_json"], {}),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def get_expected_outcomes(run_id: str) -> dict[str, Any] | None:
+    """Return attached hash-locked expected-outcomes metadata for ``run_id``, or None."""
+    clean_run_id = str(run_id or "").strip()
+    if not clean_run_id:
+        return None
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM run_expected_outcomes WHERE run_id = ?", (clean_run_id,)).fetchone()
+    return _expected_outcomes_row_to_dict(row) if row is not None else None
+
+
+def get_entry_inspector_metadata(entry_id: str) -> dict[str, Any]:
+    """Fetch inspector-side detail (provenance, expected outcomes, lifecycle events) for one entry."""
+    eid = str(entry_id or "").strip()
+    if not eid:
+        raise ValueError("entry_id is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        latest = _latest_for_root(db, eid)
+        root_id = str(latest["root_entry_id"] or latest["amends_entry_id"] or latest["id"])
+        lineage_rows = _fetch_lineages(db, [root_id])
+        rel_rows = _fetch_relationships_for_roots(db, [root_id])
+        devices_list, display_map, short_map = _build_device_display_maps(db)
+        clock_map = _build_device_clock_map(db)
+        step_lookup = _build_run_step_lookup(db, lineage_rows)
+    hydrated = _hydrate_with_amendments(
+        lineage_rows,
+        relationships=rel_rows,
+        device_display_map=display_map,
+        device_short_map=short_map,
+    )
+    if not hydrated:
+        raise LookupError(f"Journal entry '{entry_id}' not found.")
+    _annotate_device_clock(hydrated, clock_map)
+    _annotate_provenance_dimensions(hydrated, _device_env_map_from_known_devices(devices_list))
+    _annotate_run_step_linkage(hydrated, step_lookup)
+    entry = hydrated[0]
+    run_id = str(entry.get("scenario_run_id") or entry.get("run_id") or "").strip()
+    device_id = str(entry.get("device_id") or "").strip()
+    eo = get_expected_outcomes(run_id) if run_id else None
+    lifecycle = (
+        list_environment_lifecycle_events(run_id=run_id)
+        if run_id
+        else (list_environment_lifecycle_events(device_id=device_id) if device_id else [])
+    )
+    return {
+        "entry": entry,
+        "provenance_dimensions": entry["provenance_dimensions"],
+        "expected_outcomes": eo,
+        "environment_lifecycle_events": lifecycle,
+    }
+
+
 def _annotate_device_clock(entries: list[dict[str, Any]], clock_map: dict[str, dict[str, Any]]) -> None:
     from datetime import timedelta
     for item in entries:
-        did = str(item.get("device_id") or "")
-        info = clock_map.get(did) or {"source": "", "timezone": "", "offset_ms": None}
-        off_ms = info.get("offset_ms")
+        snap = item.get("device_snapshot") if isinstance(item.get("device_snapshot"), dict) else None
+        if snap is not None:
+            off_ms = snap.get("clock_offset_ms")
+            tz_val = str(snap.get("timezone") or "")
+            source = str(snap.get("clock_source") or "")
+            measured_at = str(snap.get("clock_measured_at") or "")
+        else:
+            did = str(item.get("device_id") or "")
+            info = clock_map.get(did) or {"source": "", "timezone": "", "offset_ms": None}
+            off_ms = info.get("offset_ms")
+            tz_val = str(info.get("timezone") or "")
+            source = str(info.get("source") or "")
+            measured_at = ""
         reported = ""
-        if off_ms is not None:
+        if off_ms is not None and not isinstance(off_ms, bool):
             base_dt = _parse_iso(str(item.get("started_at") or item.get("recorded_at") or ""))
             if base_dt is not None:
                 reported = (base_dt + timedelta(milliseconds=int(off_ms))).isoformat(timespec="milliseconds")
         item["device_reported_at"] = reported
-        item["device_timezone"] = str(info.get("timezone") or "")
-        item["device_clock_offset_ms"] = off_ms
-        item["device_clock_source"] = str(info.get("source") or "")
+        item["device_timezone"] = tz_val
+        item["device_clock_offset_ms"] = int(off_ms) if isinstance(off_ms, (int, float)) and not isinstance(off_ms, bool) else None
+        item["device_clock_source"] = source
+        if measured_at:
+            item["device_clock_measured_at"] = measured_at
 
 
 def get_run_logs(scenario_run_id: str) -> dict[str, Any]:
@@ -1037,6 +2321,8 @@ def record_automated_action(
     device_id: str = "",
     device_label: str = "",
     device_epoch_id: str = "",
+    device_snapshot: dict[str, Any] | None = None,
+    synthetic_provenance: dict[str, Any] | None = None,
     target_device_id: str = "",
     target_device_label: str = "",
     scenario_id: str = "",
@@ -1064,6 +2350,9 @@ def record_automated_action(
     truth_domain: str = "",
     expected_artifact: str = "",
     media_descriptor: str = "",
+    provenance_dimensions: dict[str, Any] | None = None,
+    device_environment: str = "",
+    device_serial: str = "",
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = dict(parameters) if isinstance(parameters, dict) else {}
@@ -1100,6 +2389,8 @@ def record_automated_action(
             "device_id": device_id,
             "device_label": device_label,
             "device_epoch_id": device_epoch_id,
+            **({"device_snapshot": dict(device_snapshot)} if isinstance(device_snapshot, dict) else {}),
+            **({"synthetic_provenance": dict(synthetic_provenance)} if isinstance(synthetic_provenance, dict) else {}),
             "scenario_id": scenario_id,
             "scenario_name": scenario_name,
             "scenario_revision": scenario_revision,
@@ -1130,6 +2421,9 @@ def record_automated_action(
             "truth_domain": truth_domain or "execution_reported",
             "expected_artifact": expected_artifact,
             "media_descriptor": media_descriptor,
+            **({"provenance_dimensions": dict(provenance_dimensions)} if isinstance(provenance_dimensions, dict) else {}),
+            **({"device_environment": device_environment} if device_environment else {}),
+            **({"device_serial": device_serial} if device_serial else {}),
         })
 
 
@@ -1243,7 +2537,10 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         epoch_id = str(body.get("device_epoch_id") or "").strip() or _lookup_active_epoch(db, device_id)
         session_id = str(body.get("session_id") or "").strip()
         session_name = str(body.get("session_name") or "").strip()
-        if not session_id:
+        if body.get("unassign_session") is True:
+            session_id = ""
+            session_name = ""
+        elif not session_id:
             session_id, session_name = _active_session_info(db)
         elif not session_name:
             session_name = _lookup_session_name(db, session_id)
@@ -1251,8 +2548,15 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
         target_label = str(body.get("counterparty_device_label") or "").strip()
         if target_id and not target_label:
             target_label = _lookup_device_label(db, target_id)
-        started_at = str(body.get("started_at") or body.get("occurred_at") or _now()).strip()
+        recorded_at = _now()
+        raw_occ = str(body.get("occurred_at") or body.get("started_at") or "").strip()
+        started_at = raw_occ or recorded_at
         finished_at = str(body.get("finished_at") or started_at).strip()
+        occ_dt = _parse_iso(raw_occ) if raw_occ else None
+        rec_dt = _parse_iso(recorded_at)
+        is_retro = bool(body.get("retrospective")) or (
+            occ_dt is not None and rec_dt is not None and (rec_dt - occ_dt).total_seconds() > 60.0
+        )
         app_name = str(body.get("app_name") or body.get("application") or "").strip()
         app_id = infer_app_id(app_name, str(body.get("app_id") or ""))
         direction = str(body.get("data_direction") or "").strip().lower()
@@ -1287,6 +2591,8 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "counterparty_device_label": target_label,
             "started_at": started_at,
             "finished_at": finished_at,
+            "recorded_at": recorded_at,
+            "retrospective": is_retro,
             "run_outcome": "manual",
             "practitioner_outcome": outcome,
             "practitioner_note": note,
@@ -1298,6 +2604,9 @@ def add_manual_entry(body: dict[str, Any], *, source_key: str = "") -> dict[str,
             "expected_artifact": str(body.get("expected_artifact") or "").strip(),
             "media_descriptor": str(body.get("media_descriptor") or "").strip(),
             "relations": body.get("relations") if isinstance(body.get("relations"), list) else [],
+            **({"provenance_dimensions": dict(body["provenance_dimensions"])} if isinstance(body.get("provenance_dimensions"), dict) else {}),
+            **({"device_environment": str(body["device_environment"]).strip()} if body.get("device_environment") else {}),
+            **({"device_serial": str(body["device_serial"]).strip()} if body.get("device_serial") else {}),
         })
 
 
@@ -1314,7 +2623,7 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         latest_dict = _row_to_dict(latest_row)
         root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
         expected_rev = body.get("expected_revision")
-        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+        if expected_rev not in (None, "") and int(latest_dict["revision_n"]) != int(expected_rev):
             raise ConflictError(
                 f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
                 current=latest_dict,
@@ -1370,9 +2679,10 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         uploaded_refs = _save_manual_attachments(body.get("attachments"))
         existing_refs = body.get("evidence_refs") if isinstance(body.get("evidence_refs"), list) else latest_dict["evidence_refs"]
         merged_refs = [*existing_refs, *uploaded_refs]
-        return _insert_entry_row(db, {
+        next_device_id = str(body.get("device_id") or latest_dict["device_id"])
+        amend_row: dict[str, Any] = {
             "entry_kind": "amendment",
-            "device_id": str(body.get("device_id") or latest_dict["device_id"]),
+            "device_id": next_device_id,
             "device_label": device_label,
             "device_epoch_id": latest_dict["device_epoch_id"],
             "scenario_id": latest_dict["scenario_id"],
@@ -1392,6 +2702,7 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             "action_label": activity,
             "intended_activity": intended,
             "parameters": new_params,
+            "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": direction if direction in VALID_DIRECTIONS else latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
             "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -1416,7 +2727,26 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             "relations": relations,
             "retracted": 0,
             "retraction_reason": "",
-        })
+        }
+        if next_device_id == latest_dict["device_id"]:
+            amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
+        if isinstance(latest_dict.get("synthetic_provenance"), dict):
+            amend_row["synthetic_provenance"] = latest_dict["synthetic_provenance"]
+        if isinstance(body.get("provenance_dimensions"), dict):
+            merged_pd = dict(latest_dict.get("provenance_dimensions") or {})
+            merged_pd.update(body["provenance_dimensions"])
+            amend_row["provenance_dimensions"] = merged_pd
+        elif isinstance(latest_dict.get("provenance_dimensions"), dict):
+            preserved_pd = dict(latest_dict["provenance_dimensions"])
+            preserved_pd.pop("practitioner_verdict", None)
+            preserved_pd.pop("observed_evidence", None)
+            amend_row["provenance_dimensions"] = preserved_pd
+        created = _insert_entry_row(db, amend_row)
+        created["latest_revision_n"] = int(created["revision_n"])
+        devices_list, _, _ = _build_device_display_maps(db)
+        _annotate_provenance_dimensions([created], _device_env_map_from_known_devices(devices_list))
+        _annotate_run_step_linkage([created], _build_run_step_lookup(db, [created]))
+        return created
 
 
 def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1432,14 +2762,14 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
         latest_dict = _row_to_dict(latest_row)
         root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
         expected_rev = body.get("expected_revision")
-        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+        if expected_rev not in (None, "") and int(latest_dict["revision_n"]) != int(expected_rev):
             raise ConflictError(
                 f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
                 current=latest_dict,
             )
         if latest_dict["retracted"]:
             raise ValueError("Journal entry is already retracted.")
-        return _insert_entry_row(db, {
+        created = _insert_entry_row(db, {
             "entry_kind": "amendment",
             "device_id": latest_dict["device_id"],
             "device_label": latest_dict["device_label"],
@@ -1461,6 +2791,9 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "action_label": latest_dict["action_label"],
             "intended_activity": latest_dict["intended_activity"],
             "parameters": latest_dict["parameters"],
+            "device_snapshot": latest_dict.get("device_snapshot"),
+            **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
+            "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
             "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -1485,6 +2818,8 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "retracted": 1,
             "retraction_reason": reason,
         })
+        created["latest_revision_n"] = int(created["revision_n"])
+        return created
 
 
 def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str = "") -> dict[str, Any]:
@@ -1541,6 +2876,9 @@ def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str =
                 "action_label": latest_dict["action_label"],
                 "intended_activity": latest_dict["intended_activity"],
                 "parameters": latest_dict["parameters"],
+                "device_snapshot": latest_dict.get("device_snapshot"),
+                **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
+                "retrospective": bool(latest_dict.get("retrospective")),
                 "data_direction": latest_dict["data_direction"],
                 "counterparty_device_id": latest_dict["counterparty_device_id"],
                 "counterparty_device_label": latest_dict["counterparty_device_label"],
@@ -1788,28 +3126,42 @@ def analyze_causal_timeline(entries: list[dict[str, Any]], relationships: list[d
                 "classification": "uncalibrated_clock_discrepancy",
             })
 
+    raw_utc_order = sorted(roots, key=_sort_key)
+    if not causal_edges:
+        return {
+            "ok": True,
+            "entry_count": len(roots),
+            "causal_edge_count": 0,
+            "uses_logical_clocks": False,
+            "raw_utc_order": raw_utc_order,
+            "causal_topological_order": raw_utc_order,
+            "order_differs_from_raw_utc": False,
+            "discrepancies": [],
+            "causal_edges": [],
+        }
+
     indeg = {r: 0 for r in roots}
     adj_map: dict[str, list[str]] = {r: [] for r in roots}
     for edge in causal_edges:
         adj_map[edge["earlier_root_id"]].append(edge["later_root_id"])
         indeg[edge["later_root_id"]] += 1
-    ready = sorted([r for r, d in indeg.items() if d == 0], key=_sort_key)
+    key_by_root = {r: _sort_key(r) for r in roots}
+    heap = [(key_by_root[r], r) for r, d in indeg.items() if d == 0]
+    heapq.heapify(heap)
     causal_order: list[str] = []
-    while ready:
-        cur = ready.pop(0)
+    while heap:
+        _, cur = heapq.heappop(heap)
         causal_order.append(cur)
         for nxt in adj_map[cur]:
             indeg[nxt] -= 1
             if indeg[nxt] == 0:
-                ready.append(nxt)
-                ready.sort(key=_sort_key)
+                heapq.heappush(heap, (key_by_root[nxt], nxt))
 
     # Append any remaining nodes defensively (should never occur because writes reject cycles).
     if len(causal_order) < len(roots):
         seen_ordered = set(causal_order)
-        causal_order.extend(sorted([r for r in roots if r not in seen_ordered], key=_sort_key))
+        causal_order.extend(sorted([r for r in roots if r not in seen_ordered], key=key_by_root.__getitem__))
 
-    raw_utc_order = sorted(roots, key=_sort_key)
     return {
         "ok": True,
         "entry_count": len(roots),
@@ -2217,11 +3569,26 @@ def sync_from_existing_history() -> int:
                 app_name = app_id.replace("_", " ").title() if app_id else ""
                 act_id = str(node_meta.get("action_id") or "")
                 label = str(node_meta.get("label") or act_id or nid)
+                fit_obj = _safe_json_loads(sr.get("fitness_json"), {})
+                snap_obj = _safe_json_loads(sr.get("scenario_snapshot_json"), {})
+                sync_sp = (
+                    fit_obj.get("synthetic_provenance")
+                    if isinstance(fit_obj, dict) and isinstance(fit_obj.get("synthetic_provenance"), dict)
+                    else (
+                        snap_obj.get("synthetic_provenance")
+                        if isinstance(snap_obj, dict) and isinstance(snap_obj.get("synthetic_provenance"), dict)
+                        else None
+                    )
+                )
+                sync_snaps = fit_obj.get("device_snapshots") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_snapshots"), dict) else {}
+                sync_epochs = fit_obj.get("device_epochs") if isinstance(fit_obj, dict) and isinstance(fit_obj.get("device_epochs"), dict) else {}
                 saved = _insert_entry_row(db, {
                     "entry_kind": "automated_action",
                     "device_id": did,
                     "device_label": dev_names.get(did, did),
-                    "device_epoch_id": _lookup_active_epoch(db, did),
+                    "device_epoch_id": str(sync_epochs.get(did) or _lookup_active_epoch(db, did) or ""),
+                    **({"device_snapshot": dict(sync_snaps[did])} if isinstance(sync_snaps.get(did), dict) else {}),
+                    **({"synthetic_provenance": dict(sync_sp)} if isinstance(sync_sp, dict) and sync_sp.get("is_synthetic") is True else {}),
                     "scenario_id": str(sr.get("scenario_id") or ""),
                     "scenario_name": str(sr.get("scenario_name") or ""),
                     "scenario_revision": int(sr.get("scenario_revision") or 0),
@@ -2421,7 +3788,28 @@ def _hydrate_with_amendments(
         item["clock_discrepancy"] = None
         short_id = d_short.get(did) or _short_device_id(did)
         item["device_short_id"] = short_id
-        item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
+        snap = item.get("device_snapshot") if isinstance(item.get("device_snapshot"), dict) else None
+        if snap is not None and (snap.get("alias") or snap.get("model")):
+            snap_label = str(snap.get("alias") or snap.get("model") or "").strip()
+            item["device_label"] = snap_label
+            item["device_display_label"] = snap_label
+            item["device_snapshot_used"] = True
+        else:
+            item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
+            item["device_snapshot_used"] = False
+        base_pd = item.get("provenance_dimensions") if isinstance(item.get("provenance_dimensions"), dict) else None
+        if item.get("amendments"):
+            latest_am = item["amendments"][-1]
+            am_pd = latest_am.get("provenance_dimensions") if isinstance(latest_am.get("provenance_dimensions"), dict) else base_pd
+            # Recompute practitioner_verdict and observed_evidence against effective fields.
+            eff_pd_in = dict(am_pd or {})
+            eff_pd_in.pop("practitioner_verdict", None)
+            eff_pd_in.pop("observed_evidence", None)
+            if base_pd and eff_pd_in.get("device_environment") in (None, "", "unknown"):
+                eff_pd_in["device_environment"] = base_pd.get("device_environment")
+            item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=eff_pd_in)
+        else:
+            item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=base_pd)
     return list(originals.values())
 
 
@@ -2434,6 +3822,133 @@ def _has_screenshot_ref(item: dict[str, Any]) -> bool:
         elif isinstance(ref, str) and "screenshot" in ref.lower():
             return True
     return False
+
+
+def _enrich_sessions_sql(db: sqlite3.Connection, sup_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    """Compute effective non-retracted entry counts and run IDs per session directly in SQL."""
+    counts: dict[str, int] = {}
+    runs_by_sess: dict[str, set[str]] = {}
+    run_counts: dict[tuple[str, str], int] = {}
+    try:
+        agg_rows = db.execute(
+            """SELECT session_id, scenario_run_id, COUNT(*)
+               FROM journal_entries
+               WHERE session_id != '' AND retracted = 0
+               GROUP BY session_id, scenario_run_id"""
+        ).fetchall()
+        for ar in agg_rows:
+            sid = str(ar[0] or "")
+            if not sid:
+                continue
+            srun = str(ar[1] or "").strip()
+            cnt = int(ar[2] or 0)
+            counts[sid] = counts.get(sid, 0) + cnt
+            if srun:
+                run_counts[(sid, srun)] = run_counts.get((sid, srun), 0) + cnt
+        effective_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db)
+        # Notice: do not leave low-selectivity index idx_journal_entries_retracted forcing random seeks.
+        if effective_sup:
+            sup_list = list(effective_sup)
+            for i in range(0, len(sup_list), 500):
+                chunk = sup_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                for sr in db.execute(
+                    f"""SELECT session_id, scenario_run_id, retracted
+                        FROM journal_entries INDEXED BY sqlite_autoindex_journal_entries_1
+                        WHERE id IN ({ph})""",
+                    chunk,
+                ).fetchall():
+                    if sr[2]:
+                        continue
+                    sid = str(sr[0] or "")
+                    if not sid:
+                        continue
+                    srun = str(sr[1] or "").strip()
+                    counts[sid] = max(0, counts.get(sid, 0) - 1)
+                    if srun:
+                        key = (sid, srun)
+                        run_counts[key] = max(0, run_counts.get(key, 0) - 1)
+        for (sid, srun), cnt in run_counts.items():
+            if cnt > 0:
+                runs_by_sess.setdefault(sid, set()).add(srun)
+    except sqlite3.Error:
+        pass
+
+    sessions_list: list[dict[str, Any]] = []
+    try:
+        rows = db.execute(
+            "SELECT * FROM canvas_recording_sessions ORDER BY started_at DESC"
+        ).fetchall()
+        for r in rows:
+            d = dict(r)
+            sid = str(d.get("id") or "")
+            sessions_list.append({
+                "id": sid,
+                "name": str(d.get("name") or ""),
+                "status": str(d.get("status") or ""),
+                "started_at": str(d.get("started_at") or ""),
+                "stopped_at": str(d.get("stopped_at") or ""),
+                "dataset_purpose": str(d.get("dataset_purpose") or "actions_exploratory"),
+                "environment_snapshot": _safe_json_loads(d.get("environment_snapshot_json"), {}),
+                "entry_count": counts.get(sid, 0),
+                "run_ids": sorted(runs_by_sess.get(sid, set())),
+            })
+    except sqlite3.Error:
+        pass
+    return sessions_list
+
+
+def _fetch_lineages(db: sqlite3.Connection, root_ids: list[str]) -> list[dict[str, Any]]:
+    """Fetch only the journal_entries rows belonging to the given root IDs (chunked safely)."""
+    unique_ids = list(dict.fromkeys(str(rid) for rid in root_ids if rid))
+    if not unique_ids:
+        return []
+    seen_entry_ids: set[str] = set()
+    rows_out: list[dict[str, Any]] = []
+    chunk_size = 250
+    for i in range(0, len(unique_ids), chunk_size):
+        chunk = unique_ids[i : i + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        fetched = db.execute(
+            f"""SELECT * FROM journal_entries
+                WHERE id IN ({ph}) OR root_entry_id IN ({ph}) OR amends_entry_id IN ({ph})""",
+            (*chunk, *chunk, *chunk),
+        ).fetchall()
+        for raw_r in fetched:
+            eid = str(raw_r["id"])
+            if eid in seen_entry_ids:
+                continue
+            seen_entry_ids.add(eid)
+            rows_out.append(_row_to_dict(raw_r))
+    rows_out.sort(key=lambda r: (int(r.get("seq") or 0), str(r.get("id") or "")))
+    return rows_out
+
+
+def _fetch_relationships_for_roots(db: sqlite3.Connection, root_ids: list[str]) -> list[dict[str, Any]]:
+    """Fetch only journal_relationships touching the given root entry IDs."""
+    unique_ids = list(dict.fromkeys(str(rid) for rid in root_ids if rid))
+    if not unique_ids:
+        return []
+    seen_rel_ids: set[str] = set()
+    out: list[dict[str, Any]] = []
+    chunk_size = 400
+    for i in range(0, len(unique_ids), chunk_size):
+        chunk = unique_ids[i : i + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        fetched = db.execute(
+            f"""SELECT * FROM journal_relationships
+                WHERE from_entry_id IN ({ph}) OR to_entry_id IN ({ph})
+                ORDER BY created_at ASC""",
+            (*chunk, *chunk),
+        ).fetchall()
+        for raw_r in fetched:
+            rid = str(raw_r["id"])
+            if rid in seen_rel_ids:
+                continue
+            seen_rel_ids.add(rid)
+            out.append(dict(raw_r))
+    out.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+    return out
 
 
 def _enrich_sessions(db: sqlite3.Connection, hydrated_all: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2576,6 +4091,496 @@ def _annotate_discrepancies(entries: list[dict[str, Any]], discrepancies: list[d
                 target["clock_discrepancy"] = disc
 
 
+def _phones_and_directions_from_sql_rows(agg_rows: list[sqlite3.Row]) -> dict[str, list[dict[str, Any]]]:
+    phones: dict[str, dict[str, Any]] = {}
+    dirs: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def _touch_phone(did: str, dlabel: str, min_ts: str, max_ts: str) -> dict[str, Any]:
+        key = did or dlabel or "unassigned"
+        if key not in phones:
+            phones[key] = {
+                "device_id": did,
+                "device_label": dlabel or did or "Unassigned",
+                "total_actions": 0,
+                "outbound": 0,
+                "inbound": 0,
+                "bidirectional": 0,
+                "local": 0,
+                "system": 0,
+                "returned": 0,
+                "partial": 0,
+                "failed": 0,
+                "first_seen": min_ts,
+                "last_seen": max_ts,
+            }
+        rec = phones[key]
+        if min_ts and (not rec["first_seen"] or min_ts < rec["first_seen"]):
+            rec["first_seen"] = min_ts
+        if max_ts and (not rec["last_seen"] or max_ts > rec["last_seen"]):
+            rec["last_seen"] = max_ts
+        return rec
+
+    for ar in agg_rows:
+        did = str(ar[0] or "")
+        dlabel = str(ar[1] or did or "Unassigned")
+        tid = str(ar[2] or "")
+        tlabel = str(ar[3] or tid or ("External / Local" if not tid else tid))
+        direction = str(ar[4] or "local")
+        app_name = str(ar[5] or ar[6] or "")
+        ro = str(ar[7] or "")
+        cnt = int(ar[8] or 0)
+        min_ts = str(ar[9] or "")
+        max_ts = str(ar[10] or "")
+        prec = _touch_phone(did, dlabel, min_ts, max_ts)
+        prec["total_actions"] += cnt
+        if direction in prec:
+            prec[direction] += cnt
+        if ro == "returned":
+            prec["returned"] += cnt
+        elif ro == "partial":
+            prec["partial"] += cnt
+        elif ro == "failed":
+            prec["failed"] += cnt
+        if tid:
+            _touch_phone(tid, tlabel, min_ts, max_ts)
+        dkey = (did or dlabel, tid or tlabel, direction, app_name)
+        if dkey not in dirs:
+            dirs[dkey] = {
+                "source_device_id": did,
+                "source_label": dlabel,
+                "target_device_id": tid,
+                "target_label": tlabel,
+                "data_direction": direction,
+                "app_name": app_name,
+                "action_count": 0,
+                "returned": 0,
+                "partial": 0,
+                "failed": 0,
+                "first_at": min_ts,
+                "last_at": max_ts,
+            }
+        drec = dirs[dkey]
+        drec["action_count"] += cnt
+        if ro == "returned":
+            drec["returned"] += cnt
+        elif ro == "partial":
+            drec["partial"] += cnt
+        elif ro == "failed":
+            drec["failed"] += cnt
+        if min_ts and (not drec["first_at"] or min_ts < drec["first_at"]):
+            drec["first_at"] = min_ts
+        if max_ts and (not drec["last_at"] or max_ts > drec["last_at"]):
+            drec["last_at"] = max_ts
+
+    return {
+        "phones": sorted(phones.values(), key=lambda x: (-x["total_actions"], x["device_label"].lower())),
+        "directions": sorted(dirs.values(), key=lambda x: (-x["action_count"], x["source_label"].lower(), x["target_label"].lower())),
+    }
+
+
+_ALLOWED_LIST_SORT_COLS: dict[str, str] = {
+    "started_at": "j.started_at",
+    "timestamp": "j.started_at",
+    "ts": "j.started_at",
+    "seq": "j.seq",
+    "id": "j.id",
+    "app": "j.app_name",
+    "app_name": "j.app_name",
+    "device": "j.device_label",
+    "device_label": "j.device_label",
+    "phone": "j.device_label",
+    "outcome": "j.run_outcome",
+    "run_outcome": "j.run_outcome",
+    "state": "j.run_outcome",
+    "review": "j.practitioner_outcome",
+    "verdict": "j.practitioner_outcome",
+    "practitioner_outcome": "j.practitioner_outcome",
+    "duration_ms": "j.duration_ms",
+    "entry_kind": "j.entry_kind",
+}
+
+_KNOWN_APPS_CACHE: dict[tuple[str, int, int], list[dict[str, str]]] = {}
+
+
+_DATASET_META_CACHE: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+
+
+def _dataset_snapshot_key(db: sqlite3.Connection, *, max_seq: int | None = None) -> tuple[tuple[str, int, int, str], int, int]:
+    """Return ``(cache_key, cnt_val, seq_val)`` bound to append-only table state."""
+    if max_seq is not None:
+        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries WHERE seq <= ?", (int(max_seq),)).fetchone()
+    else:
+        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries").fetchone()
+    cnt_val = int(row[0] or 0)
+    seq_val = int(row[1] or 0)
+    tail = db.execute("SELECT id FROM journal_entries WHERE seq = ? LIMIT 1", (seq_val,)).fetchone() if seq_val else None
+    tail_id = str(tail[0] or "") if tail else ""
+    return (str(wb.DATA), cnt_val, seq_val, tail_id), cnt_val, seq_val
+
+
+def _get_dataset_meta_cached(
+    db: sqlite3.Connection,
+    *,
+    max_seq: int | None = None,
+    sup_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Return cached append-only metadata (sup_ids, raw_total, eff_total, known_apps, sess_counts, run_counts)."""
+    ckey, cnt_val, seq_val = _dataset_snapshot_key(db, max_seq=max_seq)
+    cached = _DATASET_META_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+    eff_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
+    seq_where = "WHERE seq <= ?" if max_seq is not None else ""
+    seq_binds = (int(max_seq),) if max_seq is not None else ()
+    # Single compact GROUP BY pass gathers known_apps AND session entry counts simultaneously!
+    apps_by_key: dict[str, dict[str, str]] = {}
+    sess_counts: dict[str, int] = {}
+    run_counts: dict[tuple[str, str], int] = {}
+    for r_aid, r_aname, r_sid, r_srun, r_ret, r_cnt in db.execute(
+        f"SELECT app_id, app_name, session_id, scenario_run_id, retracted, COUNT(*) "
+        f"FROM journal_entries {seq_where} GROUP BY app_id, app_name, session_id, scenario_run_id, retracted",
+        seq_binds,
+    ).fetchall():
+        name = str(r_aname or r_aid or "").strip()
+        if name:
+            aid = infer_app_id(name, str(r_aid or ""))
+            akey = aid or name.lower()
+            if akey not in apps_by_key:
+                apps_by_key[akey] = {"id": aid or name, "name": name or aid}
+        sid = str(r_sid or "")
+        if sid and not r_ret:
+            c = int(r_cnt or 0)
+            sess_counts[sid] = sess_counts.get(sid, 0) + c
+            srun = str(r_srun or "").strip()
+            if srun:
+                rk = (sid, srun)
+                run_counts[rk] = run_counts.get(rk, 0) + c
+    sup_in_scope = 0
+    if eff_sup:
+        sup_list = list(eff_sup)
+        for i in range(0, len(sup_list), 500):
+            chunk = sup_list[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            for sr_sid, sr_srun, sr_ret in db.execute(
+                f"SELECT session_id, scenario_run_id, retracted FROM journal_entries "
+                f"WHERE id IN ({ph})" + (" AND +seq <= ?" if max_seq is not None else ""),
+                (*chunk, *((int(max_seq),) if max_seq is not None else ())),
+            ).fetchall():
+                sup_in_scope += 1
+                if sr_ret:
+                    continue
+                sid = str(sr_sid or "")
+                if sid:
+                    sess_counts[sid] = max(0, sess_counts.get(sid, 0) - 1)
+                    srun = str(sr_srun or "").strip()
+                    if srun:
+                        rk = (sid, srun)
+                        run_counts[rk] = max(0, run_counts.get(rk, 0) - 1)
+    known_apps = sorted(apps_by_key.values(), key=lambda a: a["name"].lower())
+    meta = {
+        "sup_ids": eff_sup,
+        "raw_total": cnt_val,
+        "eff_total": max(0, cnt_val - sup_in_scope),
+        "snapshot_max_seq": seq_val,
+        "known_apps": known_apps,
+        "sess_counts": sess_counts,
+        "run_counts": run_counts,
+    }
+    if len(_DATASET_META_CACHE) > 12:
+        _DATASET_META_CACHE.clear()
+    _DATASET_META_CACHE[ckey] = meta
+    return meta
+
+
+def _sessions_from_meta(db: sqlite3.Connection, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    counts = meta["sess_counts"]
+    run_counts = meta["run_counts"]
+    runs_by_sess: dict[str, set[str]] = {}
+    for (sid, srun), cnt in run_counts.items():
+        if cnt > 0:
+            runs_by_sess.setdefault(sid, set()).add(srun)
+    sessions_list: list[dict[str, Any]] = []
+    try:
+        for r in db.execute("SELECT * FROM canvas_recording_sessions ORDER BY started_at DESC").fetchall():
+            d = dict(r)
+            sid = str(d.get("id") or "")
+            sessions_list.append({
+                "id": sid,
+                "name": str(d.get("name") or ""),
+                "status": str(d.get("status") or ""),
+                "started_at": str(d.get("started_at") or ""),
+                "stopped_at": str(d.get("stopped_at") or ""),
+                "dataset_purpose": str(d.get("dataset_purpose") or "actions_exploratory"),
+                "environment_snapshot": _safe_json_loads(d.get("environment_snapshot_json"), {}),
+                "entry_count": counts.get(sid, 0),
+                "run_ids": sorted(runs_by_sess.get(sid, set())),
+            })
+    except sqlite3.Error:
+        pass
+    return sessions_list
+
+
+def _known_apps_sql(db: sqlite3.Connection, *, max_seq: int | None = None) -> list[dict[str, str]]:
+    """Return distinct apps across the entire Journal (via snapshot metadata cache)."""
+    try:
+        return list(_get_dataset_meta_cached(db, max_seq=max_seq)["known_apps"])
+    except sqlite3.Error:
+        return []
+
+
+def _compute_dataset_total_sql(
+    db: sqlite3.Connection,
+    *,
+    record_scope: str = "effective_only",
+    sup_ids: set[str] | None = None,
+    max_seq: int | None = None,
+) -> tuple[int, int]:
+    """Return ``(scope_total_rows, raw_total_rows)`` using SQL without Python hydration."""
+    if max_seq is not None:
+        raw_total = int(db.execute("SELECT COUNT(*) FROM journal_entries WHERE seq <= ?", (int(max_seq),)).fetchone()[0] or 0)
+    else:
+        raw_total = int(db.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0] or 0)
+    if record_scope in ("effective_only", "all_including_tombstones"):
+        eff_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
+        sup_cnt = 0
+        if eff_sup:
+            sup_list = list(eff_sup)
+            for i in range(0, len(sup_list), 500):
+                chunk = sup_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                if max_seq is not None:
+                    sup_cnt += int(
+                        db.execute(
+                            f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +seq <= ?",
+                            (*chunk, int(max_seq)),
+                        ).fetchone()[0]
+                        or 0
+                    )
+                else:
+                    sup_cnt += len(chunk)
+        return max(0, raw_total - sup_cnt), raw_total
+    where_sql, binds, _, _ = journal_query.compile_journal_query(
+        {"record_scope": record_scope, **({"max_seq": max_seq} if max_seq is not None else {})}
+    )
+    from_sql = journal_query.FROM_JOIN_SQL if "t." in where_sql else "FROM journal_entries j"
+    sc_total = int(db.execute(f"SELECT COUNT(*) {from_sql} {where_sql}", binds).fetchone()[0] or 0)
+    return sc_total, raw_total
+
+
+def _compute_summary_and_pnd_sql(
+    db: sqlite3.Connection,
+    *,
+    clauses: list[str],
+    binds: list[Any],
+    sup_ids: set[str],
+    from_sql: str = "FROM journal_entries j",
+    include_pnd: bool = True,
+) -> tuple[dict[str, int], dict[str, list[dict[str, Any]]]]:
+    """Compute exact effective-row summary counters and phone/direction aggregates in SQL."""
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    has_filters = bool(clauses)
+    root_expr = (
+        "CASE WHEN j.entry_kind = 'amendment' "
+        "THEN COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+        "ELSE j.id END"
+    )
+    grp_rows = db.execute(
+        f"""SELECT
+              j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+              j.data_direction, j.app_name, j.app_id,
+              j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind,
+              COUNT(*),
+              MIN(j.started_at),
+              MAX(j.started_at)
+            {from_sql}
+            {where_sql}
+            GROUP BY j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                     j.data_direction, j.app_name, j.app_id,
+                     j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind""",
+        binds,
+    ).fetchall()
+    sum_total = sum_ret = sum_part = sum_fail = sum_conf = sum_unab = sum_unrev = sum_retracted = sum_manual = 0
+    pnd_buckets: dict[tuple[str, ...], list[Any]] = {}
+    for gr in grp_rows:
+        ro, po, ret, ek, cnt = str(gr[7] or ""), str(gr[8] or ""), int(gr[9] or 0), str(gr[10] or ""), int(gr[11] or 0)
+        sum_total += cnt
+        if ro == "returned":
+            sum_ret += cnt
+        if ro == "partial" or po == "partial":
+            sum_part += cnt
+        if ro == "failed" or po == "failed":
+            sum_fail += cnt
+        if po == "confirmed":
+            sum_conf += cnt
+        if po == "unable_to_confirm":
+            sum_unab += cnt
+        if po == "unreviewed":
+            sum_unrev += cnt
+        if ret:
+            sum_retracted += cnt
+        if ek == "manual_activity":
+            sum_manual += cnt
+        if include_pnd:
+            key = (
+                str(gr[0] or ""), str(gr[1] or ""), str(gr[2] or ""), str(gr[3] or ""),
+                str(gr[4] or ""), str(gr[5] or ""), str(gr[6] or ""), ro,
+            )
+            mn, mx = str(gr[12] or ""), str(gr[13] or "")
+            cur = pnd_buckets.get(key)
+            if cur is None:
+                pnd_buckets[key] = [*key, cnt, mn, mx]
+            else:
+                cur[8] += cnt
+                if mn and (not cur[9] or mn < cur[9]):
+                    cur[9] = mn
+                if mx and (not cur[10] or mx > cur[10]):
+                    cur[10] = mx
+
+    if sup_ids:
+        sup_list = list(sup_ids)
+        sup_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+        sup_from = (
+            "FROM journal_entries j LEFT JOIN journal_entry_time_index t ON t.entry_id = j.id"
+            if "t." in sup_where
+            else "FROM journal_entries j"
+        )
+        for i in range(0, len(sup_list), 500):
+            chunk = sup_list[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            for sr in db.execute(
+                f"""SELECT
+                      j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                      j.data_direction, j.app_name, j.app_id,
+                      j.run_outcome, j.practitioner_outcome, j.retracted, j.entry_kind
+                    {sup_from}
+                    WHERE j.id IN ({ph}) {sup_where}""",
+                (*chunk, *binds),
+            ).fetchall():
+                ro, po, ret, ek = str(sr[7] or ""), str(sr[8] or ""), int(sr[9] or 0), str(sr[10] or "")
+                sum_total -= 1
+                if ro == "returned":
+                    sum_ret -= 1
+                if ro == "partial" or po == "partial":
+                    sum_part -= 1
+                if ro == "failed" or po == "failed":
+                    sum_fail -= 1
+                if po == "confirmed":
+                    sum_conf -= 1
+                if po == "unable_to_confirm":
+                    sum_unab -= 1
+                if po == "unreviewed":
+                    sum_unrev -= 1
+                if ret:
+                    sum_retracted -= 1
+                if ek == "manual_activity":
+                    sum_manual -= 1
+                if include_pnd:
+                    key = (
+                        str(sr[0] or ""), str(sr[1] or ""), str(sr[2] or ""), str(sr[3] or ""),
+                        str(sr[4] or ""), str(sr[5] or ""), str(sr[6] or ""), ro,
+                    )
+                    cur = pnd_buckets.get(key)
+                    if cur is not None:
+                        cur[8] -= 1
+
+    # Count active amendments whose root is manual_activity using unary '+' to force PK lookup.
+    manual_amend_cnt = 0
+    am_where = f"AND ({' AND '.join(clauses)})" if clauses else ""
+    am_rows = db.execute(
+        f"""SELECT j.id, {root_expr} AS rid
+            {from_sql}
+            WHERE j.entry_kind = 'amendment' {am_where}""",
+        binds,
+    ).fetchall()
+    eff_am_rids = [str(r[1]) for r in am_rows if str(r[0]) not in sup_ids and r[1]]
+    if eff_am_rids:
+        for i in range(0, len(eff_am_rids), 500):
+            chunk = eff_am_rids[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            manual_amend_cnt += int(
+                db.execute(
+                    f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +entry_kind = 'manual_activity'",
+                    chunk,
+                ).fetchone()[0]
+                or 0
+            )
+
+    if has_filters:
+        amend_cnt = 0
+        if eff_am_rids:
+            eff_am_set = set(eff_am_rids)
+            all_am_links = db.execute(
+                "SELECT a.amends_entry_id, COUNT(*) "
+                "FROM journal_entries a "
+                "WHERE a.entry_kind = 'amendment' AND a.amends_entry_id != '' "
+                "GROUP BY a.amends_entry_id"
+            ).fetchall()
+            amend_cnt = sum(int(r[1]) for r in all_am_links if str(r[0]) in eff_am_set)
+    else:
+        amend_cnt = int(
+            db.execute(
+                "SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id != ''"
+            ).fetchone()[0]
+            or 0
+        )
+
+    summary = {
+        "total": max(0, sum_total),
+        "returned": max(0, sum_ret),
+        "partial": max(0, sum_part),
+        "failed": max(0, sum_fail),
+        "confirmed": max(0, sum_conf),
+        "unable": max(0, sum_unab),
+        "unreviewed": max(0, sum_unrev),
+        "retracted": max(0, sum_retracted),
+        "manual": max(0, sum_manual) + manual_amend_cnt,
+        "amendments": amend_cnt,
+    }
+    if include_pnd:
+        live_pnd = [v for v in pnd_buckets.values() if v[8] > 0]
+        pnd = _phones_and_directions_from_sql_rows(live_pnd)
+    else:
+        pnd = {"phones": [], "directions": []}
+    return summary, pnd
+
+
+def count_entries(
+    *,
+    record_scope: str = "effective_only",
+    include_system_audit: bool = True,
+    include_retracted: bool = True,
+    include_archived_epochs: bool = True,
+    max_seq: int | None = None,
+) -> int:
+    """Count Journal entries in SQL without hydrating rows in Python."""
+    norm_scope = str(record_scope or "effective_only").strip()
+    if norm_scope not in journal_query.RECORD_SCOPES:
+        norm_scope = "effective_only"
+    with wb.transaction() as db:
+        ensure_schema(db)
+        if include_system_audit and include_retracted and include_archived_epochs:
+            sc_total, _ = _compute_dataset_total_sql(db, record_scope=norm_scope, max_seq=max_seq)
+            return sc_total
+        params_in: dict[str, Any] = {
+            "record_scope": norm_scope,
+            "include_system_audit": bool(include_system_audit),
+            "include_retracted": bool(include_retracted),
+        }
+        if max_seq is not None:
+            params_in["max_seq"] = int(max_seq)
+        if not include_archived_epochs:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                if ep_ids:
+                    params_in["active_epoch_ids"] = ep_ids
+            except sqlite3.Error:
+                pass
+        where_sql, binds, _, _ = journal_query.compile_journal_query(params_in)
+        from_sql = journal_query.FROM_JOIN_SQL if "t." in where_sql else "FROM journal_entries j"
+        return int(db.execute(f"SELECT COUNT(*) {from_sql} {where_sql}", binds).fetchone()[0] or 0)
+
+
 def list_entries(
     *,
     device_id: str = "",
@@ -2583,14 +4588,24 @@ def list_entries(
     scenario_run_id: str = "",
     scenario_run_ids: list[str] | None = None,
     session_id: str = "",
+    app_id: str = "",
+    app_ids: list[str] | None = None,
     from_iso: str = "",
     to_iso: str = "",
     outcome: str = "",
+    outcomes: list[str] | None = None,
+    triage: str = "",
+    evidence_mode: str = "",
+    col_filters: dict[str, Any] | None = None,
     entry_kind: str = "",
     search: str = "",
     include_amendments: bool = False,
     entry_ids: list[str] | None = None,
     limit: int = 500,
+    offset: int = 0,
+    sort_col: str = "",
+    sort_dir: str = "",
+    max_seq: int | None = None,
     include_system_audit: bool = True,
     include_retracted: bool = True,
     include_archived_epochs: bool = True,
@@ -2607,13 +4622,430 @@ def list_entries(
     if norm_sort not in {"physical", "causal"}:
         norm_sort = "physical"
     where_expr = str(where_clause or "").strip()
+    norm_offset = max(0, int(offset or 0))
+    norm_max_seq = max(0, int(max_seq)) if max_seq not in (None, "") else None
+
+    from_dt = _parse_iso(from_iso) if from_iso else None
+    to_dt = _parse_iso(to_iso) if to_iso else None
+    id_filter = {str(x).strip() for x in entry_ids if str(x).strip()} if entry_ids is not None else None
+    dev_id_filter: set[str] | None = None
+    if device_ids:
+        cleaned_devs = {str(x).strip() for x in device_ids if str(x).strip()}
+        if cleaned_devs:
+            dev_id_filter = cleaned_devs
+    if device_id:
+        dev_id_filter = (dev_id_filter or set()) | {str(device_id).strip()}
+    srun_id_filter: set[str] | None = None
+    if scenario_run_ids:
+        cleaned_sruns = {str(x).strip() for x in scenario_run_ids if str(x).strip()}
+        if cleaned_sruns:
+            srun_id_filter = cleaned_sruns
+    if scenario_run_id:
+        srun_id_filter = (srun_id_filter or set()) | {str(scenario_run_id).strip()}
+    app_filter: set[str] = set()
+    if app_ids:
+        app_filter.update(str(x).strip().lower() for x in app_ids if str(x).strip())
+    if app_id and str(app_id).strip():
+        app_filter.add(str(app_id).strip().lower())
+    out_filter_set: set[str] = set()
+    if outcomes:
+        out_filter_set.update(str(x).strip().lower() for x in outcomes if str(x).strip())
+    out_filter = str(outcome or "").strip().lower()
+    if out_filter:
+        out_filter_set.add(out_filter)
+    triage_key = str(triage or "").strip().lower()
+    ev_mode = str(evidence_mode or "").strip().lower()
+    if has_screenshot:
+        ev_mode = "screenshot"
+    cf_dict = col_filters if isinstance(col_filters, dict) else {}
+    q = str(search or "").strip().lower()
+    kind_filter = str(entry_kind or "").strip().lower()
+    origin_filter = str(origin_class or "").strip().lower()
+    norm_sort_col = str(sort_col or "").strip().lower()
+    norm_sort_dir = "ASC" if str(sort_dir or "").strip().lower() == "asc" else "DESC"
+    sort_sql_expr = _ALLOWED_LIST_SORT_COLS.get(norm_sort_col, "j.started_at")
+    if not norm_sort_col:
+        norm_sort_dir = "DESC"
+
+    # Fast SQL-driven path for bounded physical pages (including include_system_audit=False,
+    # date bounds, offset pagination, and all server-side toolbar/column filters).
+    can_use_sql_fast_path = (
+        bool(limit and limit > 0)
+        and norm_sort == "physical"
+        and not include_amendments
+        and norm_scope in ("effective_only", "all_including_tombstones")
+        and not where_expr
+        and not kind_filter
+        and id_filter is None
+        and not bool(cf_dict.get("clock_skew_only"))
+    )
+
+    if can_use_sql_fast_path:
+        with wb.transaction() as db:
+            ensure_schema(db)
+            devices_list, display_map, short_map = _build_device_display_maps(db)
+            clock_map = _build_device_clock_map(db)
+            meta = _get_dataset_meta_cached(db, max_seq=norm_max_seq)
+            snapshot_max_seq = norm_max_seq if norm_max_seq is not None else int(meta["snapshot_max_seq"])
+            sup_ids = meta["sup_ids"]
+            known_apps = list(meta["known_apps"])
+            if norm_scope in ("effective_only", "all_including_tombstones"):
+                scope_total_rows, raw_total_rows = int(meta["eff_total"]), int(meta["raw_total"])
+            else:
+                scope_total_rows, raw_total_rows = _compute_dataset_total_sql(
+                    db,
+                    record_scope=norm_scope,
+                    sup_ids=sup_ids,
+                    max_seq=norm_max_seq,
+                )
+
+            clauses: list[str] = []
+            binds: list[Any] = []
+            needs_time_join = False
+            if norm_max_seq is not None:
+                clauses.append("j.seq <= ?")
+                binds.append(norm_max_seq)
+            if not include_retracted and norm_scope != "all_including_tombstones":
+                clauses.append("j.retracted = 0")
+            if not include_system_audit:
+                clauses.append(journal_query.system_audit_exclusion_sql("j"))
+            if not include_archived_epochs:
+                try:
+                    ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                    active_ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                    if active_ep_ids:
+                        ph = ",".join("?" for _ in active_ep_ids)
+                        clauses.append(f"(j.device_epoch_id = '' OR j.device_epoch_id IN ({ph}))")
+                        binds.extend(active_ep_ids)
+                except sqlite3.Error:
+                    pass
+            if from_dt or to_dt:
+                journal_query.sync_time_index(db)
+                needs_time_join = True
+                if from_dt:
+                    clauses.append("t.occurred_at_us >= ?")
+                    binds.append(journal_query.parse_iso_to_utc_us(from_dt.isoformat()))
+                if to_dt:
+                    clauses.append("t.occurred_at_us <= ?")
+                    binds.append(journal_query.parse_iso_to_utc_us(to_dt.isoformat()))
+            if origin_filter:
+                clauses.append("LOWER(j.origin_class) = ?")
+                binds.append(origin_filter)
+            if ev_mode == "screenshot":
+                clauses.append(journal_query.VIRTUAL_BOOL_SQL["has_screenshot"])
+            elif ev_mode == "any":
+                clauses.append("(j.evidence_refs_json != '' AND j.evidence_refs_json != '[]')")
+            elif ev_mode == "none":
+                clauses.append("(j.evidence_refs_json = '' OR j.evidence_refs_json = '[]')")
+            if dev_id_filter is not None:
+                dev_list = sorted(dev_id_filter)
+                ph = ",".join("?" for _ in dev_list)
+                clauses.append(
+                    f"(j.device_id IN ({ph}) OR j.counterparty_device_id IN ({ph}) "
+                    f"OR (j.entry_kind = 'amendment' AND EXISTS ("
+                    f"SELECT 1 FROM journal_entries r "
+                    f"WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                    f"AND r.counterparty_device_id IN ({ph}))))"
+                )
+                binds.extend(dev_list)
+                binds.extend(dev_list)
+                binds.extend(dev_list)
+            if app_filter:
+                app_list = sorted(app_filter)
+                ph = ",".join("?" for _ in app_list)
+                clauses.append(f"(LOWER(j.app_id) IN ({ph}) OR LOWER(j.app_name) IN ({ph}))")
+                binds.extend(app_list)
+                binds.extend(app_list)
+            if srun_id_filter is not None:
+                sr_list = sorted(srun_id_filter)
+                ph = ",".join("?" for _ in sr_list)
+                clauses.append(f"j.scenario_run_id IN ({ph})")
+                binds.extend(sr_list)
+            if session_id:
+                clauses.append(
+                    "(j.session_id = ? OR (j.entry_kind = 'amendment' AND EXISTS ("
+                    "SELECT 1 FROM journal_entries r "
+                    "WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                    "AND r.session_id = ?"
+                    ")))"
+                )
+                binds.extend([session_id, session_id])
+            if out_filter_set:
+                out_list = sorted(out_filter_set)
+                ph = ",".join("?" for _ in out_list)
+                exec_sql, exec_binds = journal_query.exec_state_sql_clause(out_list, "j")
+                clauses.append(f"(LOWER(j.practitioner_outcome) IN ({ph}) OR LOWER(j.run_outcome) IN ({ph}) OR {exec_sql})")
+                binds.extend(out_list)
+                binds.extend(out_list)
+                binds.extend(exec_binds)
+            if triage_key:
+                if triage_key == "confirmed":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'confirmed'")
+                elif triage_key == "partial":
+                    clauses.append("(LOWER(j.practitioner_outcome) = 'partial' OR LOWER(j.run_outcome) = 'partial')")
+                elif triage_key == "failed":
+                    clauses.append("(LOWER(j.practitioner_outcome) = 'failed' OR LOWER(j.run_outcome) = 'failed')")
+                elif triage_key == "unable":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'unable_to_confirm'")
+                elif triage_key == "unreviewed":
+                    clauses.append("LOWER(j.practitioner_outcome) = 'unreviewed'")
+                elif triage_key == "manual":
+                    clauses.append(
+                        "(j.entry_kind = 'manual_activity' OR (j.entry_kind = 'amendment' AND EXISTS ("
+                        "SELECT 1 FROM journal_entries r WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                        "AND +r.entry_kind = 'manual_activity')))"
+                    )
+                elif triage_key == "amendments":
+                    clauses.append("(j.entry_kind = 'amendment' OR j.revision_n > 1)")
+                elif triage_key == "retracted":
+                    clauses.append("j.retracted = 1")
+            if cf_dict:
+                if cf_dict.get("hide_skipped"):
+                    clauses.append("LOWER(COALESCE(j.run_outcome, '')) NOT IN ('skipped', 'not executed', 'not_executed', 'cancelled')")
+                cf_exec = [str(x).strip().lower() for x in (cf_dict.get("exec_states") or []) if str(x).strip()]
+                if cf_exec:
+                    ex_sql, ex_binds = journal_query.exec_state_sql_clause(cf_exec, "j")
+                    if ex_sql:
+                        clauses.append(ex_sql)
+                        binds.extend(ex_binds)
+                cf_verd = [str(x).strip().lower() for x in (cf_dict.get("verdicts") or []) if str(x).strip()]
+                if cf_verd:
+                    ph = ",".join("?" for _ in cf_verd)
+                    clauses.append(f"LOWER(j.practitioner_outcome) IN ({ph})")
+                    binds.extend(cf_verd)
+                cf_ev = str(cf_dict.get("evidence_mode") or "").strip().lower()
+                if cf_ev and not ev_mode:
+                    if cf_ev == "screenshot":
+                        clauses.append(journal_query.VIRTUAL_BOOL_SQL["has_screenshot"])
+                    elif cf_ev == "any":
+                        clauses.append("(j.evidence_refs_json != '' AND j.evidence_refs_json != '[]')")
+                    elif cf_ev == "none":
+                        clauses.append("(j.evidence_refs_json = '' OR j.evidence_refs_json = '[]')")
+                cf_id = str(cf_dict.get("id") or "").strip().lower()
+                if cf_id:
+                    esc_id = journal_query._escape_like_literal(cf_id)
+                    clauses.append("(LOWER(j.id) LIKE ? ESCAPE '\\' OR LOWER(printf('jrn-%04d', j.seq)) LIKE ? ESCAPE '\\')")
+                    binds.extend([f"%{esc_id}%", f"%{esc_id}%"])
+                cf_act = str(cf_dict.get("activity") or "").strip().lower()
+                if cf_act:
+                    pat_act = f"%{journal_query._escape_like_literal(cf_act)}%"
+                    act_cols = ("j.action_label", "j.intended_activity", "j.action_id", "j.session_name", "j.scenario_name", "j.parameters_json")
+                    clauses.append("(" + " OR ".join(f"LOWER(COALESCE({c}, '')) LIKE ? ESCAPE '\\'" for c in act_cols) + ")")
+                    binds.extend([pat_act] * len(act_cols))
+                cf_notes = str(cf_dict.get("notes") or "").strip().lower()
+                if cf_notes:
+                    pat_n = f"%{journal_query._escape_like_literal(cf_notes)}%"
+                    clauses.append("LOWER(COALESCE(j.practitioner_note, '')) LIKE ? ESCAPE '\\'")
+                    binds.append(pat_n)
+            if q:
+                escaped_q = journal_query._escape_like_literal(q)
+                pat = f"%{escaped_q}%"
+                search_cols = (
+                    "j.id",
+                    "j.device_label",
+                    "j.scenario_name",
+                    "j.app_name",
+                    "j.app_package",
+                    "j.action_label",
+                    "j.intended_activity",
+                    "j.practitioner_note",
+                    "j.amendment_reason",
+                    "j.session_name",
+                    "j.expected_artifact",
+                    "j.media_descriptor",
+                    "j.parameters_json",
+                )
+                ors = " OR ".join(f"LOWER(COALESCE({col}, '')) LIKE ? ESCAPE '\\'" for col in search_cols)
+                clauses.append(f"({ors})")
+                binds.extend([pat] * len(search_cols))
+
+            from_sql = (
+                "FROM journal_entries j LEFT JOIN journal_entry_time_index t ON t.entry_id = j.id"
+                if needs_time_join
+                else "FROM journal_entries j"
+            )
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            root_expr = (
+                "CASE WHEN j.entry_kind = 'amendment' "
+                "THEN COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id) "
+                "ELSE j.id END"
+            )
+            if sort_sql_expr == "j.id":
+                order_sql = f"ORDER BY j.id {norm_sort_dir}, j.seq DESC"
+            elif sort_sql_expr == "j.seq":
+                order_sql = f"ORDER BY j.seq {norm_sort_dir}, j.id ASC"
+            else:
+                order_sql = f"ORDER BY {sort_sql_expr} {norm_sort_dir}, j.seq DESC, j.id ASC"
+
+            if q:
+                # Single scan for search queries so LIKE runs once instead of multiple times.
+                raw_matches = db.execute(
+                    f"""SELECT j.id, {root_expr} AS rid, j.entry_kind,
+                               j.device_id, j.device_label, j.counterparty_device_id, j.counterparty_device_label,
+                               j.data_direction, j.app_name, j.app_id,
+                               j.run_outcome, j.practitioner_outcome, j.retracted,
+                               COALESCE(NULLIF(j.started_at, ''), j.recorded_at) AS ts, j.seq
+                        {from_sql}
+                        {where_sql}
+                        {order_sql}""",
+                    binds,
+                ).fetchall()
+                eff_matches = [r for r in raw_matches if str(r[0]) not in sup_ids]
+                top_root_ids = [str(r[1]) for r in eff_matches[norm_offset : norm_offset + int(limit)] if r[1]]
+                matched_rids = [str(r[1]) for r in eff_matches if r[1]]
+                amend_rids = [str(r[1]) for r in eff_matches if r[2] == "amendment" and r[1]]
+                manual_amend_cnt = 0
+                if amend_rids:
+                    for i in range(0, len(amend_rids), 500):
+                        chunk = amend_rids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        manual_amend_cnt += int(
+                            db.execute(
+                                f"SELECT COUNT(*) FROM journal_entries WHERE id IN ({ph}) AND +entry_kind = 'manual_activity'",
+                                chunk,
+                            ).fetchone()[0]
+                            or 0
+                        )
+                amend_cnt = 0
+                if matched_rids:
+                    for i in range(0, len(matched_rids), 500):
+                        chunk = matched_rids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        amend_cnt += int(
+                            db.execute(
+                                f"SELECT COUNT(*) FROM journal_entries WHERE entry_kind = 'amendment' AND amends_entry_id IN ({ph})",
+                                chunk,
+                            ).fetchone()[0]
+                            or 0
+                        )
+                summary = {
+                    "total": len(eff_matches),
+                    "returned": sum(1 for r in eff_matches if r[10] == "returned"),
+                    "partial": sum(1 for r in eff_matches if r[10] == "partial" or r[11] == "partial"),
+                    "failed": sum(1 for r in eff_matches if r[10] == "failed" or r[11] == "failed"),
+                    "confirmed": sum(1 for r in eff_matches if r[11] == "confirmed"),
+                    "unable": sum(1 for r in eff_matches if r[11] == "unable_to_confirm"),
+                    "unreviewed": sum(1 for r in eff_matches if r[11] == "unreviewed"),
+                    "retracted": sum(1 for r in eff_matches if r[12]),
+                    "manual": sum(1 for r in eff_matches if r[2] == "manual_activity") + manual_amend_cnt,
+                    "amendments": amend_cnt,
+                }
+                pnd_map: dict[tuple[str, ...], list[Any]] = {}
+                for r in eff_matches:
+                    key = (
+                        str(r[3] or ""), str(r[4] or ""), str(r[5] or ""), str(r[6] or ""),
+                        str(r[7] or ""), str(r[8] or ""), str(r[9] or ""), str(r[10] or ""),
+                    )
+                    ts_val = str(r[13] or "")
+                    cur = pnd_map.get(key)
+                    if cur is None:
+                        pnd_map[key] = [*key, 1, ts_val, ts_val]
+                    else:
+                        cur[8] += 1
+                        if ts_val and (not cur[9] or ts_val < cur[9]):
+                            cur[9] = ts_val
+                        if ts_val and (not cur[10] or ts_val > cur[10]):
+                            cur[10] = ts_val
+                pnd = _phones_and_directions_from_sql_rows(list(pnd_map.values()))
+            else:
+                # Reverse/forward ordered scan for exact effective page window (skipping `norm_offset` effective rows).
+                top_root_ids = []
+                eff_skipped = 0
+                target_needed = int(limit)
+                batch_limit = max((norm_offset + target_needed) if norm_offset > 0 else target_needed * 2, 200)
+                offset_scan = 0
+                while len(top_root_ids) < target_needed:
+                    batch = db.execute(
+                        f"""SELECT j.id, {root_expr} AS rid
+                            {from_sql}
+                            {where_sql}
+                            {order_sql}
+                            LIMIT ? OFFSET ?""",
+                        (*binds, batch_limit, offset_scan),
+                    ).fetchall()
+                    if not batch:
+                        break
+                    for bid, brid in batch:
+                        if str(bid) not in sup_ids and brid:
+                            if eff_skipped < norm_offset:
+                                eff_skipped += 1
+                                continue
+                            top_root_ids.append(str(brid))
+                            if len(top_root_ids) >= target_needed:
+                                break
+                    if len(batch) < batch_limit:
+                        break
+                    offset_scan += batch_limit
+                    batch_limit = max(target_needed * 2, 500)
+
+                summary, pnd = _compute_summary_and_pnd_sql(
+                    db,
+                    clauses=clauses,
+                    binds=binds,
+                    sup_ids=sup_ids,
+                    from_sql=from_sql,
+                    include_pnd=True,
+                )
+
+            lineage_rows = _fetch_lineages(db, top_root_ids)
+            rel_rows = _fetch_relationships_for_roots(db, top_root_ids)
+            sessions_list = _sessions_from_meta(db, meta)
+            step_lookup = _build_run_step_lookup(db, lineage_rows)
+
+        hydrated_page = _hydrate_with_amendments(
+            lineage_rows,
+            relationships=rel_rows,
+            device_display_map=display_map,
+            device_short_map=short_map,
+        )
+        timeline = analyze_causal_timeline(hydrated_page, rel_rows)
+        _annotate_discrepancies(hydrated_page, timeline["discrepancies"])
+        _annotate_device_clock(hydrated_page, clock_map)
+        _annotate_provenance_dimensions(hydrated_page, _device_env_map_from_known_devices(devices_list))
+        _annotate_run_step_linkage(hydrated_page, step_lookup)
+        order_pos = {rid: idx for idx, rid in enumerate(top_root_ids)}
+        hydrated_page.sort(key=lambda r: order_pos.get(r["id"], len(order_pos)))
+        page_entries = hydrated_page[: int(limit)]
+        return {
+            "entries": page_entries,
+            "summary": summary,
+            "filtered_total": summary["total"],
+            "total_rows": scope_total_rows,
+            "raw_total_rows": raw_total_rows,
+            "pagination": {
+                "offset": norm_offset,
+                "limit": int(limit),
+                "returned": len(page_entries),
+                "filtered_total": summary["total"],
+                "total_rows": scope_total_rows,
+                "raw_total_rows": raw_total_rows,
+                "has_more": (norm_offset + len(page_entries)) < summary["total"],
+                "snapshot_max_seq": snapshot_max_seq,
+            },
+            "phones": pnd["phones"],
+            "directions": pnd["directions"],
+            "known_devices": devices_list,
+            "known_sessions": sessions_list,
+            "known_apps": known_apps,
+            "clock_discrepancies": timeline["discrepancies"],
+        }
 
     with wb.transaction() as db:
         ensure_schema(db)
-        rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
+        snapshot_max_seq = (
+            norm_max_seq
+            if norm_max_seq is not None
+            else int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM journal_entries").fetchone()[0] or 0)
+        )
+        if norm_max_seq is not None:
+            rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries WHERE seq <= ? ORDER BY seq ASC", (norm_max_seq,)).fetchall()]
+        else:
+            rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
         rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
+        known_apps = _known_apps_sql(db, max_seq=snapshot_max_seq)
+        scope_total_rows, raw_total_rows = _compute_dataset_total_sql(db, record_scope=norm_scope, max_seq=norm_max_seq)
         where_root_ids: set[str] | None = None
         if where_expr or norm_scope not in ("effective_only", "all_including_tombstones"):
             q_res = journal_query.run_journal_query(
@@ -2621,7 +5053,8 @@ def list_entries(
                 {
                     "where_clause": where_expr,
                     "record_scope": norm_scope,
-                    "limit": 2000,
+                    "limit": 0,
+                    **({"max_seq": norm_max_seq} if norm_max_seq is not None else {}),
                 },
             )
             where_root_ids = {
@@ -2643,35 +5076,17 @@ def list_entries(
                 active_epoch_ids = None
         sessions_list = _enrich_sessions(db, hydrated)
 
-    from_dt = _parse_iso(from_iso) if from_iso else None
-    to_dt = _parse_iso(to_iso) if to_iso else None
-    id_filter = {str(x).strip() for x in entry_ids if str(x).strip()} if entry_ids is not None else None
-    dev_id_filter: set[str] | None = None
-    if device_ids:
-        cleaned_devs = {str(x).strip() for x in device_ids if str(x).strip()}
-        if cleaned_devs:
-            dev_id_filter = cleaned_devs
-    if device_id:
-        dev_id_filter = (dev_id_filter or set()) | {str(device_id).strip()}
-    srun_id_filter: set[str] | None = None
-    if scenario_run_ids:
-        cleaned_sruns = {str(x).strip() for x in scenario_run_ids if str(x).strip()}
-        if cleaned_sruns:
-            srun_id_filter = cleaned_sruns
-    if scenario_run_id:
-        srun_id_filter = (srun_id_filter or set()) | {str(scenario_run_id).strip()}
-    q = str(search or "").strip().lower()
-    out_filter = str(outcome or "").strip().lower()
-    kind_filter = str(entry_kind or "").strip().lower()
-    origin_filter = str(origin_class or "").strip().lower()
-
-    snode_pairs = {
-        (str(it.get("scenario_run_id") or ""), str(it.get("node_id") or ""))
-        for it in hydrated
-        if str(it.get("source_key") or "").startswith("snode:")
-        and it.get("scenario_run_id")
-        and it.get("node_id")
-    }
+    snode_pairs = (
+        {
+            (str(it.get("scenario_run_id") or ""), str(it.get("node_id") or ""))
+            for it in hydrated
+            if str(it.get("source_key") or "").startswith("snode:")
+            and it.get("scenario_run_id")
+            and it.get("node_id")
+        }
+        if not include_system_audit
+        else set()
+    )
     filtered: list[dict[str, Any]] = []
     for item in hydrated:
         if where_root_ids is not None and item["id"] not in where_root_ids:
@@ -2701,22 +5116,60 @@ def list_entries(
                 continue
         if origin_filter and str(item.get("effective_origin_class") or "").lower() != origin_filter:
             continue
-        if has_screenshot and not _has_screenshot_ref(item):
+        if ev_mode == "screenshot" and not _has_screenshot_ref(item):
+            continue
+        if ev_mode == "any" and not (item.get("evidence_refs") or []):
+            continue
+        if ev_mode == "none" and (item.get("evidence_refs") or []):
             continue
         if id_filter is not None and item["id"] not in id_filter:
             continue
         if dev_id_filter is not None and item["device_id"] not in dev_id_filter and item["counterparty_device_id"] not in dev_id_filter:
             continue
+        if app_filter:
+            e_aid = str(item.get("app_id") or "").lower()
+            e_an = str(item.get("app_name") or "").lower()
+            if e_aid not in app_filter and e_an not in app_filter:
+                continue
         if srun_id_filter is not None and item["scenario_run_id"] not in srun_id_filter:
             continue
         if session_id and item.get("effective_session_id") != session_id and item["session_id"] != session_id:
             continue
         if kind_filter and item["entry_kind"] != kind_filter:
             continue
-        if out_filter:
+        if out_filter_set:
             eff_p = str(item.get("effective_practitioner_outcome") or "unreviewed").lower()
             ro = str(item.get("run_outcome") or "").lower()
-            if out_filter != eff_p and out_filter != ro:
+            if eff_p not in out_filter_set and ro not in out_filter_set:
+                continue
+        if triage_key:
+            eff_p = str(item.get("effective_practitioner_outcome") or "unreviewed").lower()
+            ro = str(item.get("run_outcome") or "").lower()
+            if triage_key == "confirmed" and eff_p != "confirmed":
+                continue
+            if triage_key == "partial" and eff_p != "partial" and ro != "partial":
+                continue
+            if triage_key == "failed" and eff_p != "failed" and ro != "failed":
+                continue
+            if triage_key == "unable" and eff_p != "unable_to_confirm":
+                continue
+            if triage_key == "unreviewed" and eff_p != "unreviewed":
+                continue
+            if triage_key == "manual" and item.get("entry_kind") != "manual_activity":
+                continue
+            if triage_key == "amendments" and int(item.get("amendment_count") or 0) <= 0 and item.get("entry_kind") != "amendment":
+                continue
+            if triage_key == "retracted" and not item.get("effective_retracted"):
+                continue
+        if cf_dict:
+            ro_low = str(item.get("run_outcome") or "").lower()
+            if cf_dict.get("hide_skipped") and ro_low in {"skipped", "not executed", "not_executed", "cancelled"}:
+                continue
+            cf_verd = {str(x).strip().lower() for x in (cf_dict.get("verdicts") or []) if str(x).strip()}
+            if cf_verd and str(item.get("effective_practitioner_outcome") or "unreviewed").lower() not in cf_verd:
+                continue
+            cf_notes = str(cf_dict.get("notes") or "").strip().lower()
+            if cf_notes and cf_notes not in str(item.get("effective_note") or "").lower():
                 continue
         if from_dt or to_dt:
             item_dt = _parse_iso(item.get("started_at") or item.get("recorded_at"))
@@ -2728,13 +5181,16 @@ def list_entries(
                 continue
         if q:
             hay = " ".join([
+                str(item.get("id") or ""),
                 item.get("device_label", ""),
                 item.get("device_display_label", ""),
                 item.get("scenario_name", ""),
                 item.get("app_name", ""),
+                item.get("app_package", ""),
                 item.get("effective_action_label", ""),
                 item.get("effective_intended_activity", ""),
                 item.get("effective_note", ""),
+                item.get("amendment_reason", ""),
                 item.get("effective_session_name", ""),
                 item.get("session_name", ""),
                 item.get("effective_expected_artifact", ""),
@@ -2745,18 +5201,29 @@ def list_entries(
                 continue
         filtered.append(item)
 
-    timeline = analyze_causal_timeline(filtered, rel_rows)
-    _annotate_discrepancies(filtered, timeline["discrepancies"])
+    if rel_rows:
+        timeline = analyze_causal_timeline(filtered, rel_rows)
+        _annotate_discrepancies(filtered, timeline["discrepancies"])
+        disc_list = timeline["discrepancies"]
+    else:
+        timeline = {"causal_topological_order": [], "discrepancies": []}
+        disc_list = []
     _annotate_device_clock(filtered, clock_map)
+    _annotate_provenance_dimensions(filtered, _device_env_map_from_known_devices(devices_list))
+    with wb.transaction() as db:
+        step_lookup = _build_run_step_lookup(db, filtered)
+    _annotate_run_step_linkage(filtered, step_lookup)
+    if cf_dict.get("clock_skew_only"):
+        filtered = [e for e in filtered if e.get("clock_discrepancy")]
 
-    if norm_sort == "causal":
+    if norm_sort == "causal" and rel_rows:
         order_idx = {rid: idx for idx, rid in enumerate(timeline["causal_topological_order"])}
         filtered.sort(key=lambda r: order_idx.get(r["id"], len(order_idx)))
     else:
-        filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0), reverse=True)
+        filtered.sort(key=lambda r: (r.get("started_at") or r.get("recorded_at") or "", r.get("seq") or 0, r.get("id") or ""), reverse=True)
 
     total_matching = len(filtered)
-    sliced = filtered[: int(limit)] if (limit and limit > 0) else filtered
+    sliced = filtered[norm_offset : norm_offset + int(limit)] if (limit and limit > 0) else filtered
 
     summary = {
         "total": total_matching,
@@ -2774,10 +5241,24 @@ def list_entries(
     result: dict[str, Any] = {
         "entries": sliced,
         "summary": summary,
+        "filtered_total": total_matching,
+        "total_rows": scope_total_rows,
+        "raw_total_rows": raw_total_rows,
+        "pagination": {
+            "offset": norm_offset,
+            "limit": int(limit),
+            "returned": len(sliced),
+            "filtered_total": total_matching,
+            "total_rows": scope_total_rows,
+            "raw_total_rows": raw_total_rows,
+            "has_more": (norm_offset + len(sliced)) < total_matching if (limit and limit > 0) else False,
+            "snapshot_max_seq": snapshot_max_seq,
+        },
         "phones": pnd["phones"],
         "directions": pnd["directions"],
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+        "known_apps": known_apps,
         "clock_discrepancies": timeline["discrepancies"],
     }
     if include_amendments:
@@ -2794,21 +5275,73 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     if sort_mode not in {"physical", "causal"}:
         sort_mode = "physical"
 
+    q_params = dict(body)
     with wb.transaction() as db:
         ensure_schema(db)
-        q_res = journal_query.run_journal_query(db, body)
-        all_rows = [_row_to_dict(r) for r in db.execute("SELECT * FROM journal_entries ORDER BY seq ASC").fetchall()]
-        rel_rows = [dict(r) for r in db.execute("SELECT * FROM journal_relationships ORDER BY created_at ASC").fetchall()]
+        if q_params.get("include_archived_epochs") is False:
+            try:
+                ep_rows = db.execute("SELECT id FROM device_epochs WHERE is_active = 1").fetchall()
+                ep_ids = [str(r[0]) for r in ep_rows if r[0]]
+                if ep_ids:
+                    q_params["active_epoch_ids"] = ep_ids
+            except sqlite3.Error:
+                pass
+        q_res = journal_query.run_journal_query(db, q_params)
+        matched_root_ids = list(dict.fromkeys(
+            str(r.get("root_entry_id") or r.get("amends_entry_id") or r["id"])
+            for r in q_res["rows"]
+        ))
+        lineage_rows = _fetch_lineages(db, matched_root_ids)
+        rel_rows = _fetch_relationships_for_roots(db, matched_root_ids)
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
+        step_lookup = _build_run_step_lookup(db, lineage_rows)
         hydrated_all = _hydrate_with_amendments(
-            all_rows,
+            lineage_rows,
             relationships=rel_rows,
             device_display_map=display_map,
             device_short_map=short_map,
         )
         hydrated_by_root = {item["id"]: item for item in hydrated_all}
-        sessions_list = _enrich_sessions(db, hydrated_all)
+        meta = _get_dataset_meta_cached(
+            db,
+            max_seq=q_res["snapshot_max_seq"] if q_params.get("max_seq") not in (None, "") else None,
+        )
+        sessions_list = _sessions_from_meta(db, meta)
+        known_apps = list(meta["known_apps"])
+        # Compute full server-side summary across ALL matching rows (not just the loaded page!).
+        w_sql, w_binds, _, _ = journal_query.compile_journal_query(q_params)
+        sum_from = journal_query.FROM_JOIN_SQL if "t." in w_sql else "FROM journal_entries j"
+        sum_row = db.execute(
+            f"""SELECT
+                  COUNT(*),
+                  SUM(CASE WHEN j.run_outcome = 'returned' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.run_outcome = 'partial' OR j.practitioner_outcome = 'partial' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.run_outcome = 'failed' OR j.practitioner_outcome = 'failed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'confirmed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'unable_to_confirm' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.practitioner_outcome = 'unreviewed' THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.retracted = 1 THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.entry_kind = 'manual_activity' OR (j.entry_kind = 'amendment' AND EXISTS (
+                      SELECT 1 FROM journal_entries r
+                      WHERE r.id = COALESCE(NULLIF(j.root_entry_id, ''), NULLIF(j.amends_entry_id, ''), j.id)
+                      AND +r.entry_kind = 'manual_activity')) THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN j.entry_kind = 'amendment' THEN CASE WHEN j.revision_n > 1 THEN j.revision_n - 1 ELSE 1 END ELSE 0 END)
+                {sum_from} {w_sql}""",
+            w_binds,
+        ).fetchone()
+        server_summary = {
+            "total": int(sum_row[0] or 0),
+            "returned": int(sum_row[1] or 0),
+            "partial": int(sum_row[2] or 0),
+            "failed": int(sum_row[3] or 0),
+            "confirmed": int(sum_row[4] or 0),
+            "unable": int(sum_row[5] or 0),
+            "unreviewed": int(sum_row[6] or 0),
+            "retracted": int(sum_row[7] or 0),
+            "manual": int(sum_row[8] or 0),
+            "amendments": int(sum_row[9] or 0),
+        }
 
     rows_out: list[dict[str, Any]] = []
     matched_roots: dict[str, dict[str, Any]] = {}
@@ -2819,7 +5352,15 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         did = str(r.get("device_id") or "")
         r["app_id"] = infer_app_id(str(r.get("app_name") or ""), str(r.get("app_id") or ""))
         r["device_short_id"] = short_map.get(did) or _short_device_id(did)
-        r["device_display_label"] = display_map.get(did) or str(r.get("device_label") or did or "")
+        snap = r.get("device_snapshot") if isinstance(r.get("device_snapshot"), dict) else None
+        if snap is not None and (snap.get("alias") or snap.get("model")):
+            snap_label = str(snap.get("alias") or snap.get("model") or "").strip()
+            r["device_label"] = snap_label
+            r["device_display_label"] = snap_label
+            r["device_snapshot_used"] = True
+        else:
+            r["device_display_label"] = display_map.get(did) or str(r.get("device_label") or did or "")
+            r["device_snapshot_used"] = False
         if hyd is not None:
             matched_roots[root_id] = hyd
             for eff_key in (
@@ -2852,6 +5393,8 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     timeline = analyze_causal_timeline(matched_list, rel_rows)
     _annotate_discrepancies(matched_list, timeline["discrepancies"])
     _annotate_device_clock(rows_out, clock_map)
+    _annotate_provenance_dimensions(rows_out, _device_env_map_from_known_devices(devices_list))
+    _annotate_run_step_linkage(rows_out, step_lookup)
     disc_by_root: dict[str, dict[str, Any]] = {}
     for disc in timeline["discrepancies"]:
         disc_by_root.setdefault(str(disc["earlier_root_id"]), disc)
@@ -2867,11 +5410,26 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     if body.get("record_history", True) and q_res["preview"] != "<none>":
         record_query_history(body, q_res["preview"])
 
+    q_offset = int(q_res["offset"])
+    q_limit = int(q_res["limit"])
+    q_filtered_total = int(q_res["filtered_total"])
+    q_total_rows = int(q_res["total_rows"])
+    q_snap_seq = int(q_res["snapshot_max_seq"])
     return {
         "rows": rows_out,
         "entries": rows_out,
-        "filtered_total": q_res["filtered_total"],
-        "total_rows": q_res["total_rows"],
+        "summary": server_summary,
+        "filtered_total": q_filtered_total,
+        "total_rows": q_total_rows,
+        "pagination": {
+            "offset": q_offset,
+            "limit": q_limit,
+            "returned": len(rows_out),
+            "filtered_total": q_filtered_total,
+            "total_rows": q_total_rows,
+            "has_more": (q_offset + len(rows_out)) < q_filtered_total if q_limit > 0 else False,
+            "snapshot_max_seq": q_snap_seq,
+        },
         "preview": q_res["preview"],
         "query_ms": q_res["query_ms"],
         "record_scope": q_res["record_scope"],
@@ -2880,16 +5438,160 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         "causal_timeline": timeline,
         "known_devices": devices_list,
         "known_sessions": sessions_list,
+        "known_apps": known_apps,
+    }
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_SAFE_ADB_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,128}$")
+
+
+def capture_phone_screenshot(device_id: str, *, timeout: int = 15) -> dict[str, Any]:
+    """Capture a PNG screenshot from a registered, authorised phone into DATA/journal_attachments/."""
+    did = str(device_id or "").strip() if isinstance(device_id, str) else ""
+    if not did:
+        raise ScreenshotCaptureError("Select a registered phone before capturing a screenshot.", status_code=400)
+
+    with wb.transaction() as db:
+        row = db.execute("SELECT id, serial, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
+    if not row:
+        raise ScreenshotCaptureError(
+            "The selected phone is not registered or authorised in this workbench.",
+            status_code=400,
+        )
+    det = _safe_json_loads(row["details"], {})
+    is_syn = bool(
+        det.get("is_synthetic")
+        or str(det.get("device_origin") or "").strip().lower() == "synthetic"
+        or str(det.get("transport") or "") == "Simulated fixture"
+    )
+    if is_syn:
+        raise ScreenshotCaptureError(
+            "Cannot capture a live screenshot from a synthetic fixture device.",
+            status_code=409,
+        )
+    serial = str(row["serial"] or "").strip()
+    if not serial or serial.startswith("-") or not _SAFE_ADB_SERIAL_RE.fullmatch(serial):
+        raise ScreenshotCaptureError(
+            "The registered phone does not have a valid ADB serial. Reconnect and refresh devices.",
+            status_code=409,
+        )
+
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        raise ScreenshotCaptureError(
+            "ADB is not available on PATH. Install Android Platform Tools and retry.",
+            status_code=503,
+        )
+
+    try:
+        proc = subprocess.run(
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+            timeout=max(1, int(timeout or 15)),
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ScreenshotCaptureError(
+            "ADB executable could not be started. Verify Android Platform Tools installation.",
+            status_code=503,
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ScreenshotCaptureError(
+            "Timed out waiting for a screenshot from the phone. Check the USB/wireless connection and screen lock.",
+            status_code=503,
+        ) from exc
+    except OSError as exc:
+        raise ScreenshotCaptureError(
+            f"ADB screenshot capture failed: {exc}",
+            status_code=503,
+        ) from exc
+
+    if proc.returncode != 0:
+        err_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        err_low = err_text.lower()
+        if any(tok in err_low for tok in ("not found", "offline", "unauthorized", "no devices", "closed")):
+            raise ScreenshotCaptureError(
+                "Phone is disconnected, offline, or not authorised for ADB debugging. Reconnect and unlock the phone.",
+                status_code=409,
+            )
+        detail = f" ({err_text[:180]})" if err_text else ""
+        raise ScreenshotCaptureError(
+            f"Could not capture screenshot from the phone over ADB{detail}.",
+            status_code=503,
+        )
+
+    png_bytes = proc.stdout if isinstance(proc.stdout, (bytes, bytearray)) else b""
+    png_data = bytes(png_bytes)
+    if not png_data.startswith(_PNG_MAGIC) or len(png_data) <= len(_PNG_MAGIC):
+        raise ScreenshotCaptureError(
+            "Phone did not return a valid PNG screenshot. Confirm the phone is unlocked and connected over ADB.",
+            status_code=409,
+        )
+    if len(png_data) > _MAX_ATTACHMENT_BYTES:
+        raise ScreenshotCaptureError(
+            "Captured screenshot exceeds the 15 MB attachment limit.",
+            status_code=409,
+        )
+
+    captured_at = _now()
+    att_id = f"att-{uuid.uuid4().hex[:12]}"
+    alias = str(row["alias"] or det.get("model") or did[:12]).strip()
+    safe_alias = re.sub(r"[^A-Za-z0-9._-]+", "_", alias).strip("._-")[:32] or "phone"
+    ts_slug = re.sub(r"[^0-9T]", "", captured_at[:19])
+    display_filename = f"{safe_alias}_{ts_slug}.png"
+    stored_name = f"{att_id}_{display_filename}"
+
+    dest_dir = (wb.DATA / "journal_attachments").resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = (dest_dir / stored_name).resolve()
+    if not out_path.is_relative_to(dest_dir):
+        raise PermissionError("Screenshot path escaped storage directory.")
+    out_path.write_bytes(png_data)
+
+    sha256 = hashlib.sha256(png_data).hexdigest()
+    size_bytes = len(png_data)
+    rel_path = out_path.relative_to(wb.DATA.resolve()).as_posix()
+    return {
+        "ok": True,
+        "id": att_id,
+        "kind": "screenshot",
+        "filename": display_filename,
+        "label": display_filename,
+        "path": str(out_path),
+        "rel_path": rel_path,
+        "sha256": sha256,
+        "captured_at": captured_at,
+        "size_bytes": size_bytes,
+        "byte_size": size_bytes,
+        "device_id": did,
+        "device_label": alias,
+        "source": "adb_screencap",
     }
 
 
 def get_summary() -> dict[str, Any]:
-    data = list_entries(limit=0)
+    """Compute Journal summary and participating phones/directions directly in SQL."""
+    with wb.transaction() as db:
+        ensure_schema(db)
+        devices_list, _, _ = _build_device_display_maps(db)
+        meta = _get_dataset_meta_cached(db)
+        summary, pnd = _compute_summary_and_pnd_sql(
+            db,
+            clauses=[],
+            binds=[],
+            sup_ids=meta["sup_ids"],
+            from_sql="FROM journal_entries j",
+            include_pnd=True,
+        )
+        sessions_list = _sessions_from_meta(db, meta)
+        known_apps = list(meta["known_apps"])
     return {
-        "summary": data["summary"],
-        "phones": data["phones"],
-        "directions": data["directions"],
-        "known_devices": data["known_devices"],
-        "known_sessions": data["known_sessions"],
-        "clock_discrepancies": data["clock_discrepancies"],
+        "summary": summary,
+        "phones": pnd["phones"],
+        "directions": pnd["directions"],
+        "known_devices": devices_list,
+        "known_sessions": sessions_list,
+        "known_apps": known_apps,
+        "clock_discrepancies": [],
     }

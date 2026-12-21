@@ -15,6 +15,75 @@ import migrations
 import observations
 import workbench as wb
 
+_EMULATOR_PRODUCT_TOKENS: tuple[str, ...] = (
+    "sdk_gphone",
+    "emu64",
+    "ranchu",
+    "goldfish",
+    "generic_x86",
+    "android_sdk",
+    "vbox86",
+)
+
+
+def classify_device_origin(
+    serial: str = "",
+    *,
+    transport: str = "",
+    props: dict[str, Any] | None = None,
+    is_synthetic: bool = False,
+) -> str:
+    """Classify device origin authoritatively as ``synthetic``, ``virtual``, or ``physical``.
+
+    Local emulator serials (``emulator-*``), ``Emulator`` transports, QEMU kernel flags,
+    and known emulator product identifiers can never be classified as ``physical``.
+    """
+    p = props if isinstance(props, dict) else {}
+    raw_serial = str(serial or p.get("serial") or "").strip().casefold()
+    raw_transport = str(transport or p.get("transport") or p.get("connection_type") or "").strip().casefold()
+    origin_low = str(p.get("device_origin") or "").strip().casefold()
+    recorded_low = str(p.get("recorded_device_kind") or "").strip().casefold()
+    form_low = str(p.get("form_factor") or "").strip().casefold()
+    prov_low = str(p.get("origin_provenance") or "").strip().casefold()
+
+    if (
+        is_synthetic
+        or bool(p.get("is_synthetic"))
+        or origin_low == "synthetic"
+        or recorded_low == "synthetic"
+        or raw_transport == "simulated fixture"
+        or prov_low == "synthetic_fixture"
+    ):
+        return "synthetic"
+
+    qemu = str(p.get("ro.kernel.qemu") or p.get("kernel_qemu") or "").strip()
+    emulator_prop_values = " ".join(
+        str(p.get(k) or "").strip().casefold()
+        for k in (
+            "model",
+            "ro.product.model",
+            "ro.product.device",
+            "ro.product.name",
+            "ro.product.board",
+            "ro.hardware",
+            "hardware",
+            "build_fingerprint",
+            "ro.build.fingerprint",
+            "android_build",
+        )
+    )
+    if (
+        raw_serial.startswith("emulator-")
+        or raw_transport == "emulator"
+        or recorded_low == "emulator"
+        or form_low == "virtual"
+        or qemu == "1"
+        or any(tok in emulator_prop_values for tok in _EMULATOR_PRODUCT_TOKENS)
+    ):
+        return "virtual"
+
+    return "physical"
+
 ACTIVITY_TYPES = [
     ("device_prepared", "Device prepared"),
     ("device_reset", "Device reset"),
@@ -549,11 +618,17 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
                  f"Detected {', '.join(os_diffs)} during ADB scan at {ts}. Confirm when this update was installed to record it in Journal.",
                  ts),
             )
+    _observed_origin = classify_device_origin(
+        serial,
+        transport=str(details.get("transport") or ""),
+        props=details,
+        is_synthetic=bool(details.get("is_synthetic")),
+    )
     _upsert_observed_config(db, device_id, epoch_id, {
         "model": details.get("model", ""),
         "manufacturer": details.get("manufacturer", ""),
         "platform": "android",
-        "form_factor": "virtual" if details.get("transport") == "Emulator" else "physical",
+        "form_factor": "virtual" if _observed_origin in {"virtual", "synthetic"} else "physical",
         "os_version": details.get("android", ""),
         "os_build": details.get("android_build", ""),
         "api_level": details.get("api", ""),
@@ -1385,9 +1460,21 @@ def resolve_reconciliation(rec_id: str, body: dict) -> dict:
                 raise ValueError("Selected target device does not exist.")
             target_det = json.loads(target_row["details"] or "{}")
             if bool(target_det.get("is_synthetic") or target_det.get("device_origin") == "synthetic" or target_det.get("transport") == "Simulated fixture"):
-                raise PermissionError("Physical discovery endpoints cannot be linked to a synthetic fixture.")
+                raise PermissionError("Discovered endpoints cannot be linked to a synthetic fixture.")
+            _origin_props = {
+                k: v
+                for k, v in {**target_det, **props}.items()
+                if k not in {"is_synthetic", "device_origin", "origin_provenance"}
+            }
+            resolved_origin = classify_device_origin(
+                rec["candidate_serial"],
+                transport=str(rec["candidate_transport"] or ""),
+                props=_origin_props,
+                is_synthetic=False,
+            )
             target_det["is_synthetic"] = False
-            target_det["device_origin"] = "physical"
+            target_det["device_origin"] = resolved_origin
+            target_det["form_factor"] = "virtual" if resolved_origin == "virtual" else "physical"
             target_det["origin_provenance"] = "adb_discovery"
             target_det["transport"] = rec["candidate_transport"]
             target_det["state"] = "device"
@@ -1427,10 +1514,22 @@ def resolve_reconciliation(rec_id: str, body: dict) -> dict:
                     )
             target_id = wb.fingerprint(f"manual-{rec['candidate_serial']}-{uuid.uuid4().hex[:8]}")
             alias = str(body.get("alias") or rec["candidate_model"] or "Reconciled device").strip()[:80]
+            _origin_props = {
+                k: v
+                for k, v in props.items()
+                if k not in {"is_synthetic", "device_origin", "origin_provenance"}
+            }
+            resolved_origin = classify_device_origin(
+                rec["candidate_serial"],
+                transport=str(rec["candidate_transport"] or ""),
+                props=_origin_props,
+                is_synthetic=False,
+            )
             props["state"] = "device"
             props["transport"] = rec["candidate_transport"]
             props["is_synthetic"] = False
-            props["device_origin"] = "physical"
+            props["device_origin"] = resolved_origin
+            props["form_factor"] = "virtual" if resolved_origin == "virtual" else "physical"
             props["origin_provenance"] = "adb_discovery"
             db.execute("INSERT INTO devices VALUES (?, ?, ?, ?, ?)",
                        (target_id, rec["candidate_serial"], alias, ts, json.dumps(props)))

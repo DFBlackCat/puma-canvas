@@ -831,12 +831,14 @@ def apply_migrations(db: sqlite3.Connection) -> int:
         db.execute("PRAGMA user_version = 10")
         current = 10
     if current < 11:
-        db.execute("ALTER TABLE step_verifications ADD COLUMN handset_context_json TEXT NOT NULL DEFAULT '{}'")
+        sv_cols = {row[1] for row in db.execute("PRAGMA table_info(step_verifications)").fetchall()}
+        if "handset_context_json" not in sv_cols:
+            db.execute("ALTER TABLE step_verifications ADD COLUMN handset_context_json TEXT NOT NULL DEFAULT '{}'")
         db.execute("CREATE INDEX IF NOT EXISTS handset_check_scope ON step_verifications(run_id,observer_kind,attempt_id)")
         for operation in ("UPDATE", "DELETE"):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS handset_check_no_{operation.lower()} BEFORE {operation} ON step_verifications
                 WHEN OLD.observer_kind='handset_observer' BEGIN SELECT RAISE(ABORT,'Handset checks are append only'); END""")
-        db.execute("INSERT INTO schema_migrations VALUES (11,'v11_scoped_phone_observations',?)", (_utc_now(),))
+        db.execute("INSERT OR REPLACE INTO schema_migrations VALUES (11,'v11_scoped_phone_observations',?)", (_utc_now(),))
         db.execute("PRAGMA user_version = 11")
         current = 11
     if current < 12:
@@ -1033,6 +1035,8 @@ def apply_migrations(db: sqlite3.Connection) -> int:
         )
         db.execute("PRAGMA user_version = 13")
         current = 13
+    from puma_canvas import library_service
+    library_service.ensure_schema(db)
     return current
 
 

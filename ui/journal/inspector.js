@@ -78,6 +78,449 @@ function humaniseEnum(raw, labelMap, fallback) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+const CONTENT_ORIGIN_META = {
+  generated: { label: "Generated", tone: "accent" },
+  user_supplied: { label: "User-supplied", tone: "violet" },
+  template_derived: { label: "Template-derived", tone: "warn" },
+  real_observed: { label: "Real observed", tone: "good" },
+  unknown: { label: "Unknown", tone: "slate" },
+};
+
+const EXECUTION_METHOD_META = {
+  puma_behavioural: { label: "PUMA behavioural", tone: "accent" },
+  farm_provisioned: { label: "Farm provisioned", tone: "violet" },
+  manual_user: { label: "Manual user", tone: "slate" },
+  assisted_hybrid: { label: "Assisted hybrid", tone: "warn" },
+  service_api: { label: "Service API", tone: "slate" },
+  not_executed: { label: "Not executed", tone: "slate" },
+};
+
+const DEVICE_ENV_META = {
+  virtual: { label: "Virtual", tone: "violet" },
+  physical: { label: "Physical", tone: "accent" },
+  none: { label: "None", tone: "slate" },
+  unknown: { label: "Unknown", tone: "slate" },
+};
+
+const ACTIVITY_OUTCOME_META = {
+  succeeded: { label: "Succeeded", tone: "good", hint: "Attempted and completed." },
+  failed: { label: "Failed", tone: "bad", hint: "Attempted and failed (distinct from not attempted)." },
+  partial: { label: "Partial", tone: "warn", hint: "Attempted with partial completion." },
+  uncertain: { label: "Uncertain", tone: "warn", hint: "Attempted; outcome could not be confirmed automatically." },
+  skipped: { label: "Skipped", tone: "slate", hint: "Not attempted (skipped by plan or operator)." },
+  not_attempted: { label: "Not attempted", tone: "slate", hint: "Not attempted (distinct from attempted and failed)." },
+  planned: { label: "Planned", tone: "accent", hint: "Not attempted yet (planned step)." },
+};
+
+const PRACTITIONER_VERDICT_DIM_META = {
+  unreviewed: { label: "Unreviewed", tone: "accent" },
+  confirmed: { label: "Confirmed", tone: "good" },
+  discrepancy: { label: "Discrepancy", tone: "bad" },
+  inconclusive: { label: "Inconclusive", tone: "warn" },
+  not_applicable: { label: "Not applicable", tone: "slate" },
+};
+
+const LIFECYCLE_EVENT_LABELS = {
+  snapshot_restored: "Phone state restored",
+  epoch_started: "Baseline started",
+  clock_measured: "Clock measured",
+  provisioning_started: "Provisioning started",
+  provisioning_verified: "Provisioning verified",
+  provisioning_removed: "Provisioning removed",
+  synthetic_population_executed: "Provisioning executed",
+  synthetic_population_verified: "Provisioning verified",
+  synthetic_population_removed: "Provisioning removed",
+  run_started: "Run started",
+  run_completed: "Run completed",
+  run_failed: "Run failed",
+  readiness_refreshed: "Readiness refreshed",
+};
+
+const INSPECTOR_META_CACHE_MAX = 64;
+const inspectorMetaCache = new Map();
+const inspectorBoundEls = new WeakSet();
+const inspectorActiveEntryByEl = new WeakMap();
+
+function cacheInspectorMeta(entryId, record) {
+  if (!entryId) return;
+  if (inspectorMetaCache.has(entryId)) inspectorMetaCache.delete(entryId);
+  inspectorMetaCache.set(entryId, record);
+  while (inspectorMetaCache.size > INSPECTOR_META_CACHE_MAX) {
+    const oldestKey = inspectorMetaCache.keys().next().value;
+    inspectorMetaCache.delete(oldestKey);
+  }
+}
+
+function inspectorCacheKey(entry) {
+  if (!entry?.id) return "";
+  const rev = Math.max(1, Number(entry.latest_revision_n || entry.revision_n || 1));
+  return `${String(entry.id)}:v${rev}`;
+}
+
+function resolveProvenanceDimensions(entry, enrichedMeta) {
+  const raw = (enrichedMeta?.provenance_dimensions && typeof enrichedMeta.provenance_dimensions === "object")
+    ? enrichedMeta.provenance_dimensions
+    : ((entry?.provenance_dimensions && typeof entry.provenance_dimensions === "object") ? entry.provenance_dimensions : null);
+  const serial = String(entry?.device_serial || entry?.device_snapshot?.serial || entry?.device_id || "").trim().toLowerCase();
+  const isEmulatorSerial = /^emulator-\d{4,5}$/.test(serial) || serial.startsWith("emulator-");
+
+  const contentOriginRaw = String(raw?.content_origin || "").trim().toLowerCase();
+  const contentOrigin = Object.prototype.hasOwnProperty.call(CONTENT_ORIGIN_META, contentOriginRaw)
+    ? contentOriginRaw
+    : "unknown";
+
+  const execMethodRaw = String(raw?.execution_method || "").trim().toLowerCase();
+  const execMethod = Object.prototype.hasOwnProperty.call(EXECUTION_METHOD_META, execMethodRaw)
+    ? execMethodRaw
+    : (entry?.entry_kind === "manual_activity" ? "manual_user" : entry?.entry_kind === "automated_action" ? "puma_behavioural" : "not_executed");
+
+  let deviceEnvRaw = String(raw?.device_environment || "").trim().toLowerCase();
+  if (isEmulatorSerial) deviceEnvRaw = "virtual";
+  const deviceEnv = Object.prototype.hasOwnProperty.call(DEVICE_ENV_META, deviceEnvRaw)
+    ? deviceEnvRaw
+    : "unknown";
+
+  const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
+  let actOutcomeRaw = String(raw?.activity_outcome || "").trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(ACTIVITY_OUTCOME_META, actOutcomeRaw)) {
+    if (ro === "passed" || ro === "completed" || ro === "succeeded" || ro === "success" || ro === "ok") actOutcomeRaw = "succeeded";
+    else if (ro === "failed" || ro === "error" || ro === "timeout") actOutcomeRaw = "failed";
+    else if (ro === "partial") actOutcomeRaw = "partial";
+    else if (ro === "skipped" || ro === "cancelled") actOutcomeRaw = "skipped";
+    else if (ro === "not_attempted" || ro === "not_executed" || ro === "not executed") actOutcomeRaw = "not_attempted";
+    else if (ro === "planned" || ro === "pending") actOutcomeRaw = "planned";
+    else actOutcomeRaw = "uncertain";
+  }
+
+  let evCount = 0;
+  let evTypes = [];
+  const rawEv = raw?.observed_evidence;
+  if (rawEv && typeof rawEv === "object" && !Array.isArray(rawEv)) {
+    evCount = Number(rawEv.count || 0);
+    evTypes = Array.isArray(rawEv.types) ? rawEv.types.map((t) => String(t).trim()).filter(Boolean) : [];
+  } else if (Array.isArray(rawEv)) {
+    evCount = rawEv.length;
+    evTypes = [...new Set(rawEv.map((it) => String(it?.kind || it?.type || "file").trim()).filter(Boolean))];
+  } else if (Array.isArray(entry?.evidence_refs)) {
+    const filtered = entry.evidence_refs.filter((ref) => !isBareMetadataStub(ref));
+    evCount = filtered.length;
+    evTypes = [...new Set(filtered.map((ref) => String(ref?.kind || ref?.type || "file").trim()).filter(Boolean))];
+  }
+
+  let verdictRaw = String(raw?.practitioner_verdict || "").trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(PRACTITIONER_VERDICT_DIM_META, verdictRaw)) {
+    const po = String(entry?.effective_practitioner_outcome || entry?.practitioner_outcome || "unreviewed").trim().toLowerCase();
+    if (po === "confirmed") verdictRaw = "confirmed";
+    else if (po === "failed" || po === "partial") verdictRaw = "discrepancy";
+    else if (po === "unable_to_confirm") verdictRaw = "inconclusive";
+    else if (entry?.entry_kind === "lifecycle_event") verdictRaw = "not_applicable";
+    else verdictRaw = "unreviewed";
+  }
+
+  return {
+    contentOrigin,
+    execMethod,
+    deviceEnv,
+    actOutcome: actOutcomeRaw,
+    evCount: Number.isFinite(evCount) ? evCount : 0,
+    evTypes,
+    verdict: verdictRaw,
+  };
+}
+
+function resolveExpectedOutcomes(entry, enrichedMeta) {
+  const eo = (enrichedMeta?.expected_outcomes && typeof enrichedMeta.expected_outcomes === "object")
+    ? enrichedMeta.expected_outcomes
+    : ((entry?.expected_outcomes && typeof entry.expected_outcomes === "object") ? entry.expected_outcomes : null);
+  const sha = String(
+    eo?.expected_outcomes_manifest_sha256
+    || eo?.manifest_sha256
+    || entry?.expected_outcomes_manifest_sha256
+    || ""
+  ).trim();
+  let status = "none";
+  if (eo?.tampered === true || eo?.integrity_verified === false || String(eo?.status || "").toLowerCase() === "tampered") {
+    status = "tampered";
+  } else if (eo?.integrity_verified === true || String(eo?.status || "").toLowerCase() === "verified") {
+    status = "verified";
+  } else if (sha) {
+    status = "locked";
+  }
+  const negRaw = eo?.negative_space_json ?? eo?.negative_controls ?? null;
+  let negCount = 0;
+  let negSummary = "";
+  if (Array.isArray(negRaw) && negRaw.length) {
+    negCount = negRaw.length;
+    negSummary = negRaw.slice(0, 3).map((x) => (typeof x === "string" ? x : String(x?.label || x?.id || x?.rule || "control"))).join(", ");
+  } else if (negRaw && typeof negRaw === "object") {
+    const keys = Object.keys(negRaw);
+    if (Array.isArray(negRaw.controls)) {
+      negCount = negRaw.controls.length;
+      negSummary = negRaw.controls.slice(0, 3).map((x) => (typeof x === "string" ? x : String(x?.label || x?.id || "control"))).join(", ");
+    } else if (keys.length) {
+      negCount = keys.length;
+      negSummary = keys.slice(0, 3).join(", ");
+    }
+  }
+  return { sha, status, negCount, negSummary };
+}
+
+function resolveLifecycleEvents(entry, enrichedMeta) {
+  const candidates = [
+    enrichedMeta?.environment_lifecycle_events,
+    enrichedMeta?.lifecycle_events,
+    entry?.environment_lifecycle_events,
+    entry?.lifecycle_events,
+  ];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length) return list;
+  }
+  return [];
+}
+
+function renderLifecycleChainHtml(events, esc, formatTs) {
+  if (!Array.isArray(events) || !events.length) {
+    return `<div class="ov-kv-row"><span class="ov-kv-val"><span class="ov-kv-muted">No environment lifecycle events recorded.</span></span></div>`;
+  }
+  const itemsHtml = events.slice(0, 20).map((ev) => {
+    const rawType = String(ev?.event_type || "event").trim().toLowerCase();
+    const label = Object.prototype.hasOwnProperty.call(LIFECYCLE_EVENT_LABELS, rawType)
+      ? LIFECYCLE_EVENT_LABELS[rawType]
+      : rawType.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+    const epochId = String(ev?.environment_epoch_id || "").trim();
+    const rawOff = ev?.clock_offset_ms;
+    const hasOff = rawOff !== null && rawOff !== undefined && rawOff !== "" && Number.isFinite(Number(rawOff));
+    const offText = hasOff ? formatClockOffsetLabel(Number(rawOff)) : "Unavailable";
+    const ts = ev?.created_at || ev?.occurred_at || ev?.transition_at || "";
+    const tsLabel = ts ? String(formatTs(ts) || ts) : "";
+    const tone = rawType.includes("failed") ? "bad"
+      : rawType.includes("restored") || rawType.includes("epoch") ? "violet"
+      : rawType.includes("verified") || rawType.includes("completed") ? "good"
+      : rawType.includes("clock") ? "warn"
+      : "accent";
+    return `
+      <div class="ov-chain-item" style="padding:6px 8px;display:flex;flex-direction:column;gap:3px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="ov-pill is-${tone}">${esc(label)}</span>
+          ${epochId ? `<span class="ov-hash-mono" style="font-size:11px;" title="Phone baseline: ${esc(epochId)}">${esc(epochId.slice(0, 14))}${epochId.length > 14 ? "…" : ""}</span>` : ""}
+          <span class="ov-pill is-${hasOff ? "good" : "warn"}" title="${esc(hasOff ? "Host-to-device clock offset" : (ev?.clock_measurement_error || "Clock offset unavailable"))}">${esc(offText)}</span>
+        </div>
+        ${tsLabel ? `<div class="ov-kv-muted" style="font-size:11px;">${esc(tsLabel)}</div>` : ""}
+      </div>`;
+  }).join("");
+  const extraNote = events.length > 20 ? `<div class="ov-kv-muted" style="padding:4px 0;">Showing first 20 of ${esc(events.length)} events.</div>` : "";
+  return `${itemsHtml}${extraNote}`;
+}
+
+function renderProvenanceSectionHtml({ entry, enrichedMeta, esc, formatTs }) {
+  const dims = resolveProvenanceDimensions(entry, enrichedMeta);
+  const co = CONTENT_ORIGIN_META[dims.contentOrigin];
+  const em = EXECUTION_METHOD_META[dims.execMethod];
+  const de = DEVICE_ENV_META[dims.deviceEnv];
+  const ao = ACTIVITY_OUTCOME_META[dims.actOutcome];
+  const pv = PRACTITIONER_VERDICT_DIM_META[dims.verdict];
+  const evText = dims.evCount > 0
+    ? `${dims.evCount} ${dims.evCount === 1 ? "file" : "files"}${dims.evTypes.length ? ` · ${dims.evTypes.join(", ")}` : ""}`
+    : "None recorded";
+
+  const eo = resolveExpectedOutcomes(entry, enrichedMeta);
+  const eoBadge = eo.status === "verified"
+    ? { label: "Verified", tone: "good" }
+    : eo.status === "tampered"
+      ? { label: "Tampered", tone: "bad" }
+      : eo.status === "locked"
+        ? { label: "Locked", tone: "accent" }
+        : { label: "None", tone: "slate" };
+  const shortEoSha = eo.sha.length > 20 ? `${eo.sha.slice(0, 12)}…${eo.sha.slice(-8)}` : eo.sha;
+  const lifecycle = resolveLifecycleEvents(entry, enrichedMeta);
+
+  const chipRow = (label, pillHtml, extraHtml = "") => `
+    <div class="ov-prov-card">
+      <span class="ov-prov-label" title="${esc(label)}">${esc(label)}</span>
+      <div class="ov-prov-val">${pillHtml}${extraHtml}</div>
+    </div>`;
+
+  return `
+    <section class="ov-kv-section" data-ov-provenance-section="1" style="border-top:1px solid var(--ov-border);">
+      <div class="ov-kv-section-head">
+        <span class="ov-kv-section-title">Provenance &amp; lifecycle</span>
+        <span class="ov-kv-muted" style="font-size:11px;">6 dimensions</span>
+      </div>
+      <div class="ov-prov-grid">
+        ${chipRow("Content origin", `<span class="ov-pill is-${co.tone}" title="${esc(co.label)}">${esc(co.label)}</span>`)}
+        ${chipRow("Execution method", `<span class="ov-pill is-${em.tone}" title="${esc(em.label)}">${esc(em.label)}</span>`)}
+        ${chipRow("Device environment", `<span class="ov-pill is-${de.tone}" title="${esc(de.label)}">${esc(de.label)}</span>`)}
+        ${chipRow("Activity outcome", `<span class="ov-pill is-${ao.tone}" title="${esc(ao.label)} — ${esc(ao.hint)}">${esc(ao.label)}</span>`)}
+        ${chipRow("Observed evidence", `<span class="ov-pill is-${dims.evCount > 0 ? "good" : "slate"}" title="${esc(evText)}">${esc(evText)}</span>`)}
+        ${chipRow("Practitioner verdict", `<span class="ov-pill is-${pv.tone}" title="${esc(pv.label)}">${esc(pv.label)}</span>`)}
+      </div>
+      ${(dims.actOutcome === "failed" || dims.actOutcome === "not_attempted" || dims.actOutcome === "skipped")
+        ? `<div class="ov-kv-muted" style="font-size:11px;margin-bottom:8px;">${esc(ao.hint)}</div>`
+        : ""}
+      <div class="ov-kv-row" style="align-items:center;">
+        <span class="ov-kv-key">Expected outcomes</span>
+        <span class="ov-kv-val">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="ov-pill is-${eoBadge.tone}" data-ov-eo-status="${esc(eo.status)}">${esc(eoBadge.label)}</span>
+            ${eo.sha ? `<span class="ov-hash-mono" style="font-size:11px;" title="${esc(eo.sha)}">${esc(shortEoSha)}</span><button type="button" class="ov-btn ov-btn-xs" data-ov-copy-sha="${esc(eo.sha)}" title="Copy full SHA-256 hash">Copy</button>` : ""}
+          </span>
+          ${eo.negCount > 0 ? `<div class="ov-kv-muted" style="font-size:11px;margin-top:3px;">Negative controls (${esc(eo.negCount)}): ${esc(eo.negSummary)}</div>` : ""}
+        </span>
+      </div>
+      ${lifecycle.length ? `
+        <details style="margin-top:6px;">
+          <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--ov-text-secondary);">Environment lifecycle chain (${esc(lifecycle.length)})</summary>
+          <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${renderLifecycleChainHtml(lifecycle, esc, formatTs)}</div>
+        </details>` : `<div class="ov-kv-muted" style="font-size:11px;margin-top:6px;">Environment lifecycle chain: no events recorded.</div>`}
+    </section>
+  `;
+}
+
+function bindInspectorDelegatedEvents(el) {
+  if (!el || typeof el.addEventListener !== "function" || inspectorBoundEls.has(el)) return;
+  inspectorBoundEls.add(el);
+  el.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const copyBtn = target.closest("[data-ov-copy-sha]");
+    if (copyBtn) {
+      const fullSha = String(copyBtn.getAttribute("data-ov-copy-sha") || "").trim();
+      if (!fullSha) return;
+      const done = () => {
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copyBtn.textContent === "Copied") copyBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(fullSha).then(done).catch(() => {});
+      }
+      return;
+    }
+
+    const prettyBtn = target.closest("[data-ov-pretty-json]");
+    if (prettyBtn) {
+      const viewer = prettyBtn.closest("[data-ov-value-viewer]") || el;
+      const pre = viewer && typeof viewer.querySelector === "function" ? viewer.querySelector("#ov-insp-json") : null;
+      if (!pre) return;
+      const rawText = String(pre.textContent || "");
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return;
+      }
+      const mode = String(pre.getAttribute("data-ov-json-mode") || "pretty");
+      if (mode === "compact") {
+        pre.textContent = JSON.stringify(parsed, null, 2);
+        pre.setAttribute("data-ov-json-mode", "pretty");
+        prettyBtn.setAttribute("aria-pressed", "true");
+      } else {
+        pre.textContent = JSON.stringify(parsed);
+        pre.setAttribute("data-ov-json-mode", "compact");
+        prettyBtn.setAttribute("aria-pressed", "false");
+      }
+      return;
+    }
+
+    const copyJsonBtn = target.closest("[data-ov-copy-json]");
+    if (copyJsonBtn) {
+      const viewer = copyJsonBtn.closest("[data-ov-value-viewer]") || el;
+      const pre = viewer && typeof viewer.querySelector === "function" ? viewer.querySelector("#ov-insp-json") : null;
+      const payload = String(pre?.textContent || "");
+      if (!payload) return;
+      const done = () => {
+        const prev = copyJsonBtn.textContent;
+        copyJsonBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copyJsonBtn.textContent === "Copied") copyJsonBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(payload).then(done).catch(() => {});
+      }
+      return;
+    }
+
+    const copySnippetBtn = target.closest("[data-ov-copy-snippet]");
+    if (copySnippetBtn) {
+      const box = copySnippetBtn.closest("[data-ov-snippet-box]") || el;
+      const pre = box && typeof box.querySelector === "function" ? box.querySelector(".ov-gtl-pre, .ov-json-pre") : null;
+      const payload = String(pre?.textContent || "");
+      if (!payload) return;
+      const done = () => {
+        const prev = copySnippetBtn.textContent;
+        copySnippetBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copySnippetBtn.textContent === "Copied") copySnippetBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(payload).then(done).catch(() => {});
+      }
+    }
+  });
+}
+
+function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
+  if (!el || !entry?.id || typeof fetch !== "function") return;
+  const entryId = String(entry.id);
+  const cacheKey = inspectorCacheKey(entry);
+  inspectorActiveEntryByEl.set(el, cacheKey);
+  const existing = inspectorMetaCache.get(cacheKey);
+  if (existing) return;
+  const hasComplete = Boolean(
+    entry.provenance_dimensions
+    && entry.expected_outcomes !== undefined
+    && (entry.environment_lifecycle_events !== undefined || entry.lifecycle_events !== undefined)
+  );
+  if (hasComplete) {
+    cacheInspectorMeta(cacheKey, {
+      status: "done",
+      data: {
+        provenance_dimensions: entry.provenance_dimensions,
+        expected_outcomes: entry.expected_outcomes,
+        environment_lifecycle_events: entry.environment_lifecycle_events || entry.lifecycle_events || [],
+      },
+    });
+    return;
+  }
+  cacheInspectorMeta(cacheKey, { status: "loading", data: null });
+  fetch(`/api/journal/entries/${encodeURIComponent(entryId)}/inspector`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  })
+    .then(async (resp) => {
+      if (!resp.ok) {
+        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        return null;
+      }
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data !== "object") {
+        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        return null;
+      }
+      cacheInspectorMeta(cacheKey, { status: "done", data });
+      return data;
+    })
+    .then((data) => {
+      if (!data || inspectorActiveEntryByEl.get(el) !== cacheKey || typeof el.querySelector !== "function") return;
+      const provSlot = el.querySelector("[data-ov-prov-slot]");
+      if (provSlot) {
+        provSlot.innerHTML = renderProvenanceSectionHtml({ entry, enrichedMeta: data, esc, formatTs });
+      }
+      const lifeSlot = el.querySelector("[data-ov-lifecycle-slot]");
+      if (lifeSlot) {
+        const events = resolveLifecycleEvents(entry, data);
+        lifeSlot.innerHTML = renderLifecycleChainHtml(events, esc, formatTs);
+      }
+    })
+    .catch(() => {
+      cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+    });
+}
+
 function formatTruthDomain(raw) {
   return humaniseEnum(raw, TRUTH_DOMAIN_LABELS, "Recorded by Canvas");
 }
@@ -115,8 +558,33 @@ function formatRelationType(raw) {
   return humaniseEnum(raw, RELATION_TYPE_LABELS, "Linked");
 }
 
-const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
+const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"]);
 const INSPECTOR_AUTO_SAVE_DEBOUNCE_MS = 1500;
+const CAPTURE_URL_RE = /^\/api\/capture\/[A-Za-z0-9_-]+\/\d+(?:\?.*)?$/;
+
+function cleanCaptureUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!CAPTURE_URL_RE.test(s)) return "";
+  return s.split("?")[0];
+}
+
+function renderDiagnosticFallbackHtml(fb, esc) {
+  if (!fb || typeof fb !== "object") return "";
+  const exParts = [fb.exception_type, fb.exception_message].filter(Boolean).join(": ");
+  const rows = [
+    ["Exception", exParts],
+    ["Stage", fb.execution_stage || ""],
+    ["Outcome", fb.outcome_status || ""],
+    ["Reason", fb.reconciliation_reason || ""],
+  ].filter(([, val]) => String(val || "").trim());
+  if (!rows.length) return "";
+  return `
+    <div class="ov-gtl-fallback-card" style="margin-top:6px;padding:7px 9px;border-radius:var(--ov-radius-xs,5px);border:1px solid var(--ov-border,#323741);background:var(--ov-bg-input,#17191e);font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:11.5px;">
+      <div style="font-weight:700;margin-bottom:4px;color:var(--ov-text-primary,#e5e9f0);">Failure diagnostics (results.json)</div>
+      ${rows.map(([k, v]) => `<div style="display:grid;grid-template-columns:76px minmax(0,1fr);gap:6px;padding:2px 0;"><span style="color:var(--ov-text-muted,#9aa3af);font-weight:600;">${esc(k)}</span><span style="color:var(--ov-text-primary,#e5e9f0);word-break:break-word;">${esc(String(v))}</span></div>`).join("")}
+    </div>
+  `;
+}
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -425,6 +893,25 @@ function renderNull(text = "null", esc = fallbackEsc) {
   return `<span class="ov-null-val">${esc(text)}</span>`;
 }
 
+export function formatInspectorParamValue(v, esc = fallbackEsc) {
+  if (v === null || v === undefined) {
+    return renderNull("<NULL>", esc);
+  }
+  if (v === "") {
+    return `<span class="ov-empty-str" data-ov-empty-str="1" style="color:var(--ov-text-muted);font-family:var(--ov-font-mono);font-size:11.5px;">${esc('"" (empty string, 0 bytes)')}</span>`;
+  }
+  if (typeof v === "boolean") {
+    return `<span class="ov-bool-val">${v ? "true" : "false"}</span>`;
+  }
+  if (typeof v === "number") {
+    return `<span class="ov-num-val">${esc(String(v))}</span>`;
+  }
+  if (typeof v === "object") {
+    return esc(JSON.stringify(v));
+  }
+  return esc(String(v));
+}
+
 function renderRelationButton({ esc, rel, directionArrow, entriesById, deviceLabelById, eff }) {
   const peerId = String(rel?.peer_entry_id || "").trim();
   const peer = lookupMapOrObject(entriesById, peerId);
@@ -711,7 +1198,11 @@ export function renderInspector(opts = {}) {
     fileExt = defaultFileExt,
     saveStatus = "",
     draft = null,
+    inspectorMeta = null,
+    disableLazyEnrich = false,
+    onAutoLoadSnippet = null,
   } = opts;
+  const autoLoadQueue = [];
 
   if (!entry) {
     const emptyHtml = `
@@ -742,6 +1233,8 @@ export function renderInspector(opts = {}) {
   const effectiveDraftNote = activeDraftMatches && typeof draft.note === "string" ? draft.note : e.note;
   const currentSaveStatus = String(saveStatus || "");
   const currentSaveStatusText = saveStatusLabel(currentSaveStatus);
+  const cachedMeta = entry?.id ? inspectorMetaCache.get(inspectorCacheKey(entry)) : null;
+  const effectiveInspectorMeta = inspectorMeta || (cachedMeta?.status === "done" ? cachedMeta.data : null);
 
   let bodyHtml = "";
 
@@ -960,28 +1453,82 @@ export function renderInspector(opts = {}) {
           </div>` : ""}
         ` : `
         <div class="ov-kv-row ov-kv-row-add">
-          <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
+          <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend" title="Add observation or media note"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
         </div>`}
       </section>
+      <div data-ov-prov-slot="1">${renderProvenanceSectionHtml({ entry, enrichedMeta: effectiveInspectorMeta, esc, formatTs })}</div>
     `;
   } else if (activeTab === "evidence") {
-    const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
+    const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend" title="Attach file"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
     bodyHtml = indexedRefs.length ? `${attachBtnHtml}${indexedRefs.map(({ ref, origIdx }, displayIdx) => {
       const kind = String(ref?.kind || ref?.type || "file").toLowerCase();
       const rPath = String(ref?.path || ref?.file_path || "");
+      const rUrl = String(ref?.url || "").trim();
+      const rUrlClean = cleanCaptureUrl(rUrl);
       const expectedSha = String(ref?.sha256 || ref?.expected_sha256 || "");
-      const isImg = kind === "screenshot" || IMAGE_EXT_RE.test(rPath);
+      const isGtl = kind === "gtl" || /\.gtl$/i.test(rPath || rUrlClean) || /gtl/i.test(String(ref?.label || ""));
+      const isTextCaptureUrl = Boolean(
+        rUrlClean && (
+          isGtl
+          || kind === "log"
+          || kind === "ui_hierarchy"
+          || /\.(log|txt|xml|json|jsonl|csv|gtl)$/i.test(rUrlClean)
+        )
+      );
+      const isImg = kind === "screenshot" || IMAGE_EXT_RE.test(rPath) || IMAGE_EXT_RE.test(rUrlClean);
       const safeFilePath = Boolean(rPath && !isRejectedScheme(rPath));
-      const shotUrl = isImg && safeFilePath ? resolveSafeThumbUrl(rPath, safeCaptureUrl) : "";
+      const shotUrl = isImg
+        ? (safeFilePath ? resolveSafeThumbUrl(rPath, safeCaptureUrl) : (rUrlClean || ""))
+        : "";
+      const snippetTarget = safeFilePath ? rPath : (isTextCaptureUrl ? rUrlClean : "");
       const vRes = safeFilePath ? lookupMapOrObject(verifyCache, rPath) : null;
-      const sRes = safeFilePath ? lookupMapOrObject(snippetCache, rPath) : null;
+      const sRes = snippetTarget ? lookupMapOrObject(snippetCache, snippetTarget) : null;
       const isSnip = Boolean(safeFilePath && activeSnippetExts.has(fileExt(rPath)));
-      const isLoadingSnip = Boolean(safeFilePath && hasInSetOrMap(snippetLoading, rPath));
+      const canPreviewInline = Boolean(snippetTarget && (isSnip || isGtl || isTextCaptureUrl));
+      const isLoadingSnip = Boolean(snippetTarget && hasInSetOrMap(snippetLoading, snippetTarget));
+      if (isGtl && canPreviewInline && !sRes && !isLoadingSnip && typeof onAutoLoadSnippet === "function") {
+        autoLoadQueue.push(snippetTarget);
+      }
+      const cardTitleSuffix = safeFilePath
+        ? ` · ${esc(fileBasename(rPath))}`
+        : (ref?.label ? ` · ${esc(String(ref.label))}` : "");
+      let snippetHtml = "";
+      if (sRes) {
+        if (sRes.ok && sRes.is_empty) {
+          snippetHtml = `
+            <div class="ov-gtl-empty-callout" role="note" style="padding:8px 10px;border-radius:var(--ov-radius-sm,7px);border:1px solid var(--puma-warn-border,#d9b06a);background:var(--puma-warn-pill-bg,#fdf5e6);color:var(--puma-warn,#7a4a06);font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:12px;">
+              <div style="font-weight:600;">${esc(sRes.empty_reason || "This log file is empty (0 bytes).")}</div>
+              ${renderDiagnosticFallbackHtml(sRes.diagnostic_fallback, esc)}
+            </div>
+          `;
+        } else if (sRes.ok) {
+          const metaParts = [];
+          if (sRes.line_count !== undefined && sRes.line_count !== null) {
+            const lc = Number(sRes.line_count);
+            metaParts.push(`${lc} ${lc === 1 ? "line" : "lines"}`);
+          }
+          if (sRes.byte_size !== undefined && sRes.byte_size !== null) {
+            metaParts.push(`${sRes.byte_size} bytes`);
+          }
+          if (sRes.truncated) metaParts.push("truncated");
+          snippetHtml = `
+            <div class="ov-gtl-snippet-box" data-ov-snippet-box="1" style="display:flex;flex-direction:column;gap:4px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:11px;color:var(--ov-text-muted,#9aa3af);">
+                <span>${esc(metaParts.join(" · ") || "Inline preview")}</span>
+                <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-snippet="1" title="Copy inline log preview">Copy</button>
+              </div>
+              <pre class="ov-json-pre ov-gtl-pre" style="font-family:var(--ov-font-mono);max-height:300px;white-space:pre-wrap;">${esc(sRes.snippet || "")}</pre>
+            </div>
+          `;
+        } else {
+          snippetHtml = `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`;
+        }
+      }
 
       return `
         <div class="ov-ev-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-family:var(--ov-font-sans);">
-            <strong>${esc(kind.toUpperCase())} ${displayIdx + 1}${safeFilePath ? ` · ${esc(fileBasename(rPath))}` : ""}</strong>
+            <strong>${esc(isGtl ? "GTL LOG" : kind.toUpperCase())} ${displayIdx + 1}${cardTitleSuffix}</strong>
             <button type="button" class="ov-ev-chip" style="font-family:var(--ov-font-sans);" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}">Inspect</button>
           </div>
           ${shotUrl ? `
@@ -991,10 +1538,10 @@ export function renderInspector(opts = {}) {
           ` : ""}
           ${ref?.text ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(String(ref.text))}</pre>` : ""}
           ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded file hash</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;font-family:var(--ov-font-mono);">${esc(expectedSha)}</div></details>` : ""}
-          ${safeFilePath ? `
+          ${(safeFilePath || canPreviewInline) ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
-              ${isSnip ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-snippet-path="${esc(rPath)}">${isLoadingSnip ? "Loading…" : "Preview snippet"}</button>` : ""}
+              ${safeFilePath ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>` : ""}
+              ${canPreviewInline ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-snippet-path="${esc(snippetTarget)}">${isLoadingSnip ? "Loading…" : (isGtl ? "View GTL inline" : "Preview inline")}</button>` : ""}
             </div>
           ` : (rPath ? `<div class="ov-form-error">Blocked unsupported evidence file path.</div>` : "")}
           ${vRes ? `
@@ -1010,9 +1557,7 @@ export function renderInspector(opts = {}) {
               ${vRes.error ? `<br>${esc(vRes.error)}` : ""}
             </div>
           ` : ""}
-          ${sRes ? (sRes.ok
-            ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(sRes.snippet || "")}</pre>`
-            : `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`) : ""}
+          ${snippetHtml}
         </div>
       `;
     }).join("")}` : `<div class="ov-empty-state">No evidence files attached to this entry.${retracted ? "" : `<div style="margin-top:8px;"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend">+ Attach file…</button></div>`}</div>`;
@@ -1036,19 +1581,19 @@ export function renderInspector(opts = {}) {
           <span class="ov-kv-section-title">Current parameters</span>
         </div>
         ${keys.length ? keys.map((k) => {
-          const v = params[k];
-          const valHtml = (v === null || v === undefined || v === "")
-            ? renderNull("null", esc)
-            : esc(typeof v === "object" ? JSON.stringify(v) : String(v));
+          const valHtml = formatInspectorParamValue(params[k], esc);
           return `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
         }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`}
       </section>
-      <section class="ov-kv-section">
+      <section class="ov-kv-section" data-ov-value-viewer="1">
         <div class="ov-kv-section-head">
           <span class="ov-kv-section-title">Read-only JSON data</span>
-          <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1">Copy JSON</button>
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            <button type="button" class="ov-btn ov-btn-xs" data-ov-pretty-json="1" aria-pressed="true" title="Toggle formatted or compact JSON">Pretty JSON</button>
+            <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-json="1" title="Copy JSON payload">Copy</button>
+          </span>
         </div>
-        <pre class="ov-json-pre" id="ov-insp-json">${esc(prettyJson)}</pre>
+        <pre class="ov-json-pre" id="ov-insp-json" data-ov-json-mode="pretty">${esc(prettyJson)}</pre>
       </section>
     `;
   } else if (activeTab === "lineage") {
@@ -1165,6 +1710,12 @@ export function renderInspector(opts = {}) {
           `;
         }).join("")}
       </section>
+      <section class="ov-kv-section" data-ov-lifecycle-section="1" style="border-top:1px solid var(--ov-border);">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Environment lifecycle chain</span>
+        </div>
+        <div data-ov-lifecycle-slot="1">${renderLifecycleChainHtml(resolveLifecycleEvents(entry, effectiveInspectorMeta), esc, formatTs)}</div>
+      </section>
     `;
   }
 
@@ -1226,6 +1777,17 @@ export function renderInspector(opts = {}) {
     ${footerHtml}
   `;
 
-  if (el) el.innerHTML = html;
+  if (el) {
+    el.innerHTML = html;
+    bindInspectorDelegatedEvents(el);
+    if (!disableLazyEnrich && !inspectorMeta) {
+      maybeLazyEnrichInspector(el, entry, esc, formatTs);
+    }
+    if (autoLoadQueue.length && typeof onAutoLoadSnippet === "function") {
+      for (const target of autoLoadQueue) {
+        onAutoLoadSnippet(target);
+      }
+    }
+  }
   return html;
 }

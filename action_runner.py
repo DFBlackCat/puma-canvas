@@ -737,7 +737,131 @@ def _read_only_discord_session(config: dict, session: dict) -> dict:
     return adapted
 
 
+_PROTECTED_AVD_NAMES_FOLDED = frozenset({"medium_phone_api_35"})
+_AVD_IDENTITY_KEYS = (
+    "avd_name",
+    "disposable_avd_name",
+    "target_avd",
+    "emulator_avd_name",
+    "virtual_avd_name",
+    "avd_id",
+    "avd",
+)
+
+
+def _iter_avd_identity_values(config: dict) -> list[tuple[str, str]]:
+    """Collect AVD identity strings from top-level and nested config mappings."""
+    found: list[tuple[str, str]] = []
+    if not isinstance(config, dict):
+        return found
+    for key in _AVD_IDENTITY_KEYS:
+        val = config.get(key)
+        if isinstance(val, str) and val.strip():
+            found.append((key, val.strip()))
+    for nested_key in ("device", "virtual_environment", "emulator"):
+        nested = config.get(nested_key)
+        if isinstance(nested, dict):
+            for key in _AVD_IDENTITY_KEYS:
+                val = nested.get(key)
+                if isinstance(val, str) and val.strip():
+                    found.append((f"{nested_key}.{key}", val.strip()))
+    return found
+
+
+def validate_disposable_emulator_route(config: dict, device: str) -> dict:
+    """Validate explicit, audited disposable-emulator execution guards.
+
+    Enforces:
+    - Mutual exclusion with ``normal_bench_sha256`` and ``direct_local_run``.
+    - Device serial must start with ``emulator-`` (rejects physical USB serials).
+    - Refuses protected host AVD ``Medium_Phone_API_35`` across AVD identity fields.
+    - Requires ``disposable_emulator_authorised is True`` or
+      ``device_environment == "virtual"``.
+    """
+    if config.get("normal_bench_sha256") or config.get("direct_local_run") is True:
+        raise PermissionError(
+            "Cannot combine disposable emulator route with normal_bench_sha256 or direct_local_run."
+        )
+    serial = str(device or "").strip()
+    if not serial.startswith("emulator-"):
+        raise PermissionError(
+            "Disposable emulator route requires an 'emulator-' serial; physical or non-emulator targets are refused."
+        )
+    avd_entries = _iter_avd_identity_values(config)
+    resolved_avd_name = ""
+    for field_name, value in avd_entries:
+        folded = value.casefold()
+        if folded in _PROTECTED_AVD_NAMES_FOLDED or any(
+            prot in folded for prot in _PROTECTED_AVD_NAMES_FOLDED
+        ):
+            raise PermissionError(
+                f"Refused protected AVD identity in '{field_name}': '{value}'. "
+                "Medium_Phone_API_35 may never be targeted by the disposable emulator route."
+            )
+        if not resolved_avd_name:
+            resolved_avd_name = value
+    explicitly_authorised = config.get("disposable_emulator_authorised") is True
+    virtual_env = str(config.get("device_environment") or "").strip().casefold() == "virtual"
+    if not (explicitly_authorised or virtual_env):
+        raise PermissionError(
+            "Disposable emulator route requires explicit disposable_emulator_authorised=True "
+            "or device_environment='virtual'."
+        )
+    return {
+        "execution_route": "disposable_emulator",
+        "device_environment": "virtual",
+        "execution_method": "puma_behavioural",
+        "avd_name": resolved_avd_name,
+    }
+
+
+def _persistent_appium_options(config: dict, *, owned_dispatch: bool) -> dict:
+    """Resolve optional persistent Appium reuse configuration for non-owned runs."""
+    if owned_dispatch:
+        return {"enabled": False}
+    raw_setting = config.get("persistent_appium_session")
+    cfg_dict = raw_setting if isinstance(raw_setting, dict) else {}
+    ext_sid = str(config.get("reusable_session_id") or cfg_dict.get("session_id") or "").strip()
+    ext_endpoint = str(
+        config.get("reusable_session_endpoint")
+        or cfg_dict.get("server_url")
+        or config.get("appium")
+        or ""
+    ).strip()
+    enabled = (
+        raw_setting is True
+        or (isinstance(raw_setting, dict) and bool(raw_setting.get("enabled", True)))
+        or bool(ext_sid)
+        or bool(config.get("reusable_session_endpoint"))
+    )
+    if not enabled:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "server_url": ext_endpoint,
+        "external_session_id": ext_sid or None,
+        "wait_for_idle_timeout_ms": cfg_dict.get("wait_for_idle_timeout_ms"),
+        "timeouts": cfg_dict.get("timeouts"),
+        "settings": cfg_dict.get("settings"),
+        "reservation_owner": str(
+            cfg_dict.get("reservation_owner")
+            or config.get("reservation_owner")
+            or config.get("attempt_id")
+            or ""
+        ).strip(),
+        "environment_epoch_id": str(
+            cfg_dict.get("environment_epoch_id")
+            or config.get("environment_epoch_id")
+            or config.get("epoch_id")
+            or "default"
+        ).strip() or "default",
+    }
+
+
 def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha=""):
+    disposable_route = None
+    if config.get("allow_disposable_emulator") is True:
+        disposable_route = validate_disposable_emulator_route(config, device)
     run_id = "WB-" + uuid4().hex[:12]
     output = output / run_id
     output.mkdir(parents=True)
@@ -756,6 +880,12 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         "attempt_id": str(config.get("attempt_id") or "att-1"),
         "evidence_scope": "PUMA action returns, append-only hash-chained ledger, UI trees and screenshots. Host filesystem integrity is local tamper-detection only.",
     }
+    if disposable_route is not None:
+        metadata["execution_route"] = disposable_route["execution_route"]
+        metadata["device_environment"] = disposable_route["device_environment"]
+        metadata["execution_method"] = disposable_route["execution_method"]
+        if disposable_route["avd_name"]:
+            metadata["disposable_avd_name"] = disposable_route["avd_name"]
     bp_prov = config.get("blueprint_provenance") or (config.get("provenance") or {}).get("blueprint")
     if isinstance(bp_prov, dict) and bp_prov:
         metadata["blueprint_provenance"] = bp_prov
@@ -769,6 +899,17 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
     reviewed_remote = None
     reviewed_sid = ""
     owned_claim = ""
+    persistent_opts = _persistent_appium_options(config, owned_dispatch=owned_dispatch)
+    persistent_manager = config.pop("_private_persistent_appium_manager", None)
+    owns_persistent_manager = False
+    driver_uses_persistent_session = False
+    persistent_external_owned = False
+    persistent_fallback_reason = ""
+    initial_session_reused = False
+    initial_new_session_ms = 0.0
+    initial_set_timeouts_ms = 0.0
+    initial_settings_ms = 0.0
+    initial_session_id_hash = ""
     def require_owned_transport():
         # Never inspect a replacement object, even when it repeats the original device and session strings.
         if reviewed_remote is None or _remote(app) is not reviewed_remote:
@@ -805,7 +946,14 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
     try:
         import execution_ledger
         ledger = execution_ledger.AppendOnlyLedger(output, metadata)
-        ledger.append("run_started", {"run_id": run_id, "app_id": config["id"], "app_version": version, "commit": config["commit"]})
+        run_started_ev = {"run_id": run_id, "app_id": config["id"], "app_version": version, "commit": config["commit"]}
+        if disposable_route is not None:
+            run_started_ev.update({
+                "execution_route": disposable_route["execution_route"],
+                "device_environment": disposable_route["device_environment"],
+                "execution_method": disposable_route["execution_method"],
+            })
+        ledger.append("run_started", run_started_ev)
     except Exception as err:
         logging.warning("AppendOnlyLedger unavailable: %s", err)
         ledger = None
@@ -829,6 +977,21 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         registry_rules=reg_snap.get("rules"),
         cancel_check=require_owned_transport if supervised else None,
     )
+    try:
+        from contextlib import ExitStack, nullcontext
+        from puma_canvas.compatibility.adapters import apply_runtime_adapters as _apply_runtime_adapters
+    except Exception:
+        from contextlib import ExitStack, nullcontext
+        _apply_runtime_adapters = None
+    try:
+        from puma_canvas.compatibility.diagnostics import diagnose_failure as _diagnose_failure
+    except Exception:
+        _diagnose_failure = None
+
+    adapter_applied: list[str] = []
+    adapter_ctx_obj = None
+    adapter_stack = ExitStack()
+    metadata["compatibility_adapters_applied"] = adapter_applied
     total = len(config["steps"])
     try:
         if supervised and ledger is None:
@@ -843,7 +1006,95 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             if ledger:
                 ledger.append("driver_preparation_started", {"intended_action_attempted": False})
                 ledger.write_manifest()
-            app = cls(device, appium_server=config["appium"], **session)
+            if _apply_runtime_adapters is not None:
+                adapter_ctx_obj = adapter_stack.enter_context(
+                    _apply_runtime_adapters(
+                        config["id"],
+                        os_version=str(android or ""),
+                        app_version=str(version or ""),
+                        locale=str(config.get("device_locale") or ""),
+                        environment_kind=str(config.get("environment_kind") or "unknown"),
+                        allow_fre_dismiss=bool(config.get("allow_fre_dismiss", False)),
+                    )
+                )
+                adapter_applied[:] = list(getattr(adapter_ctx_obj, "applied_adapter_ids", None) or [])
+                metadata["compatibility_adapters_applied"] = list(adapter_applied)
+                if ledger and adapter_applied:
+                    ledger.append("compatibility_adapters_applied", {
+                        "app_id": config["id"],
+                        "os_version": str(android or ""),
+                        "app_version": str(version or ""),
+                        "adapters_applied": list(adapter_applied),
+                    })
+            else:
+                adapter_stack.enter_context(nullcontext(None))
+            if persistent_opts["enabled"] and persistent_opts["server_url"]:
+                from puma_canvas.persistent_appium import (
+                    AppiumSessionError,
+                    LeaseIsolationError,
+                    PersistentAppiumSessionManager,
+                )
+                cls_params = inspect.signature(cls).parameters
+                reuse_param = (
+                    "persistent_session" if "persistent_session" in cls_params
+                    else "existing_session_id" if "existing_session_id" in cls_params
+                    else "reusable_session_id" if "reusable_session_id" in cls_params
+                    else ""
+                )
+                if not reuse_param:
+                    persistent_fallback_reason = "driver_class_does_not_support_session_reuse"
+                    initial_session_reused = False
+                    drv_t0 = time.perf_counter()
+                    app = cls(device, appium_server=config["appium"], **session)
+                    initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
+                else:
+                    if persistent_manager is None:
+                        persistent_manager = PersistentAppiumSessionManager(
+                            wait_for_idle_timeout_ms=persistent_opts["wait_for_idle_timeout_ms"],
+                        )
+                        owns_persistent_manager = True
+                    res_owner = persistent_opts["reservation_owner"] or run_id
+                    try:
+                        acq_record, acq_timing = persistent_manager.acquire_session(
+                            device_serial=device,
+                            server_url=persistent_opts["server_url"],
+                            reservation_owner=res_owner,
+                            capabilities=session.get("desired_capabilities"),
+                            environment_epoch_id=persistent_opts["environment_epoch_id"],
+                            timeouts=persistent_opts["timeouts"],
+                            settings=persistent_opts["settings"],
+                            wait_for_idle_timeout_ms=persistent_opts["wait_for_idle_timeout_ms"],
+                            external_session_id=persistent_opts["external_session_id"],
+                            cancel_check=lambda: _check_cancelled(output),
+                        )
+                        initial_session_reused = bool(acq_timing["session_reused"])
+                        initial_new_session_ms = float(acq_timing["new_session_ms"])
+                        initial_set_timeouts_ms = float(acq_timing["set_timeouts_ms"])
+                        initial_settings_ms = float(acq_timing["settings_ms"])
+                        initial_session_id_hash = str(acq_timing["session_id_hash"])
+                        persistent_external_owned = not bool(acq_record.owned)
+                        reuse_value = acq_record if reuse_param == "persistent_session" else acq_record.session_id
+                        app = cls(device, appium_server=persistent_opts["server_url"], **session, **{reuse_param: reuse_value})
+                        driver_uses_persistent_session = True
+                    except (LeaseIsolationError, RunnerCancelledError):
+                        raise
+                    except (AppiumSessionError, OSError, ValueError) as p_err:
+                        persistent_fallback_reason = f"{type(p_err).__name__}: {_redact_text(str(p_err))[:200]}"
+                        initial_session_reused = False
+                        drv_t0 = time.perf_counter()
+                        app = cls(device, appium_server=config["appium"], **session)
+                        initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
+                metadata["persistent_appium"] = {
+                    "enabled": True,
+                    "session_reused": initial_session_reused,
+                    "session_id_hash": initial_session_id_hash,
+                    "fallback_reason": persistent_fallback_reason,
+                    "environment_epoch_id": persistent_opts["environment_epoch_id"],
+                }
+            else:
+                drv_t0 = time.perf_counter()
+                app = cls(device, appium_server=config["appium"], **session)
+                initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
             if owned_dispatch:
                 driver = _remote(app)
                 caps = getattr(driver, "capabilities", {}) or {}
@@ -892,10 +1143,24 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
                 "observation_code": reason, "retry_eligible": False,
                 "reconciliation_reason": reason,
+                "compatibility_adapters_applied": list(adapter_applied),
                 "diagnostics": {"exception_type": type(err).__name__, "exception_message": detail,
                                 "execution_stage": "pre_activity_not_started", "outcome_status": disposition,
-                                "reconciliation_reason": reason, "retry_eligible": False},
+                                "reconciliation_reason": reason, "retry_eligible": False,
+                                "compatibility_adapters_applied": list(adapter_applied)},
             }
+            if _diagnose_failure is not None and "unknown state, cannot recover" in detail.lower():
+                _ds_diag = _diagnose_failure(
+                    app_id=config["id"],
+                    error_text=detail,
+                    os_version=str(android or ""),
+                    installed_version=str(version or ""),
+                    reference_version=str(config.get("version") or ""),
+                    manufacturer=str(config.get("device_manufacturer") or ""),
+                    locale=str(config.get("device_locale") or ""),
+                ).to_dict()
+                row["compatibility_diagnostic"] = _ds_diag
+                row["diagnostics"]["compatibility_diagnostic"] = _ds_diag
             scenarios["driver-start"] = row
             _write_report(output, metadata, scenarios)
             if ledger:
@@ -956,8 +1221,14 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             name = f"step-{index:02d}-{step['action']}"
             _write_heartbeat(output, index, total, step["label"])
             step_t0 = time.monotonic()
+            step_perf_t0 = time.perf_counter()
+            step_session_reused = initial_session_reused if index == 1 else True
+            step_new_session_ms = initial_new_session_ms if index == 1 else 0.0
+            step_set_timeouts_ms = initial_set_timeouts_ms if index == 1 else 0.0
+            step_settings_ms = initial_settings_ms if index == 1 else 0.0
             nav_ms = None
             act_ms = None
+            act_perf_ms = 0.0
             evd_ms = None
             ui_xml_elapsed = 0.0
             step_interruptions = controller.reset_step_events()
@@ -977,7 +1248,12 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "retry_eligible": False,
                 "reconciliation_reason": "",
                 "interruptions": step_interruptions,
+                "compatibility_adapters_applied": list(adapter_applied),
             }
+            if disposable_route is not None:
+                row["execution_route"] = disposable_route["execution_route"]
+                row["device_environment"] = disposable_route["device_environment"]
+                row["execution_method"] = disposable_route["execution_method"]
             scenarios[name] = row
             if ledger:
                 start_ev = {
@@ -1056,56 +1332,48 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                             nav_ms = int((time.monotonic() - nav_t0) * 1000)
 
                         # Pre-consume verification for exact device-produced file bindings (fail-closed)
-                        _df_bindings = config.get("device_file_bindings") or []
-                        if _df_bindings:
-                            import shlex
-                            import workbench as _wb_df
-                            from puma_canvas.engine.device_file_chain import resolve_and_verify_consumer_input
-                            def _adb_file_probe(dev_path, content_uri):
-                                target_path = str(dev_path or "").strip()
-                                if not target_path:
-                                    return None
-                                quoted_path = shlex.quote(target_path)
-                                sz = int(subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "stat", "-c", "%s", quoted_path],
-                                    text=True, encoding="utf-8", timeout=10,
-                                ).strip())
-                                dg_line = subprocess.check_output(
-                                    ["adb", "-s", device, "shell", "sha256sum", quoted_path],
-                                    text=True, encoding="utf-8", timeout=20,
-                                ).strip()
-                                dg = dg_line.split()[0] if dg_line else ""
-                                return {"size_bytes": sz, "sha256": dg}
-                            with _wb_df.transaction() as _df_db:
-                                for _dfb in _df_bindings:
-                                    resolve_and_verify_consumer_input(
-                                        _df_db,
-                                        receipt_id=_dfb["receipt_id"],
-                                        consumer_device_id=config.get("device_id") or "",
-                                        consumer_device_serial_sha256=(scoped_bench or {}).get("hardware_serial_sha256") or direct_hw_sha or "",
-                                        consumer_app_id=config.get("id") or "",
-                                        consumer_action_id=step["action"],
-                                        consumer_field=_dfb["field"],
-                                        live_probe=_adb_file_probe,
-                                    )
+                        _verify_consumer_file_bindings(
+                            config=config,
+                            step=step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
                         # Phase 2: Intended activity execution WITHOUT blind @action re-invocation or restarts
                         app.try_restart = not owned_dispatch
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()
+                        act_perf_t0 = time.perf_counter()
                         try:
                             result = raw_fn(app, **step["arguments"])
                         finally:
                             act_ms = int((time.monotonic() - act_t0) * 1000)
+                            act_perf_ms = max(0.0, (time.perf_counter() - act_perf_t0) * 1000.0)
                         if outer_end_state is not None:
                             app.current_state = outer_end_state
                         app.try_restart = not owned_dispatch
                     else:
+                        _verify_consumer_file_bindings(
+                            config=config,
+                            step=step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
                         _admit_activity(output, note_activity_admitted)
                         act_t0 = time.monotonic()
+                        act_perf_t0 = time.perf_counter()
                         try:
                             result = method(**step["arguments"])
                         finally:
                             act_ms = int((time.monotonic() - act_t0) * 1000)
+                            act_perf_ms = max(0.0, (time.perf_counter() - act_perf_t0) * 1000.0)
 
                     if supervised:
                         row["host_activity_returned_ns"] = time.monotonic_ns()
@@ -1126,6 +1394,19 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         row["observed"]["interruptions"] = list(step_interruptions)
                     row["status"], row["observation_code"] = _outcome(step, result)
                     row["reconciliation_reason"] = "Activity returned cleanly and observed screen state recorded."
+                    if row["status"] == "PASS" or (row["outcome_status"] == "activity_returned" and not row.get("error")):
+                        _record_step_produced_files(
+                            result=result,
+                            config=config,
+                            step=raw_step,
+                            device=device,
+                            scoped_bench=scoped_bench,
+                            direct_hw_sha=direct_hw_sha,
+                            metadata=metadata,
+                            row=row,
+                            ledger=ledger,
+                            name=name,
+                        )
             except Exception as err:
                 # A scoped child never probes a failed or unowned session for extra diagnostics.
                 if not supervised and not isinstance(err, (InterruptionError, RunnerCancelledError, RunnerUncertainOutcomeError)):
@@ -1162,6 +1443,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     )
 
                 ui_xml = ""
+                raw_xml = ""
                 if app is not None and not supervised:
                     ui_t0 = time.monotonic()
                     try:
@@ -1172,6 +1454,23 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         logging.debug("UI XML snapshot capture skipped for %s: %s", name, exc)
                     ui_xml_elapsed += time.monotonic() - ui_t0
                 tb_excerpt = _redact_text(traceback.format_exc()[-2500:])
+                compat_diag = None
+                if _diagnose_failure is not None and (
+                    "unknown state, cannot recover" in exc_msg.lower()
+                    or "unknown state, cannot recover" in appium_err.lower()
+                ):
+                    compat_diag = _diagnose_failure(
+                        app_id=config["id"],
+                        error_text=exc_msg,
+                        page_source=raw_xml or ui_xml,
+                        os_version=str(android or ""),
+                        installed_version=str(version or ""),
+                        reference_version=str(config.get("version") or ""),
+                        manufacturer=str(config.get("device_manufacturer") or ""),
+                        locale=str(config.get("device_locale") or ""),
+                        expected_state=str(row.get("predicted_entry_state") or ""),
+                        actual_state=",".join(obs_states),
+                    ).to_dict()
                 row.update(
                     status=status_val,
                     outcome_status=outcome_st,
@@ -1180,6 +1479,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     observation_code=(f"{exc_type}: {exc_msg}" if exc_msg else exc_type)[:180],
                     error=f"{exc_type}: {exc_msg}",
                     pending_interruption=controller.last_pending_interruption,
+                    compatibility_adapters_applied=list(adapter_applied),
+                    **({"compatibility_diagnostic": compat_diag} if compat_diag is not None else {}),
                     diagnostics={
                         "exception_type": exc_type,
                         "exception_message": exc_msg,
@@ -1201,6 +1502,8 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         "interruptions": list(step_interruptions),
                         "pending_interruption": controller.last_pending_interruption,
                         "ui_hierarchy_xml": ui_xml,
+                        "compatibility_adapters_applied": list(adapter_applied),
+                        **({"compatibility_diagnostic": compat_diag} if compat_diag is not None else {}),
                     },
                 )
             finally:
@@ -1217,25 +1520,41 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 row["utc"] = _now()
                 evd_ms = int((ui_xml_elapsed + (time.monotonic() - evd_t0)) * 1000)
                 row["duration_ms"] = int((time.monotonic() - step_t0) * 1000)
+                total_step_ms = max(0.0, (time.perf_counter() - step_perf_t0) * 1000.0)
                 row["timing"] = {
                     "runner_duration_ms": row["duration_ms"],
                     "navigation_ms": nav_ms,
                     "activity_ms": act_ms,
                     "evidence_ms": evd_ms,
+                    "session_reused": step_session_reused,
+                    "new_session_ms": step_new_session_ms,
+                    "set_timeouts_ms": step_set_timeouts_ms,
+                    "settings_ms": step_settings_ms,
+                    "action_dispatch_ms": act_perf_ms,
+                    "total_step_ms": total_step_ms,
+                    "persistent_session_enabled": bool(persistent_opts["enabled"]),
                     "timing_source": "monotonic_runner",
                     "timestamp_source": "host_utc",
                 }
+                if initial_session_id_hash:
+                    row["timing"]["session_id_hash"] = initial_session_id_hash
+                if persistent_fallback_reason:
+                    row["timing"]["persistent_fallback_reason"] = persistent_fallback_reason
                 if isinstance(row.get("diagnostics"), dict):
                     row["diagnostics"]["timing"] = dict(row["timing"])
                 _write_report(output, metadata, scenarios)
                 if ledger:
-                    ledger.append("outcome_reconciled", {
+                    reconcile_ev = {
                         "step": name, "status": row["status"], "execution_stage": row["execution_stage"],
                         "outcome_status": row["outcome_status"], "retry_eligible": row["retry_eligible"],
                         "reconciliation_reason": row["reconciliation_reason"],
                         "observed_states": row["observed_states"], "duration_ms": row["duration_ms"],
                         "timing": row["timing"],
-                    })
+                        "compatibility_adapters_applied": list(adapter_applied),
+                    }
+                    if isinstance(row.get("compatibility_diagnostic"), dict):
+                        reconcile_ev["compatibility_diagnostic"] = row["compatibility_diagnostic"]
+                    ledger.append("outcome_reconciled", reconcile_ev)
                     ledger.write_manifest()
             if row["status"] in {"FAIL", "INCONCLUSIVE"} and row.get("outcome_status") in {"uncertain_outcome", "interruption_blocked", "cancelled", "pre_activity_not_started"}:
                 print(f"Stopped after {row['outcome_status']}.", flush=True)
@@ -1255,6 +1574,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         ))
         return 0
     finally:
+        try:
+            adapter_stack.close()
+        except Exception as exc:
+            logging.warning("Compatibility adapter restore encountered error: %s", type(exc).__name__)
         root_logger.removeHandler(gtl_handler)
         try:
             gtl_handler.close()
@@ -1264,7 +1587,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             teardown = "unknown_driver_preparation_incomplete"
         if app is not None:
             teardown_allowed = True
-            if owned_dispatch:
+            if driver_uses_persistent_session and (persistent_external_owned or not owns_persistent_manager):
+                teardown_allowed = False
+                teardown = "persistent_session_retained_for_owner"
+            elif owned_dispatch:
                 try:
                     require_owned_transport()
                 except Exception:
@@ -1280,6 +1606,11 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 except Exception as exc:
                     teardown = "driver_quit_failed_cleanup_not_verified"
                     logging.warning("Driver teardown did not establish cleanup: %s", type(exc).__name__)
+        if owns_persistent_manager and persistent_manager is not None:
+            try:
+                persistent_manager.close_all()
+            except Exception as exc:
+                logging.warning("Persistent Appium session cleanup encountered error: %s", type(exc).__name__)
         if is_direct and direct_hw_sha and reviewed_sid:
             quit_returned = (teardown == "driver_quit_returned_cleanup_not_verified")
             session_absent_verified = False
@@ -1359,6 +1690,158 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         if ledger:
             ledger.append("driver_lifecycle_closed", metadata["driver_lifecycle"])
             ledger.write_manifest()
+
+
+def _resolve_device_serial_sha256(device: str, config: dict, scoped_bench: dict | None, direct_hw_sha: str) -> str:
+    explicit = str((scoped_bench or {}).get("hardware_serial_sha256") or direct_hw_sha or config.get("device_serial_sha256") or "").strip().lower()
+    if explicit:
+        return explicit
+    return hashlib.sha256(str(device).encode("utf-8")).hexdigest() if device else ""
+
+
+def _verify_consumer_file_bindings(
+    *,
+    config: dict,
+    step: dict,
+    device: str,
+    scoped_bench: dict | None,
+    direct_hw_sha: str,
+    row: dict,
+    ledger: typing.Any,
+    name: str,
+) -> list[dict]:
+    """Fail-closed verification for exact device-produced file bindings before dispatch."""
+    bindings = config.get("device_file_bindings") or []
+    if not bindings:
+        return []
+    import workbench as _wb_df
+    from puma_canvas.engine.device_file_chain import probe_device_file_adb, resolve_and_verify_consumer_input
+
+    def _live_probe(dev_path: str, content_uri: str) -> dict | None:
+        return probe_device_file_adb(device, dev_path, content_uri)
+
+    serial_sha = _resolve_device_serial_sha256(device, config, scoped_bench, direct_hw_sha)
+    verified_list: list[dict] = []
+    with _wb_df.transaction() as _df_db:
+        for binding in bindings:
+            if not isinstance(binding, dict) or not binding.get("receipt_id"):
+                continue
+            verified = resolve_and_verify_consumer_input(
+                _df_db,
+                receipt_id=str(binding["receipt_id"]),
+                consumer_device_id=str(config.get("device_id") or ""),
+                consumer_device_serial_sha256=serial_sha,
+                consumer_app_id=str(config.get("id") or ""),
+                consumer_action_id=str(step["action"]),
+                consumer_field=str(binding["field"]),
+                live_probe=_live_probe,
+            )
+            verified_list.append(verified)
+            if ledger:
+                ledger.append("consumed_file_verified", {
+                    "step": name,
+                    "receipt_id": verified["receipt_id"],
+                    "producer_node_id": verified["producer_node_id"],
+                    "consumer_field": verified["consumer_field"],
+                    "sha256": verified["sha256"],
+                    "size_bytes": verified["size_bytes"],
+                })
+    if verified_list:
+        row["consumed_file_verifications"] = verified_list
+        row.setdefault("observed", {})["consumed_file_verifications"] = verified_list
+    return verified_list
+
+
+def _record_step_produced_files(
+    *,
+    result: typing.Any,
+    config: dict,
+    step: dict,
+    device: str,
+    scoped_bench: dict | None,
+    direct_hw_sha: str,
+    metadata: dict,
+    row: dict,
+    ledger: typing.Any,
+    name: str,
+) -> list[dict]:
+    """Persist immutable device-file receipts for any on-device file produced by a succeeded step."""
+    from puma_canvas.engine.device_file_chain import (
+        extract_produced_file_candidates,
+        probe_device_file_adb,
+        record_produced_file,
+    )
+
+    candidates = extract_produced_file_candidates(result, step=step, config=config)
+    if not candidates:
+        return []
+    prov = config.get("provenance") if isinstance(config.get("provenance"), dict) else {}
+    snap = prov.get("configuration_snapshot") if isinstance(prov.get("configuration_snapshot"), dict) else {}
+    srun_id = str(
+        prov.get("scenario_run_id")
+        or (config.get("owned_plan_dispatch") or {}).get("run")
+        or config.get("scenario_run_id")
+        or ""
+    ).strip()
+    node_id = str(prov.get("node_id") or config.get("node_id") or "").strip()
+    device_id = str(config.get("device_id") or snap.get("device_id") or "").strip()
+    serial_sha = _resolve_device_serial_sha256(device, config, scoped_bench, direct_hw_sha)
+    epoch_id = str(config.get("epoch_id") or snap.get("epoch_id") or "default").strip() or "default"
+    attempt_receipt_id = str(config.get("attempt_receipt_id") or metadata.get("attempt_id") or name).strip()
+    if not (srun_id and node_id and device_id and serial_sha):
+        return []
+
+    import workbench as _wb_df
+
+    receipts: list[dict] = []
+    with _wb_df.transaction() as _df_db:
+        for cand in candidates:
+            dev_path = str(cand.get("device_path") or "")
+            content_uri = str(cand.get("content_uri") or "")
+            probed = probe_device_file_adb(device, dev_path, content_uri) if dev_path else None
+            if isinstance(probed, dict):
+                size_bytes = probed.get("size_bytes")
+                sha256_hex = str(probed.get("sha256") or "").strip().lower()
+            else:
+                size_bytes = cand.get("size_bytes")
+                sha256_hex = str(cand.get("sha256") or "").strip().lower()
+            if type(size_bytes) is not int or size_bytes < 0 or not sha256_hex:
+                logging.warning(
+                    "Skipping device file receipt for %s/%s port=%s: live probe did not provide size_bytes and sha256.",
+                    srun_id, node_id, cand.get("port"),
+                )
+                continue
+            receipt = record_produced_file(
+                _df_db,
+                scenario_run_id=srun_id,
+                node_id=node_id,
+                attempt_receipt_id=attempt_receipt_id,
+                device_id=device_id,
+                device_serial_sha256=serial_sha,
+                epoch_id=epoch_id,
+                port=str(cand.get("port") or "output"),
+                device_path=dev_path,
+                content_uri=content_uri,
+                mime=str(cand.get("mime") or "application/octet-stream"),
+                size_bytes=size_bytes,
+                sha256=sha256_hex,
+                captured_utc=_now(),
+            )
+            receipts.append(receipt)
+            if ledger:
+                ledger.append("produced_file_recorded", {
+                    "step": name,
+                    "receipt_id": receipt["receipt_id"],
+                    "port": receipt["port"],
+                    "device_path": receipt["device_path"],
+                    "content_uri": receipt["content_uri"],
+                    "sha256": receipt["sha256"],
+                    "size_bytes": receipt["size_bytes"],
+                })
+    if receipts:
+        row["produced_file_receipts"] = receipts
+        row.setdefault("observed", {})["produced_file_receipts"] = receipts
+    return receipts
 
 
 def _copy_native_gtl(isolation: Path, output_root: Path) -> None:
@@ -1447,6 +1930,7 @@ def main(config):
     if not args.validate and (not args.device or not args.output or not args.confirm_synthetic):
         parser.error("Use --device, --output and --confirm-synthetic to run actions.")
     reviewed_bench = None
+    disposable_route = None
     direct_hw_sha = ""
     if not args.validate:
         launch_source = Path(config.get("workbench_dir") or Path.cwd())
@@ -1457,7 +1941,9 @@ def main(config):
             import workbench
             if config.get("normal_bench_sha256") and config.get("direct_local_run") is True:
                 raise PermissionError("Cannot combine a strict bench profile with direct local run.")
-            if config.get("normal_bench_sha256"):
+            if config.get("allow_disposable_emulator") is True:
+                disposable_route = validate_disposable_emulator_route(config, args.device)
+            elif config.get("normal_bench_sha256"):
                 from puma_canvas.normal_bench import check_compiled, load_profile, target_profile
                 reviewed_bench = load_profile(workbench.DATA, project=workbench.PROJECT)
                 reviewed_bench = target_profile(reviewed_bench, config.get("device_id"))
@@ -1472,9 +1958,10 @@ def main(config):
                     raise PermissionError("Hardware identity is not established for this phone.")
             else:
                 require_qualified_physical_transport()
-            from puma_canvas.test_device_registry import require_current_pledge
-            with workbench.transaction() as db:
-                require_current_pledge(db, config.get("device_id") or "", serial=args.device)
+            if disposable_route is None:
+                from puma_canvas.test_device_registry import require_current_pledge
+                with workbench.transaction() as db:
+                    require_current_pledge(db, config.get("device_id") or "", serial=args.device)
         except (PermissionError, LookupError) as err:
             parser.error(str(err))
         except ImportError:

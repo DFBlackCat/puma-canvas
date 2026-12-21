@@ -1,0 +1,543 @@
+{
+  "schema_version": "puma-blueprint-v1",
+  "id": "bp-demo-operation-wear",
+  "book_id": "book-multi-device",
+  "category": "Multi-device communication",
+  "name": "Operation Wear demo (Alice & Bob)",
+  "description": "Two-role synthetic demonstration template using fictional Alice and Bob personas: Discord messaging exchange, Open Camera photo capture, dynamic file-chained media send via Files by Google rename_file into Discord attach_file (since open_camera.take_picture does not expose a file output receipt), Chrome URL visit, human-assisted manual checkpoint, and message deletion. Write authorisation is never embedded and must be granted on each test device profile before running.",
+  "version": "1.0",
+  "author": "PUMA Canvas",
+  "builtin": true,
+  "prerequisites": [
+    "Requires two authorised test devices mapped to Alice and Bob.",
+    "Stage a fictional sample image on Alice's device at the configured media folder and filename before running.",
+    "Grant explicit write authorisation on Alice's and Bob's device profiles before running communication or deletion steps."
+  ],
+  "roles": [
+    {
+      "id": "alice",
+      "label": "Alice",
+      "description": "Primary fictional sender persona (message, photo capture, staged media send, and deletion).",
+      "capabilities": [
+        "android",
+        "network"
+      ]
+    },
+    {
+      "id": "bob",
+      "label": "Bob",
+      "description": "Secondary fictional recipient persona (reply, browser visit, manual check, and inbox check).",
+      "capabilities": [
+        "android",
+        "network"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "s01_alice_send_msg",
+      "kind": "action",
+      "role_id": "alice",
+      "target_role_id": "bob",
+      "app_id": "discord",
+      "action_id": "send_message",
+      "label": "Alice sends opening message",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "peer_display": "{{bp_in.bob_display_name}}",
+        "body": "{{bp_in.opening_message}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.opening_message}}",
+        "expected": "Opening message appears in Alice's direct message thread with Bob."
+      },
+      "on_failure": "stop",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-open"
+      }
+    },
+    {
+      "id": "s02_bob_reply",
+      "kind": "action",
+      "role_id": "bob",
+      "target_role_id": "alice",
+      "app_id": "discord",
+      "action_id": "reply_to_message",
+      "label": "Bob replies to Alice",
+      "x": 260,
+      "y": 220,
+      "inputs": {
+        "peer_display": "{{bp_in.alice_display_name}}",
+        "target": "{{bp_in.opening_message}}",
+        "body": "{{bp_in.reply_message}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.reply_message}}",
+        "expected": "Bob's reply quotes Alice's opening message."
+      },
+      "on_failure": "stop",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-reply"
+      }
+    },
+    {
+      "id": "s03_alice_take_photo",
+      "kind": "action",
+      "role_id": "alice",
+      "app_id": "open_camera",
+      "action_id": "take_picture",
+      "label": "Alice captures demo photo",
+      "x": 520,
+      "y": 0,
+      "inputs": {
+        "front_camera": "false",
+        "zoom_amount": "0.0"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Rear camera shutter completes and saves a new test photo on Alice's device."
+      },
+      "on_failure": "continue",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-photo"
+      }
+    },
+    {
+      "id": "s04_alice_stage_photo",
+      "kind": "action",
+      "role_id": "alice",
+      "app_id": "files_by_google",
+      "action_id": "rename_file",
+      "label": "Alice stages file for chaining",
+      "x": 780,
+      "y": 0,
+      "inputs": {
+        "folder_path": "{{bp_in.media_folder}}",
+        "filename": "{{bp_in.sample_filename}}",
+        "new_name": "{{bp_in.staged_filename}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Files by Google returns the exact renamed filename on Alice's device."
+      },
+      "on_failure": "stop",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-stage"
+      }
+    },
+    {
+      "id": "s05_alice_send_media",
+      "kind": "action",
+      "role_id": "alice",
+      "target_role_id": "bob",
+      "app_id": "discord",
+      "action_id": "attach_file",
+      "label": "Alice sends chained media",
+      "x": 1040,
+      "y": 0,
+      "inputs": {
+        "peer_display": "{{bp_in.bob_display_name}}",
+        "filename": "{{step.s04_alice_stage_photo.output}}",
+        "caption": "{{bp_in.media_caption}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 150
+      },
+      "assertions": {
+        "check": "contains",
+        "target": "{{bp_in.media_caption}}",
+        "expected": "Staged file attachment and caption appear in Alice's chat with Bob."
+      },
+      "on_failure": "stop",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-media"
+      }
+    },
+    {
+      "id": "s06_bob_chrome_visit",
+      "kind": "action",
+      "role_id": "bob",
+      "app_id": "google_chrome",
+      "action_id": "visit_url_new_tab",
+      "label": "Bob opens reference URL",
+      "x": 520,
+      "y": 220,
+      "inputs": {
+        "url_string": "{{bp_in.reference_url}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Google Chrome opens the configured synthetic reference URL in a new tab."
+      },
+      "on_failure": "continue",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-url"
+      }
+    },
+    {
+      "id": "s07_bob_manual_checkpoint",
+      "kind": "condition",
+      "role_id": "bob",
+      "app_id": "",
+      "action_id": "manual_checkpoint",
+      "label": "Manual check: confirm media on Bob",
+      "x": 1300,
+      "y": 220,
+      "inputs": {
+        "application": "Discord",
+        "instruction": "On Bob's phone, open the direct message thread with Alice, confirm whether the chained photo attachment and caption appear, and record an operator note before continuing."
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 300
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Practitioner confirms whether the attachment and caption are visible on Bob's screen before deletion."
+      },
+      "on_failure": "stop",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-checkpoint"
+      }
+    },
+    {
+      "id": "s08_alice_delete_msg",
+      "kind": "action",
+      "role_id": "alice",
+      "target_role_id": "bob",
+      "app_id": "discord",
+      "action_id": "delete_message",
+      "label": "Alice deletes opening message",
+      "x": 1560,
+      "y": 0,
+      "inputs": {
+        "peer_display": "{{bp_in.bob_display_name}}",
+        "body": "{{bp_in.opening_message}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Opening message is deleted from Alice's view of the thread."
+      },
+      "on_failure": "continue",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-delete"
+      }
+    },
+    {
+      "id": "s09_bob_check_after_delete",
+      "kind": "action",
+      "role_id": "bob",
+      "target_role_id": "alice",
+      "app_id": "discord",
+      "action_id": "get_messages",
+      "label": "Bob checks thread after deletion",
+      "x": 1820,
+      "y": 220,
+      "inputs": {
+        "peer_display": "{{bp_in.alice_display_name}}"
+      },
+      "timing": {
+        "delay_before_ms": 0,
+        "timeout_s": 120
+      },
+      "assertions": {
+        "check": "manual",
+        "target": "",
+        "expected": "Observe whether the deleted opening message remains visible or removed on Bob's screen."
+      },
+      "on_failure": "continue",
+      "ground_truth": {
+        "capture_screenshot": true,
+        "record_gtl": true,
+        "tag": "wear-demo-verify"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "be-1",
+      "from": "s01_alice_send_msg",
+      "to": "s02_bob_reply",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-2",
+      "from": "s02_bob_reply",
+      "to": "s03_alice_take_photo",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-3",
+      "from": "s02_bob_reply",
+      "to": "s06_bob_chrome_visit",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-4",
+      "from": "s03_alice_take_photo",
+      "to": "s04_alice_stage_photo",
+      "condition": "always"
+    },
+    {
+      "id": "be-5",
+      "from": "s04_alice_stage_photo",
+      "to": "s05_alice_send_media",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-6",
+      "from": "s05_alice_send_media",
+      "to": "s07_bob_manual_checkpoint",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-7",
+      "from": "s06_bob_chrome_visit",
+      "to": "s07_bob_manual_checkpoint",
+      "condition": "always"
+    },
+    {
+      "id": "be-8",
+      "from": "s07_bob_manual_checkpoint",
+      "to": "s08_alice_delete_msg",
+      "condition": "on_success"
+    },
+    {
+      "id": "be-9",
+      "from": "s08_alice_delete_msg",
+      "to": "s09_bob_check_after_delete",
+      "condition": "always"
+    }
+  ],
+  "exposed_params": [
+    {
+      "name": "alice_display_name",
+      "label": "Alice display name",
+      "kind": "text",
+      "required": true,
+      "default": "Alice",
+      "placeholder": "Fictional sender display name",
+      "description": "Test account display name shown for the Alice persona.",
+      "bindings": [
+        {
+          "step_id": "s02_bob_reply",
+          "target": "inputs",
+          "field": "peer_display"
+        },
+        {
+          "step_id": "s09_bob_check_after_delete",
+          "target": "inputs",
+          "field": "peer_display"
+        }
+      ]
+    },
+    {
+      "name": "bob_display_name",
+      "label": "Bob display name",
+      "kind": "text",
+      "required": true,
+      "default": "Bob",
+      "placeholder": "Fictional recipient display name",
+      "description": "Test account display name shown for the Bob persona.",
+      "bindings": [
+        {
+          "step_id": "s01_alice_send_msg",
+          "target": "inputs",
+          "field": "peer_display"
+        },
+        {
+          "step_id": "s05_alice_send_media",
+          "target": "inputs",
+          "field": "peer_display"
+        },
+        {
+          "step_id": "s08_alice_delete_msg",
+          "target": "inputs",
+          "field": "peer_display"
+        }
+      ]
+    },
+    {
+      "name": "opening_message",
+      "label": "Opening message",
+      "kind": "multiline",
+      "required": true,
+      "default": "Operation Wear demo check {{rand_text}}",
+      "placeholder": "Synthetic test message",
+      "description": "Initial message Alice sends, Bob quotes, and Alice later deletes.",
+      "bindings": [
+        {
+          "step_id": "s01_alice_send_msg",
+          "target": "inputs",
+          "field": "body"
+        },
+        {
+          "step_id": "s02_bob_reply",
+          "target": "inputs",
+          "field": "target"
+        },
+        {
+          "step_id": "s08_alice_delete_msg",
+          "target": "inputs",
+          "field": "body"
+        }
+      ]
+    },
+    {
+      "name": "reply_message",
+      "label": "Bob reply message",
+      "kind": "multiline",
+      "required": true,
+      "default": "Received, Alice. Reviewing the shared reference link.",
+      "placeholder": "Synthetic reply message",
+      "description": "Reply text Bob posts against Alice's opening message.",
+      "bindings": [
+        {
+          "step_id": "s02_bob_reply",
+          "target": "inputs",
+          "field": "body"
+        }
+      ]
+    },
+    {
+      "name": "media_folder",
+      "label": "On-device media folder",
+      "kind": "text",
+      "required": true,
+      "default": "DCIM/Camera",
+      "placeholder": "Relative on-device folder path",
+      "description": "Relative Android folder on Alice's device holding the synthetic sample image.",
+      "bindings": [
+        {
+          "step_id": "s04_alice_stage_photo",
+          "target": "inputs",
+          "field": "folder_path"
+        }
+      ]
+    },
+    {
+      "name": "sample_filename",
+      "label": "Source image filename",
+      "kind": "text",
+      "required": true,
+      "default": "demo_capture_01.jpg",
+      "placeholder": "Synthetic filename on Alice's device",
+      "description": "Existing synthetic test image filename staged on Alice's device.",
+      "bindings": [
+        {
+          "step_id": "s04_alice_stage_photo",
+          "target": "inputs",
+          "field": "filename"
+        }
+      ]
+    },
+    {
+      "name": "staged_filename",
+      "label": "Renamed image filename",
+      "kind": "text",
+      "required": true,
+      "default": "wear_demo_staged_01.jpg",
+      "placeholder": "Target filename passed downstream",
+      "description": "Renamed filename output by Files by Google and chained into Discord.",
+      "bindings": [
+        {
+          "step_id": "s04_alice_stage_photo",
+          "target": "inputs",
+          "field": "new_name"
+        }
+      ]
+    },
+    {
+      "name": "media_caption",
+      "label": "Media caption",
+      "kind": "text",
+      "required": true,
+      "default": "Operation Wear demo attachment",
+      "placeholder": "Caption for the chained media message",
+      "description": "Caption sent with Alice's file-chained attachment.",
+      "bindings": [
+        {
+          "step_id": "s05_alice_send_media",
+          "target": "inputs",
+          "field": "caption"
+        }
+      ]
+    },
+    {
+      "name": "reference_url",
+      "label": "Reference URL",
+      "kind": "url",
+      "required": true,
+      "default": "https://example.org/operation-wear-demo",
+      "placeholder": "https://example.org/...",
+      "description": "Fictional RFC 2606 demonstration URL opened in Google Chrome on Bob's device.",
+      "bindings": [
+        {
+          "step_id": "s06_bob_chrome_visit",
+          "target": "inputs",
+          "field": "url_string"
+        }
+      ]
+    }
+  ],
+  "exposed_outputs": [
+    {
+      "name": "staged_media_file",
+      "label": "Staged media filename",
+      "step_id": "s04_alice_stage_photo",
+      "field": "",
+      "type": "string",
+      "return_type": "str",
+      "device_local_file": true
+    }
+  ]
+}

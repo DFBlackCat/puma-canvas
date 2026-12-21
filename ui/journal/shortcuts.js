@@ -99,6 +99,16 @@ export function bindJournalShortcuts(handlers = {}) {
       handlers.toggleWhere?.();
       return;
     }
+    if (mod && !e.shiftKey && !e.altKey && lower === "c") {
+      if (isEditableTarget(e.target)) return;
+      if (handlers.isLightboxOpen?.() || handlers.isPaletteOpen?.() || handlers.isModalOpen?.()) return;
+      const selText = typeof window !== "undefined" && window.getSelection ? String(window.getSelection()?.toString?.() || "") : "";
+      if (selText) return;
+      if (handlers.copyRowsTsv?.()) {
+        e.preventDefault();
+      }
+      return;
+    }
 
     // Strict Escape dismissal stack:
     // Popovers -> Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal -> Inspector
@@ -170,6 +180,12 @@ export function bindJournalShortcuts(handlers = {}) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableTarget(e.target)) return;
     if (handlers.isLightboxOpen?.() || handlers.isPaletteOpen?.() || handlers.isModalOpen?.()) return;
+
+    if (e.shiftKey && lower === "m") {
+      e.preventDefault();
+      handlers.toggleQuickRecord?.();
+      return;
+    }
 
     if (key === "\\") {
       e.preventDefault();

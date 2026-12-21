@@ -25,13 +25,23 @@ import {
 } from "/modules/journal-where.js";
 import {
   renderShellSkeleton,
+  renderWhereBar,
   renderGtdOverview,
   renderSettingsPopover as renderSettingsPopoverBody,
+  renderPaginationBar as renderPaginationBarView,
   renderStatusBar as renderStatusBarView,
 } from "/journal/shell.js";
 import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
-import { computeVisibleColumns, getMinColWidth, renderGrid as renderGridView } from "/journal/grid.js";
-import { renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
+import {
+  computeVisibleColumns,
+  getMinColWidth,
+  hideColumn as gridHideColumn,
+  recalculateStickyOffsets,
+  renderGrid as renderGridView,
+  resetColumnWidths as gridResetColumnWidths,
+  togglePinColumn as gridTogglePinColumn,
+} from "/journal/grid.js";
+import { neutralizeFormulaCell, renderBatchBar as renderBatchBarView } from "/journal/batch-bar.js";
 import { renderSessionTree } from "/journal/session-tree.js";
 import {
   buildStartSessionModalHtml,
@@ -46,8 +56,69 @@ import {
   renderInspector as renderInspectorView,
 } from "/journal/inspector.js";
 import { isEditableTarget, bindJournalShortcuts } from "/journal/shortcuts.js";
+import {
+  loadQuickRecordPrefs,
+  saveQuickRecordPrefs,
+  renderQuickRecordBar,
+  formatRowsAsTsv,
+} from "/journal/quick-record.js";
 
 const PREFS_STORAGE_KEY = "puma.journal.workspace.prefs.v1";
+const SAVED_FILTERS_LS_KEY = "puma_journal_saved_filters";
+const LIVE_POLL_INTERVAL_MS = 2500;
+
+function normalizeSavedFilterRecord(item) {
+  if (!item || typeof item !== "object") return null;
+  const where = String(item.where ?? item.where_clause ?? item.expr ?? "").trim();
+  if (!where) return null;
+  const name = String(item.name ?? item.label ?? where.slice(0, 42)).trim() || "Saved filter";
+  const id = String(item.id || "").trim() || `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const created_at = String(item.created_at || new Date().toISOString());
+  return {
+    id,
+    name,
+    where,
+    where_clause: where,
+    record_scope: String(item.record_scope || "effective_only").trim() || "effective_only",
+    sort_spec: Array.isArray(item.sort_spec) ? item.sort_spec : [],
+    created_at,
+  };
+}
+
+function loadSavedFiltersFromStorage() {
+  try {
+    const raw = globalThis.localStorage?.getItem(SAVED_FILTERS_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(normalizeSavedFilterRecord).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedFiltersToStorage(list) {
+  try {
+    const compact = (Array.isArray(list) ? list : [])
+      .map(normalizeSavedFilterRecord)
+      .filter(Boolean)
+      .map(({ id, name, where, created_at }) => ({ id, name, where, created_at }));
+    globalThis.localStorage?.setItem(SAVED_FILTERS_LS_KEY, JSON.stringify(compact));
+    return compact;
+  } catch {
+    return [];
+  }
+}
+
+function escapeWhereLiteral(value) {
+  return String(value ?? "").replace(/'/g, "''");
+}
+
+function truncateMenuLabel(value, maxLen = 28) {
+  const s = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1)}…`;
+}
 
 const DIRECTIONS = {
   outbound: { arrow: "→", label: "Outbound", tone: "accent" },
@@ -158,9 +229,11 @@ function normalizeColumnOrder(raw) {
 }
 
 const EXPORT_SCOPES = [
+  { id: "filtered", title: "Current filtered view", desc: "All entries across the dataset matching active search, WHERE, phone, app, triage, and column filters." },
   { id: "phone", title: "Entire phone history", desc: "All recorded actions, directions, and reviews for one phone." },
   { id: "run", title: "Individual scenario run", desc: "Every activity and amendment belonging to one scenario run." },
   { id: "selected", title: "Selected activities", desc: "Only the entries currently ticked in the grid." },
+  { id: "page", title: "Current visible page", desc: "Only the entries displayed on the current page." },
   { id: "date_range", title: "Defined date range", desc: "Activities occurring between two date/time boundaries." },
   { id: "session", title: "Named recording session", desc: "All automated and manual entries tied to one session." },
   { id: "all_phones", title: "All participating phones & data directions", desc: "Full cross-phone history plus Source → Target matrix." },
@@ -189,10 +262,17 @@ const FALLBACK_COLORS = [
   "#2563eb", "#0f766e", "#7c3aed", "#c2410c", "#0369a1", "#be123c", "#4338ca", "#15803d",
 ];
 
-const SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
+const SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"]);
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
+const CAPTURE_SNIPPET_URL_RE = /^\/api\/capture\/[A-Za-z0-9_-]+\/\d+(?:\?.*)?$/;
+
+function cleanCaptureSnippetUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!CAPTURE_SNIPPET_URL_RE.test(s)) return "";
+  return s.split("?")[0];
+}
 
 function isLocalEvidencePath(raw) {
   const s = String(raw || "").trim();
@@ -431,7 +511,7 @@ function nullHtml(label = "<null>") {
 export function createJournalWorkspace({
   $, $$, state, api, esc: passedEsc, appLogo: passedAppLogo, deviceColor,
   applyLoadedScenario, confirmUnsavedScenarioChanges,
-  openExecutionInspector, playSound, toast, onSwitchMode,
+  openExecutionInspector, playSound, toast, onSwitchMode, onJumpToCanvasStep, onJumpToCanvasRun,
 } = {}) {
   const esc = passedEsc || defaultEsc;
   const appLogo = passedAppLogo || defaultAppLogo;
@@ -441,12 +521,27 @@ export function createJournalWorkspace({
   const queryAll = $$ || ((sel, root = document) => Array.from(root.querySelectorAll(sel)));
 
   const localPrefs = loadLocalPrefs() || {};
+  const qrPrefs = loadQuickRecordPrefs();
   const hiddenColsInitial = Array.isArray(localPrefs.hidden_columns) ? localPrefs.hidden_columns : [];
   const colOrderInitial = normalizeColumnOrder(localPrefs.column_order);
 
   const jState = {
     viewMode: "ledger", // "ledger" | "runs" | "apps"
     exportOpen: false,
+    quickRecordOpen: false,
+    quickRecord: {
+      device_id: qrPrefs.device_id || "",
+      app_name: qrPrefs.app_name || "",
+      session_id: qrPrefs.session_id || "",
+      activity: "",
+      note: "",
+      occurred_at: "",
+      attachments: [],
+      lastSubmitted: null,
+      busy: false,
+      capturing: false,
+      error: "",
+    },
     whereOpen: false,
     gtdOpen: false,
     settingsOpen: false,
@@ -473,6 +568,7 @@ export function createJournalWorkspace({
       hide_archived_epochs: Boolean(localPrefs.hide_archived_epochs),
       hide_skipped: Boolean(localPrefs.hide_skipped),
       hidden_columns: new Set(hiddenColsInitial),
+      pinned_columns: new Set(Array.isArray(localPrefs.pinned_columns) ? localPrefs.pinned_columns : []),
       column_order: colOrderInitial,
       column_widths_by_density: (localPrefs.column_widths_by_density && typeof localPrefs.column_widths_by_density === "object") ? localPrefs.column_widths_by_density : { clean: {}, detailed: {}, technical: {} },
       sort_mode: localPrefs.sort_mode === "causal" ? "causal" : "physical",
@@ -501,14 +597,25 @@ export function createJournalWorkspace({
     whereApplied: "",
     whereError: null, // { message, position, hint }
     queryMeta: null, // { query_ms, preview, filtered_total, total_rows }
-    savedFilters: [],
+    savedFilters: loadSavedFiltersFromStorage(),
     recentQueries: [],
     rawEntries: [],
     entries: [],
+    page: 1,
+    pageSize: 100,
+    filteredTotal: 0,
+    totalRows: 0,
+    rawTotalRows: 0,
+    snapshotMaxSeq: null,
+    pendingNewEntries: 0,
+    liveRunActive: false,
+    refreshing: false,
+    hasMore: false,
     summary: { total: 0, returned: 0, partial: 0, failed: 0, confirmed: 0, unable: 0, unreviewed: 0, manual: 0, amendments: 0, retracted: 0 },
     clockDiscrepancies: [],
     knownDevices: [],
     knownSessions: [],
+    knownApps: [],
     runs: [],
     runsLoaded: false,
     sessions: [],
@@ -516,6 +623,7 @@ export function createJournalWorkspace({
     activeSession: null,
     selectedIds: new Set(),
     focusedEntryId: "",
+    focusedEntry: null,
     selectedRunId: "",
     collapsedGroups: new Set(),
     loadingJournal: false,
@@ -546,6 +654,7 @@ export function createJournalWorkspace({
 
   let shellBuilt = false;
   let searchTimer = null;
+  let colTextTimer = null;
   let prefsTimer = null;
   let journalReqSeq = 0;
   let exportCountReqSeq = 0;
@@ -553,7 +662,14 @@ export function createJournalWorkspace({
   let hoverPeek = null;
   let unbindShortcuts = null;
   let liveClockTimer = null;
+  let livePollTimer = null;
+  let livePollGen = 0;
+  let livePollInFlight = false;
   let inspAutoSave = null;
+  let ctxMenuEl = null;
+  let ctxMenuBound = false;
+  let ctxMenuReturnFocus = null;
+  let ctxMenuOpenedAt = 0;
 
   function formatLiveClockText() {
     try {
@@ -587,17 +703,70 @@ export function createJournalWorkspace({
     liveClockTimer = setInterval(updateLiveClockEl, 1000);
   }
 
+  async function fetchFreshEntryRevision(rootId) {
+    if (!rootId) return null;
+    try {
+      const meta = await api(`journal/entries/${encodeURIComponent(rootId)}/inspector`);
+      const entryObj = meta?.entry && typeof meta.entry === "object" ? meta.entry : (meta?.revision_n !== undefined ? meta : null);
+      return entryObj || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function postEntryOutcomeWithRetry(entry, outcomeKey, noteText) {
+    const rootId = rootIdOf(entry);
+    const cleanOutcome = String(outcomeKey || "unreviewed").trim().toLowerCase();
+    const cleanNote = String(noteText ?? "").trim();
+    const firstRev = latestRevisionOf(entry);
+    try {
+      const res = await api(`journal/entries/${encodeURIComponent(rootId)}/outcome`, {
+        practitioner_outcome: cleanOutcome,
+        note: cleanNote,
+        expected_revision: firstRev,
+      });
+      return { res, retried: false };
+    } catch (err) {
+      if (Number(err?.status) !== 409) throw err;
+      const latest = (err?.current && typeof err.current === "object" && err.current.revision_n !== undefined)
+        ? err.current
+        : await fetchFreshEntryRevision(rootId);
+      if (!latest) throw err;
+      if (effRetracted(latest)) {
+        const retractedErr = new Error("Cannot update a removed entry.");
+        retractedErr.status = 409;
+        retractedErr.retracted = true;
+        throw retractedErr;
+      }
+      const latestRev = Math.max(1, Number(latest.latest_revision_n || latest.revision_n || 1));
+      const res = await api(`journal/entries/${encodeURIComponent(rootId)}/outcome`, {
+        practitioner_outcome: cleanOutcome,
+        note: cleanNote,
+        expected_revision: latestRev,
+      });
+      return { res, retried: true };
+    }
+  }
+
   async function saveReviewQuietly({ entry, entryId, outcome, note, expectedRevision, isAuto }) {
     const targetEntry = entry || findEntryById(entryId);
     if (!targetEntry || effRetracted(targetEntry)) return null;
     const cleanOutcome = String(outcome || effOutcome(targetEntry) || "unreviewed").trim().toLowerCase();
     const cleanNote = String(note ?? "").trim();
-    const payload = {
-      practitioner_outcome: cleanOutcome,
-      note: cleanNote,
-      expected_revision: expectedRevision ?? latestRevisionOf(targetEntry),
-    };
-    const res = await api(`journal/entries/${encodeURIComponent(rootIdOf(targetEntry))}/outcome`, payload);
+    const baseEntry = expectedRevision
+      ? { ...targetEntry, latest_revision_n: expectedRevision, revision_n: expectedRevision }
+      : targetEntry;
+    let res;
+    try {
+      ({ res } = await postEntryOutcomeWithRetry(baseEntry, cleanOutcome, cleanNote));
+    } catch (err) {
+      // Clear stale snapshot and refresh server truth on conflict or write failure
+      jState.snapshotMaxSeq = null;
+      void loadJournal({ fresh: true });
+      throw err;
+    }
+    // Never retain a stale snapshot max_seq after any mutation
+    jState.snapshotMaxSeq = null;
     // Patch in-memory entry AND canonical store entry quietly (preserving root id) so scroll/focus/auto-save stay intact
     const prevOutcome = effOutcome(targetEntry);
     const stateEntry = findEntryById(entryId || targetEntry.id);
@@ -622,6 +791,9 @@ export function createJournalWorkspace({
     if (stateEntry && stateEntry !== targetEntry) {
       patchTarget(stateEntry);
     }
+    if (jState.focusedEntryId && (targetEntry.id === jState.focusedEntryId || rootIdOf(targetEntry) === jState.focusedEntryId)) {
+      jState.focusedEntry = findEntryById(jState.focusedEntryId) || targetEntry;
+    }
     if (prevOutcome !== cleanOutcome && jState.summary) {
       const decKey = prevOutcome === "unable_to_confirm" ? "unable" : prevOutcome;
       const incKey = cleanOutcome === "unable_to_confirm" ? "unable" : cleanOutcome;
@@ -639,15 +811,22 @@ export function createJournalWorkspace({
       if (wrapEl) wrapEl.dataset.verdict = cleanOutcome;
       const noteCell = rowEl.querySelector("td.ov-notes-cell");
       if (noteCell) {
-        let noteTextEl = noteCell.querySelector(".ov-notes-text");
+        const noteWrap = noteCell.querySelector(".ov-notes-wrap") || noteCell;
+        let noteTextEl = noteWrap.querySelector(".ov-notes-text");
         if (cleanNote) {
           if (!noteTextEl) {
-            noteCell.innerHTML = `<div class="ov-notes-text"></div>`;
-            noteTextEl = noteCell.querySelector(".ov-notes-text");
+            const muted = noteWrap.querySelector(".ov-muted-cell");
+            noteTextEl = document.createElement("div");
+            noteTextEl.className = "ov-notes-text";
+            if (muted) muted.replaceWith(noteTextEl);
+            else noteWrap.prepend(noteTextEl);
           }
           if (noteTextEl) noteTextEl.textContent = cleanNote;
-        } else {
-          noteCell.innerHTML = `<span class="ov-muted-cell">—</span>`;
+        } else if (noteTextEl) {
+          const muted = document.createElement("span");
+          muted.className = "ov-muted-cell";
+          muted.textContent = "—";
+          noteTextEl.replaceWith(muted);
         }
       }
     }
@@ -660,20 +839,21 @@ export function createJournalWorkspace({
 
   function buildCopySummaryText(entry) {
     if (!entry) return "";
+    const safeCell = (v) => neutralizeFormulaCell(v);
     const parts = [
-      `${displayId(entry)} — ${effActivity(entry) || entry.action_label || "Activity"}`,
-      `Phone: ${entry.device_display_label || entry.device_label || entry.device_id || "Unknown"}`,
-      `App: ${entry.app_name || entry.app_id || "None"}`,
+      `${safeCell(displayId(entry))} — ${safeCell(effActivity(entry) || entry.action_label || "Activity")}`,
+      `Phone: ${safeCell(entry.device_display_label || entry.device_label || entry.device_id || "Unknown")}`,
+      `App: ${safeCell(entry.app_name || entry.app_id || "None")}`,
       `Date & time (Journal): ${formatPractitionerTimestamp(entry.started_at || entry.recorded_at, getDisplayTimezone())}`,
     ];
     if (entry.device_reported_at) {
-      parts.push(`Phone date & time: ${entry.device_reported_at}${entry.device_timezone ? ` (${entry.device_timezone})` : ""}`);
+      parts.push(`Phone date & time: ${safeCell(entry.device_reported_at)}${entry.device_timezone ? ` (${safeCell(entry.device_timezone)})` : ""}`);
     }
-    parts.push(`Execution: ${entry.run_outcome || "unknown"} | Verdict: ${OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry)}`);
+    parts.push(`Execution: ${safeCell(entry.run_outcome || "unknown")} | Verdict: ${safeCell(OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry))}`);
     const note = effNote(entry);
-    if (note) parts.push(`Note: ${note}`);
+    if (note) parts.push(`Note: ${safeCell(note)}`);
     const files = (Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [])
-      .map((r) => r?.filename || (r?.path ? fileBasename(r.path) : ""))
+      .map((r) => safeCell(r?.filename || (r?.path ? fileBasename(r.path) : "")))
       .filter(Boolean);
     if (files.length) parts.push(`Evidence: ${files.join(", ")}`);
     return parts.join("\n");
@@ -756,7 +936,7 @@ export function createJournalWorkspace({
       mount.dataset.journalTheme = effTheme;
       mount.dataset.journalDensity = jState.prefs.density;
     }
-    for (const node of [overlayNodes.settings, overlayNodes.cmd, overlayNodes.modal, overlayNodes.deviceFilter, overlayNodes.colFilter, overlayNodes.filtersPop]) {
+    for (const node of [overlayNodes.settings, overlayNodes.cmd, overlayNodes.modal, overlayNodes.deviceFilter, overlayNodes.colFilter, overlayNodes.filtersPop, ctxMenuEl]) {
       if (node) node.dataset.journalTheme = effTheme;
     }
     if (typeof document !== "undefined") {
@@ -849,6 +1029,7 @@ export function createJournalWorkspace({
   function schedulePersistPrefs() {
     saveLocalPrefs({
       ...currentPrefsPayload(),
+      pinned_columns: Array.from(jState.prefs.pinned_columns || []),
       tree_open: Boolean(jState.treeOpen),
       show_retracted: Boolean(jState.prefs.show_retracted),
       hide_archived_epochs: Boolean(jState.prefs.hide_archived_epochs),
@@ -895,17 +1076,28 @@ export function createJournalWorkspace({
   }
 
   async function loadFilterMetadata() {
+    const localSaved = loadSavedFiltersFromStorage();
+    let remoteSaved = [];
     try {
       const saved = await syncSavedFilters(api);
-      jState.savedFilters = Array.isArray(saved) ? saved : (Array.isArray(saved?.saved_filters) ? saved.saved_filters : []);
+      remoteSaved = Array.isArray(saved) ? saved : (Array.isArray(saved?.saved_filters) ? saved.saved_filters : []);
     } catch {
       try {
         const res = await api("journal/saved-filters");
-        jState.savedFilters = Array.isArray(res?.saved_filters) ? res.saved_filters : [];
+        remoteSaved = Array.isArray(res?.saved_filters) ? res.saved_filters : [];
       } catch {
-        jState.savedFilters = [];
+        remoteSaved = [];
       }
     }
+    const mergedMap = new Map();
+    for (const item of [...remoteSaved, ...localSaved]) {
+      const norm = normalizeSavedFilterRecord(item);
+      if (!norm) continue;
+      const key = `${norm.name.toLowerCase()}::${norm.where}`;
+      if (!mergedMap.has(key)) mergedMap.set(key, norm);
+    }
+    jState.savedFilters = Array.from(mergedMap.values());
+    persistSavedFiltersToStorage(jState.savedFilters);
     const localRecent = (() => {
       try {
         const r = loadRecentQueriesLocal();
@@ -923,6 +1115,7 @@ export function createJournalWorkspace({
       jState.recentQueries = localRecent.slice(0, 12);
     }
     renderWhereDrawer();
+    if (jState.filtersOpen) renderFiltersPopover();
   }
 
   function resolveActiveSession() {
@@ -1005,6 +1198,13 @@ export function createJournalWorkspace({
 
   function mergeAppOptions() {
     const map = new Map();
+    for (const a of (jState.knownApps || [])) {
+      const id = String(a?.id || "").trim();
+      const name = String(a?.name || id).trim();
+      const key = id || name.toLowerCase();
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, { id: id || name, name: name || id });
+    }
     for (const e of jState.rawEntries) {
       const id = String(e?.app_id || "").trim();
       const name = String(e?.app_name || id).trim();
@@ -1223,7 +1423,8 @@ export function createJournalWorkspace({
   }
 
   function applyClientFilters() {
-    jState.entries = jState.rawEntries.filter(entryMatchesClientFilters);
+    // Filtering, sorting, and pagination now execute server-side against the full dataset.
+    jState.entries = jState.rawEntries.slice();
     const visibleIds = new Set(jState.entries.map((e) => e.id));
     for (const sid of Array.from(jState.selectedIds)) {
       if (!visibleIds.has(sid)) jState.selectedIds.delete(sid);
@@ -1233,22 +1434,77 @@ export function createJournalWorkspace({
     } else if (!jState.focusedEntryId && jState.entries.length) {
       jState.focusedEntryId = jState.entries[0].id;
     }
+    jState.focusedEntry = findEntryById(jState.focusedEntryId);
   }
 
-  function computeSummaryFromRaw() {
-    const base = jState.rawEntries;
-    jState.summary = {
-      total: base.length,
-      returned: base.filter((e) => e.run_outcome === "returned").length,
-      partial: base.filter((e) => e.run_outcome === "partial" || effOutcome(e) === "partial").length,
-      failed: base.filter((e) => e.run_outcome === "failed" || effOutcome(e) === "failed").length,
-      confirmed: base.filter((e) => effOutcome(e) === "confirmed").length,
-      unable: base.filter((e) => effOutcome(e) === "unable_to_confirm").length,
-      unreviewed: base.filter((e) => effOutcome(e) === "unreviewed").length,
-      manual: base.filter((e) => e.entry_kind === "manual_activity").length,
-      amendments: base.reduce((acc, e) => acc + Number(e.amendment_count || (e.entry_kind === "amendment" ? 1 : 0)), 0),
-      retracted: base.filter((e) => effRetracted(e)).length,
+  function buildServerFilterState() {
+    const f = jState.filters;
+    const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+    const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+    const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+    const colFilters = {};
+    if (jState.prefs.hide_skipped) colFilters.hide_skipped = true;
+    if (f.clockSkewOnly) colFilters.clock_skew_only = true;
+    if (f.exec_states?.size) colFilters.exec_states = Array.from(f.exec_states);
+    if (f.verdicts?.size) colFilters.verdicts = Array.from(f.verdicts);
+    if (String(f.col_text?.id || "").trim()) colFilters.id = String(f.col_text.id).trim();
+    if (String(f.col_text?.activity || "").trim()) colFilters.activity = String(f.col_text.activity).trim();
+    if (String(f.col_text?.notes || "").trim()) colFilters.notes = String(f.col_text.notes).trim();
+    if (f.evidence_mode) colFilters.evidence_mode = f.evidence_mode;
+    return {
+      search: String(f.search || "").trim(),
+      device_ids: devIds,
+      app_ids: appIds,
+      session_id: String(f.session_id || "").trim(),
+      scenario_run_id: String(f.scenario_run_id || "").trim(),
+      outcomes: outs,
+      triage: String(f.triage || "").trim(),
+      evidence_mode: String(f.evidence_mode || "").trim(),
+      from_iso: f.ts_from ? `${f.ts_from}T00:00:00Z` : "",
+      to_iso: f.ts_to ? `${f.ts_to}T23:59:59.999Z` : "",
+      col_filters: Object.keys(colFilters).length ? colFilters : null,
+      record_scope: jState.prefs.record_scope,
+      sort_mode: jState.prefs.sort_mode,
+      include_system_audit: Boolean(jState.prefs.show_system_audit),
+      include_retracted: Boolean(jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones"),
+      include_archived_epochs: !jState.prefs.hide_archived_epochs,
     };
+  }
+
+  function reloadFromServer({ resetPage = true, resetSnapshot = true } = {}) {
+    if (resetPage) jState.page = 1;
+    if (resetSnapshot) jState.snapshotMaxSeq = null;
+    void loadJournal({ resetPage: false, resetSnapshot: Boolean(resetSnapshot), fresh: Boolean(resetSnapshot) });
+  }
+
+  function scheduleColTextReload() {
+    clearTimeout(colTextTimer);
+    colTextTimer = setTimeout(() => {
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
+    }, 220);
+  }
+
+  function applyServerSummary(sumObj, fallbackTotal = 0) {
+    if (sumObj && typeof sumObj === "object") {
+      jState.summary = {
+        total: Number(sumObj.total ?? fallbackTotal),
+        returned: Number(sumObj.returned ?? 0),
+        partial: Number(sumObj.partial ?? 0),
+        failed: Number(sumObj.failed ?? 0),
+        confirmed: Number(sumObj.confirmed ?? 0),
+        unable: Number(sumObj.unable ?? 0),
+        unreviewed: Number(sumObj.unreviewed ?? 0),
+        manual: Number(sumObj.manual ?? 0),
+        amendments: Number(sumObj.amendments ?? 0),
+        retracted: Number(sumObj.retracted ?? 0),
+      };
+    } else {
+      jState.summary = {
+        total: Number(fallbackTotal || 0),
+        returned: 0, partial: 0, failed: 0, confirmed: 0,
+        unable: 0, unreviewed: 0, manual: 0, amendments: 0, retracted: 0,
+      };
+    }
   }
 
   function findEntryById(entryId) {
@@ -1256,24 +1512,58 @@ export function createJournalWorkspace({
     return jState.rawEntries.find((e) => e.id === entryId || rootIdOf(e) === entryId) || null;
   }
 
-  async function loadJournal() {
+  async function loadJournal({ resetPage = false, resetSnapshot = false, fresh = false, silent = false } = {}) {
+    const isFresh = fresh === true || resetSnapshot === true;
+    if (resetPage) jState.page = 1;
+    if (isFresh) jState.snapshotMaxSeq = null;
     const mySeq = ++journalReqSeq;
-    jState.loadingJournal = true;
-    jState.journalError = "";
-    renderGrid();
+    const scrollEl = silent ? getMount()?.querySelector("#ov-grid-scroll") : null;
+    const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const prevScrollLeft = scrollEl ? scrollEl.scrollLeft : 0;
+    if (!silent) {
+      jState.loadingJournal = true;
+      jState.journalError = "";
+      renderGrid();
+      renderPaginationBar();
+    }
     try {
       let data;
+      const fs = buildServerFilterState();
+      const pageSize = Math.max(1, Number(jState.pageSize || 100));
+      const pageNum = Math.max(1, Number(jState.page || 1));
+      const offset = (pageNum - 1) * pageSize;
+      // Never send max_seq on Page 1 (offset === 0) or when fresh === true so new revisions and entries are always visible.
+      const maxSeq = (offset > 0 && !isFresh && jState.snapshotMaxSeq !== null && jState.snapshotMaxSeq !== undefined)
+        ? jState.snapshotMaxSeq
+        : null;
       const whereExpr = jState.whereApplied.trim();
       if (whereExpr && whereExpr !== "__clock_skew__") {
+        const qBody = {
+          where_clause: whereExpr,
+          record_scope: fs.record_scope,
+          sort_mode: fs.sort_mode,
+          include_system_audit: fs.include_system_audit,
+          include_retracted: fs.include_retracted,
+          include_archived_epochs: fs.include_archived_epochs,
+          limit: pageSize,
+          offset,
+          record_history: true,
+        };
+        if (maxSeq !== null) qBody.max_seq = maxSeq;
+        if (fs.search) qBody.global_search = fs.search;
+        if (fs.device_ids.length) qBody.device_ids = fs.device_ids;
+        if (fs.app_ids.length) qBody.app_ids = fs.app_ids;
+        if (fs.session_id) qBody.session_id = fs.session_id;
+        if (fs.scenario_run_id) qBody.scenario_run_id = fs.scenario_run_id;
+        if (fs.outcomes.length) qBody.outcomes = fs.outcomes;
+        if (fs.triage) qBody.triage = fs.triage;
+        if (fs.evidence_mode) qBody.evidence_mode = fs.evidence_mode;
+        if (fs.from_iso) qBody.date_from = fs.from_iso;
+        if (fs.to_iso) qBody.date_to = fs.to_iso;
+        if (fs.col_filters) qBody.col_filters = fs.col_filters;
         data = await rawJournalFetch("/api/journal/query", {
           method: "POST",
-          body: JSON.stringify({
-            where_clause: whereExpr,
-            record_scope: jState.prefs.record_scope,
-            sort_mode: jState.prefs.sort_mode,
-            limit: 500,
-            record_history: true,
-          }),
+          body: JSON.stringify(qBody),
         });
         if (mySeq !== journalReqSeq) return;
         jState.whereError = null;
@@ -1284,58 +1574,102 @@ export function createJournalWorkspace({
           total_rows: data?.total_rows,
         };
         jState.rawEntries = Array.isArray(data?.entries) ? data.entries : (Array.isArray(data?.rows) ? data.rows : []);
-        computeSummaryFromRaw();
+        applyServerSummary(data?.summary, Number(data?.filtered_total ?? jState.rawEntries.length));
       } else {
         const qs = new URLSearchParams();
-        qs.set("limit", "500");
-        qs.set("record_scope", jState.prefs.record_scope);
-        qs.set("sort_mode", jState.prefs.sort_mode);
-        qs.set("include_system_audit", jState.prefs.show_system_audit ? "1" : "0");
-        qs.set("include_retracted", (jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones") ? "1" : "0");
-        qs.set("include_archived_epochs", jState.prefs.hide_archived_epochs ? "0" : "1");
+        qs.set("limit", String(pageSize));
+        qs.set("offset", String(offset));
+        if (maxSeq !== null) qs.set("max_seq", String(maxSeq));
+        qs.set("record_scope", fs.record_scope);
+        qs.set("sort_mode", fs.sort_mode);
+        qs.set("include_system_audit", fs.include_system_audit ? "1" : "0");
+        qs.set("include_retracted", fs.include_retracted ? "1" : "0");
+        qs.set("include_archived_epochs", fs.include_archived_epochs ? "1" : "0");
+        if (fs.search) qs.set("search", fs.search);
+        if (fs.device_ids.length === 1) qs.set("device_id", fs.device_ids[0]);
+        else if (fs.device_ids.length > 1) qs.set("device_ids", fs.device_ids.join(","));
+        if (fs.app_ids.length === 1) qs.set("app_id", fs.app_ids[0]);
+        else if (fs.app_ids.length > 1) qs.set("app_ids", fs.app_ids.join(","));
+        if (fs.session_id) qs.set("session_id", fs.session_id);
+        if (fs.scenario_run_id) qs.set("scenario_run_id", fs.scenario_run_id);
+        if (fs.outcomes.length === 1) qs.set("outcome", fs.outcomes[0]);
+        else if (fs.outcomes.length > 1) qs.set("outcomes", fs.outcomes.join(","));
+        if (fs.triage) qs.set("triage", fs.triage);
+        if (fs.evidence_mode) qs.set("evidence_mode", fs.evidence_mode);
+        if (fs.from_iso) qs.set("from", fs.from_iso);
+        if (fs.to_iso) qs.set("to", fs.to_iso);
+        if (fs.col_filters) qs.set("col_filters", JSON.stringify(fs.col_filters));
         data = await api(`journal?${qs.toString()}`);
         if (mySeq !== journalReqSeq) return;
         jState.queryMeta = null;
         jState.whereError = null;
         jState.rawEntries = Array.isArray(data?.entries) ? data.entries : [];
-        if (data?.summary && typeof data.summary === "object") {
-          jState.summary = {
-            total: Number(data.summary.total ?? jState.rawEntries.length),
-            returned: Number(data.summary.returned ?? 0),
-            partial: Number(data.summary.partial ?? 0),
-            failed: Number(data.summary.failed ?? 0),
-            confirmed: Number(data.summary.confirmed ?? 0),
-            unable: Number(data.summary.unable ?? 0),
-            unreviewed: Number(data.summary.unreviewed ?? 0),
-            manual: Number(data.summary.manual ?? 0),
-            amendments: Number(data.summary.amendments ?? 0),
-            retracted: Number(data.summary.retracted ?? 0),
-          };
-        } else {
-          computeSummaryFromRaw();
+        applyServerSummary(data?.summary, Number(data?.filtered_total ?? jState.rawEntries.length));
+      }
+      jState.filteredTotal = Number(data?.filtered_total ?? data?.summary?.total ?? jState.rawEntries.length);
+      jState.totalRows = Number(data?.total_rows ?? jState.filteredTotal);
+      jState.rawTotalRows = Number(data?.raw_total_rows ?? jState.totalRows);
+      if (offset === 0) {
+        jState.snapshotMaxSeq = null;
+        jState.pendingNewEntries = 0;
+      }
+      if (data?.pagination && typeof data.pagination === "object") {
+        if (offset > 0 && !isFresh && data.pagination.snapshot_max_seq !== undefined && data.pagination.snapshot_max_seq !== null) {
+          jState.snapshotMaxSeq = Number(data.pagination.snapshot_max_seq);
         }
+        jState.hasMore = Boolean(data.pagination.has_more);
+      } else {
+        jState.hasMore = (offset + jState.rawEntries.length) < jState.filteredTotal;
       }
       jState.knownDevices = Array.isArray(data?.known_devices) ? data.known_devices : [];
       jState.knownSessions = Array.isArray(data?.known_sessions) ? data.known_sessions : [];
+      if (Array.isArray(data?.known_apps)) jState.knownApps = data.known_apps;
       jState.clockDiscrepancies = Array.isArray(data?.clock_discrepancies) ? data.clock_discrepancies : [];
+
+      if (pageNum > 1 && jState.rawEntries.length === 0 && jState.filteredTotal > 0) {
+        jState.page = Math.max(1, Math.ceil(jState.filteredTotal / pageSize));
+        void loadJournal({ resetPage: false, resetSnapshot: true, fresh: true });
+        return;
+      }
+
       applyClientFilters();
-      announce(`${jState.entries.length} of ${jState.summary.total} journal entries shown.`);
+      if (jState.exportOpen && (jState.exportConfig.scope === "filtered" || jState.exportConfig.scope === "page")) {
+        void refreshExportCount();
+      }
+      if (!silent) {
+        const totalPages = Math.max(1, Math.ceil(jState.filteredTotal / pageSize));
+        announce(`Showing ${jState.entries.length} of ${jState.filteredTotal} matching activities (page ${jState.page} of ${totalPages}).`);
+      }
     } catch (err) {
       if (mySeq !== journalReqSeq) return;
-      if (jState.whereApplied.trim() && err?.status === 400) {
-        jState.whereError = {
-          message: err.message || "Invalid WHERE expression.",
-          position: err.position,
-          hint: err.hint || "",
-        };
-        jState.whereOpen = true;
-      } else {
-        jState.journalError = err?.message || "Could not load journal entries.";
+      if (!silent) {
+        jState.rawEntries = [];
+        jState.entries = [];
+        jState.filteredTotal = 0;
+        jState.hasMore = false;
+        if (jState.whereApplied.trim() && err?.status === 400) {
+          jState.whereError = {
+            message: err.message || "Invalid WHERE expression.",
+            position: err.position,
+            hint: err.hint || "",
+          };
+          jState.journalError = err.message || "Invalid WHERE expression.";
+          jState.whereOpen = true;
+        } else {
+          jState.journalError = err?.message || "Could not load journal entries.";
+        }
       }
     } finally {
       if (mySeq === journalReqSeq) {
-        jState.loadingJournal = false;
+        if (!silent) jState.loadingJournal = false;
         renderAll();
+        if (silent) {
+          const nextScroll = getMount()?.querySelector("#ov-grid-scroll");
+          if (nextScroll) {
+            nextScroll.scrollTop = prevScrollTop;
+            nextScroll.scrollLeft = prevScrollLeft;
+          }
+        }
       }
     }
   }
@@ -1369,11 +1703,185 @@ export function createJournalWorkspace({
     }
   }
 
-  async function refresh() {
+  function isRunObjActive(runObj) {
+    if (!runObj || typeof runObj !== "object") return false;
+    const st = String(runObj.status || runObj.state || "").trim().toLowerCase();
+    return st === "running" || st === "cancelling";
+  }
+
+  function isCanvasRunActive() {
+    if (isRunObjActive(state?.activeRun) || isRunObjActive(state?.run)) return true;
+    return Boolean(Array.isArray(jState.runs) && jState.runs.some((r) => isRunObjActive(r)));
+  }
+
+  function isUserEditingJournal() {
+    if (jState.modal || jState.splitViewOpen || jState.editingDeviceId) return true;
+    if (jState.quickRecord.busy || jState.quickRecord.capturing || jState.batchBusy) return true;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (active?.matches?.("input, textarea, select") || active?.isContentEditable) return true;
+    if (getMount()?.querySelector?.(".ov-notes-inline-input")) return true;
+    return false;
+  }
+
+  function renderLiveNewEntriesPill() {
+    const mount = getMount();
+    if (!mount || typeof document === "undefined") return;
+    let pill = mount.querySelector("#ov-live-pill");
+    const count = Math.max(0, Number(jState.pendingNewEntries || 0));
+    if (!count || jState.exportOpen) {
+      pill?.remove();
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement("div");
+      pill.id = "ov-live-pill";
+      pill.className = "ov-live-pill";
+      pill.setAttribute("role", "status");
+      pill.setAttribute("aria-live", "polite");
+      pill.style.cssText = "position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:9200;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-accent,#79b8ff);font:600 12px/1.2 var(--ov-font-sans,system-ui,sans-serif);box-shadow:0 8px 24px rgba(0,0,0,0.28);";
+      const anchor = mount.querySelector("#ov-shell") || mount;
+      anchor.append(pill);
+    }
+    const label = count > 1 ? `New entries available (${count}) — Refresh` : "New entries available — Refresh";
+    pill.innerHTML = `<button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="refresh-latest" style="border-radius:999px;">${esc(label)}</button><button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="dismiss-live-pill" aria-label="Dismiss notification">×</button>`;
+  }
+
+  function syncRefreshButtons() {
+    const mount = getMount();
+    if (!mount) return;
+    for (const btn of queryAll('[data-ov-action="refresh"]', mount)) {
+      btn.classList.toggle("is-refreshing", Boolean(jState.refreshing));
+      btn.setAttribute("aria-busy", jState.refreshing ? "true" : "false");
+      if (jState.refreshing) btn.setAttribute("disabled", "");
+      else btn.removeAttribute("disabled");
+    }
+  }
+
+  function stopLivePolling() {
+    livePollGen += 1;
+    if (livePollTimer) {
+      clearTimeout(livePollTimer);
+      livePollTimer = null;
+    }
+    jState.liveRunActive = false;
+  }
+
+  function scheduleNextLivePoll(gen) {
+    if (livePollTimer) clearTimeout(livePollTimer);
+    if (gen !== livePollGen || !isVisible()) return;
+    livePollTimer = setTimeout(() => {
+      livePollTimer = null;
+      void runLivePollTick(gen);
+    }, LIVE_POLL_INTERVAL_MS);
+  }
+
+  async function runLivePollTick(gen) {
+    if (gen !== livePollGen || !isVisible()) {
+      stopLivePolling();
+      return;
+    }
+    if (livePollInFlight) {
+      scheduleNextLivePoll(gen);
+      return;
+    }
+    livePollInFlight = true;
+    try {
+      let runStillActive = isRunObjActive(state?.activeRun) || isRunObjActive(state?.run);
+      try {
+        const latestRuns = await api("scenario-runs?limit=1");
+        if (gen !== livePollGen || !isVisible()) return;
+        const list = Array.isArray(latestRuns) ? latestRuns : (Array.isArray(latestRuns?.items) ? latestRuns.items : (latestRuns?.runs || []));
+        if (list.length) {
+          runStillActive = runStillActive || isRunObjActive(list[0]);
+        }
+      } catch {
+        // Keep current runStillActive flag on transient poll failure
+      }
+      jState.liveRunActive = runStillActive;
+
+      const fs = buildServerFilterState();
+      const probeQs = new URLSearchParams({
+        limit: "1",
+        offset: "0",
+        record_scope: fs.record_scope,
+        include_system_audit: fs.include_system_audit ? "1" : "0",
+        include_retracted: fs.include_retracted ? "1" : "0",
+        include_archived_epochs: fs.include_archived_epochs ? "1" : "0",
+      });
+      const probe = await api(`journal?${probeQs.toString()}`);
+      if (gen !== livePollGen || !isVisible()) return;
+      const nextRaw = Number(probe?.raw_total_rows ?? probe?.total_rows ?? jState.rawTotalRows);
+      const delta = nextRaw - Number(jState.rawTotalRows || 0);
+      if (delta > 0) {
+        if (jState.page === 1 && !jState.exportOpen && !isUserEditingJournal()) {
+          jState.pendingNewEntries = 0;
+          await loadJournal({ fresh: true, silent: true });
+        } else {
+          jState.pendingNewEntries = Math.max(jState.pendingNewEntries || 0, delta);
+          renderLiveNewEntriesPill();
+        }
+      }
+
+      if (!runStillActive) {
+        stopLivePolling();
+        if (jState.page === 1 && !jState.exportOpen && !isUserEditingJournal()) {
+          await Promise.all([loadJournal({ fresh: true, silent: true }), loadRuns()]);
+        } else {
+          await loadRuns();
+        }
+        return;
+      }
+      scheduleNextLivePoll(gen);
+    } catch {
+      if (gen === livePollGen && isVisible() && jState.liveRunActive) {
+        scheduleNextLivePoll(gen);
+      } else {
+        stopLivePolling();
+      }
+    } finally {
+      livePollInFlight = false;
+    }
+  }
+
+  function ensureLivePolling() {
+    if (!isVisible()) {
+      stopLivePolling();
+      return;
+    }
+    const active = isCanvasRunActive();
+    jState.liveRunActive = active;
+    if (!active) {
+      stopLivePolling();
+      return;
+    }
+    if (livePollTimer || livePollInFlight) return;
+    const gen = ++livePollGen;
+    scheduleNextLivePoll(gen);
+  }
+
+  async function refresh({ fromUser = false, resetPage = false } = {}) {
     ensureShell();
     syncThemeAndDensity();
-    await Promise.all([loadJournal(), loadRuns(), loadSessions()]);
-    if (jState.exportOpen) await refreshExportCount();
+    jState.refreshing = true;
+    jState.pendingNewEntries = 0;
+    renderLiveNewEntriesPill();
+    syncRefreshButtons();
+    try {
+      await Promise.all([
+        loadJournal({ resetPage: Boolean(resetPage), resetSnapshot: true, fresh: true }),
+        loadRuns(),
+        loadSessions(),
+      ]);
+      if (jState.exportOpen) await refreshExportCount();
+      ensureLivePolling();
+      if (fromUser) {
+        notify("Journal refreshed.");
+        announce("Journal refreshed.");
+      }
+    } finally {
+      jState.refreshing = false;
+      syncRefreshButtons();
+    }
   }
 
   function applyWhereExpression(expr) {
@@ -1383,9 +1891,8 @@ export function createJournalWorkspace({
       jState.whereApplied = "__clock_skew__";
       jState.whereError = null;
       jState.filters.clockSkewOnly = true;
-      applyClientFilters();
-      renderAll();
-      announce(`Filtered to ${jState.entries.length} clock-discrepancy entries.`);
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
+      announce("Filtering to clock-discrepancy entries.");
       return;
     }
     jState.filters.clockSkewOnly = false;
@@ -1416,34 +1923,47 @@ export function createJournalWorkspace({
     jState.whereApplied = raw;
     jState.whereError = null;
     schedulePersistPrefs();
-    void loadJournal();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
   }
 
   async function handleQuickOutcome(entryId, outcomeKey, noteOverride = null) {
     const entry = findEntryById(entryId);
-    if (!entry) return;
+    if (!entry) return false;
     if (effRetracted(entry)) {
       notify("Cannot review a removed entry.", true);
-      return;
+      return false;
     }
+    const cleanOutcome = String(outcomeKey || "unreviewed").trim().toLowerCase();
+    const noteText = noteOverride !== null ? noteOverride : effNote(entry);
     try {
-      const payload = {
-        practitioner_outcome: outcomeKey,
-        note: noteOverride !== null ? noteOverride : effNote(entry),
-        expected_revision: latestRevisionOf(entry),
-      };
-      await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/outcome`, payload);
+      await postEntryOutcomeWithRetry(entry, cleanOutcome, noteText);
       sfx("ui", "note_logged");
-      notify(`Marked ${displayId(entry)} as ${OUTCOME_LABELS[outcomeKey] || outcomeKey}.`);
-      announce(`${displayId(entry)} marked ${OUTCOME_LABELS[outcomeKey] || outcomeKey}.`);
-      await loadJournal();
+      const label = OUTCOME_LABELS[cleanOutcome] || cleanOutcome;
+      const msg = cleanOutcome === "unreviewed"
+        ? `Reset ${displayId(entry)} to ${label}.`
+        : `Marked ${displayId(entry)} as ${label}.`;
+      notify(msg);
+      announce(msg);
+      await loadJournal({ fresh: true });
+      return true;
     } catch (err) {
       if (err?.status === 409) {
-        notify("Entry was updated elsewhere (revision conflict). Reloaded latest.", true);
-        await loadJournal();
+        notify(err?.retracted ? err.message : "Entry was updated elsewhere (revision conflict). Reloaded latest.", true);
       } else {
         notify(err?.message || "Could not record outcome.", true);
       }
+      await loadJournal({ fresh: true });
+      return false;
+    }
+  }
+
+  async function handleInlineVerdictChange(entryId, outcomeKey, selectEl = null) {
+    if (!entryId || !outcomeKey) return;
+    if (selectEl) selectEl.disabled = true;
+    try {
+      await handleQuickOutcome(entryId, outcomeKey);
+    } finally {
+      if (selectEl && selectEl.isConnected) selectEl.disabled = false;
     }
   }
 
@@ -1478,7 +1998,7 @@ export function createJournalWorkspace({
       }
       sfx("ui", "click");
       notify(`Stopped session "${sessionName || sessionId}".`);
-      await Promise.all([loadSessions(), loadJournal()]);
+      await Promise.all([loadSessions(), loadJournal({ fresh: true })]);
     } catch (err) {
       notify(err?.message || "Could not stop recording session.", true);
     }
@@ -1511,7 +2031,7 @@ export function createJournalWorkspace({
       jState.verifyCache.set(path, res);
       renderInspector();
       if (res?.hash_match === true) notify("SHA-256 verified: matches recorded digest.");
-      else if (res?.hash_match === false) notify("SHA-256 mismatch detected!", true);
+      else if (res?.hash_match === false) notify("SHA-256 mismatch detected.", true);
       else if (res?.present_on_disk) notify("SHA-256 computed.");
       else notify("Evidence file not present on disk.", true);
     } catch (err) {
@@ -1520,19 +2040,59 @@ export function createJournalWorkspace({
     }
   }
 
-  async function loadSnippet(path) {
-    if (!path || jState.snippetLoading.has(path)) return;
-    jState.snippetLoading.add(path);
+  async function loadSnippet(pathOrUrl) {
+    const raw = String(pathOrUrl || "").trim();
+    const capUrl = cleanCaptureSnippetUrl(raw);
+    const key = capUrl || raw;
+    if (!key || jState.snippetLoading.has(key)) return;
+    jState.snippetLoading.add(key);
     renderInspector();
     try {
-      const res = await api(`journal/evidence-snippet?path=${encodeURIComponent(path)}&max_bytes=16384&max_lines=80`);
-      jState.snippetCache.set(path, res);
+      const res = capUrl
+        ? await api(`journal/capture-snippet?url=${encodeURIComponent(capUrl)}&max_bytes=65536&max_lines=400`)
+        : await api(`journal/evidence-snippet?path=${encodeURIComponent(raw)}&max_bytes=${/\.gtl$/i.test(raw) ? "65536&max_lines=400" : "16384&max_lines=80"}`);
+      jState.snippetCache.set(key, res);
     } catch (err) {
-      jState.snippetCache.set(path, { ok: false, error: err?.message || "Preview unavailable." });
+      jState.snippetCache.set(key, { ok: false, error: err?.message || "Preview unavailable." });
     } finally {
-      jState.snippetLoading.delete(path);
+      jState.snippetLoading.delete(key);
       renderInspector();
     }
+  }
+
+  function buildActiveFiltersSummaryObj() {
+    const f = jState.filters;
+    const active = {};
+    if (String(f.search || "").trim()) active.search = String(f.search).trim();
+    if (String(jState.whereApplied || "").trim() && jState.whereApplied !== "__clock_skew__") {
+      active.where_clause = String(jState.whereApplied).trim();
+    }
+    if (jState.prefs.record_scope && jState.prefs.record_scope !== "effective_only") {
+      active.record_scope = jState.prefs.record_scope;
+    }
+    const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+    if (devIds.length) active.device_ids = devIds;
+    const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+    if (appIds.length) active.app_ids = appIds;
+    if (f.session_id) active.session_id = f.session_id;
+    if (f.scenario_run_id) active.scenario_run_id = f.scenario_run_id;
+    const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+    if (outs.length) active.outcomes = outs;
+    if (f.triage) active.triage = f.triage;
+    if (f.ts_from) active.from_iso = f.ts_from;
+    if (f.ts_to) active.to_iso = f.ts_to;
+    if (f.evidence_mode) active.evidence_mode = f.evidence_mode;
+    if (f.exec_states.size) active.exec_states = Array.from(f.exec_states);
+    if (f.verdicts.size) active.verdicts = Array.from(f.verdicts);
+    if (String(f.col_text?.id || "").trim()) active.col_id = String(f.col_text.id).trim();
+    if (String(f.col_text?.activity || "").trim()) active.col_activity = String(f.col_text.activity).trim();
+    if (String(f.col_text?.notes || "").trim()) active.col_notes = String(f.col_text.notes).trim();
+    if (f.clockSkewOnly) active.clock_skew_only = true;
+    if (jState.prefs.hide_skipped) active.hide_skipped = true;
+    if (!jState.prefs.show_system_audit) active.include_system_audit = false;
+    if (!jState.prefs.show_retracted) active.include_retracted = false;
+    if (jState.prefs.hide_archived_epochs) active.include_archived_epochs = false;
+    return active;
   }
 
   function buildExportPayload() {
@@ -1542,6 +2102,43 @@ export function createJournalWorkspace({
       formats: Array.from(ec.formats),
       tz_name: ec.tz_name || getDisplayTimezone(),
     };
+    if (ec.scope === "filtered") {
+      const f = jState.filters;
+      payload.record_scope = jState.prefs.record_scope || "effective_only";
+      payload.sort_mode = jState.prefs.sort_mode || "physical";
+      payload.include_system_audit = Boolean(jState.prefs.show_system_audit);
+      payload.include_retracted = Boolean(jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones");
+      payload.include_archived_epochs = !jState.prefs.hide_archived_epochs;
+      if (String(f.search || "").trim()) payload.search = String(f.search).trim();
+      if (String(jState.whereApplied || "").trim() && jState.whereApplied !== "__clock_skew__") {
+        payload.where_clause = String(jState.whereApplied).trim();
+      }
+      const devIds = f.device_ids.size ? Array.from(f.device_ids) : (f.device_id ? [f.device_id] : []);
+      if (devIds.length) {
+        payload.device_ids = devIds;
+        if (devIds.length === 1) payload.device_id = devIds[0];
+      }
+      const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+      if (appIds.length) payload.app_ids = appIds;
+      if (f.session_id) payload.session_id = f.session_id;
+      if (f.scenario_run_id) payload.scenario_run_id = f.scenario_run_id;
+      const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+      if (outs.length) payload.outcomes = outs;
+      if (f.triage) payload.triage = f.triage;
+      if (f.ts_from) payload.from_iso = f.ts_from;
+      if (f.ts_to) payload.to_iso = f.ts_to;
+      payload.col_filters = {
+        id: String(f.col_text?.id || "").trim(),
+        activity: String(f.col_text?.activity || "").trim(),
+        notes: String(f.col_text?.notes || "").trim(),
+        exec_states: Array.from(f.exec_states || []),
+        verdicts: Array.from(f.verdicts || []),
+        evidence_mode: f.evidence_mode || "",
+        clock_skew_only: Boolean(f.clockSkewOnly),
+        hide_skipped: Boolean(jState.prefs.hide_skipped),
+      };
+      payload.active_filters = buildActiveFiltersSummaryObj();
+    }
     if (ec.scope === "phone") {
       const ids = Array.from(ec.device_ids || []);
       if (ids.length) {
@@ -1564,6 +2161,7 @@ export function createJournalWorkspace({
     }
     if (ec.scope === "session") payload.session_id = ec.session_id;
     if (ec.scope === "selected") payload.entry_ids = Array.from(jState.selectedIds);
+    if (ec.scope === "page") payload.entry_ids = jState.entries.map((e) => e.id).filter(Boolean);
     if (ec.scope === "date_range") {
       payload.from_iso = datetimeLocalToIso(ec.from);
       payload.to_iso = datetimeLocalToIso(ec.to);
@@ -1576,6 +2174,18 @@ export function createJournalWorkspace({
     const mySeq = ++exportCountReqSeq;
     if (ec.scope === "selected") {
       ec.matchingCount = jState.selectedIds.size;
+      ec.counting = false;
+      updateExportBadge();
+      return;
+    }
+    if (ec.scope === "page") {
+      ec.matchingCount = jState.entries.length;
+      ec.counting = false;
+      updateExportBadge();
+      return;
+    }
+    if (ec.scope === "filtered") {
+      ec.matchingCount = Number(jState.filteredTotal ?? jState.summary.total ?? 0);
       ec.counting = false;
       updateExportBadge();
       return;
@@ -1747,13 +2357,22 @@ export function createJournalWorkspace({
     return "";
   }
 
-  async function fetchEvidenceSnippet(path, maxLines = 80, maxBytes = 16384) {
-    const clean = String(path || "").trim();
-    if (!clean || !isLocalEvidencePath(clean)) return null;
-    if (jState.snippetCache.has(clean)) return jState.snippetCache.get(clean);
-    const qs = `path=${encodeURIComponent(clean)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+  async function fetchEvidenceSnippet(pathOrUrl, maxLines = 80, maxBytes = 16384) {
+    const raw = String(pathOrUrl || "").trim();
+    if (!raw) return null;
+    const capUrl = cleanCaptureSnippetUrl(raw);
+    if (capUrl) {
+      if (jState.snippetCache.has(capUrl)) return jState.snippetCache.get(capUrl);
+      const qs = `url=${encodeURIComponent(capUrl)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+      const res = await api(`journal/capture-snippet?${qs}`);
+      jState.snippetCache.set(capUrl, res);
+      return res;
+    }
+    if (!isLocalEvidencePath(raw)) return null;
+    if (jState.snippetCache.has(raw)) return jState.snippetCache.get(raw);
+    const qs = `path=${encodeURIComponent(raw)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
     const res = await api(`journal/evidence-snippet?${qs}`);
-    jState.snippetCache.set(clean, res);
+    jState.snippetCache.set(raw, res);
     return res;
   }
 
@@ -1839,7 +2458,8 @@ export function createJournalWorkspace({
         hidePeek: () => hoverPeek?.hide?.(),
         onAutoSave: saveReviewQuietly,
         onReviewSaved: (updatedEntry) => {
-          if (!updatedEntry) void loadJournal();
+          jState.snapshotMaxSeq = null;
+          if (!updatedEntry) void loadJournal({ fresh: true });
         },
         onAmendRequested: (entry) => {
           if (entry?.id) {
@@ -1902,8 +2522,268 @@ export function createJournalWorkspace({
     if (gtdEl) gtdEl.hidden = true;
     const whereEl = queryOne("#ov-where-drawer", mount);
     if (whereEl) whereEl.hidden = !jState.whereOpen || jState.exportOpen;
+    const qrEl = queryOne("#ov-quick-record", mount);
+    if (qrEl) qrEl.hidden = !jState.quickRecordOpen || jState.exportOpen;
     const clockEl = queryOne("#ov-clock-banner", mount);
     if (clockEl) clockEl.hidden = !jState.clockDiscrepancies.length || jState.exportOpen;
+  }
+
+  function focusQuickRecordActivity() {
+    const applyFocus = () => {
+      const inp = getMount()?.querySelector("#ov-qr-activity");
+      if (!inp || inp.disabled) return;
+      inp.focus();
+      try {
+        const len = inp.value.length;
+        inp.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection errors on unsupported input types.
+      }
+    };
+    applyFocus();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(applyFocus);
+    }
+  }
+
+  function renderQuickRecord() {
+    const mount = getMount();
+    const el = mount ? queryOne("#ov-quick-record", mount) : null;
+    if (!el) return;
+    renderQuickRecordBar({
+      esc,
+      el,
+      open: Boolean(jState.quickRecordOpen && !jState.exportOpen),
+      devices: mergeDeviceOptions(),
+      apps: mergeAppOptions(),
+      sessions: mergeSessionOptions(),
+      draft: jState.quickRecord,
+      busy: Boolean(jState.quickRecord.busy),
+      capturing: Boolean(jState.quickRecord.capturing),
+      error: jState.quickRecord.error || "",
+    });
+  }
+
+  function duplicatePreviousQuickRecord() {
+    const qr = jState.quickRecord;
+    const prev = qr.lastSubmitted;
+    if (!prev || !String(prev.activity || "").trim()) return;
+    qr.activity = String(prev.activity || "");
+    qr.device_id = String(prev.device_id || "");
+    qr.app_name = String(prev.app_name || "");
+    qr.error = "";
+    saveQuickRecordPrefs({
+      device_id: qr.device_id,
+      app_name: qr.app_name,
+      session_id: qr.session_id || "",
+    });
+    renderQuickRecord();
+    focusQuickRecordActivity();
+  }
+
+  function toggleQuickRecord() {
+    jState.quickRecordOpen = !jState.quickRecordOpen;
+    if (jState.quickRecordOpen && jState.exportOpen) {
+      jState.exportOpen = false;
+    }
+    jState.quickRecord.error = "";
+    renderShellVisibility();
+    renderCtxBar();
+    renderQuickRecord();
+    if (jState.quickRecordOpen) {
+      focusQuickRecordActivity();
+    }
+  }
+
+  async function captureQuickRecordScreenshot() {
+    const qr = jState.quickRecord;
+    const did = String(qr.device_id || "").trim();
+    if (!did) {
+      qr.error = "Select a registered phone before capturing a screenshot.";
+      renderQuickRecord();
+      return;
+    }
+    qr.capturing = true;
+    qr.error = "";
+    renderQuickRecord();
+    try {
+      const att = await api("journal/capture-screenshot", { device_id: did });
+      qr.attachments = [...(qr.attachments || []), att];
+      sfx("ui", "note_logged");
+      notify(`Captured screenshot ${att.filename || "screenshot.png"}.`);
+    } catch (err) {
+      qr.error = err?.message || "Could not capture phone screenshot.";
+      notify(qr.error, true);
+    } finally {
+      qr.capturing = false;
+      renderQuickRecord();
+    }
+  }
+
+  async function saveQuickRecord() {
+    const qr = jState.quickRecord;
+    if (qr.busy) return;
+    const activity = String(qr.activity || "").trim();
+    if (!activity) {
+      qr.error = "Enter an activity description.";
+      renderQuickRecord();
+      focusQuickRecordActivity();
+      return;
+    }
+    const devId = String(qr.device_id || "").trim();
+    const appName = String(qr.app_name || "").trim();
+    const sessId = String(qr.session_id || "").trim();
+    const dev = mergeDeviceOptions().find((d) => d.id === devId);
+    const sess = sessId ? mergeSessionOptions().find((s) => s.id === sessId) : null;
+    const occRaw = String(qr.occurred_at || "").trim();
+    const occIso = occRaw ? datetimeLocalToIso(occRaw) : "";
+    saveQuickRecordPrefs({ device_id: devId, app_name: appName, session_id: sessId });
+    qr.busy = true;
+    qr.error = "";
+    renderQuickRecord();
+    try {
+      const created = await api("journal/manual", {
+        activity,
+        device_id: devId,
+        device_label: dev?.label || "",
+        app_name: appName,
+        session_id: sessId,
+        ...(sess?.name ? { session_name: sess.name } : {}),
+        ...(sessId ? {} : { unassign_session: true }),
+        note: String(qr.note || "").trim(),
+        ...(occIso ? { occurred_at: occIso, started_at: occIso, finished_at: occIso, retrospective: true } : {}),
+        origin_class: "manual_observation",
+        evidence_refs: Array.isArray(qr.attachments) ? qr.attachments : [],
+      });
+      qr.lastSubmitted = {
+        activity,
+        device_id: devId,
+        app_name: appName,
+        session_id: sessId,
+      };
+      qr.activity = "";
+      qr.note = "";
+      qr.occurred_at = "";
+      qr.attachments = [];
+      qr.busy = false;
+      sfx("ui", "note_logged");
+      await loadJournal({ fresh: true, resetPage: true });
+      const hiddenByFilter = Boolean(created?.id && countActiveFilters() > 0 && !findEntryById(created.id));
+      if (hiddenByFilter) {
+        notify("Activity recorded (hidden by active filters).");
+      } else {
+        notify(occIso ? "Retrospective activity recorded." : "Activity recorded.");
+      }
+      focusQuickRecordActivity();
+    } catch (err) {
+      qr.error = err?.message || "Could not save activity.";
+      qr.busy = false;
+      notify(qr.error, true);
+      focusQuickRecordActivity();
+    } finally {
+      qr.busy = false;
+      renderQuickRecord();
+    }
+  }
+
+  function copySelectedRowsAsTsv() {
+    const rowsToCopy = jState.selectedIds.size > 0
+      ? jState.entries.filter((e) => jState.selectedIds.has(e.id))
+      : (jState.focusedEntryId ? [findEntryById(jState.focusedEntryId)].filter(Boolean) : []);
+    if (!rowsToCopy.length) return false;
+    const cols = visibleColumns();
+    const tsv = formatRowsAsTsv(rowsToCopy, cols, {
+      displayId,
+      formatTs: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
+      activity: effActivity,
+      outcome: effOutcome,
+      note: effNote,
+      stateLabel: (entry) => statePillInfo(entry)?.label || entry?.run_outcome || "",
+    });
+    if (!tsv) return false;
+    const safeTsv = tsv
+      .split("\n")
+      .map((line) => line.split("\t").map((cell) => neutralizeFormulaCell(cell, { stripControlWhitespace: true })).join("\t"))
+      .join("\n");
+    const count = rowsToCopy.length;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(safeTsv)
+        .then(() => notify(`Copied ${count} ${count === 1 ? "row" : "rows"} as TSV.`))
+        .catch(() => notify("Clipboard unavailable.", true));
+    } else {
+      notify("Clipboard unavailable.", true);
+    }
+    return true;
+  }
+
+  function startInlineNoteEdit(entryId, cellEl) {
+    const entry = findEntryById(entryId);
+    if (!entry || !cellEl) return;
+    if (effRetracted(entry)) {
+      notify("Cannot edit notes on a removed entry.", true);
+      return;
+    }
+    if (cellEl.querySelector(".ov-notes-inline-input")) return;
+    const originalNote = String(effNote(entry) || "");
+    const prevHtml = cellEl.innerHTML;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "ov-notes-inline-input";
+    input.maxLength = 4000;
+    input.value = originalNote;
+    input.setAttribute("aria-label", `Edit notes for ${displayId(entry)}`);
+    cellEl.innerHTML = "";
+    cellEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const restore = () => {
+      if (cellEl.isConnected) cellEl.innerHTML = prevHtml;
+    };
+    const commit = async () => {
+      if (finished) return;
+      finished = true;
+      const nextNote = input.value.trim();
+      if (nextNote === originalNote.trim()) {
+        restore();
+        return;
+      }
+      input.disabled = true;
+      try {
+        await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/amend`, {
+          reason: "Inline notes edit",
+          practitioner_note: nextNote,
+          note: nextNote,
+          expected_revision: latestRevisionOf(entry),
+        });
+        sfx("ui", "note_logged");
+        notify(`Saved new note version for ${displayId(entry)}.`);
+        await loadJournal({ fresh: true });
+      } catch (err) {
+        restore();
+        if (err?.status === 409) {
+          notify("Entry was updated elsewhere (revision conflict). Reloaded latest.", true);
+        } else {
+          notify(err?.message || "Could not update notes.", true);
+        }
+        await loadJournal({ fresh: true });
+      }
+    };
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        finished = true;
+        restore();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (!finished) void commit();
+    });
   }
 
   function renderGtdPanel() {
@@ -1921,14 +2801,18 @@ export function createJournalWorkspace({
     renderCtxBar();
     renderToolbar();
     renderGtdPanel();
+    renderQuickRecord();
     renderWhereDrawer();
     renderClockBanner();
+    syncRefreshButtons();
+    renderLiveNewEntriesPill();
     if (jState.exportOpen) {
       renderExportHub();
     } else {
       renderTree();
       renderGrid();
       renderBatchBar();
+      renderPaginationBar();
       renderStatusBar();
       renderInspector();
     }
@@ -1951,12 +2835,18 @@ export function createJournalWorkspace({
       sessions: mergeSessionOptions(),
       runs: jState.runs,
       filters: jState.filters,
-      summary: jState.summary,
+      summary: { ...jState.summary, total: jState.totalRows || jState.summary.total },
       treeOpen: Boolean(jState.treeOpen),
       inspectorOpen: Boolean(jState.inspectorOpen),
       exportOpen: Boolean(jState.exportOpen),
       settingsOpen: Boolean(jState.settingsOpen),
       filtersOpen: Boolean(jState.filtersOpen),
+      whereOpen: Boolean(jState.whereOpen),
+      whereApplied: Boolean(jState.whereApplied),
+      quickRecordOpen: Boolean(jState.quickRecordOpen),
+      liveUpdating: Boolean(jState.liveRunActive),
+      streaming: Boolean(jState.liveRunActive),
+      refreshing: Boolean(jState.refreshing),
       activeFilterCount: countActiveFilters(),
       searchValue: jState.filters.search || "",
     });
@@ -1990,63 +2880,73 @@ export function createJournalWorkspace({
     });
   }
 
+  function getWhereInputEl(mount = getMount()) {
+    return mount ? queryOne("#ov-where-input", mount) : null;
+  }
+
+  function formatOrderByLabel() {
+    if (jState.sortSpec?.col) {
+      return `ORDER BY ${jState.sortSpec.col} ${String(jState.sortSpec.dir || "DESC").toUpperCase()}`;
+    }
+    return jState.prefs.sort_mode === "causal"
+      ? "ORDER BY causal_order ASC"
+      : "ORDER BY occurred_at_utc DESC";
+  }
+
+  function syncOrderByPill() {
+    const pill = getMount()?.querySelector("#ov-order-by-pill");
+    if (!pill) return;
+    pill.textContent = formatOrderByLabel();
+    pill.title = "Switch entry ordering";
+  }
+
+  function syncInlineWhereBar() {
+    const mount = getMount();
+    const bar = mount ? queryOne("#ov-where-bar", mount) : null;
+    if (!bar) return;
+    const inp = queryOne("#ov-where-input", bar);
+    if (inp && document.activeElement !== inp) {
+      inp.value = jState.whereText || "";
+    }
+    syncOrderByPill();
+    const err = jState.whereError;
+    let errSlot = queryOne("[data-ov-where-error], .ov-where-error", bar);
+    if (err) {
+      const msg = `${err.message}${err.position !== undefined && err.position !== null ? ` (pos ${err.position})` : ""}${err.hint ? ` — ${err.hint}` : ""}`;
+      if (!errSlot) {
+        errSlot = document.createElement("div");
+        errSlot.className = "ov-where-error";
+        errSlot.setAttribute("role", "alert");
+        errSlot.setAttribute("data-ov-where-error", "1");
+        bar.append(errSlot);
+      }
+      errSlot.hidden = false;
+      errSlot.textContent = msg;
+    } else if (errSlot) {
+      errSlot.hidden = true;
+      errSlot.textContent = "";
+    }
+  }
+
   function renderWhereDrawer() {
     const mount = getMount();
+    syncOrderByPill();
+    syncInlineWhereBar();
     const el = mount ? queryOne("#ov-where-drawer", mount) : null;
     if (!el) return;
     el.hidden = !jState.whereOpen || jState.exportOpen;
     if (!jState.whereOpen) return;
-    const fieldHints = Array.isArray(WHERE_FIELDS)
-      ? WHERE_FIELDS.slice(0, 12).map((f) => (typeof f === "string" ? f : (f?.name || f?.field || ""))).filter(Boolean).join(", ")
-      : "";
-    const presets = Array.isArray(WHERE_PRESETS) ? WHERE_PRESETS : [];
-    const err = jState.whereError;
-    el.innerHTML = `
-      <div class="ov-where-row">
-        <textarea class="ov-textarea" id="ov-where-input" spellcheck="false" placeholder="e.g. app_id = 'whatsapp' AND run_outcome = 'failed'">${esc(jState.whereText)}</textarea>
-        <div class="ov-where-actions">
-          <button type="button" class="ov-btn ov-btn-primary" data-ov-action="where-apply">Apply Filter (Enter)</button>
-          <div style="display:flex;gap:5px;">
-            <button type="button" class="ov-btn" data-ov-action="where-clear">Clear</button>
-            <button type="button" class="ov-btn" data-ov-action="where-save">Save Preset</button>
-          </div>
-        </div>
-      </div>
-      ${err ? `
-        <div class="ov-where-error" role="alert">
-          ${esc(err.message)}${err.position !== undefined && err.position !== null ? ` (pos ${esc(err.position)})` : ""}${err.hint ? ` — ${esc(err.hint)}` : ""}
-        </div>
-      ` : ""}
-      ${fieldHints ? `<div class="ov-where-hint">Fields: ${esc(fieldHints)}${jState.queryMeta?.query_ms !== undefined ? ` · Last query: ${esc(jState.queryMeta.query_ms)} ms` : ""}</div>` : ""}
-      <div class="ov-where-meta">
-        <span class="ov-where-meta-label">Presets</span>
-        ${presets.map((p) => {
-          const cl = presetClause(p);
-          const pid = presetId(p);
-          const active = (cl === "__clock_skew__" && jState.filters.clockSkewOnly) || (cl && cl === jState.whereApplied);
-          return `<button type="button" class="ov-chip-btn${active ? " is-active" : ""}" data-ov-preset="${esc(cl || pid)}">${esc(presetLabel(p))}</button>`;
-        }).join("")}
-      </div>
-      ${jState.savedFilters.length ? `
-        <div class="ov-where-meta">
-          <span class="ov-where-meta-label">Saved</span>
-          ${jState.savedFilters.map((sf) => `
-            <span class="ov-chip-btn${sf.where_clause === jState.whereApplied ? " is-active" : ""}" style="padding-inline-end:4px;">
-              <button type="button" style="border:0;background:transparent;color:inherit;font:inherit;padding:0;cursor:pointer;" data-ov-preset="${esc(sf.where_clause || "")}">${esc(sf.name || sf.where_clause || "Filter")}</button>
-              <button type="button" class="ov-chip-del" data-ov-del-filter="${esc(sf.id)}" aria-label="Delete saved filter ${esc(sf.name || sf.id)}">×</button>
-            </span>
-          `).join("")}
-        </div>
-      ` : ""}
-      ${jState.recentQueries.length ? `
-        <div class="ov-where-meta">
-          <span class="ov-where-meta-label">Recent</span>
-          ${jState.recentQueries.slice(0, 6).map((q) => `
-            <button type="button" class="ov-chip-btn" data-ov-preset="${esc(q)}" title="${esc(q)}">${esc(q.length > 42 ? `${q.slice(0, 41)}…` : q)}</button>
-          `).join("")}
-        </div>
-      ` : ""}
-    `;
+    renderWhereBar({
+      esc,
+      el,
+      whereText: jState.whereText,
+      whereApplied: jState.whereApplied,
+      whereOpen: jState.whereOpen,
+      whereError: jState.whereError,
+      orderByLabel: formatOrderByLabel(),
+      sortMode: jState.prefs.sort_mode,
+      queryMs: jState.queryMeta?.query_ms,
+    });
   }
 
   function renderClockBanner() {
@@ -2120,6 +3020,7 @@ export function createJournalWorkspace({
     const cols = visibleColumns();
     const orderedCols = normalizeColumnOrder(jState.prefs.column_order);
     const colWidths = currentColumnWidths();
+    const pinnedColumns = Array.from(jState.prefs.pinned_columns || []);
     renderGridView({
       esc,
       el: scroll,
@@ -2127,6 +3028,7 @@ export function createJournalWorkspace({
       cols,
       columnOrder: orderedCols,
       columnWidths: colWidths,
+      pinnedColumns,
       activeColFilters: getActiveColFiltersMap(),
       activeFilterCount: countActiveFilters(),
       viewMode: jState.viewMode,
@@ -2142,6 +3044,7 @@ export function createJournalWorkspace({
         density: jState.prefs.density,
         tz: getDisplayTimezone(),
         columnWidths: colWidths,
+        pinnedColumns,
         platformLogo,
         devColorFor,
         safeAppIcon,
@@ -2163,18 +3066,51 @@ export function createJournalWorkspace({
         eff: buildEffHelpers(),
       },
     });
+    recalculateStickyOffsets(scroll);
   }
 
   function renderBatchBar() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-batch-bar", mount) : null;
     if (!el) return;
+    const selectedRows = jState.selectedIds.size > 0
+      ? jState.entries.filter((e) => jState.selectedIds.has(e.id))
+      : [];
     renderBatchBarView({
       esc,
       el,
       selectedCount: jState.selectedIds.size,
       totalVisible: jState.entries.length,
       busy: Boolean(jState.batchBusy),
+      selectedRows,
+      columns: visibleColumns(),
+      helpers: {
+        displayId,
+        formatTs: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
+        activity: effActivity,
+        outcome: effOutcome,
+        note: effNote,
+        stateLabel: (entry) => statePillInfo(entry)?.label || entry?.run_outcome || "",
+      },
+    });
+  }
+
+  function renderPaginationBar() {
+    const mount = getMount();
+    const el = mount ? queryOne("#ov-pagination-bar", mount) : null;
+    if (!el) return;
+    renderPaginationBarView({
+      esc,
+      el,
+      page: jState.page,
+      pageSize: jState.pageSize,
+      totalRows: jState.totalRows || jState.summary.total || 0,
+      filteredTotal: jState.filteredTotal,
+      returnedCount: jState.entries.length,
+      loading: jState.loadingJournal,
+      error: jState.journalError,
+      isFiltered: countActiveFilters() > 0,
+      snapshotMaxSeq: jState.snapshotMaxSeq,
     });
   }
 
@@ -2187,8 +3123,8 @@ export function createJournalWorkspace({
       esc,
       el,
       entries: jState.entries,
-      total: jState.summary.total,
-      filteredTotal: jState.queryMeta?.filtered_total,
+      total: jState.totalRows || jState.summary.total,
+      filteredTotal: jState.filteredTotal,
       selectedCount: jState.selectedIds.size,
       sortMode: jState.prefs.sort_mode,
       recordScope: scopeLabel,
@@ -2196,6 +3132,7 @@ export function createJournalWorkspace({
       clockCount: jState.clockDiscrepancies.length,
       showAudit: jState.prefs.show_system_audit,
       liveClock: formatLiveClockText(),
+      error: jState.journalError,
     });
   }
 
@@ -2230,6 +3167,11 @@ export function createJournalWorkspace({
       fileExt,
       saveStatus: inspAutoSave?.getStatus?.() || "",
       draft: inspAutoSave?.getDraft?.() || null,
+      onAutoLoadSnippet: (target) => {
+        const key = cleanCaptureSnippetUrl(target) || String(target || "").trim();
+        if (!key || jState.snippetCache.has(key) || jState.snippetLoading.has(key)) return;
+        queueMicrotask(() => void loadSnippet(key));
+      },
     });
     if (inspAutoSave) {
       inspAutoSave.syncEntry(entry);
@@ -2298,6 +3240,11 @@ export function createJournalWorkspace({
               <option value="">Choose a recording session…</option>
               ${sessions.map((s) => `<option value="${esc(s.id)}"${s.id === ec.session_id ? " selected" : ""}>${esc(s.name || s.id)}</option>`).join("")}
             </select>
+          </div>
+        ` : ec.scope === "filtered" ? `
+          <div class="ov-form-field">
+            <label>Active filters applied</label>
+            <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active — exports all entries in current record scope.")}</div>
           </div>
         ` : ec.scope === "date_range" ? `
           <div class="ov-form-grid">
@@ -2397,7 +3344,7 @@ export function createJournalWorkspace({
         if (sortBtn) {
           jState.prefs.sort_mode = sortBtn.dataset.ovSort === "causal" ? "causal" : "physical";
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderSettingsPopover();
           return;
         }
@@ -2443,23 +3390,19 @@ export function createJournalWorkspace({
         } else if (t.id === "ov-set-audit") {
           jState.prefs.show_system_audit = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-retracted") {
           jState.prefs.show_retracted = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-hide-archived") {
           jState.prefs.hide_archived_epochs = Boolean(t.checked);
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.id === "ov-set-hide-skipped") {
           jState.prefs.hide_skipped = Boolean(t.checked);
           schedulePersistPrefs();
-          applyClientFilters();
-          renderGrid();
-          renderTree();
-          renderCtxBar();
-          renderStatusBar();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (t.dataset?.ovColToggle) {
           const cid = t.dataset.ovColToggle;
           if (t.checked) jState.prefs.hidden_columns.delete(cid);
@@ -2507,19 +3450,36 @@ export function createJournalWorkspace({
   function buildCmdItems(qRaw) {
     const q = String(qRaw || "").trim().toLowerCase();
     const actions = [
+      { id: "refresh", section: "Actions", label: "Refresh journal", hint: "Latest", run: () => void refresh({ fromUser: true }) },
+      ...(jState.selectedIds.size > 0 ? [
+        { id: "batch-confirm", section: "Actions", label: "Confirm selected entries", hint: `${jState.selectedIds.size} selected`, run: () => void handleBatchConfirm() },
+        { id: "batch-reset", section: "Actions", label: "Reset selected to unreviewed", hint: `${jState.selectedIds.size} selected`, run: () => void handleBatchSetVerdict("unreviewed", { skipFailedExecution: false }) },
+      ] : []),
       { id: "bind", section: "Actions", label: "Add selected entries to session…", hint: `${jState.selectedIds.size} selected`, run: () => openModal({ type: "bind", entryIds: Array.from(jState.selectedIds) }) },
       { id: "reset-flt", section: "Actions", label: "Reset all filters", hint: `${countActiveFilters()} active`, run: () => resetAllFilters() },
-      { id: "reset-cols", section: "Layout", label: "Reset column order & widths", run: () => { jState.prefs.column_order = [...DEFAULT_COL_ORDER]; const curDensity = jState.prefs.density || "clean"; if (jState.prefs.column_widths_by_density && typeof jState.prefs.column_widths_by_density === "object") jState.prefs.column_widths_by_density[curDensity] = {}; schedulePersistPrefs(); renderGrid(); notify("Column order and widths reset."); } },
+      { id: "reset-cols", section: "Layout", label: "Reset column order & widths", run: () => resetColumns() },
       { id: "sort", section: "Actions", label: "Switch time order / linked order", hint: jState.prefs.sort_mode === "causal" ? "Linked order" : "Time order", run: () => toggleSortMode() },
       { id: "view-ledger", section: "Views", label: "Switch to Ledger view", run: () => switchViewMode("ledger") },
       { id: "view-runs", section: "Views", label: "Switch to Run-Step outline", run: () => switchViewMode("runs") },
       { id: "view-apps", section: "Views", label: "Switch to App-Grouped view", run: () => switchViewMode("apps") },
+      { id: "quick-record", section: "Actions", label: "Toggle quick record bar", hint: "Shift+M", run: () => toggleQuickRecord() },
+      { id: "copy-tsv", section: "Actions", label: "Copy selected rows as TSV", hint: "Ctrl+C", run: () => copySelectedRowsAsTsv() },
       { id: "manual", section: "Actions", label: "Add manual note…", run: () => openModal({ type: "manual" }) },
       { id: "insp", section: "Layout", label: "Toggle entry inspector", hint: "\\", run: () => toggleInspector() },
       { id: "where", section: "Layout", label: "Toggle filter query box", hint: "Ctrl+L", run: () => toggleWhereDrawer() },
       { id: "theme", section: "Layout", label: "Switch light / dark theme", hint: resolveEffectiveTheme(), run: () => { jState.prefs.theme = resolveEffectiveTheme() === "dark" ? "light" : "dark"; schedulePersistPrefs(); syncThemeAndDensity(); } },
       { id: "export", section: "Actions", label: "Open export hub…", run: () => { jState.exportOpen = true; renderAll(); void refreshExportCount(); } },
     ];
+    const trimmedRaw = String(qRaw || "").trim();
+    const whereDirect = (trimmedRaw && /[=<>~]|\b(?:CONTAINS|LIKE|ILIKE|IN|IS\s+NULL|IS\s+NOT\s+NULL)\b/i.test(trimmedRaw) && parseWhereClient(trimmedRaw)?.ok)
+      ? [{
+        id: "apply-where-direct",
+        section: "WHERE Query",
+        label: `Apply WHERE: ${trimmedRaw}`,
+        hint: "Enter",
+        run: () => { jState.whereOpen = true; jState.exportOpen = false; applyWhereExpression(trimmedRaw); },
+      }]
+      : [];
     const recent = jState.recentQueries.slice(0, 5).map((expr) => ({
       id: `rq:${expr}`,
       section: "Recent WHERE Queries",
@@ -2534,13 +3494,14 @@ export function createJournalWorkspace({
       run: () => {
         jState.exportOpen = false;
         jState.focusedEntryId = e.id;
+        jState.focusedEntry = e;
         jState.inspectorOpen = true;
         renderAll();
       },
     }));
     const combined = [...actions, ...recent, ...entries];
     if (!q) return [...actions, ...recent.slice(0, 3), ...entries.slice(0, 5)];
-    return combined.filter((item) => item.label.toLowerCase().includes(q) || String(item.hint || "").toLowerCase().includes(q)).slice(0, 24);
+    return [...whereDirect, ...combined.filter((item) => item.label.toLowerCase().includes(q) || String(item.hint || "").toLowerCase().includes(q))].slice(0, 24);
   }
 
   function renderCmdPalette() {
@@ -2655,7 +3616,7 @@ export function createJournalWorkspace({
         if (e.target === bd || e.target.closest("[data-ov-modal-close]")) closeModal();
         if (e.target.closest("[data-ov-reload-conflict]")) {
           closeModal();
-          void loadJournal();
+          void loadJournal({ fresh: true });
         }
         if (e.target.closest("[data-ov-copy-run-logs]")) {
           const txt = bd.querySelector("#ov-run-logs-pre")?.textContent || "";
@@ -3015,7 +3976,7 @@ export function createJournalWorkspace({
         });
         notify(attachments.length ? `Saved note with ${attachments.length} file${attachments.length === 1 ? "" : "s"}.` : "Manual note saved.");
         closeModal();
-        await loadJournal();
+        await loadJournal({ fresh: true, resetPage: true });
       } else if (m.type === "amend") {
         const entry = findEntryById(m.entryId);
         if (!entry) throw new Error("Entry not found.");
@@ -3034,7 +3995,7 @@ export function createJournalWorkspace({
         });
         notify(`Saved new version of ${displayId(entry)}.`);
         closeModal();
-        await loadJournal();
+        await loadJournal({ fresh: true });
       } else if (m.type === "retract") {
         const entry = findEntryById(m.entryId);
         if (!entry) throw new Error("Entry not found.");
@@ -3046,7 +4007,7 @@ export function createJournalWorkspace({
         });
         notify(`Retracted ${displayId(entry)} (tombstone appended).`);
         closeModal();
-        await loadJournal();
+        await loadJournal({ fresh: true });
       } else if (m.type === "bind") {
         if (!m.entryIds?.length) throw new Error("Select at least one journal entry.");
         await api("journal/bind-session", {
@@ -3056,7 +4017,7 @@ export function createJournalWorkspace({
         });
         notify(`Updated session binding for ${m.entryIds.length} ${m.entryIds.length === 1 ? "entry" : "entries"}.`);
         closeModal();
-        await Promise.all([loadJournal(), loadSessions()]);
+        await Promise.all([loadJournal({ fresh: true }), loadSessions()]);
       } else if (m.type === "session-new") {
         const rawName = String(fd.get("name") || "").trim() || `Session ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
         const envNotes = String(fd.get("environment_notes") || "").trim();
@@ -3102,24 +4063,41 @@ export function createJournalWorkspace({
         });
         notify("Causal link created.");
         closeModal();
-        await loadJournal();
+        await loadJournal({ fresh: true });
       } else if (m.type === "save-preset") {
         const name = String(fd.get("name") || "").trim();
         if (!name) throw new Error("Enter a preset name.");
+        const whereClause = String(m.whereClause || "").trim();
         const payload = {
           name,
-          where_clause: String(m.whereClause || ""),
+          where: whereClause,
+          where_clause: whereClause,
           record_scope: jState.prefs.record_scope,
           sort_spec: [{ col: "started_at", dir: "desc" }],
         };
+        let savedObj = null;
         try {
-          await persistSavedFilter(api, payload);
+          savedObj = await persistSavedFilter(api, payload);
         } catch {
-          await api("journal/saved-filters", payload);
+          try {
+            savedObj = await api("journal/saved-filters", payload);
+          } catch {
+            savedObj = null;
+          }
         }
-        notify(`Saved preset "${name}".`);
+        const normSaved = normalizeSavedFilterRecord(savedObj || payload);
+        if (normSaved) {
+          jState.savedFilters = [
+            normSaved,
+            ...jState.savedFilters.filter((sf) => sf.id !== normSaved.id && !(sf.name.toLowerCase() === normSaved.name.toLowerCase() && (sf.where || sf.where_clause) === normSaved.where)),
+          ];
+          persistSavedFiltersToStorage(jState.savedFilters);
+        }
+        notify(`Saved filter "${name}".`);
         closeModal();
-        await loadFilterMetadata();
+        renderWhereDrawer();
+        if (jState.filtersOpen) renderFiltersPopover();
+        void loadFilterMetadata();
       }
     } catch (err) {
       jState.modal = { ...jState.modal, error: err?.message || "Action failed.", conflict: err?.status === 409 };
@@ -3141,7 +4119,7 @@ export function createJournalWorkspace({
     }
     sfx("ui", "note_logged");
     notify(`Renamed device to "${cleanAlias}".`);
-    await loadJournal();
+    await loadJournal({ fresh: true });
   }
 
   function jumpToEntry(targetId) {
@@ -3151,8 +4129,26 @@ export function createJournalWorkspace({
       return;
     }
     if (!jState.entries.some((e) => e.id === target.id)) {
-      jState.filters = { device_id: "", app_id: "", session_id: "", scenario_run_id: "", outcome: "", search: "", triage: "", clockSkewOnly: false };
-      applyClientFilters();
+      jState.filters = {
+        device_id: "",
+        device_ids: new Set(),
+        app_id: "",
+        app_ids: new Set(),
+        exec_states: new Set(),
+        verdicts: new Set(),
+        evidence_mode: "",
+        col_text: { id: "", activity: "", notes: "" },
+        ts_from: "",
+        ts_to: "",
+        session_id: "",
+        scenario_run_id: "",
+        outcome: "",
+        outcomes: new Set(),
+        search: "",
+        triage: "",
+        clockSkewOnly: false,
+      };
+      reloadFromServer({ resetPage: true, resetSnapshot: true });
       notify(`Cleared active filters to jump to ${displayId(target)}.`);
     }
     jState.exportOpen = false;
@@ -3172,32 +4168,553 @@ export function createJournalWorkspace({
     });
   }
 
-  async function handleBatchConfirm() {
-    if (!jState.selectedIds.size || jState.batchBusy) return;
-    const ids = Array.from(jState.selectedIds);
+  async function handleBatchSetVerdict(outcomeKey, { entryIds = null, skipFailedExecution = false } = {}) {
+    const cleanOutcome = String(outcomeKey || "").trim().toLowerCase();
+    const allowed = new Set(["confirmed", "partial", "failed", "unable_to_confirm", "unreviewed"]);
+    if (!allowed.has(cleanOutcome) || jState.batchBusy) return;
+    const ids = Array.isArray(entryIds) && entryIds.length ? entryIds : Array.from(jState.selectedIds);
+    if (!ids.length) return;
     jState.batchBusy = true;
     renderBatchBar();
     let ok = 0;
     let skipped = 0;
-    for (const id of ids) {
-      const entry = findEntryById(id);
-      if (!entry || effRetracted(entry) || execStateKey(entry) === "failed" || String(entry.run_outcome || "").toLowerCase() === "failed") { skipped += 1; continue; }
-      try {
-        await api(`journal/entries/${encodeURIComponent(rootIdOf(entry))}/outcome`, {
-          practitioner_outcome: "confirmed",
-          note: effNote(entry),
-          expected_revision: latestRevisionOf(entry),
+    let failed = 0;
+    let retried = 0;
+    const failedIds = new Set();
+    let lastError = "";
+    try {
+      for (const id of ids) {
+        const entry = findEntryById(id);
+        if (!entry || effRetracted(entry)) {
+          skipped += 1;
+          continue;
+        }
+        if (skipFailedExecution && (execStateKey(entry) === "failed" || String(entry.run_outcome || "").toLowerCase() === "failed")) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          const result = await postEntryOutcomeWithRetry(entry, cleanOutcome, effNote(entry));
+          if (result?.retried) retried += 1;
+          ok += 1;
+        } catch (err) {
+          failed += 1;
+          failedIds.add(id);
+          lastError = err?.message || "Update failed.";
+          console.warn("[journal] Batch verdict update failed for", id, err);
+        }
+      }
+      if (!Array.isArray(entryIds)) {
+        if (failed === 0) {
+          jState.selectedIds.clear();
+        } else {
+          jState.selectedIds = failedIds;
+        }
+      }
+      if (ok > 0) sfx("ui", "note_logged");
+      const label = OUTCOME_LABELS[cleanOutcome] || cleanOutcome;
+      const details = [];
+      if (skipped) details.push(`${skipped} skipped`);
+      if (failed) details.push(`${failed} failed`);
+      if (retried) details.push(`${retried} retried`);
+      const suffix = details.length ? ` (${details.join(", ")})` : "";
+      const summaryMsg = cleanOutcome === "unreviewed"
+        ? `Reset ${ok} ${ok === 1 ? "entry" : "entries"} to ${label}${suffix}.`
+        : `Set ${ok} ${ok === 1 ? "entry" : "entries"} to ${label}${suffix}.`;
+      notify(failed > 0 && ok === 0 ? `${summaryMsg} ${lastError}`.trim() : summaryMsg, failed > 0);
+      announce(summaryMsg);
+      await loadJournal({ fresh: true });
+    } catch (err) {
+      notify(err?.message || "Could not complete batch update.", true);
+      await loadJournal({ fresh: true });
+    } finally {
+      jState.batchBusy = false;
+      renderBatchBar();
+    }
+  }
+
+  async function handleBatchConfirm() {
+    await handleBatchSetVerdict("confirmed", { skipFailedExecution: true });
+  }
+
+  function inspectEntryById(entryId, { focusNote = false } = {}) {
+    const entry = findEntryById(entryId);
+    if (!entry) return;
+    if (entry.id !== jState.focusedEntryId) void inspAutoSave?.flush?.();
+    jState.focusedEntryId = entry.id;
+    jState.focusedEntry = entry;
+    jState.inspectorOpen = true;
+    jState.inspMoreOpen = false;
+    if (focusNote) jState.inspectorTab = "record";
+    schedulePersistPrefs();
+    renderShellVisibility();
+    renderCtxBar();
+    const mount = getMount();
+    if (mount) {
+      mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
+        const isMatch = tr.dataset.ovRow === entry.id;
+        tr.classList.toggle("is-focused", isMatch);
+        tr.setAttribute("tabindex", isMatch ? "0" : "-1");
+        tr.setAttribute("aria-selected", isMatch ? "true" : "false");
+      });
+    }
+    renderInspector();
+    if (focusNote) {
+      requestAnimationFrame(() => {
+        const noteEl = getMount()?.querySelector(".ov-insp-review-note");
+        noteEl?.focus?.();
+      });
+    }
+  }
+
+  function jumpToCanvasStep(entry, overrides = {}) {
+    const runId = String(overrides.runId || entry?.scenario_run_id || entry?.run_id || "").trim();
+    const scenarioId = String(overrides.scenarioId || entry?.scenario_id || "").trim();
+    const stepId = String(overrides.stepId || entry?.node_id || entry?.step_id || "").trim();
+    if (!stepId && runId && typeof onJumpToCanvasRun === "function") {
+      onJumpToCanvasRun(runId);
+      return;
+    }
+    if (typeof onJumpToCanvasStep === "function") {
+      onJumpToCanvasStep({ runId, scenarioId, stepId, entry: entry || null });
+      return;
+    }
+    if (!runId && !stepId) {
+      notify("No Canvas step linked to this entry.");
+      return;
+    }
+    notify("Canvas step navigation is not available in this view.");
+  }
+
+  function normalizePinColId(colIdRaw) {
+    const c = String(colIdRaw || "").trim();
+    if (c === "ts") return "timestamp";
+    if (c === "phone") return "device";
+    if (c === "verdict") return "review";
+    return c;
+  }
+
+  function togglePinColumn(colIdRaw) {
+    const cid = normalizePinColId(colIdRaw);
+    if (!cid || cid === "chk" || cid === "inspect") return;
+    const prevPinned = jState.prefs.pinned_columns instanceof Set ? jState.prefs.pinned_columns : new Set();
+    const wasPinned = prevPinned.has(cid);
+    const nextPinnedList = gridTogglePinColumn(Array.from(prevPinned), cid);
+    jState.prefs.pinned_columns = new Set(nextPinnedList);
+    if (!wasPinned && jState.prefs.pinned_columns.has(cid)) {
+      const curOrder = normalizeColumnOrder(jState.prefs.column_order);
+      const rest = curOrder.filter((id) => id !== cid);
+      const pinnedPrefix = [];
+      const unpinnedRest = [];
+      for (const id of rest) {
+        if (jState.prefs.pinned_columns.has(id)) pinnedPrefix.push(id);
+        else unpinnedRest.push(id);
+      }
+      jState.prefs.column_order = [...pinnedPrefix, cid, ...unpinnedRest];
+    }
+    schedulePersistPrefs();
+    renderGrid();
+    const lbl = GRID_COLUMNS.find((c) => c.id === cid)?.label || cid;
+    notify(wasPinned ? `Unpinned column ${lbl}.` : `Pinned column ${lbl}.`);
+  }
+
+  function hideColumn(colIdRaw) {
+    const cid = normalizePinColId(colIdRaw);
+    if (!cid || cid === "chk" || cid === "inspect") return;
+    const currentlyVisible = GRID_COLUMNS.filter((c) => !jState.prefs.hidden_columns.has(c.id));
+    if (currentlyVisible.length <= 1) {
+      notify("At least one column must remain visible.", true);
+      return;
+    }
+    jState.prefs.hidden_columns = new Set(gridHideColumn(Array.from(jState.prefs.hidden_columns), cid));
+    jState.prefs.pinned_columns?.delete?.(cid);
+    schedulePersistPrefs();
+    renderGrid();
+    const lbl = GRID_COLUMNS.find((c) => c.id === cid)?.label || cid;
+    notify(`Hidden column ${lbl}.`);
+  }
+
+  function resetColumns() {
+    jState.prefs.column_order = [...DEFAULT_COL_ORDER];
+    jState.prefs.hidden_columns.clear();
+    jState.prefs.pinned_columns?.clear?.();
+    const curDensity = jState.prefs.density || "clean";
+    jState.prefs.column_widths_by_density = gridResetColumnWidths(jState.prefs.column_widths_by_density, curDensity);
+    schedulePersistPrefs();
+    renderGrid();
+    notify("Column order and widths reset.");
+  }
+
+  function resolveCellWhereFilter(entry, colIdRaw, cellEl) {
+    const colId = normalizePinColId(colIdRaw);
+    if (!entry || !colId) return null;
+    if (colId === "device") {
+      const val = String(entry.device_label || entry.device_display_label || entry.device_id || "").trim();
+      return val ? { field: "device", colLabel: "Phone", value: val } : null;
+    }
+    if (colId === "app") {
+      const val = String(entry.app_name || entry.app_id || "").trim();
+      return val ? { field: "app", colLabel: "App", value: val } : null;
+    }
+    if (colId === "review") {
+      const val = effOutcome(entry);
+      return val ? { field: "review", colLabel: "Verdict", value: val } : null;
+    }
+    if (colId === "state" || colId === "execution") {
+      const val = String(entry.run_outcome || execStateKey(entry) || "").trim();
+      return val ? { field: "outcome", colLabel: "Execution", value: val } : null;
+    }
+    if (colId === "activity") {
+      const val = effActivity(entry).trim();
+      return val ? { field: "activity", colLabel: "Activity", value: val } : null;
+    }
+    if (colId === "notes") {
+      const val = effNote(entry).trim();
+      return val ? { field: "note", colLabel: "Notes", value: val } : null;
+    }
+    if (colId === "id") {
+      const val = String(entry.id || "").trim();
+      return val ? { field: "id", colLabel: "ID", value: val } : null;
+    }
+    if (colId === "timestamp") {
+      const val = String(entry.started_at || entry.recorded_at || "").trim();
+      return val ? { field: "occurred_at", colLabel: "Time", value: val } : null;
+    }
+    void cellEl;
+    return null;
+  }
+
+  function appendWhereClause(clause) {
+    const clean = String(clause || "").trim();
+    if (!clean) return;
+    const existing = String(jState.whereApplied || "").trim();
+    const next = (!existing || existing === "__clock_skew__")
+      ? clean
+      : `(${existing}) AND ${clean}`;
+    const check = parseWhereClient(next);
+    if (check && check.ok === false) {
+      notify(check.error || "Could not build filter clause.", true);
+      return;
+    }
+    jState.whereOpen = true;
+    applyWhereExpression(next);
+  }
+
+  function closeCtxMenu() {
+    const menu = ctxMenuEl || document.getElementById("ov-ctx-menu");
+    if (!menu && !jState.ctxMenuOpen) return false;
+    jState.ctxMenuOpen = false;
+    if (menu) {
+      menu.hidden = true;
+      menu.innerHTML = "";
+    }
+    ctxMenuEl = null;
+    const ret = ctxMenuReturnFocus;
+    ctxMenuReturnFocus = null;
+    if (ret && ret.isConnected && typeof ret.focus === "function") {
+      try { ret.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
+    return true;
+  }
+
+  function openCtxMenu({ event, rowEl, cellEl }) {
+    const entryId = rowEl?.dataset?.ovRow || "";
+    const entry = findEntryById(entryId);
+    if (!entry) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeFilterPopovers();
+    closeSettingsPopover();
+    hoverPeek?.hide?.();
+    closeCtxMenu();
+
+    ctxMenuReturnFocus = document.activeElement;
+    if (entry.id !== jState.focusedEntryId) {
+      void inspAutoSave?.flush?.();
+      jState.focusedEntryId = entry.id;
+      jState.focusedEntry = entry;
+      const mount = getMount();
+      if (mount) {
+        mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
+          const isMatch = tr.dataset.ovRow === entry.id;
+          tr.classList.toggle("is-focused", isMatch);
+          tr.setAttribute("tabindex", isMatch ? "0" : "-1");
         });
-        ok += 1;
-      } catch {
-        skipped += 1;
       }
     }
-    jState.batchBusy = false;
-    jState.selectedIds.clear();
-    sfx("ui", "note_logged");
-    notify(`Confirmed ${ok} ${ok === 1 ? "entry" : "entries"}${skipped ? ` (${skipped} skipped)` : ""}.`);
-    await loadJournal();
+
+    const colIdRaw = String(cellEl?.dataset?.ovCol || cellEl?.dataset?.colId || cellEl?.getAttribute?.("data-col-id") || "").trim();
+    const normColId = normalizePinColId(colIdRaw);
+    const colLabel = GRID_COLUMNS.find((c) => c.id === normColId)?.label || normColId || "column";
+    const isDataCol = Boolean(normColId && normColId !== "chk" && normColId !== "inspect");
+    const isPinned = isDataCol && Boolean(jState.prefs.pinned_columns?.has?.(normColId));
+    const retracted = effRetracted(entry);
+    const hasEvidence = Array.isArray(entry.evidence_refs) && entry.evidence_refs.length > 0;
+    const filterInfo = isDataCol ? resolveCellWhereFilter(entry, colIdRaw, cellEl) : null;
+    const inSelection = jState.selectedIds.has(entry.id) && jState.selectedIds.size > 1;
+    const verdictTargets = inSelection ? Array.from(jState.selectedIds) : [entry.id];
+    const verdictSuffix = inSelection ? ` (${verdictTargets.length})` : "";
+    const copyCount = jState.selectedIds.size > 0 && jState.selectedIds.has(entry.id) ? jState.selectedIds.size : 1;
+    const rawCellValue = (() => {
+      if (!cellEl) return "";
+      const dataVal = cellEl.dataset?.cellVal ?? cellEl.getAttribute?.("data-cell-val");
+      if (dataVal !== null && dataVal !== undefined && String(dataVal).trim() !== "") {
+        return String(dataVal).trim();
+      }
+      const sel = cellEl.querySelector?.("select");
+      if (sel) return String(sel.value || "").trim();
+      const txt = String(cellEl.textContent || "").replace(/\s+/g, " ").trim();
+      return txt === "—" ? "" : txt;
+    })();
+    const hasCanvasStep = Boolean(entry.scenario_run_id || entry.run_id || entry.node_id || entry.step_id);
+
+    const items = [];
+    items.push({ id: "inspect", label: "Inspect entry", action: () => inspectEntryById(entry.id) });
+    if (hasEvidence) {
+      items.push({
+        id: "open-evidence",
+        label: "Open evidence…",
+        action: () => {
+          evidenceViewer?.open?.({
+            entry,
+            evidenceIndex: 0,
+            items: buildFlatEvidenceItems(),
+          });
+        },
+      });
+    }
+    items.push({ sep: true });
+    items.push({
+      id: "v-confirmed",
+      label: `Set verdict${verdictSuffix}: Confirmed`,
+      disabled: retracted,
+      action: () => {
+        if (verdictTargets.length > 1) void handleBatchSetVerdict("confirmed", { entryIds: verdictTargets, skipFailedExecution: false });
+        else void handleQuickOutcome(entry.id, "confirmed");
+      },
+    });
+    items.push({
+      id: "v-partial",
+      label: `Set verdict${verdictSuffix}: Partial`,
+      disabled: retracted,
+      action: () => {
+        if (verdictTargets.length > 1) void handleBatchSetVerdict("partial", { entryIds: verdictTargets, skipFailedExecution: false });
+        else void handleQuickOutcome(entry.id, "partial");
+      },
+    });
+    items.push({
+      id: "v-failed",
+      label: `Set verdict${verdictSuffix}: Failed`,
+      disabled: retracted,
+      action: () => {
+        if (verdictTargets.length > 1) void handleBatchSetVerdict("failed", { entryIds: verdictTargets, skipFailedExecution: false });
+        else void handleQuickOutcome(entry.id, "failed");
+      },
+    });
+    items.push({
+      id: "v-unreviewed",
+      label: `Set verdict${verdictSuffix}: Reset to unreviewed`,
+      disabled: retracted,
+      action: () => {
+        if (verdictTargets.length > 1) void handleBatchSetVerdict("unreviewed", { entryIds: verdictTargets, skipFailedExecution: false });
+        else void handleQuickOutcome(entry.id, "unreviewed");
+      },
+    });
+
+    if (filterInfo) {
+      const lit = escapeWhereLiteral(filterInfo.value);
+      const shortVal = truncateMenuLabel(filterInfo.value, 26);
+      items.push({ sep: true });
+      items.push({
+        id: "filter-eq",
+        label: `Filter by: ${filterInfo.colLabel} = '${shortVal}'`,
+        action: () => appendWhereClause(`${filterInfo.field} = '${lit}'`),
+      });
+      items.push({
+        id: "filter-neq",
+        label: `Filter by: ${filterInfo.colLabel} != '${shortVal}'`,
+        action: () => appendWhereClause(`${filterInfo.field} != '${lit}'`),
+      });
+    }
+
+    items.push({ sep: true });
+    items.push({
+      id: "copy-selected",
+      label: `Copy selected (${copyCount})`,
+      hint: "Ctrl+C",
+      action: () => {
+        if (jState.selectedIds.size > 0 && jState.selectedIds.has(entry.id)) {
+          copySelectedRowsAsTsv();
+        } else {
+          const tsv = formatRowsAsTsv([entry], visibleColumns(), {
+            displayId,
+            formatTs: (val) => formatPractitionerTimestamp(val, getDisplayTimezone()),
+            activity: effActivity,
+            outcome: effOutcome,
+            note: effNote,
+            stateLabel: (row) => statePillInfo(row)?.label || row?.run_outcome || "",
+          });
+          if (tsv && navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(tsv)
+              .then(() => notify("Copied 1 row as TSV."))
+              .catch(() => notify("Clipboard unavailable.", true));
+          }
+        }
+      },
+    });
+    if (rawCellValue) {
+      items.push({
+        id: "copy-cell",
+        label: "Copy cell value",
+        action: () => {
+          navigator.clipboard?.writeText?.(neutralizeFormulaCell(rawCellValue))
+            .then(() => notify("Copied cell value."))
+            .catch(() => notify("Clipboard unavailable.", true));
+        },
+      });
+    }
+    items.push({
+      id: "export-selected",
+      label: "Export selected…",
+      action: () => {
+        if (!jState.selectedIds.size) jState.selectedIds.add(entry.id);
+        jState.exportConfig.scope = "selected";
+        jState.exportOpen = true;
+        renderAll();
+        void refreshExportCount();
+      },
+    });
+
+    if (isDataCol) {
+      items.push({ sep: true });
+      items.push({
+        id: "pin-col",
+        label: isPinned ? `Unpin column (${colLabel})` : `Pin column (${colLabel})`,
+        action: () => togglePinColumn(normColId),
+      });
+      items.push({
+        id: "hide-col",
+        label: `Hide column (${colLabel})`,
+        action: () => hideColumn(normColId),
+      });
+      items.push({
+        id: "reset-cols",
+        label: "Reset columns",
+        action: () => resetColumns(),
+      });
+    }
+
+    items.push({ sep: true });
+    items.push({
+      id: "add-note",
+      label: "Add observation / note…",
+      disabled: retracted,
+      action: () => inspectEntryById(entry.id, { focusNote: true }),
+    });
+    if (hasCanvasStep) {
+      items.push({
+        id: "jump-canvas",
+        label: "Open Canvas step →",
+        action: () => jumpToCanvasStep(entry),
+      });
+    }
+
+    // Reuse #ov-ctx-menu from shell skeleton when available so there is strictly one element in the DOM.
+    let menu = document.getElementById("ov-ctx-menu");
+    const createdFresh = !menu;
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = "ov-ctx-menu";
+      menu.className = "ov-ctx-menu";
+      menu.setAttribute("role", "menu");
+      document.body.append(menu);
+    } else if (menu.parentElement !== document.body) {
+      document.body.append(menu);
+    }
+    menu.hidden = false;
+    menu.setAttribute("aria-label", `Actions for ${displayId(entry)}`);
+    menu.dataset.journalTheme = resolveEffectiveTheme();
+    menu.style.cssText = "position:fixed;z-index:9900;min-width:236px;max-width:340px;max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:10px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-border-strong,#435066);box-shadow:0 16px 40px rgba(0,0,0,0.36);font:500 12.5px/1.35 var(--ov-font-sans,system-ui,sans-serif);";
+
+    const actionMap = new Map();
+    menu.innerHTML = items.map((item) => {
+      if (item.sep) {
+        return `<div class="ov-ctx-sep" role="separator" style="height:1px;margin:4px 6px;background:var(--ov-border,#2d3748);"></div>`;
+      }
+      actionMap.set(item.id, item.action);
+      const dis = item.disabled ? " disabled" : "";
+      const opacity = item.disabled ? "opacity:0.45;cursor:not-allowed;" : "cursor:pointer;";
+      return `<button type="button" class="ov-ctx-item" role="menuitem" data-ov-ctx-item="${esc(item.id)}"${dis} style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;${opacity}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.label)}</span>${item.hint ? `<span class="ov-kbd" style="flex-shrink:0;opacity:0.7;">${esc(item.hint)}</span>` : ""}</button>`;
+    }).join("");
+    menu._ovCtxActions = actionMap;
+
+    if (createdFresh || !menu.dataset.ovCtxBound) {
+      menu.dataset.ovCtxBound = "1";
+      menu.addEventListener("pointerover", (ev) => {
+        const btn = ev.target.closest?.(".ov-ctx-item:not([disabled])");
+        if (!btn) return;
+        for (const b of menu.querySelectorAll(".ov-ctx-item")) {
+          b.style.background = b === btn ? "var(--ov-bg-hover,#232d3b)" : "transparent";
+        }
+      });
+      menu.addEventListener("click", (ev) => {
+        const btn = ev.target.closest?.("[data-ov-ctx-item]");
+        if (!btn || btn.disabled) return;
+        ev.stopPropagation();
+        const fn = menu._ovCtxActions?.get?.(btn.dataset.ovCtxItem);
+        closeCtxMenu();
+        fn?.();
+      });
+      menu.addEventListener("keydown", (ev) => {
+        const enabledBtns = Array.from(menu.querySelectorAll(".ov-ctx-item:not([disabled])"));
+        if (!enabledBtns.length) return;
+        const idx = enabledBtns.indexOf(document.activeElement);
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeCtxMenu();
+        } else if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          enabledBtns[(idx + 1) % enabledBtns.length]?.focus();
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          enabledBtns[(idx - 1 + enabledBtns.length) % enabledBtns.length]?.focus();
+        } else if (ev.key === "Home") {
+          ev.preventDefault();
+          enabledBtns[0]?.focus();
+        } else if (ev.key === "End") {
+          ev.preventDefault();
+          enabledBtns[enabledBtns.length - 1]?.focus();
+        }
+      });
+    }
+    ctxMenuEl = menu;
+    jState.ctxMenuOpen = true;
+    ctxMenuOpenedAt = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+
+    const vw = globalThis.innerWidth || 1366;
+    const vh = globalThis.innerHeight || 768;
+    const bottomClearance = 48; // 38px #workspace-switcher-bar + 10px margin
+    const maxMenuH = Math.max(120, vh - 56);
+    const mw = menu.offsetWidth || 260;
+    const mh = Math.min(menu.offsetHeight || 280, maxMenuH);
+    const left = Math.max(8, Math.min(vw - mw - 8, event.clientX));
+    const top = Math.max(8, Math.min(vh - mh - bottomClearance, event.clientY));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+
+    if (!ctxMenuBound && typeof document !== "undefined") {
+      ctxMenuBound = true;
+      document.addEventListener("scroll", (scrollEv) => {
+        if (!jState.ctxMenuOpen) return;
+        const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        if (now - ctxMenuOpenedAt < 180) return;
+        if (ctxMenuEl && scrollEv?.target && typeof ctxMenuEl.contains === "function" && ctxMenuEl.contains(scrollEv.target)) return;
+        closeCtxMenu();
+      }, true);
+      window.addEventListener("resize", () => closeCtxMenu());
+    }
+    requestAnimationFrame(() => menu.querySelector(".ov-ctx-item:not([disabled])")?.focus({ preventScroll: true }));
   }
 
   function switchViewMode(mode) {
@@ -3211,7 +4728,8 @@ export function createJournalWorkspace({
   function toggleSortMode() {
     jState.prefs.sort_mode = jState.prefs.sort_mode === "causal" ? "physical" : "causal";
     schedulePersistPrefs();
-    void loadJournal();
+    syncOrderByPill();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
     announce(`Ordering set to ${jState.prefs.sort_mode === "causal" ? "Causal topological" : "Physical UTC"}.`);
   }
 
@@ -3267,7 +4785,7 @@ export function createJournalWorkspace({
     return true;
   }
 
-  function renderFiltersPopover() {
+  function renderFiltersPopover(anchorOverride = null, focusSaved = false) {
     if (!jState.filtersOpen) {
       closeFiltersPopover();
       return;
@@ -3285,8 +4803,7 @@ export function createJournalWorkspace({
         if (t.dataset?.ovFpDevAll) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpDev) {
           toggleDeviceIdFilter(t.dataset.ovFpDev);
@@ -3294,30 +4811,26 @@ export function createJournalWorkspace({
         } else if (t.dataset?.ovFpAppAll) {
           jState.filters.app_ids.clear();
           jState.filters.app_id = "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpAppChk) {
           const v = t.dataset.ovFpAppChk;
           if (jState.filters.app_ids.has(v)) jState.filters.app_ids.delete(v);
           else jState.filters.app_ids.add(v);
           jState.filters.app_id = jState.filters.app_ids.size === 1 ? Array.from(jState.filters.app_ids)[0] : "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpOutcomeAll) {
           jState.filters.outcomes.clear();
           jState.filters.outcome = "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         } else if (t.dataset?.ovFpOutcomeChk) {
           const v = t.dataset.ovFpOutcomeChk;
           if (jState.filters.outcomes.has(v)) jState.filters.outcomes.delete(v);
           else jState.filters.outcomes.add(v);
           jState.filters.outcome = jState.filters.outcomes.size === 1 ? Array.from(jState.filters.outcomes)[0] : "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
         }
       });
@@ -3326,14 +4839,38 @@ export function createJournalWorkspace({
         if (tr) {
           const k = tr.dataset.ovFpTriage;
           jState.filters.triage = (k === "total" || jState.filters.triage === k) ? "" : k;
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderFiltersPopover();
+          return;
+        }
+        const delBtn = e.target.closest("[data-ov-del-filter]");
+        if (delBtn) {
+          e.stopPropagation();
+          void deleteSavedFilterById(delBtn.dataset.ovDelFilter);
+          return;
+        }
+        const savedBtn = e.target.closest("[data-ov-fp-saved]");
+        if (savedBtn) {
+          const expr = savedBtn.getAttribute("data-ov-fp-saved") || "";
+          closeFiltersPopover();
+          applyWhereExpression(expr);
+          return;
+        }
+        const presetBtn = e.target.closest("[data-ov-preset]");
+        if (presetBtn) {
+          const expr = presetBtn.dataset.ovPreset || "";
+          closeFiltersPopover();
+          applyWhereExpression(expr);
           return;
         }
         if (e.target.closest('[data-ov-fp-act="where"]')) {
           closeFiltersPopover();
           toggleWhereDrawer();
+        } else if (e.target.closest('[data-ov-fp-act="save-current-where"]')) {
+          const expr = (getWhereInputEl()?.value || jState.whereApplied || jState.whereText || "").trim();
+          closeFiltersPopover();
+          if (!expr) { notify("Enter a WHERE expression first."); return; }
+          openModal({ type: "save-preset", whereClause: expr });
         } else if (e.target.closest('[data-ov-fp-act="reset"]')) {
           resetAllFilters();
         } else if (e.target.closest('[data-ov-fp-act="done"]')) {
@@ -3359,7 +4896,7 @@ export function createJournalWorkspace({
       esc,
       triageItems: tItems,
       triage: tri,
-      summary: jState.summary,
+      summary: { ...jState.summary, total: jState.totalRows || jState.summary.total },
       devices: devs,
       apps,
       outcomes: FILTER_OUTCOMES.filter((o) => o.value),
@@ -3367,12 +4904,53 @@ export function createJournalWorkspace({
       selectedDevices: jState.filters.device_ids,
       selectedApps: jState.filters.app_ids,
       selectedOutcomes: jState.filters.outcomes,
+      savedFilters: jState.savedFilters,
       devColorFor,
     });
-    const anchor = getMount()?.querySelector("#ov-filters-btn");
+    const bodyEl = pop.querySelector(".ov-filters-pop-body");
+    if (bodyEl && !pop.querySelector("#ov-fp-saved")) {
+      const hasWhereDraft = Boolean(String(jState.whereApplied || jState.whereText || "").trim());
+      if (hasWhereDraft) {
+        const saveSec = document.createElement("div");
+        saveSec.className = "ov-filters-sec";
+        saveSec.id = "ov-fp-saved";
+        saveSec.innerHTML = `<button type="button" class="ov-btn ov-btn-xs" data-ov-fp-act="save-current-where">Save current WHERE…</button>`;
+        const whereSec = bodyEl.lastElementChild;
+        if (whereSec) bodyEl.insertBefore(saveSec, whereSec);
+        else bodyEl.append(saveSec);
+      }
+    }
+    const anchor = anchorOverride || getMount()?.querySelector("#ov-filters-btn");
     if (anchor) {
-      anchor.setAttribute("aria-expanded", "true");
+      if (anchor.id === "ov-filters-btn") anchor.setAttribute("aria-expanded", "true");
       positionFloatingPopover(pop, anchor);
+    }
+    if (focusSaved) {
+      requestAnimationFrame(() => pop.querySelector("#ov-fp-saved")?.scrollIntoView?.({ block: "nearest" }));
+    }
+  }
+
+  async function deleteSavedFilterById(fid) {
+    const cleanId = String(fid || "").trim();
+    if (!cleanId) return;
+    const prev = jState.savedFilters.slice();
+    const localNext = prev.filter((sf) => sf.id !== cleanId);
+    jState.savedFilters = localNext;
+    persistSavedFiltersToStorage(localNext);
+    renderWhereDrawer();
+    if (jState.filtersOpen) renderFiltersPopover();
+    try {
+      const nextList = await removeSavedFilter(api, cleanId, { token: state?.config?.token || "" });
+      if (Array.isArray(nextList)) {
+        const merged = nextList.map(normalizeSavedFilterRecord).filter(Boolean);
+        jState.savedFilters = merged;
+        persistSavedFiltersToStorage(merged);
+      }
+      renderWhereDrawer();
+      if (jState.filtersOpen) renderFiltersPopover();
+      notify("Removed saved filter.");
+    } catch (err) {
+      notify(err?.message || "Could not remove saved filter on server; removed locally.", true);
     }
   }
 
@@ -3380,7 +4958,8 @@ export function createJournalWorkspace({
     const a = closeDeviceFilterPopover();
     const b = closeColFilterPopover();
     const c = closeFiltersPopover();
-    return a || b || c;
+    const d = closeCtxMenu();
+    return a || b || c || d;
   }
 
   function resetAllFilters() {
@@ -3411,11 +4990,8 @@ export function createJournalWorkspace({
     jState.whereError = null;
     if (hadWhere) {
       schedulePersistPrefs();
-      void loadJournal();
-    } else {
-      applyClientFilters();
-      renderAll();
     }
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
     notify("All filters reset.");
     announce("All filters reset.");
   }
@@ -3426,8 +5002,7 @@ export function createJournalWorkspace({
     if (jState.filters.device_ids.has(id)) jState.filters.device_ids.delete(id);
     else jState.filters.device_ids.add(id);
     syncDeviceIdFromSet();
-    applyClientFilters();
-    renderAll();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
     if (jState.deviceFilterOpen) renderDeviceFilterPopover();
   }
 
@@ -3448,8 +5023,7 @@ export function createJournalWorkspace({
         if (t.dataset?.ovDevAll) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderDeviceFilterPopover();
         } else if (t.dataset?.ovDevChk) {
           toggleDeviceIdFilter(t.dataset.ovDevChk);
@@ -3459,8 +5033,7 @@ export function createJournalWorkspace({
         if (e.target.closest('[data-ov-dev-act="clear"]')) {
           jState.filters.device_ids.clear();
           syncDeviceIdFromSet();
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderDeviceFilterPopover();
         } else if (e.target.closest('[data-ov-dev-act="done"]')) {
           closeDeviceFilterPopover();
@@ -3519,8 +5092,7 @@ export function createJournalWorkspace({
     else if (k === "evidence") { f.evidence_mode = ""; }
     else if (k === "timestamp") { f.ts_from = ""; f.ts_to = ""; }
     else if (k === "id" || k === "activity" || k === "notes") { f.col_text[k] = ""; }
-    applyClientFilters();
-    renderAll();
+    reloadFromServer({ resetPage: true, resetSnapshot: true });
   }
 
   function renderColFilterPopover() {
@@ -3542,21 +5114,11 @@ export function createJournalWorkspace({
         if (t.dataset?.ovCfText) {
           const key = t.dataset.ovCfText;
           jState.filters.col_text[key] = t.value || "";
-          applyClientFilters();
-          renderCtxBar();
-          renderToolbar();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
+          scheduleColTextReload();
         } else if (t.dataset?.ovCfDate) {
           if (t.dataset.ovCfDate === "from") jState.filters.ts_from = t.value || "";
           else jState.filters.ts_to = t.value || "";
-          applyClientFilters();
-          renderCtxBar();
-          renderToolbar();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
+          scheduleColTextReload();
         }
         void cid;
       });
@@ -3575,14 +5137,12 @@ export function createJournalWorkspace({
             else setRef.delete(val);
             if (kind === "device") syncDeviceIdFromSet();
             if (kind === "app") jState.filters.app_id = "";
-            applyClientFilters();
-            renderAll();
+            reloadFromServer({ resetPage: true, resetSnapshot: true });
             renderColFilterPopover();
           }
         } else if (t.dataset?.ovCfEv !== undefined) {
           jState.filters.evidence_mode = t.value || "";
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
           renderColFilterPopover();
         }
       });
@@ -3713,13 +5273,26 @@ export function createJournalWorkspace({
   }
 
   function toggleWhereDrawer() {
+    const mount = getMount();
+    const bar = mount ? queryOne("#ov-where-bar", mount) : null;
+    const drawer = mount ? queryOne("#ov-where-drawer", mount) : null;
+    if (bar && !drawer) {
+      jState.whereOpen = !bar.hidden ? false : true;
+      bar.hidden = !jState.whereOpen;
+      if (jState.whereOpen) {
+        jState.exportOpen = false;
+        renderShellVisibility();
+        requestAnimationFrame(() => getWhereInputEl(mount)?.focus());
+      }
+      return;
+    }
     jState.whereOpen = !jState.whereOpen;
     if (jState.whereOpen) jState.exportOpen = false;
     renderShellVisibility();
     renderToolbar();
     renderWhereDrawer();
     if (jState.whereOpen) {
-      requestAnimationFrame(() => getMount()?.querySelector("#ov-where-input")?.focus());
+      requestAnimationFrame(() => getWhereInputEl(mount)?.focus());
     }
   }
 
@@ -3760,8 +5333,11 @@ export function createJournalWorkspace({
       if (jState.colFilterOpen && !target.closest('[data-ov-col-filter-btn], .ov-col-filter-pop')) {
         closeColFilterPopover();
       }
-      if (jState.filtersOpen && !target.closest('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], .ov-filters-pop')) {
+      if (jState.filtersOpen && !target.closest('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], [data-ov-action="open-saved-filters"], .ov-filters-pop')) {
         closeFiltersPopover();
+      }
+      if (jState.ctxMenuOpen && !target.closest("#ov-ctx-menu")) {
+        closeCtxMenu();
       }
       if (jState.inspMoreOpen && !target.closest('.ov-insp-more-wrap')) {
         jState.inspMoreOpen = false;
@@ -3781,9 +5357,41 @@ export function createJournalWorkspace({
       if (actionBtn) {
         const act = actionBtn.dataset.ovAction;
         if (act === "open-manual") openModal({ type: "manual" });
+        else if (act === "toggle-quick-record") {
+          toggleQuickRecord();
+          return;
+        }
         else if (act === "toggle-filters-pop") {
           jState.filtersOpen = !jState.filtersOpen;
           renderFiltersPopover();
+          return;
+        } else if (act === "open-saved-filters") {
+          jState.filtersOpen = true;
+          renderFiltersPopover(actionBtn, true);
+          return;
+        } else if (act === "inspect-row") {
+          e.stopPropagation();
+          const rid = actionBtn.dataset.entryId || actionBtn.dataset.ovEntry || actionBtn.closest?.("[data-ov-row]")?.dataset?.ovRow || jState.focusedEntryId;
+          if (rid) inspectEntryById(rid);
+          return;
+        } else if (act === "jump-canvas-step") {
+          e.stopPropagation();
+          const rowId = actionBtn.dataset.ovEntry || actionBtn.closest?.("[data-ov-row]")?.dataset?.ovRow || jState.focusedEntryId;
+          const entry = findEntryById(rowId);
+          jumpToCanvasStep(entry, {
+            runId: actionBtn.dataset.runId || "",
+            scenarioId: actionBtn.dataset.scenarioId || "",
+            stepId: actionBtn.dataset.stepId || "",
+          });
+          return;
+        } else if (act === "refresh-latest") {
+          jState.pendingNewEntries = 0;
+          renderLiveNewEntriesPill();
+          void refresh({ fromUser: false, resetPage: true });
+          return;
+        } else if (act === "dismiss-live-pill") {
+          jState.pendingNewEntries = 0;
+          renderLiveNewEntriesPill();
           return;
         } else if (act === "toggle-insp-more") {
           jState.inspMoreOpen = !jState.inspMoreOpen;
@@ -3825,14 +5433,7 @@ export function createJournalWorkspace({
           document.querySelector("#about-btn")?.click?.();
           return;
         } else if (act === "reset-col-order") {
-          jState.prefs.column_order = [...DEFAULT_COL_ORDER];
-          const curDensity = jState.prefs.density || "clean";
-          if (jState.prefs.column_widths_by_density && typeof jState.prefs.column_widths_by_density === "object") {
-            jState.prefs.column_widths_by_density[curDensity] = {};
-          }
-          schedulePersistPrefs();
-          renderGrid();
-          notify("Column order and widths reset.");
+          resetColumns();
           return;
         }
         else if (act === "start-session") openModal({ type: "session-new" });
@@ -3859,23 +5460,24 @@ export function createJournalWorkspace({
         } else if (act === "toggle-sort") {
           toggleSortMode();
         } else if (act === "where-apply") {
-          const expr = queryOne("#ov-where-input", mount)?.value || "";
+          const expr = getWhereInputEl(mount)?.value || "";
           applyWhereExpression(expr);
         } else if (act === "where-clear") {
           jState.whereText = "";
           jState.whereApplied = "";
           jState.whereError = null;
           jState.filters.clockSkewOnly = false;
+          const inp = getWhereInputEl(mount);
+          if (inp) inp.value = "";
           schedulePersistPrefs();
-          void loadJournal();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (act === "where-save") {
-          const expr = (queryOne("#ov-where-input", mount)?.value || jState.whereText || "").trim();
-          if (!expr) { notify("Enter a WHERE expression first.", true); return; }
+          const expr = (getWhereInputEl(mount)?.value || jState.whereText || "").trim();
+          if (!expr) { notify("Enter a WHERE expression first."); return; }
           openModal({ type: "save-preset", whereClause: expr });
         } else if (act === "filter-skew") {
           jState.filters.clockSkewOnly = !jState.filters.clockSkewOnly;
-          applyClientFilters();
-          renderAll();
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
         } else if (act === "open-bind") {
           if (jState.selectedIds.size) openModal({ type: "bind", entryIds: Array.from(jState.selectedIds) });
         } else if (act === "open-bind-single") {
@@ -3894,11 +5496,13 @@ export function createJournalWorkspace({
         } else if (act === "run-export") {
           void runExportDownload();
         } else if (act === "refresh") {
-          void refresh();
+          void refresh({ fromUser: true });
         } else if (act === "toggle-gtd") {
           openModal({ type: "dataset-overview" });
         } else if (act === "batch-confirm") {
           void handleBatchConfirm();
+        } else if (act === "batch-reset-unreviewed") {
+          void handleBatchSetVerdict("unreviewed", { skipFailedExecution: false });
         } else if (act === "clear-selection") {
           jState.selectedIds.clear();
           renderGrid();
@@ -3914,16 +5518,27 @@ export function createJournalWorkspace({
         return;
       }
 
+      const pageBtn = target.closest("[data-ov-page]");
+      if (pageBtn && !pageBtn.disabled) {
+        const totalPages = Math.max(1, Math.ceil(Number(jState.filteredTotal || 0) / Math.max(1, Number(jState.pageSize || 100))));
+        const dir = pageBtn.dataset.ovPage;
+        const nextPage = dir === "first" ? 1
+          : dir === "prev" ? Math.max(1, jState.page - 1)
+          : dir === "next" ? Math.min(totalPages, jState.page + 1)
+          : dir === "last" ? totalPages
+          : jState.page;
+        if (nextPage !== jState.page) {
+          jState.page = nextPage;
+          void loadJournal({ resetPage: false, resetSnapshot: false });
+        }
+        return;
+      }
+
       const triageBtn = target.closest("[data-ov-triage]");
       if (triageBtn) {
         const key = triageBtn.dataset.ovTriage;
         jState.filters.triage = (key === "total" || jState.filters.triage === key) ? "" : key;
-        applyClientFilters();
-        renderCtxBar();
-        renderGrid();
-        renderBatchBar();
-        renderStatusBar();
-        announce(`Triage filter: ${jState.filters.triage || "All"} (${jState.entries.length} entries).`);
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
 
@@ -3975,17 +5590,7 @@ export function createJournalWorkspace({
 
       const delFilter = target.closest("[data-ov-del-filter]");
       if (delFilter) {
-        const fid = delFilter.dataset.ovDelFilter;
-        void (async () => {
-          try {
-            const nextList = await removeSavedFilter(api, fid, { token: state?.config?.token || "" });
-            jState.savedFilters = Array.isArray(nextList) ? nextList : [];
-            renderWhereDrawer();
-            notify("Removed saved filter.");
-          } catch (err) {
-            notify(err?.message || "Could not remove saved filter.", true);
-          }
-        })();
+        void deleteSavedFilterById(delFilter.dataset.ovDelFilter);
         return;
       }
 
@@ -3998,16 +5603,14 @@ export function createJournalWorkspace({
       if (target.closest("[data-ov-tree-all]")) {
         jState.filters.session_id = "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const treeSess = target.closest("[data-ov-tree-session]");
       if (treeSess) {
         jState.filters.session_id = treeSess.dataset.ovTreeSession || "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const treeRun = target.closest("[data-ov-tree-run]");
@@ -4016,8 +5619,7 @@ export function createJournalWorkspace({
         jState.filters.scenario_run_id = rid;
         jState.selectedRunId = rid;
         jState.filters.session_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const gtdBtn = target.closest("[data-ov-gtd-session]");
@@ -4030,8 +5632,7 @@ export function createJournalWorkspace({
       if (filterSess) {
         jState.filters.session_id = filterSess.dataset.ovFilterSession || "";
         jState.filters.scenario_run_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const filterRun = target.closest("[data-ov-filter-run]");
@@ -4040,8 +5641,7 @@ export function createJournalWorkspace({
         jState.filters.scenario_run_id = rid;
         jState.selectedRunId = rid;
         jState.filters.session_id = "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
 
@@ -4135,6 +5735,39 @@ export function createJournalWorkspace({
         return;
       }
 
+      if (target.closest("[data-ov-qr-dup]")) {
+        duplicatePreviousQuickRecord();
+        return;
+      }
+      const qrChip = target.closest("[data-ov-qr-chip]");
+      if (qrChip) {
+        jState.quickRecord.activity = qrChip.dataset.ovQrChip || "";
+        jState.quickRecord.error = "";
+        renderQuickRecord();
+        focusQuickRecordActivity();
+        return;
+      }
+      if (target.closest("[data-ov-qr-capture]")) {
+        void captureQuickRecordScreenshot();
+        return;
+      }
+      const qrRem = target.closest("[data-ov-qr-remove-att]");
+      if (qrRem) {
+        const idx = Number(qrRem.dataset.ovQrRemoveAtt);
+        if (Number.isInteger(idx) && idx >= 0) {
+          jState.quickRecord.attachments = (jState.quickRecord.attachments || []).filter((_, i) => i !== idx);
+          renderQuickRecord();
+        }
+        return;
+      }
+      const editNoteBtn = target.closest("[data-ov-edit-note]");
+      if (editNoteBtn) {
+        e.stopPropagation();
+        const cell = editNoteBtn.closest("td.ov-notes-cell");
+        if (cell) startInlineNoteEdit(editNoteBtn.dataset.ovEditNote, cell);
+        return;
+      }
+
       const expScope = target.closest("[data-ov-exp-scope]");
       if (expScope) {
         jState.exportConfig.scope = expScope.dataset.ovExpScope;
@@ -4211,6 +5844,12 @@ export function createJournalWorkspace({
     });
 
     mount.addEventListener("dblclick", (e) => {
+      const notesCell = e.target.closest("td.ov-notes-cell[data-ov-notes-entry]");
+      if (notesCell && !e.target.closest("input, textarea, button")) {
+        e.stopPropagation();
+        startInlineNoteEdit(notesCell.dataset.ovNotesEntry, notesCell);
+        return;
+      }
       if (e.target.closest("select, option, input, textarea, button, a, label, [data-j-ev-chip]")) return;
       const row = e.target.closest("[data-ov-row]");
       if (!row) return;
@@ -4224,16 +5863,37 @@ export function createJournalWorkspace({
 
     mount.addEventListener("change", (e) => {
       const t = e.target;
-      if (t.id === "ov-flt-device") {
+      if (t.id === "ov-qr-session") {
+        jState.quickRecord.session_id = t.value || "";
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id || "",
+          app_name: jState.quickRecord.app_name || "",
+          session_id: jState.quickRecord.session_id,
+        });
+      } else if (t.id === "ov-qr-device") {
+        jState.quickRecord.device_id = t.value || "";
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id,
+          app_name: jState.quickRecord.app_name || "",
+          session_id: jState.quickRecord.session_id || "",
+        });
+        const capBtn = getMount()?.querySelector("#ov-qr-capture");
+        if (capBtn) capBtn.disabled = !jState.quickRecord.device_id || Boolean(jState.quickRecord.capturing) || Boolean(jState.quickRecord.busy);
+      } else if (t.id === "ov-qr-occurred") {
+        jState.quickRecord.occurred_at = t.value || "";
+        renderQuickRecord();
+      } else if (t.id === "ov-page-size") {
+        const nextSize = Math.max(25, Math.min(500, Number(t.value) || 100));
+        jState.pageSize = nextSize;
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
+      } else if (t.id === "ov-flt-device") {
         jState.filters.device_id = t.value || "";
         jState.exportConfig.device_id = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-app") {
         jState.filters.app_ids.clear();
         jState.filters.app_id = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-ctx-select" || t.id === "ov-flt-sessrun") {
         const v = t.value || "";
         if (v.startsWith("sess:")) {
@@ -4247,19 +5907,21 @@ export function createJournalWorkspace({
           jState.filters.session_id = "";
           jState.filters.scenario_run_id = "";
         }
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-outcome") {
         jState.filters.outcome = t.value || "";
-        applyClientFilters();
-        renderAll();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
       } else if (t.id === "ov-flt-scope") {
         jState.prefs.record_scope = t.value || "effective_only";
         schedulePersistPrefs();
-        void loadJournal();
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
+      } else if (t.dataset?.ovBatchVerdictSelect !== undefined || t.id === "ov-batch-verdict-select") {
+        const val = String(t.value || "").trim().toLowerCase();
+        t.value = "";
+        if (val) void handleBatchSetVerdict(val, { skipFailedExecution: false });
       } else if (t.dataset?.ovVerdictSelect !== undefined || t.classList?.contains("ov-verdict-select")) {
         const eid = t.dataset.ovEntry;
-        if (eid && t.value) void handleQuickOutcome(eid, t.value);
+        if (eid && t.value) void handleInlineVerdictChange(eid, t.value, t);
       } else if (t.dataset?.ovChkAllScoped !== undefined) {
         const rawIds = String(t.dataset.ovEntryIds || "").split(",").map((s) => s.trim()).filter(Boolean);
         if (t.checked) {
@@ -4346,20 +6008,50 @@ export function createJournalWorkspace({
     });
 
     mount.addEventListener("input", (e) => {
+      if (e.target.id === "ov-qr-app") {
+        jState.quickRecord.app_name = e.target.value || "";
+        saveQuickRecordPrefs({
+          device_id: jState.quickRecord.device_id || "",
+          app_name: jState.quickRecord.app_name,
+          session_id: jState.quickRecord.session_id || "",
+        });
+        return;
+      }
+      if (e.target.id === "ov-qr-activity") {
+        jState.quickRecord.activity = e.target.value || "";
+        if (jState.quickRecord.error) {
+          jState.quickRecord.error = "";
+          getMount()?.querySelector(".ov-qr-error")?.remove?.();
+        }
+        return;
+      }
+      if (e.target.id === "ov-qr-note") {
+        jState.quickRecord.note = e.target.value || "";
+        if (jState.quickRecord.error) {
+          jState.quickRecord.error = "";
+          getMount()?.querySelector(".ov-qr-error")?.remove?.();
+        }
+        return;
+      }
+      if (e.target.id === "ov-where-input") {
+        jState.whereText = e.target.value || "";
+        return;
+      }
       if (e.target.id === "ov-flt-search") {
         jState.filters.search = e.target.value || "";
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
-          applyClientFilters();
-          renderGrid();
-          renderBatchBar();
-          renderStatusBar();
-          announce(`${jState.entries.length} entries match search.`);
-        }, 140);
+          reloadFromServer({ resetPage: true, resetSnapshot: true });
+        }, 200);
       }
     });
 
     mount.addEventListener("submit", (e) => {
+      if (e.target.closest("#ov-qr-form")) {
+        e.preventDefault();
+        void saveQuickRecord();
+        return;
+      }
       const form = e.target.closest("#ov-insp-review-form");
       if (form) {
         e.preventDefault();
@@ -4456,6 +6148,13 @@ export function createJournalWorkspace({
       if (chip && hoverPeek) hoverPeek.scheduleHide();
     });
 
+    mount.addEventListener("contextmenu", (e) => {
+      const rowEl = e.target.closest?.("tbody tr[data-ov-row]");
+      if (!rowEl) return;
+      const cellEl = e.target.closest?.("td[data-ov-col], td[data-col-id]") || null;
+      openCtxMenu({ event: e, rowEl, cellEl });
+    });
+
     mount.addEventListener("keydown", (e) => {
       if (e.target.id === "ov-where-input" && e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -4466,11 +6165,7 @@ export function createJournalWorkspace({
         e.preventDefault();
         clearTimeout(searchTimer);
         jState.filters.search = e.target.value || "";
-        applyClientFilters();
-        renderGrid();
-        renderBatchBar();
-        renderStatusBar();
-        announce(`${jState.entries.length} entries match search.`);
+        reloadFromServer({ resetPage: true, resetSnapshot: true });
         return;
       }
       const tabBtn = e.target.closest?.('.ov-insp-tabs [role="tab"]');
@@ -4505,8 +6200,11 @@ export function createJournalWorkspace({
       if (jState.colFilterOpen && !t.closest?.('[data-ov-col-filter-btn], .ov-col-filter-pop')) {
         closeColFilterPopover();
       }
-      if (jState.filtersOpen && !t.closest?.('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], .ov-filters-pop')) {
+      if (jState.filtersOpen && !t.closest?.('#ov-filters-btn, [data-ov-action="toggle-filters-pop"], [data-ov-action="open-saved-filters"], .ov-filters-pop')) {
         closeFiltersPopover();
+      }
+      if (jState.ctxMenuOpen && !t.closest?.("#ov-ctx-menu")) {
+        closeCtxMenu();
       }
     });
     unbindShortcuts = bindJournalShortcuts({
@@ -4550,6 +6248,8 @@ export function createJournalWorkspace({
         renderCmdPalette();
       },
       toggleWhere: toggleWhereDrawer,
+      toggleQuickRecord,
+      copyRowsTsv: copySelectedRowsAsTsv,
       toggleInspector,
       stepRow: moveGridFocus,
       toggleFocusedSelection: () => {
@@ -4580,6 +6280,7 @@ export function createJournalWorkspace({
     if (!shellBuilt) ensureShell();
     syncThemeAndDensity();
     renderCtxBar();
+    ensureLivePolling();
   }
 
   async function open(opts = {}) {
@@ -4589,18 +6290,52 @@ export function createJournalWorkspace({
     mount.dataset.journalOpen = "true";
     syncThemeAndDensity();
 
-    if (opts.deviceId) {
-      jState.filters.device_id = opts.deviceId;
-      jState.exportConfig.device_id = opts.deviceId;
-    }
-    if (opts.sessionId) {
-      jState.filters.session_id = opts.sessionId;
-      jState.exportConfig.session_id = opts.sessionId;
-    }
-    if (opts.runId) {
-      jState.selectedRunId = opts.runId;
-      jState.filters.scenario_run_id = opts.runId;
-      jState.exportConfig.scenario_run_id = opts.runId;
+    const targetRunId = String(opts.runId || "").trim();
+    const targetStepId = String(opts.stepId || opts.nodeId || "").trim();
+    const targetNodeRunId = String(opts.nodeRunId || "").trim();
+    const requestedInspTab = String(opts.focusInspectorTab || "").trim().toLowerCase();
+    const isRunJump = Boolean(targetRunId || targetStepId || targetNodeRunId);
+
+    if (isRunJump) {
+      jState.filters = {
+        device_id: opts.deviceId ? String(opts.deviceId) : "",
+        device_ids: new Set(),
+        app_id: "",
+        app_ids: new Set(),
+        exec_states: new Set(),
+        verdicts: new Set(),
+        evidence_mode: "",
+        col_text: { id: "", activity: "", notes: "" },
+        ts_from: "",
+        ts_to: "",
+        session_id: opts.sessionId ? String(opts.sessionId) : "",
+        scenario_run_id: targetRunId,
+        outcome: "",
+        outcomes: new Set(),
+        search: "",
+        triage: "",
+        clockSkewOnly: false,
+      };
+      jState.whereText = "";
+      jState.whereApplied = "";
+      jState.whereError = null;
+      jState.page = 1;
+      jState.snapshotMaxSeq = null;
+      if (targetRunId) {
+        jState.selectedRunId = targetRunId;
+        jState.exportConfig.scenario_run_id = targetRunId;
+      }
+      if (opts.deviceId) jState.exportConfig.device_id = opts.deviceId;
+      if (opts.sessionId) jState.exportConfig.session_id = opts.sessionId;
+    } else {
+      if (opts.deviceId) {
+        jState.filters.device_id = opts.deviceId;
+        jState.exportConfig.device_id = opts.deviceId;
+      }
+      if (opts.sessionId) {
+        jState.filters.session_id = opts.sessionId;
+        jState.exportConfig.session_id = opts.sessionId;
+      }
     }
 
     const tab = opts.tab || "timeline";
@@ -4619,14 +6354,60 @@ export function createJournalWorkspace({
 
     renderAll();
     await loadWorkspacePrefs();
+    if (isRunJump) {
+      jState.whereText = "";
+      jState.whereApplied = "";
+      jState.whereError = null;
+      if (targetRunId) jState.filters.scenario_run_id = targetRunId;
+    }
     await Promise.all([refresh(), loadFilterMetadata()]);
+    ensureLivePolling();
 
-    if (tab === "runs" && opts.nodeId) {
-      const target = jState.rawEntries.find((e) =>
-        (!opts.runId || e.scenario_run_id === opts.runId) && e.node_id === opts.nodeId
-      );
+    const findJumpTarget = (pool) => {
+      if (!Array.isArray(pool) || !pool.length) return null;
+      if (targetNodeRunId) {
+        const byNodeRun = pool.find((e) => e.run_id === targetNodeRunId || e.scenario_run_id === targetNodeRunId);
+        if (byNodeRun) return byNodeRun;
+      }
+      if (targetStepId) {
+        const exact = pool.find((e) =>
+          (!targetRunId || e.scenario_run_id === targetRunId)
+          && (e.step_id === targetStepId || e.node_id === targetStepId)
+        );
+        if (exact) return exact;
+        const prefix = pool.find((e) =>
+          (!targetRunId || e.scenario_run_id === targetRunId)
+          && e.node_id && targetStepId.startsWith(`${e.node_id}__`)
+        );
+        if (prefix) return prefix;
+      }
+      if (targetRunId) {
+        const runMatches = pool.filter((e) => e.scenario_run_id === targetRunId || e.run_id === targetRunId);
+        if (requestedInspTab === "evidence") {
+          const issueMatch = runMatches.find((e) => ["failed", "error", "timeout", "inconclusive", "uncertain"].includes(String(e.run_outcome || e.execution_outcome || "").toLowerCase()));
+          if (issueMatch) return issueMatch;
+        }
+        return runMatches[0] || null;
+      }
+      return null;
+    };
+
+    if (isRunJump && (tab === "timeline" || tab === "ledger" || tab === "runs")) {
+      const MAX_JUMP_PAGES = 20;
+      let target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
+      while (!target && jState.hasMore && Number(jState.page || 1) < MAX_JUMP_PAGES) {
+        jState.page = Number(jState.page || 1) + 1;
+        await loadJournal({ resetPage: false, fresh: false });
+        target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
+      }
       if (target) {
         jState.focusedEntryId = target.id;
+        jState.focusedEntry = target;
+        jState.inspectorOpen = true;
+        const desiredTab = requestedInspTab || (tab === "runs" ? "" : "evidence");
+        if (desiredTab) {
+          jState.inspectorTab = pickSmartInspectorTab(desiredTab, target);
+        }
         renderAll();
         requestAnimationFrame(() => {
           getMount()?.querySelector(`[data-ov-row="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: "center" });
@@ -4636,6 +6417,8 @@ export function createJournalWorkspace({
   }
 
   function close() {
+    stopLivePolling();
+    closeCtxMenu();
     closeSettingsPopover();
     closeCmdPalette();
     closeModal();
@@ -4651,9 +6434,13 @@ export function createJournalWorkspace({
   async function handleRunStepProgress(srunId) {
     void srunId;
     if (!isVisible()) return;
-    const activeEl = document.activeElement;
-    if (jState.modal || jState.splitViewOpen || activeEl?.matches?.("input,textarea,select")) return;
-    await Promise.all([loadJournal(), loadRuns()]);
+    ensureLivePolling();
+    if (jState.page !== 1 || jState.exportOpen || isUserEditingJournal()) {
+      jState.pendingNewEntries = Math.max(jState.pendingNewEntries || 0, 1);
+      renderLiveNewEntriesPill();
+      return;
+    }
+    await Promise.all([loadJournal({ fresh: true, silent: true }), loadRuns()]);
   }
 
   async function handleRunFinished(srunId) {
@@ -4661,7 +6448,14 @@ export function createJournalWorkspace({
       jState.selectedRunId = srunId;
     }
     if (!isVisible()) return;
-    await Promise.all([loadJournal(), loadRuns()]);
+    stopLivePolling();
+    if (jState.page !== 1 || isUserEditingJournal()) {
+      jState.pendingNewEntries = Math.max(jState.pendingNewEntries || 0, 1);
+      renderLiveNewEntriesPill();
+      await loadRuns();
+      return;
+    }
+    await Promise.all([loadJournal({ fresh: true }), loadRuns()]);
     if (jState.exportOpen) await refreshExportCount();
   }
 

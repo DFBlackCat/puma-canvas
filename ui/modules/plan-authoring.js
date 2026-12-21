@@ -232,9 +232,8 @@ export function createPlanAuthoring({
     return node;
   }
 
-  function spawnControlNode(kind, label) {
-    toast(`${label || kind} control blocks are not supported in this experimental alpha. Use action Repeat overrides, Run ×N, or edge conditions instead.`, true);
-    return;
+  function spawnControlNode() {
+    return null;
   }
 
   return { refreshNextCompat, spawnBlueprintNode, toggleBlueprintExpanded, expandAllBlueprints,

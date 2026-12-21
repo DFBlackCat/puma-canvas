@@ -1,0 +1,11 @@
+--- a/puma/apps/android/snapchat/xpaths.py
++++ b/puma/apps/android/snapchat/xpaths.py
+@@ -12,7 +12,7 @@
+ 
+ # Camera opened from a chat, which sends the snap to that chat
+ CHAT_CAMERA_CLOSE_BUTTON = '//android.widget.ImageView[@content-desc="Close camera"]'
+-CHAT_CAMERA_RECIPIENT = ('//android.widget.TextView[@text="Send To"]'
++CHAT_CAMERA_RECIPIENT = ('//android.widget.TextView[lower-case(@text)="send to"]'
+                          '/following-sibling::android.widget.TextView[lower-case(@text)=lower-case("{conversation}")]')
+ 
+ # Conversations, the chat tab

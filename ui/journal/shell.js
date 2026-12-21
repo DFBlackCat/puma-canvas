@@ -85,6 +85,312 @@ function isHiddenColumn(hiddenColumns, colId) {
   return false;
 }
 
+export const RECENT_FILTERS_STORAGE_KEY = "puma_journal_recent_filters";
+export const MAX_RECENT_FILTERS = 5;
+
+const shellEnhancedMounts = new WeakSet();
+let recentFilterDocBound = false;
+
+function getSafeStorage(storage) {
+  if (storage && typeof storage.getItem === "function" && typeof storage.setItem === "function") {
+    return storage;
+  }
+  try {
+    const s = globalThis.localStorage;
+    if (s && typeof s.getItem === "function" && typeof s.setItem === "function") {
+      return s;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Load up to 5 most recent valid filter expressions from localStorage.
+ */
+export function loadRecentFilters(storage) {
+  const s = getSafeStorage(storage);
+  if (!s) return [];
+  try {
+    const raw = s.getItem(RECENT_FILTERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of parsed) {
+      const q = String(item ?? "").trim();
+      if (!q || q === "__clock_skew__" || seen.has(q)) continue;
+      seen.add(q);
+      out.push(q);
+      if (out.length >= MAX_RECENT_FILTERS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Save a valid filter expression to the MRU list (capped at 5 entries).
+ */
+export function recordRecentFilter(query, storage) {
+  const clean = String(query ?? "").trim();
+  const current = loadRecentFilters(storage);
+  if (!clean || clean === "__clock_skew__") return current;
+  const next = [clean, ...current.filter((item) => item !== clean)].slice(0, MAX_RECENT_FILTERS);
+  const s = getSafeStorage(storage);
+  if (s) {
+    try {
+      s.setItem(RECENT_FILTERS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+  return next;
+}
+
+export function getLastValidFilter(storage) {
+  const list = loadRecentFilters(storage);
+  return list.length ? list[0] : "";
+}
+
+/**
+ * Render the `.ov-where-error` banner with an inline `Restore last valid filter` action.
+ * Returns an empty string at rest (when no parse error is present).
+ */
+export function renderWhereErrorHtml({
+  esc = defaultEsc,
+  error = null,
+  lastValidFilter = "",
+} = {}) {
+  if (!error) return "";
+  const msg = typeof error === "string" ? error : String(error.message || "Filter could not be parsed.");
+  const pos = (typeof error === "object" && error !== null && error.position !== undefined && error.position !== null)
+    ? ` (pos ${esc(error.position)})`
+    : "";
+  const hint = (typeof error === "object" && error !== null && error.hint)
+    ? ` — ${esc(error.hint)}`
+    : "";
+  const last = String(lastValidFilter || "").trim();
+  const restoreBtn = last
+    ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-restore-last" data-ov-last-filter="${esc(last)}" title="Restore last valid filter: ${esc(last)}" style="margin-left:8px;">Restore last valid filter</button>`
+    : "";
+  return `<div class="ov-where-error" role="alert"><span class="ov-where-error-text">${esc(msg)}${pos}${hint}</span>${restoreBtn}</div>`;
+}
+
+/**
+ * Render the sleek single-line OpenVAL-style collapsible WHERE bar inside #ov-where-drawer.
+ */
+export function renderWhereBar({
+  esc = defaultEsc,
+  el,
+  whereText = "",
+  whereApplied = "",
+  whereOpen = false,
+  whereError = null,
+  orderByLabel = "",
+  sortMode = "physical",
+  lastValidFilter = "",
+  queryMs,
+} = {}) {
+  if (!el) return "";
+  const effectiveOrder = String(orderByLabel || "").trim()
+    || (String(sortMode || "").toLowerCase() === "causal" ? "Linked order" : "Time (newest)");
+  const errHtml = renderWhereErrorHtml({
+    esc,
+    error: whereError,
+    lastValidFilter: lastValidFilter || getLastValidFilter(),
+  });
+  const hasApplied = Boolean(String(whereApplied || "").trim());
+  const timingHtml = queryMs !== undefined && queryMs !== null && Number.isFinite(Number(queryMs))
+    ? `<span class="ov-where-timing" title="Last query duration">${esc(queryMs)} ms</span>`
+    : "";
+  const cleanOrder = String(effectiveOrder || "").replace(/^\s*ORDER\s+BY\s+/i, "");
+  const html = `
+    <div class="ov-where-bar${hasApplied ? " is-applied" : ""}">
+      <span class="ov-where-prefix" aria-hidden="true">WHERE</span>
+      <input type="text" class="ov-input ov-where-input" id="ov-where-input" value="${esc(whereText)}" placeholder="e.g. app = 'Google Chrome' AND outcome = 'confirmed'" spellcheck="false" autocomplete="off" aria-label="WHERE filter query">
+      <div class="ov-where-bar-actions">
+        <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="where-apply">Apply</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-save">Save…</button>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="where-clear">Clear</button>
+      </div>
+      ${timingHtml}
+      <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY ${esc(cleanOrder)}</span>
+    </div>
+    ${errHtml}
+  `;
+  if (el) {
+    el.hidden = !whereOpen;
+    el.innerHTML = html;
+  }
+  return html;
+}
+
+function bindShellFilterEnhancements(mount) {
+  if (!mount || typeof mount.addEventListener !== "function" || shellEnhancedMounts.has(mount)) return;
+  shellEnhancedMounts.add(mount);
+
+  let lastValid = getLastValidFilter();
+  let prevValid = lastValid;
+  let lastCommitted = "";
+  let prevRecentSnapshot = null;
+  let pendingCandidate = "";
+  let pendingTimer = null;
+
+  const clearPending = () => {
+    if (pendingTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(pendingTimer);
+    }
+    pendingTimer = null;
+    pendingCandidate = "";
+  };
+
+  const rollbackServerRejected = () => {
+    if (!lastCommitted) return;
+    const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+    const currentInput = String(input?.value || "").trim();
+    if (currentInput && currentInput !== lastCommitted) return;
+    lastValid = prevValid;
+    if (Array.isArray(prevRecentSnapshot)) {
+      const s = getSafeStorage();
+      if (s) {
+        try {
+          s.setItem(RECENT_FILTERS_STORAGE_KEY, JSON.stringify(prevRecentSnapshot));
+        } catch {
+          // Ignore storage quota or privacy-mode errors.
+        }
+      }
+    }
+    lastCommitted = "";
+    prevRecentSnapshot = null;
+  };
+
+  const injectRestoreButton = () => {
+    if (typeof mount.querySelector !== "function" || typeof document === "undefined") return;
+    const errEl = mount.querySelector("#ov-where-drawer .ov-where-error");
+    if (!errEl) return;
+    if (pendingCandidate) {
+      clearPending();
+    } else {
+      rollbackServerRejected();
+    }
+    if (!lastValid || errEl.querySelector('[data-ov-action="where-restore-last"]')) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ov-btn ov-btn-xs";
+    btn.setAttribute("data-ov-action", "where-restore-last");
+    btn.setAttribute("data-ov-last-filter", lastValid);
+    btn.title = `Restore last valid filter: ${lastValid}`;
+    btn.style.marginLeft = "8px";
+    btn.textContent = "Restore last valid filter";
+    errEl.appendChild(btn);
+  };
+
+  const scheduleCommitIfValid = (rawExpr) => {
+    const clean = String(rawExpr || "").trim();
+    if (!clean || clean === "__clock_skew__") return;
+    clearPending();
+    pendingCandidate = clean;
+    if (typeof setTimeout === "function") {
+      pendingTimer = setTimeout(() => {
+        const candidate = pendingCandidate;
+        pendingTimer = null;
+        pendingCandidate = "";
+        const errEl = typeof mount.querySelector === "function"
+          ? mount.querySelector("#ov-where-drawer .ov-where-error")
+          : null;
+        if (!errEl && candidate) {
+          prevValid = lastValid;
+          prevRecentSnapshot = loadRecentFilters();
+          lastValid = candidate;
+          lastCommitted = candidate;
+          recordRecentFilter(candidate);
+        }
+      }, 0);
+    }
+  };
+
+  mount.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const restoreBtn = target.closest('[data-ov-action="where-restore-last"]');
+    if (restoreBtn) {
+      const expr = String(restoreBtn.getAttribute("data-ov-last-filter") || lastValid || "").trim();
+      if (!expr) return;
+      const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+      const applyBtn = typeof mount.querySelector === "function" ? mount.querySelector('[data-ov-action="where-apply"]') : null;
+      if (input) input.value = expr;
+      if (applyBtn && typeof applyBtn.click === "function") {
+        applyBtn.click();
+      }
+      return;
+    }
+    if (target.closest('[data-ov-action="where-apply"]')) {
+      const input = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-input") : null;
+      if (input) scheduleCommitIfValid(input.value);
+      return;
+    }
+    const presetBtn = target.closest("#ov-where-drawer [data-ov-preset]");
+    if (presetBtn) {
+      scheduleCommitIfValid(presetBtn.dataset?.ovPreset || "");
+    }
+  });
+
+  mount.addEventListener("keydown", (ev) => {
+    if (ev.target?.id === "ov-where-input" && ev.key === "Enter" && !ev.shiftKey) {
+      scheduleCommitIfValid(ev.target.value || "");
+    }
+  });
+
+  const whereDrawer = typeof mount.querySelector === "function" ? mount.querySelector("#ov-where-drawer") : null;
+  if (whereDrawer && typeof MutationObserver === "function") {
+    const observer = new MutationObserver(() => {
+      injectRestoreButton();
+    });
+    observer.observe(whereDrawer, { childList: true, subtree: true });
+    injectRestoreButton();
+  }
+
+  if (!recentFilterDocBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    recentFilterDocBound = true;
+    document.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (target.closest("[data-ov-del-filter]")) return;
+      const savedBtn = target.closest("[data-ov-fp-saved]");
+      const recentBtn = target.closest("[data-ov-fp-recent]");
+      const chipBtn = savedBtn || recentBtn;
+      if (!chipBtn) return;
+      const expr = String(
+        savedBtn
+          ? (savedBtn.getAttribute("data-ov-fp-saved") || "")
+          : (recentBtn.getAttribute("data-ov-fp-recent") || ""),
+      ).trim();
+      if (!expr) return;
+      const pop = chipBtn.closest(".ov-filters-pop");
+      const root = document.querySelector("#journal-workspace");
+      if (!root) return;
+      const drawer = root.querySelector("#ov-where-drawer");
+      if (pop) {
+        if (drawer && drawer.hidden) {
+          pop.querySelector('[data-ov-fp-act="where"]')?.click?.();
+        } else {
+          pop.querySelector('[data-ov-fp-act="done"]')?.click?.();
+        }
+      }
+      const input = root.querySelector("#ov-where-input");
+      const applyBtn = root.querySelector('[data-ov-action="where-apply"]');
+      if (input) input.value = expr;
+      if (applyBtn && typeof applyBtn.click === "function") {
+        applyBtn.click();
+      }
+    });
+  }
+}
+
 /**
  * Mount the single-bar OpenVAL journal skeleton into the workspace container.
  * #ov-bar-2 and inline #ov-gtd-overview remain hidden so maximum vertical space goes to the grid.
@@ -95,22 +401,37 @@ export function renderShellSkeleton(mount) {
   mount.innerHTML = `
     <div class="ov-bar-1" id="ov-bar-1" role="region" aria-label="Journal toolbar"></div>
     <div class="ov-bar-2" id="ov-bar-2" hidden role="region" aria-label="Journal filters and views"></div>
+    <div class="ov-quick-record" id="ov-quick-record" hidden role="region" aria-label="Quick manual activity recorder"></div>
     <div class="ov-gtd-overview" id="ov-gtd-overview" hidden aria-hidden="true" role="region" aria-label="Dataset overview"></div>
-    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor"></div>
+    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor">
+      <div class="ov-where-bar">
+        <span class="ov-where-prefix" aria-hidden="true">WHERE</span>
+        <input type="text" class="ov-input ov-where-input" id="ov-where-input" value="" placeholder="e.g. app = 'Google Chrome' AND outcome = 'confirmed'" spellcheck="false" autocomplete="off" aria-label="WHERE filter query">
+        <div class="ov-where-bar-actions">
+          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="where-apply">Apply</button>
+          <button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-save">Save…</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="where-clear">Clear</button>
+        </div>
+        <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY Time (newest)</span>
+      </div>
+    </div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
       <aside class="ov-tree-pane" id="ov-tree-pane" aria-label="Runs and sessions"></aside>
       <section class="ov-grid-pane" id="ov-grid-pane" aria-label="Activity journal grid">
         <div class="ov-grid-scroll" id="ov-grid-scroll"></div>
         <div class="ov-batch-bar" id="ov-batch-bar" hidden role="region" aria-label="Batch actions"></div>
+        <nav class="ov-pagination-bar" id="ov-pagination-bar" hidden aria-label="Journal pagination"></nav>
         <footer class="ov-status-bar" id="ov-status-bar"></footer>
       </section>
       <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Entry inspector"></aside>
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>
     <div id="ov-modal-root" class="ov-modal-root" aria-live="polite"></div>
+    <div id="ov-ctx-menu" class="ov-ctx-menu" role="menu" hidden></div>
     <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
+  bindShellFilterEnhancements(mount);
   return mount;
 }
 
@@ -547,6 +868,83 @@ export function renderSettingsPopover({
 }
 
 /**
+ * Render the pagination bar and honest result banner directly above the status bar.
+ */
+export function renderPaginationBar({
+  esc = defaultEsc,
+  el,
+  page = 1,
+  pageSize = 100,
+  totalRows = 0,
+  filteredTotal = 0,
+  returnedCount = 0,
+  loading = false,
+  error = "",
+  isFiltered = false,
+  snapshotMaxSeq = null,
+} = {}) {
+  if (!el) return;
+  const errMsg = String(error || "").trim();
+  const totalN = Math.max(0, Number(totalRows || 0));
+  const filtN = Math.max(0, Number(filteredTotal || 0));
+  const sizeN = Math.max(1, Number(pageSize || 100));
+  const pageN = Math.max(1, Number(page || 1));
+  const retN = Math.max(0, Number(returnedCount || 0));
+  const totalPages = Math.max(1, Math.ceil(filtN / sizeN));
+  const showBar = Boolean(errMsg || totalN > 0 || filtN > 0 || loading);
+  el.hidden = !showBar;
+  if (!showBar) {
+    el.innerHTML = "";
+    return;
+  }
+
+  let bannerHtml;
+  if (errMsg) {
+    bannerHtml = `<span class="ov-page-banner is-error" role="alert">Query failed — results not shown (${esc(errMsg)})</span>`;
+  } else if (loading && retN === 0) {
+    bannerHtml = `<span class="ov-page-banner" role="status">Loading activities…</span>`;
+  } else if (filtN === 0) {
+    bannerHtml = totalN > 0
+      ? `<span class="ov-page-banner">Showing <strong>0</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`
+      : `<span class="ov-page-banner">Showing <strong>0</strong> activities</span>`;
+  } else {
+    const startIdx = (pageN - 1) * sizeN + 1;
+    const endIdx = Math.min(startIdx + Math.max(retN, 1) - 1, filtN);
+    if (isFiltered || filtN !== totalN) {
+      bannerHtml = `<span class="ov-page-banner">Showing <strong>${startIdx.toLocaleString()}–${endIdx.toLocaleString()}</strong> of <strong>${filtN.toLocaleString()}</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`;
+    } else {
+      bannerHtml = `<span class="ov-page-banner">Showing <strong>${startIdx.toLocaleString()}–${endIdx.toLocaleString()}</strong> of <strong>${totalN.toLocaleString()}</strong> activities</span>`;
+    }
+  }
+
+  const prevDisabled = loading || Boolean(errMsg) || pageN <= 1;
+  const nextDisabled = loading || Boolean(errMsg) || pageN >= totalPages;
+  const snapTitle = snapshotMaxSeq !== null && snapshotMaxSeq !== undefined
+    ? `View frozen at entry #${snapshotMaxSeq} to prevent duplicates. Select Refresh for newer entries.`
+    : "Reload latest entries from database.";
+
+  el.innerHTML = `
+    <div class="ov-page-left">${bannerHtml}</div>
+    <div class="ov-page-right">
+      <label class="ov-page-size-wrap" for="ov-page-size">
+        <span>Rows</span>
+        <select class="ov-select ov-page-size" id="ov-page-size" aria-label="Rows per page"${loading ? " disabled" : ""}>
+          ${[50, 100, 250, 500].map((n) => `<option value="${n}"${n === sizeN ? " selected" : ""}>${n}</option>`).join("")}
+        </select>
+      </label>
+      <div class="ov-page-controls">
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="first"${prevDisabled ? " disabled" : ""} aria-label="First page">«</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="prev"${prevDisabled ? " disabled" : ""} aria-label="Previous page">Prev</button>
+        <span class="ov-page-indicator">Page <strong>${pageN.toLocaleString()}</strong> of <strong>${totalPages.toLocaleString()}</strong></span>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="next"${nextDisabled ? " disabled" : ""} aria-label="Next page">Next</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-page="last"${nextDisabled ? " disabled" : ""} aria-label="Last page">»</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="refresh" title="${esc(snapTitle)}" aria-label="Refresh journal">Refresh</button>
+      </div>
+    </div>
+  `;
+}
+
+/**
  * Render the slim single bottom status bar.
  */
 export function renderStatusBar({
@@ -562,11 +960,12 @@ export function renderStatusBar({
   liveClock = "",
   clockCount = 0,
   showAudit = false,
+  error = "",
 } = {}) {
   if (!el) return;
 
   const shown = Array.isArray(entries) ? entries.length : Number(entries || 0);
-  const grandTotal = Number(total || shown || 0);
+  const grandTotal = Number(total || 0);
   const filtTotal = filteredTotal !== undefined && filteredTotal !== null ? Number(filteredTotal) : grandTotal;
   const orderLabel = String(sortMode || "").toLowerCase() === "causal" ? "Linked order" : "Time order";
   const rawScope = String(recordScope || "all").trim().toLowerCase().replace(/\s+/g, "_");
@@ -587,10 +986,13 @@ export function renderStatusBar({
   const tzDisplay = tz || "Europe/London";
   const selN = Number(selectedCount || 0);
   const clockN = Number(clockCount || 0);
+  const metricHtml = error
+    ? `<span class="ov-status-metric is-error"><strong>Error</strong> loading journal</span>`
+    : `<span class="ov-status-metric"><strong>${shown.toLocaleString()}</strong>${filtTotal !== shown ? ` / ${filtTotal.toLocaleString()}` : ""} of ${grandTotal.toLocaleString()} entries</span>`;
 
   el.innerHTML = `
     <div class="ov-status-left">
-      <span class="ov-status-metric"><strong>${shown}</strong>${filtTotal !== shown ? ` / ${filtTotal}` : ""} of ${grandTotal} entries</span>
+      ${metricHtml}
       <span class="ov-status-sep" aria-hidden="true">·</span>
       <span>${esc(orderLabel)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>

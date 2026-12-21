@@ -1,0 +1,206 @@
+{
+  "schema_version": "puma-blueprint-v1",
+  "id": "bp-demo-operation-wear-native",
+  "book_id": "book-multi-device",
+  "category": "Multi-device communication",
+  "name": "Operation Wear (Alice & Bob — PUMA 7.1.0)",
+  "description": "Clean-recipient two-phone demonstration compatible with pinned upstream NFI PUMA 7.1.0: fictional Alice and Bob exchange WhatsApp messages and replies, capture a photo in Open Camera, open an RFC 2606 reference URL in Chrome, search a place in Google Maps, adjust Android brightness, pause at a human-assisted checkpoint, and delete the original message for everyone.",
+  "version": "1.0",
+  "author": "PUMA Canvas",
+  "builtin": true,
+  "prerequisites": [
+    "Requires two authorised Android test devices mapped to Alice and Bob.",
+    "Ensure WhatsApp, Open Camera, Google Chrome, and Google Maps are installed and signed in with fictional test accounts.",
+    "Explicitly grant write authorisation on each test device profile before running communication or deletion steps."
+  ],
+  "roles": [
+    {
+      "id": "alice",
+      "label": "Alice",
+      "description": "Primary fictional sender persona (WhatsApp send, camera photo, brightness change, deletion).",
+      "capabilities": ["android", "network"]
+    },
+    {
+      "id": "bob",
+      "label": "Bob",
+      "description": "Secondary fictional recipient persona (WhatsApp reply, Chrome visit, Maps search, manual check).",
+      "capabilities": ["android", "network"]
+    }
+  ],
+  "exposed_params": [
+    {"name": "alice_contact", "label": "Alice contact name (on Bob's phone)", "type": "text", "required": true, "default": "Alice Fenwick"},
+    {"name": "bob_contact", "label": "Bob contact name (on Alice's phone)", "type": "text", "required": true, "default": "Bob Alder"},
+    {"name": "opening_message", "label": "Alice opening message", "type": "text", "required": true, "default": "Hi Bob, starting Operation Wear check-in."},
+    {"name": "reply_message", "label": "Bob reply message", "type": "text", "required": true, "default": "Received Alice, checking the reference page now."},
+    {"name": "reference_url", "label": "Reference URL (RFC 2606)", "type": "url", "required": true, "default": "https://example.org/operation-wear"},
+    {"name": "place_query", "label": "Maps search place", "type": "text", "required": false, "default": "Manchester Piccadilly"},
+    {"name": "brightness_pct", "label": "Brightness (%)", "type": "integer", "required": false, "default": 65, "minimum": 10, "maximum": 100}
+  ],
+  "steps": [
+    {
+      "id": "w01_alice_send",
+      "kind": "action",
+      "role_id": "alice",
+      "target_role_id": "bob",
+      "app_id": "whatsapp",
+      "action_id": "send_message",
+      "label": "Alice sends WhatsApp message",
+      "x": 0,
+      "y": 0,
+      "inputs": {
+        "conversation": "{{bp_in.bob_contact}}",
+        "message_text": "{{bp_in.opening_message}}"
+      },
+      "timing": {"delay_before_ms": 0, "timeout_s": 120},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w02_alice_verify_sent",
+      "kind": "action",
+      "role_id": "alice",
+      "app_id": "whatsapp",
+      "action_id": "is_message_marked_sent",
+      "label": "Alice checks sent indicator",
+      "x": 260,
+      "y": 0,
+      "inputs": {
+        "message_text": "{{bp_in.opening_message}}",
+        "implicit_wait": 15
+      },
+      "timing": {"delay_before_ms": 2000, "timeout_s": 90},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w03_bob_reply",
+      "kind": "action",
+      "role_id": "bob",
+      "target_role_id": "alice",
+      "app_id": "whatsapp",
+      "action_id": "reply_to_message",
+      "label": "Bob replies to Alice",
+      "x": 520,
+      "y": 190,
+      "inputs": {
+        "conversation": "{{bp_in.alice_contact}}",
+        "message_to_reply_to": "{{bp_in.opening_message}}",
+        "reply_text": "{{bp_in.reply_message}}"
+      },
+      "timing": {"delay_before_ms": 3000, "timeout_s": 120},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w04_alice_photo",
+      "kind": "action",
+      "role_id": "alice",
+      "app_id": "open_camera",
+      "action_id": "take_picture",
+      "label": "Alice takes photo",
+      "x": 780,
+      "y": 0,
+      "inputs": {
+        "front_camera": false,
+        "zoom_amount": 1
+      },
+      "timing": {"delay_before_ms": 0, "timeout_s": 90},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w05_bob_chrome",
+      "kind": "action",
+      "role_id": "bob",
+      "app_id": "google_chrome",
+      "action_id": "visit_url_new_tab",
+      "label": "Bob opens reference URL",
+      "x": 1040,
+      "y": 190,
+      "inputs": {
+        "url_string": "{{bp_in.reference_url}}"
+      },
+      "timing": {"delay_before_ms": 0, "timeout_s": 120},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w06_bob_maps",
+      "kind": "action",
+      "role_id": "bob",
+      "app_id": "google_maps",
+      "action_id": "search_place",
+      "label": "Bob searches place in Maps",
+      "x": 1300,
+      "y": 190,
+      "inputs": {
+        "search_string": "{{bp_in.place_query}}"
+      },
+      "timing": {"delay_before_ms": 0, "timeout_s": 120},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w07_alice_brightness",
+      "kind": "action",
+      "role_id": "alice",
+      "app_id": "settings",
+      "action_id": "set_brightness",
+      "label": "Alice updates screen brightness",
+      "x": 1300,
+      "y": 0,
+      "inputs": {
+        "percentage": "{{bp_in.brightness_pct}}"
+      },
+      "timing": {"delay_before_ms": 0, "timeout_s": 90},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    },
+    {
+      "id": "w08_manual_check",
+      "kind": "condition",
+      "role_id": "bob",
+      "app_id": "manual",
+      "action_id": "manual_checkpoint",
+      "label": "Operator confirms Bob received message",
+      "x": 1560,
+      "y": 190,
+      "inputs": {
+        "instruction": "Inspect Bob's handset screen, record what is visible in Journal, and confirm before Alice deletes the message."
+      },
+      "manual_checkpoint": true,
+      "timing": {"delay_before_ms": 0, "timeout_s": 300},
+      "on_failure": "stop",
+      "ground_truth": {"capture_screenshot": false, "record_gtl": true}
+    },
+    {
+      "id": "w09_alice_delete",
+      "kind": "action",
+      "role_id": "alice",
+      "target_role_id": "bob",
+      "app_id": "whatsapp",
+      "action_id": "delete_message_for_everyone",
+      "label": "Alice deletes message for everyone",
+      "x": 1820,
+      "y": 0,
+      "inputs": {
+        "conversation": "{{bp_in.bob_contact}}",
+        "message_text": "{{bp_in.opening_message}}"
+      },
+      "timing": {"delay_before_ms": 1000, "timeout_s": 120},
+      "on_failure": "continue",
+      "ground_truth": {"capture_screenshot": true, "record_gtl": true}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "from": "w01_alice_send", "to": "w02_alice_verify_sent", "condition": "always"},
+    {"id": "e2", "from": "w02_alice_verify_sent", "to": "w03_bob_reply", "condition": "always"},
+    {"id": "e3", "from": "w03_bob_reply", "to": "w04_alice_photo", "condition": "always"},
+    {"id": "e4", "from": "w04_alice_photo", "to": "w05_bob_chrome", "condition": "always"},
+    {"id": "e5", "from": "w05_bob_chrome", "to": "w06_bob_maps", "condition": "always"},
+    {"id": "e6", "from": "w04_alice_photo", "to": "w07_alice_brightness", "condition": "always"},
+    {"id": "e7", "from": "w06_bob_maps", "to": "w08_manual_check", "condition": "always"},
+    {"id": "e8", "from": "w07_alice_brightness", "to": "w08_manual_check", "condition": "always"},
+    {"id": "e9", "from": "w08_manual_check", "to": "w09_alice_delete", "condition": "always"}
+  ]
+}

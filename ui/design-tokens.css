@@ -1,0 +1,495 @@
+/* ==========================================================================
+   PUMA Workbench — Authoritative Shared Design Tokens & Visual Grammar
+   Release target: 0.8.0-beta.5 (Cycle 6)
+   Palette: Sanzo Wada harmonious combinations (https://sanzo-wada.dmbk.io/)
+            paired with calm, familiar IDE-neutral light and charcoal surfaces.
+   WCAG 2.1 AA: >= 4.5:1 for text & pills, >= 3.0:1 for focus & control borders.
+   Shared across Build, Journal, Farm, and Home workspaces.
+   ========================================================================== */
+
+/* ---- Reference Sanzo Wada Swatches + Light Theme (Default) ---- */
+:root {
+  color-scheme: light;
+
+  /* Named Sanzo Wada reference swatches */
+  --puma-wada-helvetia-blue: #0057ba;
+  --puma-wada-helvetia-blue-hover: #004596;
+  --puma-wada-olympic-blue: #4f8fe6;
+  --puma-wada-salvia-blue: #96bfe6;
+  --puma-wada-dark-tyrian-blue: #0d2b52;
+  --puma-wada-dark-medici-blue: #417777;
+  --puma-wada-deep-slate-green: #0f261f;
+  --puma-wada-slate: #34454c;
+  --puma-wada-neutral-gray: #b5d1cc;
+  --puma-wada-mineral-gray: #9fc2b2;
+
+  /* IDE-neutral light surfaces */
+  --puma-bg-base: #f4f6f8;
+  --puma-bg-surface: #ffffff;
+  --puma-bg-elevated: #f8f9fb;
+  --puma-bg-subtle: #edf0f3;
+  --puma-bg-hover: #e5eaef;
+  --puma-bg-active: #dce3ea;
+  --puma-bg-selected: #e8f1fb;
+  --puma-bg-input: #ffffff;
+  --puma-bg-paper: #ffffff;
+  --puma-bg-scrim: rgba(26, 36, 43, 0.50);
+
+  /* Borders, canvas dots & focus */
+  --puma-border: #d2dae1;
+  --puma-border-strong: #aebbc6;
+  --puma-border-control: #75828c;
+  --puma-dots: #c0cdd6;
+  --puma-focus-ring: #0057ba;
+  --puma-neutral-border: #b5d1cc;
+  --puma-mineral-border: #9fc2b2;
+
+  /* Typography inks (WCAG AA >= 4.5:1 across surface/elevated/subtle) */
+  --puma-text-primary: #1a242b;
+  --puma-text-secondary: #34454c;
+  --puma-text-muted: #4d5f66;
+  --puma-text-muted-selected: #223d5a;
+  --puma-text-disabled: #52636b;
+
+  /* Primary / Accent (Helvetia Blue + Salvia Blue) */
+  --puma-primary: #0057ba;
+  --puma-primary-hover: #004596;
+  --puma-accent: #0057ba;
+  --puma-accent-strong: #0057ba;
+  --puma-accent-btn-bg: #0057ba;
+  --puma-accent-btn-hover: #004596;
+  --puma-accent-ink: #ffffff;
+  --puma-accent-soft: rgba(0, 87, 186, 0.11);
+  --puma-accent-pill-bg: #edf4fc;
+  --puma-accent-border: #96bfe6;
+
+  /* Semantic: Good (Deep Slate Green ink / Mineral Gray border) */
+  --puma-good: #184e3d;
+  --puma-good-bg: rgba(65, 119, 119, 0.12);
+  --puma-good-pill-bg: #edf5f1;
+  --puma-good-border: #9fc2b2;
+
+  /* Semantic: Warning (calm ochre) */
+  --puma-warn: #7a4a06;
+  --puma-warn-bg: rgba(122, 74, 6, 0.10);
+  --puma-warn-pill-bg: #fdf5e6;
+  --puma-warn-border: #d9b06a;
+
+  /* Semantic: Bad / Danger (muted carmine) */
+  --puma-bad: #9b1c26;
+  --puma-bad-bg: rgba(155, 28, 38, 0.10);
+  --puma-bad-pill-bg: #fdf0f0;
+  --puma-bad-border: #dba0a4;
+
+  /* Semantic: Violet / Amendment (calm dusky wisteria — no neon) */
+  --puma-violet: #5a3a7a;
+  --puma-violet-bg: rgba(90, 58, 122, 0.10);
+  --puma-violet-pill-bg: #f4f0f8;
+  --puma-violet-border: #c2b2d4;
+
+  /* Semantic: Neutral / Slate (Slate ink / Neutral Gray border) */
+  --puma-slate: #34454c;
+  --puma-slate-bg: rgba(52, 69, 76, 0.08);
+  --puma-slate-pill-bg: #edf0f3;
+  --puma-slate-border: #b5d1cc;
+
+  /* Shadows */
+  --puma-shadow-sm: 0 2px 6px rgba(26, 36, 43, 0.07);
+  --puma-shadow-md: 0 10px 26px rgba(26, 36, 43, 0.12);
+  --puma-shadow-lg: 0 18px 46px rgba(26, 36, 43, 0.18);
+
+  /* Typography & Radii */
+  --puma-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --puma-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --puma-text-base: 13px;
+  --puma-text-sm: 12px;
+  --puma-text-xs: 11.5px;
+  --puma-text-badge: 11px;
+
+  --puma-radius-pill: 999px;
+  --puma-radius-panel: 10px;
+  --puma-radius-card: 8px;
+  --puma-radius-xs: 5px;
+  --puma-radius-sm: 7px;
+  --puma-radius-md: 9px;
+  --puma-radius-lg: 12px;
+}
+
+/* ---- Dark Theme (OS Preference, guarded against explicit light) ---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* IDE-neutral charcoal surfaces */
+    --puma-bg-base: #181a1f;
+    --puma-bg-surface: #1e2127;
+    --puma-bg-elevated: #252931;
+    --puma-bg-subtle: #1b1e24;
+    --puma-bg-hover: #2c313b;
+    --puma-bg-active: #343a46;
+    --puma-bg-selected: #0d2b52;
+    --puma-bg-input: #17191e;
+    --puma-bg-paper: #20242b;
+    --puma-bg-scrim: rgba(10, 12, 16, 0.72);
+
+    /* Borders, canvas dots & Olympic Blue focus */
+    --puma-border: #323741;
+    --puma-border-strong: #464e5b;
+    --puma-border-control: #6b7687;
+    --puma-dots: #383e4a;
+    --puma-focus-ring: #4f8fe6;
+    --puma-neutral-border: #417777;
+    --puma-mineral-border: #9fc2b2;
+
+    /* Typography inks */
+    --puma-text-primary: #e5e9f0;
+    --puma-text-secondary: #c5cdd8;
+    --puma-text-muted: #9aa3af;
+    --puma-text-muted-selected: #c5d7ec;
+    --puma-text-disabled: #8590a0;
+
+    /* Primary / Accent (Helvetia Blue button, Salvia Blue text, Olympic Blue ring) */
+    --puma-primary: #0057ba;
+    --puma-primary-hover: #0064d6;
+    --puma-accent: #96bfe6;
+    --puma-accent-strong: #4f8fe6;
+    --puma-accent-btn-bg: #0057ba;
+    --puma-accent-btn-hover: #0064d6;
+    --puma-accent-ink: #ffffff;
+    --puma-accent-soft: rgba(150, 191, 230, 0.14);
+    --puma-accent-pill-bg: #0d2b52;
+    --puma-accent-border: #4f8fe6;
+
+    /* Semantic: Good (Mineral Gray ink / Deep Slate Green bg / Dark Medici Blue border) */
+    --puma-good: #9fc2b2;
+    --puma-good-bg: rgba(65, 119, 119, 0.18);
+    --puma-good-pill-bg: #0f261f;
+    --puma-good-border: #417777;
+
+    /* Semantic: Warning (calm ochre) */
+    --puma-warn: #e5be78;
+    --puma-warn-bg: rgba(229, 190, 120, 0.14);
+    --puma-warn-pill-bg: #2a2112;
+    --puma-warn-border: #8b6930;
+
+    /* Semantic: Bad / Danger (calm muted rose) */
+    --puma-bad: #f29b9b;
+    --puma-bad-bg: rgba(242, 155, 155, 0.14);
+    --puma-bad-pill-bg: #2d181b;
+    --puma-bad-border: #8e4449;
+
+    /* Semantic: Violet / Amendment (muted dusky wisteria — no neon) */
+    --puma-violet: #c8b6df;
+    --puma-violet-bg: rgba(200, 182, 223, 0.14);
+    --puma-violet-pill-bg: #241f2e;
+    --puma-violet-border: #6b5b82;
+
+    /* Semantic: Neutral / Slate */
+    --puma-slate: #c5cdd8;
+    --puma-slate-bg: rgba(197, 205, 216, 0.10);
+    --puma-slate-pill-bg: #22262e;
+    --puma-slate-border: #464e5b;
+
+    /* Shadows */
+    --puma-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+    --puma-shadow-md: 0 10px 26px rgba(0, 0, 0, 0.44);
+    --puma-shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.58);
+  }
+}
+
+/* ---- Explicit Light Theme Override (beats OS dark preference) ---- */
+[data-theme="light"],
+[data-journal-theme="light"],
+[data-farm-theme="light"] {
+  color-scheme: light;
+
+  --puma-bg-base: #f4f6f8;
+  --puma-bg-surface: #ffffff;
+  --puma-bg-elevated: #f8f9fb;
+  --puma-bg-subtle: #edf0f3;
+  --puma-bg-hover: #e5eaef;
+  --puma-bg-active: #dce3ea;
+  --puma-bg-selected: #e8f1fb;
+  --puma-bg-input: #ffffff;
+  --puma-bg-paper: #ffffff;
+  --puma-bg-scrim: rgba(26, 36, 43, 0.50);
+
+  --puma-border: #d2dae1;
+  --puma-border-strong: #aebbc6;
+  --puma-border-control: #75828c;
+  --puma-dots: #c0cdd6;
+  --puma-focus-ring: #0057ba;
+  --puma-neutral-border: #b5d1cc;
+  --puma-mineral-border: #9fc2b2;
+
+  --puma-text-primary: #1a242b;
+  --puma-text-secondary: #34454c;
+  --puma-text-muted: #4d5f66;
+  --puma-text-muted-selected: #223d5a;
+  --puma-text-disabled: #52636b;
+
+  --puma-primary: #0057ba;
+  --puma-primary-hover: #004596;
+  --puma-accent: #0057ba;
+  --puma-accent-strong: #0057ba;
+  --puma-accent-btn-bg: #0057ba;
+  --puma-accent-btn-hover: #004596;
+  --puma-accent-ink: #ffffff;
+  --puma-accent-soft: rgba(0, 87, 186, 0.11);
+  --puma-accent-pill-bg: #edf4fc;
+  --puma-accent-border: #96bfe6;
+
+  --puma-good: #184e3d;
+  --puma-good-bg: rgba(65, 119, 119, 0.12);
+  --puma-good-pill-bg: #edf5f1;
+  --puma-good-border: #9fc2b2;
+
+  --puma-warn: #7a4a06;
+  --puma-warn-bg: rgba(122, 74, 6, 0.10);
+  --puma-warn-pill-bg: #fdf5e6;
+  --puma-warn-border: #d9b06a;
+
+  --puma-bad: #9b1c26;
+  --puma-bad-bg: rgba(155, 28, 38, 0.10);
+  --puma-bad-pill-bg: #fdf0f0;
+  --puma-bad-border: #dba0a4;
+
+  --puma-violet: #5a3a7a;
+  --puma-violet-bg: rgba(90, 58, 122, 0.10);
+  --puma-violet-pill-bg: #f4f0f8;
+  --puma-violet-border: #c2b2d4;
+
+  --puma-slate: #34454c;
+  --puma-slate-bg: rgba(52, 69, 76, 0.08);
+  --puma-slate-pill-bg: #edf0f3;
+  --puma-slate-border: #b5d1cc;
+
+  --puma-shadow-sm: 0 2px 6px rgba(26, 36, 43, 0.07);
+  --puma-shadow-md: 0 10px 26px rgba(26, 36, 43, 0.12);
+  --puma-shadow-lg: 0 18px 46px rgba(26, 36, 43, 0.18);
+}
+
+/* ---- Explicit Dark Theme Override ---- */
+[data-theme="dark"],
+[data-journal-theme="dark"],
+[data-farm-theme="dark"] {
+  color-scheme: dark;
+
+  --puma-bg-base: #181a1f;
+  --puma-bg-surface: #1e2127;
+  --puma-bg-elevated: #252931;
+  --puma-bg-subtle: #1b1e24;
+  --puma-bg-hover: #2c313b;
+  --puma-bg-active: #343a46;
+  --puma-bg-selected: #0d2b52;
+  --puma-bg-input: #17191e;
+  --puma-bg-paper: #20242b;
+  --puma-bg-scrim: rgba(10, 12, 16, 0.72);
+
+  --puma-border: #323741;
+  --puma-border-strong: #464e5b;
+  --puma-border-control: #6b7687;
+  --puma-dots: #383e4a;
+  --puma-focus-ring: #4f8fe6;
+  --puma-neutral-border: #417777;
+  --puma-mineral-border: #9fc2b2;
+
+  --puma-text-primary: #e5e9f0;
+  --puma-text-secondary: #c5cdd8;
+  --puma-text-muted: #9aa3af;
+  --puma-text-muted-selected: #c5d7ec;
+  --puma-text-disabled: #8590a0;
+
+  --puma-primary: #0057ba;
+  --puma-primary-hover: #0064d6;
+  --puma-accent: #96bfe6;
+  --puma-accent-strong: #4f8fe6;
+  --puma-accent-btn-bg: #0057ba;
+  --puma-accent-btn-hover: #0064d6;
+  --puma-accent-ink: #ffffff;
+  --puma-accent-soft: rgba(150, 191, 230, 0.14);
+  --puma-accent-pill-bg: #0d2b52;
+  --puma-accent-border: #4f8fe6;
+
+  --puma-good: #9fc2b2;
+  --puma-good-bg: rgba(65, 119, 119, 0.18);
+  --puma-good-pill-bg: #0f261f;
+  --puma-good-border: #417777;
+
+  --puma-warn: #e5be78;
+  --puma-warn-bg: rgba(229, 190, 120, 0.14);
+  --puma-warn-pill-bg: #2a2112;
+  --puma-warn-border: #8b6930;
+
+  --puma-bad: #f29b9b;
+  --puma-bad-bg: rgba(242, 155, 155, 0.14);
+  --puma-bad-pill-bg: #2d181b;
+  --puma-bad-border: #8e4449;
+
+  --puma-violet: #c8b6df;
+  --puma-violet-bg: rgba(200, 182, 223, 0.14);
+  --puma-violet-pill-bg: #241f2e;
+  --puma-violet-border: #6b5b82;
+
+  --puma-slate: #c5cdd8;
+  --puma-slate-bg: rgba(197, 205, 216, 0.10);
+  --puma-slate-pill-bg: #22262e;
+  --puma-slate-border: #464e5b;
+
+  --puma-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --puma-shadow-md: 0 10px 26px rgba(0, 0, 0, 0.44);
+  --puma-shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.58);
+}
+
+/* ==========================================================================
+   Uniform Reusable Component Primitives
+   Shared across Build, Journal, Farm, and Home.
+   ========================================================================== */
+
+.puma-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--puma-radius-pill);
+  border: 1px solid var(--puma-border);
+  background: var(--puma-bg-elevated);
+  color: var(--puma-text-primary);
+  font: 600 var(--puma-text-sm)/1 var(--puma-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.puma-btn:hover:not(:disabled) {
+  background: var(--puma-bg-hover);
+  border-color: var(--puma-border-strong);
+}
+
+.puma-btn:disabled {
+  opacity: 1;
+  color: var(--puma-text-disabled);
+  background: var(--puma-bg-subtle);
+  border-color: var(--puma-border);
+  cursor: not-allowed;
+}
+
+.puma-btn:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 1px;
+}
+
+.puma-btn.is-active,
+.puma-btn[aria-pressed="true"] {
+  background: var(--puma-accent-pill-bg);
+  border-color: var(--puma-accent-border);
+  color: var(--puma-accent);
+}
+
+.puma-btn-primary {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+}
+
+.puma-btn-primary:hover:not(:disabled) {
+  background: var(--puma-accent-btn-hover);
+  border-color: var(--puma-accent-btn-hover);
+}
+
+.puma-btn-danger {
+  background: var(--puma-bad-pill-bg);
+  border-color: var(--puma-bad-border);
+  color: var(--puma-bad);
+}
+
+.puma-btn-danger:hover:not(:disabled) {
+  background: var(--puma-bad-bg);
+  border-color: var(--puma-bad);
+}
+
+.puma-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--puma-text-secondary);
+}
+
+.puma-btn-ghost:hover:not(:disabled) {
+  background: var(--puma-bg-hover);
+  border-color: var(--puma-border);
+  color: var(--puma-text-primary);
+}
+
+.puma-btn-xs {
+  height: 24px;
+  padding: 0 9px;
+  font-size: var(--puma-text-xs);
+}
+
+.puma-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--puma-radius-pill);
+  border: 1px solid var(--puma-slate-border);
+  background: var(--puma-slate-pill-bg);
+  color: var(--puma-slate);
+  font: 600 var(--puma-text-badge)/1 var(--puma-font-sans);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.puma-pill.is-good {
+  border-color: var(--puma-good-border);
+  background: var(--puma-good-pill-bg);
+  color: var(--puma-good);
+}
+
+.puma-pill.is-warn {
+  border-color: var(--puma-warn-border);
+  background: var(--puma-warn-pill-bg);
+  color: var(--puma-warn);
+}
+
+.puma-pill.is-bad {
+  border-color: var(--puma-bad-border);
+  background: var(--puma-bad-pill-bg);
+  color: var(--puma-bad);
+}
+
+.puma-pill.is-accent {
+  border-color: var(--puma-accent-border);
+  background: var(--puma-accent-pill-bg);
+  color: var(--puma-accent);
+}
+
+.puma-pill.is-violet {
+  border-color: var(--puma-violet-border);
+  background: var(--puma-violet-pill-bg);
+  color: var(--puma-violet);
+}
+
+.puma-pill.is-neutral,
+.puma-pill.is-slate {
+  border-color: var(--puma-slate-border);
+  background: var(--puma-slate-pill-bg);
+  color: var(--puma-slate);
+}
+
+.puma-pop {
+  background: var(--puma-bg-elevated);
+  color: var(--puma-text-primary);
+  border: 1px solid var(--puma-border-strong);
+  border-radius: var(--puma-radius-panel);
+  box-shadow: var(--puma-shadow-lg);
+  font-family: var(--puma-font-sans);
+  font-size: var(--puma-text-sm);
+}

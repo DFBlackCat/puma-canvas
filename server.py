@@ -18,7 +18,7 @@ from contextlib import ExitStack, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import action_catalog
 import compatibility_execution
@@ -32,6 +32,10 @@ import journal_store
 import location_provider
 import presentation_catalog
 from puma_canvas.app_artwork import read_asset as read_app_artwork
+from puma_canvas import farm_routes
+from puma_canvas import farm_service
+from puma_canvas import library_service
+from puma_canvas import synthetic_studio
 from puma_canvas import timezones as canvas_tz
 
 import preview_seed
@@ -47,13 +51,19 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 SOFT_SOUND_NAME = re.compile(r"[a-z0-9-]{1,48}\.(?:mp3|ogg)")
+DEVICE_SVG_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\.svg")
 GTL_LOG_NAMES = frozenset({"puma_gtl.log", "puma_native_gtl.log"})
 CAPTURE_MAX_BYTES = 24 * 1024 * 1024
+UPLOAD_DATASET_MAX_BODY_BYTES = 140 * 1024 * 1024
+_CAPTURE_URL_RE = re.compile(r"^/api/capture/([A-Za-z0-9_-]+)/(\d+)$")
+_CAPTURE_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"})
+_RESULTS_FALLBACK_MAX_BYTES = 2 * 1024 * 1024
 
 SERVE = {
     "/": ("canvas.html", "text/html"),
     "/help.html": ("help.html", "text/html"),
     "/help": ("help.html", "text/html"),
+    "/design-tokens.css": ("design-tokens.css", "text/css"),
     "/canvas.css": ("canvas.css", "text/css"),
     "/concept-shell.css": ("concept-shell.css", "text/css"),
     "/canvas.js": ("canvas.js", "text/javascript"),
@@ -90,9 +100,16 @@ SERVE = {
     "/modules/trace-inspector.js": ("modules/trace-inspector.js", "text/javascript"),
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
+    "/modules/synthetic-drawer.js": ("modules/synthetic-drawer.js", "text/javascript"),
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
+    "/modules/farm-workspace.js": ("modules/farm-workspace.js", "text/javascript"),
+    "/modules/library-workspace.js": ("modules/library-workspace.js", "text/javascript"),
+    "/modules/home-launchpad.js": ("modules/home-launchpad.js", "text/javascript"),
+    "/home/home.css": ("home/home.css", "text/css"),
+    "/farm/farm.css": ("farm/farm.css", "text/css"),
+    "/library/library.css": ("library/library.css", "text/css"),
     "/journal/tokens.css": ("journal/tokens.css", "text/css"),
     "/journal/journal-ui-contract.json": ("journal/journal-ui-contract.json", "application/json"),
     "/journal/shell.js": ("journal/shell.js", "text/javascript"),
@@ -106,6 +123,7 @@ SERVE = {
     "/journal/lightbox.js": ("journal/lightbox.js", "text/javascript"),
     "/journal/inspector.js": ("journal/inspector.js", "text/javascript"),
     "/journal/shortcuts.js": ("journal/shortcuts.js", "text/javascript"),
+    "/journal/quick-record.js": ("journal/quick-record.js", "text/javascript"),
     "/modules/package-inspector.js": ("modules/package-inspector.js", "text/javascript"),
     "/modules/app-colors.js": ("modules/app-colors.js", "text/javascript"),
     "/modules/plan-sequence.js": ("modules/plan-sequence.js", "text/javascript"),
@@ -199,6 +217,362 @@ def runtime_preflight(research):
     }
 
 
+def _read_sibling_results_fallback(log_file: Path, run_id: str) -> dict | None:
+    """Read structured pre-driver diagnostics from sibling results.json within the same run folder."""
+    run_dir = log_file.resolve().parent
+    results_path = run_dir / "results.json"
+    try:
+        if results_path.is_symlink() or not results_path.is_file():
+            return None
+        resolved = results_path.resolve()
+        if resolved.parent != run_dir:
+            return None
+        if resolved.stat().st_size > _RESULTS_FALLBACK_MAX_BYTES:
+            return None
+        parsed = json.loads(resolved.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    scenarios = parsed.get("scenarios")
+    if not isinstance(scenarios, dict) or not scenarios:
+        return None
+    row = scenarios.get("driver-start")
+    if not isinstance(row, dict):
+        row = next(
+            (v for v in scenarios.values() if isinstance(v, dict) and isinstance(v.get("diagnostics"), dict) and v.get("diagnostics")),
+            None,
+        )
+    if not isinstance(row, dict):
+        row = next((v for v in scenarios.values() if isinstance(v, dict)), None)
+    if not isinstance(row, dict):
+        return None
+    diag = row.get("diagnostics") if isinstance(row.get("diagnostics"), dict) else {}
+    return {
+        "run_id": run_id,
+        "exception_type": str(diag.get("exception_type") or ""),
+        "exception_message": str(diag.get("exception_message") or ""),
+        "execution_stage": str(diag.get("execution_stage") or row.get("execution_stage") or ""),
+        "outcome_status": str(diag.get("outcome_status") or row.get("outcome_status") or ""),
+        "reconciliation_reason": str(diag.get("reconciliation_reason") or row.get("reconciliation_reason") or ""),
+    }
+
+
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if os.name == "nt" and path.exists():
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x0400)
+        except OSError:
+            return False
+    return False
+
+
+def _validate_capture_artifact_path(file: Path) -> Path:
+    """Confine a capture artefact strictly beneath authorised data/exploration roots and reject symlinks."""
+    raw = str(file)
+    if not raw or "\x00" in raw:
+        raise ValueError("Invalid capture artefact path.")
+    if _is_reparse_point(file):
+        raise PermissionError("Symlinked capture artefacts are not permitted.")
+    roots = [wb.DATA.resolve()]
+    if wb.RESEARCH is not None:
+        roots.append((wb.RESEARCH / "exploration").resolve())
+    abs_cand = file if file.is_absolute() else (wb.DATA / file)
+    resolved = abs_cand.resolve(strict=False)
+    matched_root = next((r for r in roots if resolved.is_relative_to(r)), None)
+    if matched_root is None:
+        raise PermissionError("Capture artefact escapes authorised workspace roots.")
+    # Check every path component inside the authorised root (and candidate itself) for symlinks/reparse points.
+    cur = abs_cand
+    while True:
+        if _is_reparse_point(cur):
+            raise PermissionError("Capture artefact path must not traverse symlinks.")
+        if cur.resolve(strict=False) == matched_root:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return resolved
+
+
+def _read_capture_snippet(capture_url: str, *, max_bytes: int = 65536, max_lines: int = 400) -> dict:
+    """Read a bounded text preview for an allowlisted /api/capture/<run_id>/<idx> artefact."""
+    cleaned_url = str(capture_url or "").strip()
+    match = _CAPTURE_URL_RE.fullmatch(cleaned_url)
+    if not match:
+        raise ValueError("Invalid capture URL; expected /api/capture/<run_id>/<index>.")
+    run_id, idx_str = match.groups()
+    index = int(idx_str)
+    artifacts = wb.get_run(run_id)["artifacts"]
+    if not 0 <= index < len(artifacts):
+        raise LookupError("Capture not found.")
+    artifact = artifacts[index]
+    file = _validate_capture_artifact_path(Path(artifact["path"]))
+    name = file.name
+    suffix = file.suffix.lower()
+    is_gtl_log = artifact["kind"] == "Log" and (
+        name in GTL_LOG_NAMES
+        or suffix == ".gtl"
+        or ("gtl" in name.lower() and suffix in {".log", ".txt", ".gtl"})
+    )
+    if not (is_gtl_log or suffix in _CAPTURE_SNIPPET_SUFFIXES):
+        raise ValueError(
+            f"Unsupported capture snippet extension '{suffix or '<none>'}'. "
+            f"Allowed: {', '.join(sorted(_CAPTURE_SNIPPET_SUFFIXES))}."
+        )
+    if not file.is_file():
+        raise LookupError("The registered capture file is unavailable.")
+    byte_cap = max(1, min(131072, int(max_bytes)))
+    line_cap = max(1, min(500, int(max_lines)))
+    byte_size = file.stat().st_size
+    if byte_size > CAPTURE_MAX_BYTES:
+        raise ValueError("This capture exceeds the inline preview limit.")
+
+    expected_sha = str(artifact.get("sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ValueError("The capture lacks a valid integrity digest.")
+    hasher = hashlib.sha256()
+    preview_chunks: list[bytes] = []
+    preview_len = 0
+    total_read = 0
+    with file.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > CAPTURE_MAX_BYTES:
+                raise ValueError("This capture exceeds the inline preview limit.")
+            hasher.update(chunk)
+            if preview_len < byte_cap + 1:
+                need = (byte_cap + 1) - preview_len
+                preview_chunks.append(chunk[:need])
+                preview_len += min(len(chunk), need)
+    if hasher.hexdigest() != expected_sha:
+        raise ValueError("The capture changed since import.")
+    raw_bytes = b"".join(preview_chunks)
+    byte_size = total_read
+
+    truncated = len(raw_bytes) > byte_cap
+    if truncated:
+        raw_bytes = raw_bytes[:byte_cap]
+    text = raw_bytes.decode("utf-8", errors="replace")
+    all_lines = text.splitlines()
+    if len(all_lines) > line_cap:
+        all_lines = all_lines[:line_cap]
+        truncated = True
+    is_empty = (byte_size == 0) or (not text.strip())
+    if is_empty:
+        empty_reason = (
+            "GTL log is empty — execution stopped before the driver started."
+            if is_gtl_log
+            else "Capture file is empty — no output was recorded."
+        )
+        diagnostic_fallback = _read_sibling_results_fallback(file, run_id)
+    else:
+        empty_reason = ""
+        diagnostic_fallback = None
+    return {
+        "ok": True,
+        "url": cleaned_url,
+        "run_id": run_id,
+        "artifact_index": index,
+        "filename": name,
+        "suffix": suffix,
+        "byte_size": byte_size,
+        "truncated": truncated,
+        "line_count": len(all_lines),
+        "snippet": "\n".join(all_lines),
+        "is_empty": is_empty,
+        "empty_reason": empty_reason,
+        "diagnostic_fallback": diagnostic_fallback,
+    }
+
+
+def _handle_upload_dataset(body: dict) -> dict:
+    """Safely decode and persist browser file-picker dataset uploads as user_supplied packs."""
+    import base64
+    import binascii
+    import shutil
+    import uuid
+    from puma_canvas import synthetic_core
+
+    if not isinstance(body, dict):
+        raise ValueError("Dataset upload payload must be a JSON object.")
+    synthetic_core.reject_secret_keys(body)
+
+    raw_kind = str(body.get("kind") or "auto").strip().lower()
+    if raw_kind not in synthetic_core.SUPPORTED_KINDS:
+        raise ValueError(
+            f"Unsupported dataset kind {raw_kind!r}; expected one of {list(synthetic_core.SUPPORTED_KINDS)}."
+        )
+    target_role = str(body.get("target_role") or "device_a").strip() or "device_a"
+
+    if "files" in body and body.get("files") is not None:
+        raw_files = body.get("files")
+        if not isinstance(raw_files, list) or not raw_files:
+            raise ValueError("files must be a non-empty list of { filename, content_base64 } objects.")
+    else:
+        raw_files = [{"filename": body.get("filename"), "content_base64": body.get("content_base64")}]
+
+    if len(raw_files) > synthetic_core.MAX_DIR_FILES:
+        raise ValueError(f"Upload cannot contain more than {synthetic_core.MAX_DIR_FILES} files.")
+
+    text_exts = frozenset({".csv", ".json", ".jsonl", ".ndjson"}) | synthetic_core.TEXT_EXTENSIONS
+    allowed_exts = text_exts | synthetic_core.MEDIA_EXTENSIONS
+
+    decoded_entries: list[tuple[str, bytes, str]] = []
+    used_names: set[str] = set()
+    for idx, entry in enumerate(raw_files):
+        if not isinstance(entry, dict):
+            raise ValueError(f"files[{idx}] must be an object.")
+        synthetic_core.reject_secret_keys(entry)
+        raw_name = entry.get("filename")
+        raw_b64 = entry.get("content_base64")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError(f"files[{idx}].filename must be a non-empty string.")
+        if "\x00" in raw_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name or ":" in raw_name:
+            raise ValueError(f"Unsafe upload filename rejected: {raw_name!r}.")
+        ext = Path(raw_name).suffix.lower()
+        if ext not in allowed_exts:
+            raise ValueError(
+                f"Unsupported upload extension {ext!r} for {raw_name!r}. "
+                f"Allowed: {', '.join(sorted(allowed_exts))}."
+            )
+        if not isinstance(raw_b64, str):
+            raise ValueError(f"files[{idx}].content_base64 must be a base64 string.")
+        limit = synthetic_core.MAX_TEXT_BYTES if ext in text_exts else synthetic_core.MAX_MEDIA_BYTES
+        max_b64_len = ((limit + 2) // 3) * 4 + 16
+        compact_b64 = "".join(raw_b64.split())
+        if len(compact_b64) > max_b64_len:
+            raise ValueError(f"Uploaded file {raw_name!r} exceeds the {limit} byte size limit.")
+        try:
+            raw_bytes = base64.b64decode(compact_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"Invalid base64 payload for {raw_name!r}.") from exc
+        if len(raw_bytes) > limit:
+            raise ValueError(f"Uploaded file {raw_name!r} ({len(raw_bytes)} bytes) exceeds the {limit} byte limit.")
+        safe_name = synthetic_core.sanitise_filename(raw_name, fallback=f"upload_{idx + 1:03d}{ext}")
+        if not safe_name.lower().endswith(ext):
+            safe_name = f"{safe_name}{ext}"
+        folded = safe_name.casefold()
+        if folded in used_names:
+            stem = Path(safe_name).stem
+            counter = 2
+            while f"{stem}_{counter}{ext}".casefold() in used_names:
+                counter += 1
+            safe_name = f"{stem}_{counter}{ext}"
+            folded = safe_name.casefold()
+        used_names.add(folded)
+        decoded_entries.append((safe_name, raw_bytes, ext))
+
+    import_id = f"import_{uuid.uuid4().hex[:12]}"
+    imports_root = (wb.DATA / "synthetic_imports").resolve()
+    import_dir = (imports_root / import_id).resolve()
+    source_dir = (import_dir / "source").resolve()
+    source_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        saved_paths: list[Path] = []
+        source_names: list[str] = []
+        for safe_name, raw_bytes, _ext in decoded_entries:
+            dest = synthetic_core.ensure_within_directory(source_dir, source_dir / safe_name)
+            dest.write_bytes(raw_bytes)
+            saved_paths.append(dest)
+            source_names.append(safe_name)
+
+        all_media_or_text = all(ext in (synthetic_core.MEDIA_EXTENSIONS | synthetic_core.TEXT_EXTENSIONS) for _, _, ext in decoded_entries)
+        if len(saved_paths) == 1:
+            dataset = synthetic_core.import_dataset(
+                saved_paths[0],
+                output_dir=import_dir,
+                kind=raw_kind,
+                copy_files=True,
+                allowed_root=source_dir,
+                target_role=target_role,
+            )
+            agg_items = list(dataset.imported_items)
+            agg_actions = list(dataset.suggested_actions)
+            agg_warnings = list(dataset.warnings)
+            agg_files = len(dataset.files)
+            detected_kind = dataset.detected_kind
+            manifest_dict = dataset.manifest.to_dict() if dataset.manifest is not None else None
+        elif all_media_or_text and raw_kind in {"auto", "media"}:
+            dataset = synthetic_core.import_dataset(
+                source_dir,
+                output_dir=import_dir,
+                kind="media",
+                copy_files=True,
+                allowed_root=source_dir,
+                target_role=target_role,
+            )
+            agg_items = list(dataset.imported_items)
+            agg_actions = list(dataset.suggested_actions)
+            agg_warnings = list(dataset.warnings)
+            agg_files = len(dataset.files)
+            detected_kind = dataset.detected_kind
+            manifest_dict = dataset.manifest.to_dict() if dataset.manifest is not None else None
+        else:
+            agg_items = []
+            agg_actions = []
+            agg_warnings = []
+            agg_files = 0
+            kinds_seen: set[str] = set()
+            manifest_dict = None
+            for idx, sp in enumerate(saved_paths, start=1):
+                part_dir = import_dir / "parts" / f"{idx:03d}_{sp.stem}"
+                part_ds = synthetic_core.import_dataset(
+                    sp,
+                    output_dir=part_dir,
+                    kind=raw_kind,
+                    copy_files=True,
+                    allowed_root=source_dir,
+                    target_role=target_role,
+                )
+                kinds_seen.add(part_ds.detected_kind)
+                agg_items.extend(part_ds.imported_items)
+                agg_actions.extend(part_ds.suggested_actions)
+                agg_warnings.extend(part_ds.warnings)
+                agg_files += len(part_ds.files)
+                if manifest_dict is None and part_ds.manifest is not None:
+                    manifest_dict = part_ds.manifest.to_dict()
+            detected_kind = next(iter(kinds_seen)) if len(kinds_seen) == 1 else "mixed"
+
+        summary = synthetic_studio.persist_import_summary(
+            import_dir,
+            import_id=import_id,
+            detected_kind=detected_kind,
+            imported_items=agg_items,
+            suggested_actions=agg_actions,
+            warnings=agg_warnings,
+            source_filenames=source_names,
+            file_count=agg_files,
+            manifest_dict=manifest_dict,
+        )
+    except Exception:
+        shutil.rmtree(import_dir, ignore_errors=True)
+        raise
+
+    return {
+        "import_id": import_id,
+        "content_origin": "user_supplied",
+        "detected_kind": detected_kind,
+        "is_synthetic": False,
+        "output_dir": str(import_dir),
+        "items": agg_items,
+        "suggested_actions": agg_actions,
+        "warnings": agg_warnings,
+        "counts": summary["counts"],
+        "manifest_sha256": summary["manifest_sha256"],
+        "download_url": summary["download_url"],
+        "manifest": manifest_dict,
+        "summary": summary,
+    }
+
+
 class FarmHTTPServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR lets a second process bind an already-listening port silently.
     allow_reuse_address = os.name != "nt"
@@ -255,6 +629,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(err)}, 403)
         except LookupError as err:
             self._json({"error": str(err)}, 404)
+        except sqlite3.OperationalError as err:
+            msg = str(err).lower()
+            if "locked" in msg or "busy" in msg:
+                self._json(
+                    {"error": "The workspace database is temporarily busy. Wait a moment and try again."},
+                    503,
+                )
+            else:
+                self._json({"error": "A database operation failed."}, 500)
+        except sqlite3.DatabaseError:
+            self._json({"error": "A database error occurred."}, 500)
         except (ValueError, TypeError, OSError, subprocess.SubprocessError) as err:
             self._json({"error": str(err) or type(err).__name__}, 400)
 
@@ -304,6 +689,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             media = "audio/ogg" if name.endswith(".ogg") else "audio/mpeg"
             self._send(file_path.read_bytes(), media, cache="private, max-age=300")
+            return
+        if route.startswith("/assets/devices/"):
+            # Local-only device silhouette SVG assets: whitelisted filenames, zero path traversal.
+            name = route[len("/assets/devices/"):]
+            if not DEVICE_SVG_NAME.fullmatch(name) or ".." in name:
+                self._json({"error": "Asset not found."}, 404)
+                return
+            devices_root = (STATIC / "assets" / "devices").resolve()
+            file_path = (devices_root / name).resolve()
+            if file_path.parent != devices_root or not file_path.is_file():
+                self._json({"error": "Asset not found."}, 404)
+                return
+            self._send(file_path.read_bytes(), "image/svg+xml", cache="private, max-age=300")
             return
         if route in SERVE:
             filename, media = SERVE[route]
@@ -367,8 +765,169 @@ class Handler(BaseHTTPRequestHandler):
             self._json(farm_domain.overview_summary())
             return
 
+        if route == "/api/farm/summary":
+            self._json(farm_service.get_summary())
+            return
+
+        if route == "/api/farm/devices":
+            inc_arch = str(query.get("include_archived") or "").strip().lower() in {"1", "true", "yes"}
+            self._json({
+                "devices": farm_service.list_devices(
+                    include_archived=inc_arch,
+                    environment_kind=str(query.get("kind") or query.get("environment_kind") or ""),
+                    availability=str(query.get("availability") or ""),
+                    search=str(query.get("q") or ""),
+                )
+            })
+            return
+
+        if route == "/api/farm/profiles":
+            self._json({"profiles": farm_service.list_profiles()})
+            return
+
+        if route == "/api/farm/leases":
+            self._json({"leases": farm_service.list_leases(status=str(query.get("status") or "active"))})
+            return
+
+        if route == "/api/farm/appium/status":
+            raw_probe = str(query.get("probe") if query.get("probe") is not None else "1").strip().lower()
+            want_probe = raw_probe not in {"0", "false", "no"} and not self.server.preview
+            self._json(farm_service.appium_status(probe=want_probe))
+            return
+
+        if route == "/api/farm/avds/sdk":
+            self._call_avd_manager("get_sdk_status")
+            return
+
+        if route == "/api/farm/avds":
+            self._call_avd_manager_list()
+            return
+
+        m_avd_snaps = re.fullmatch(r"/api/farm/avds/([^/]+)/snapshots", route)
+        if m_avd_snaps:
+            avd_name = unquote(m_avd_snaps.group(1))
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            raw_port = query.get("port")
+            kwargs = {}
+            if raw_port not in (None, ""):
+                kwargs["port"] = int(raw_port)
+            self._call_avd_manager("list_snapshots", **kwargs)
+            return
+
+        m_farm_history = re.fullmatch(r"/api/farm/devices/([^/]+)/history", route)
+        if m_farm_history:
+            dev_id = unquote(m_farm_history.group(1))
+            raw_limit = query.get("limit")
+            limit = 100 if raw_limit in (None, "") else int(raw_limit)
+            event_type = str(query.get("event_type") or "").strip()
+            self._json({
+                "device_id": dev_id,
+                "events": farm_service.list_device_events(dev_id, limit=limit, event_type=event_type),
+            })
+            return
+
+        m_farm_accounts = re.fullmatch(r"/api/farm/devices/([^/]+)/accounts", route)
+        if m_farm_accounts:
+            dev_id = unquote(m_farm_accounts.group(1))
+            self._json({
+                "device_id": dev_id,
+                "accounts": farm_service.list_account_aliases(dev_id),
+            })
+            return
+
+        m_farm_apps = re.fullmatch(r"/api/farm/devices/([^/]+)/apps", route)
+        if m_farm_apps:
+            dev_id = unquote(m_farm_apps.group(1))
+            self._json(farm_service.get_app_compatibility(dev_id))
+            return
+
+        m_farm_snaps = re.fullmatch(r"/api/farm/devices/([^/]+)/snapshots", route)
+        if m_farm_snaps:
+            dev_id = unquote(m_farm_snaps.group(1))
+            raw_limit = query.get("limit")
+            limit = 50 if raw_limit in (None, "") else int(raw_limit)
+            self._json({"snapshots": farm_service.list_snapshots(dev_id, limit=limit)})
+            return
+
+        m_farm_reset = re.fullmatch(r"/api/farm/devices/([^/]+)/reset-readiness", route)
+        if m_farm_reset:
+            dev_id = unquote(m_farm_reset.group(1))
+            self._json(farm_service.get_reset_readiness(dev_id))
+            return
+
+        if route == "/api/library/bootstrap":
+            self._json(library_service.build_bootstrap())
+            return
+
+        if route == "/api/library/items":
+            col_id = str(query.get("collection_id") or query.get("collection") or "").strip()
+            ready_raw = str(query.get("ready_only") or "").strip().lower()
+            ready_only = ready_raw in {"1", "true", "yes"}
+            self._json(library_service.query_items(
+                collection_id=col_id,
+                kind=str(query.get("kind") or ""),
+                q=str(query.get("q") or ""),
+                ready_only=ready_only,
+                sort=str(query.get("sort") or "recent_desc"),
+            ))
+            return
+
+        m_lib_item = re.fullmatch(r"/api/library/items/([^/]+)", route)
+        if m_lib_item:
+            item_key = unquote(m_lib_item.group(1))
+            self._json(library_service.get_item_detail(item_key))
+            return
+
+        if route == "/api/library/operations":
+            raw_limit = query.get("limit")
+            limit = 50 if raw_limit in (None, "") else int(raw_limit)
+            self._json(library_service.get_operations(limit=limit))
+            return
+
+        if farm_routes.handle_get(self, route, query):
+            return
+
+        if route.startswith("/api/synthetic-studio/"):
+            status, payload, ctype = synthetic_studio.handle_synthetic_studio_route(
+                "GET",
+                route,
+                query=query,
+                output_root=wb.DATA / "synthetic_studio",
+                imports_root=wb.DATA / "synthetic_imports",
+                import_fn=scenario_engine.import_synthetic_bundle,
+            )
+            if isinstance(payload, (bytes, bytearray)):
+                dl_name = ""
+                if ctype == "application/zip":
+                    m_dl = re.fullmatch(r"/api/synthetic-studio/(?:bundles|imports)/([^/]+)/download", route)
+                    if m_dl:
+                        dl_name = f"{m_dl.group(1)}.zip"
+                self._send(bytes(payload), ctype, status, filename=dl_name)
+            else:
+                self._json(payload, status)
+            return
+
         if route == "/api/journal/summary":
             self._json(journal_store.get_summary())
+            return
+
+        m_journal_inspector = re.fullmatch(r"/api/journal/entries/([^/]+)/inspector", route)
+        if m_journal_inspector:
+            entry_id = unquote(m_journal_inspector.group(1))
+            self._json(journal_store.get_entry_inspector_metadata(entry_id))
+            return
+
+        m_journal_eo = re.fullmatch(r"/api/journal/runs/([^/]+)/expected-outcomes", route)
+        if m_journal_eo:
+            srun_id = unquote(m_journal_eo.group(1))
+            self._json({"run_id": srun_id, "expected_outcomes": journal_store.get_expected_outcomes(srun_id)})
+            return
+
+        m_journal_lc = re.fullmatch(r"/api/journal/runs/([^/]+)/lifecycle-events", route)
+        if m_journal_lc:
+            srun_id = unquote(m_journal_lc.group(1))
+            self._json({"run_id": srun_id, "events": journal_store.list_environment_lifecycle_events(run_id=srun_id)})
             return
 
         if re.fullmatch(r"/api/journal/runs/([^/]+)/logs", route):
@@ -388,6 +947,18 @@ class Handler(BaseHTTPRequestHandler):
             raw_limit = query.get("limit")
             limit = 20 if raw_limit in (None, "") else int(raw_limit)
             self._json({"history": journal_store.list_query_history(limit=limit)})
+            return
+
+        if route == "/api/journal/capture-snippet":
+            raw_max_bytes = query.get("max_bytes")
+            raw_max_lines = query.get("max_lines")
+            max_bytes = 65536 if raw_max_bytes in (None, "") else int(raw_max_bytes)
+            max_lines = 400 if raw_max_lines in (None, "") else int(raw_max_lines)
+            self._json(_read_capture_snippet(
+                str(query.get("url") or ""),
+                max_bytes=max_bytes,
+                max_lines=max_lines,
+            ))
             return
 
         if route == "/api/journal/evidence-snippet":
@@ -412,6 +983,10 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/journal":
             raw_limit = query.get("limit")
             limit = 500 if raw_limit in (None, "") else int(raw_limit)
+            raw_offset = query.get("offset")
+            offset = 0 if raw_offset in (None, "") else max(0, int(raw_offset))
+            raw_max_seq = query.get("max_seq")
+            max_seq = None if raw_max_seq in (None, "") else max(0, int(raw_max_seq))
             include_am = str(query.get("include_amendments") or "").strip().lower() in {"1", "true", "yes"}
             raw_audit = str(query.get("include_system_audit") if query.get("include_system_audit") is not None else "").strip().lower()
             include_audit = raw_audit not in {"0", "false", "no"} if raw_audit else True
@@ -422,19 +997,40 @@ class Handler(BaseHTTPRequestHandler):
             has_shot = str(query.get("has_screenshot") or "").strip().lower() in {"1", "true", "yes"}
             raw_dids = str(query.get("device_ids") or "").strip()
             raw_srids = str(query.get("scenario_run_ids") or "").strip()
+            raw_aids = str(query.get("app_ids") or "").strip()
+            raw_outs = str(query.get("outcomes") or "").strip()
+            raw_cf = str(query.get("col_filters") or "").strip()
+            col_filters_obj = None
+            if raw_cf:
+                try:
+                    parsed_cf = json.loads(raw_cf)
+                    if isinstance(parsed_cf, dict):
+                        col_filters_obj = parsed_cf
+                except ValueError as err:
+                    raise ValueError(f"Invalid col_filters JSON: {err}") from err
             self._json(journal_store.list_entries(
                 device_id=str(query.get("device_id") or ""),
                 device_ids=[x.strip() for x in raw_dids.split(",") if x.strip()] if raw_dids else None,
                 scenario_run_id=str(query.get("scenario_run_id") or ""),
                 scenario_run_ids=[x.strip() for x in raw_srids.split(",") if x.strip()] if raw_srids else None,
                 session_id=str(query.get("session_id") or ""),
+                app_id=str(query.get("app_id") or ""),
+                app_ids=[x.strip() for x in raw_aids.split(",") if x.strip()] if raw_aids else None,
                 from_iso=str(query.get("from") or ""),
                 to_iso=str(query.get("to") or ""),
                 outcome=str(query.get("outcome") or ""),
+                outcomes=[x.strip() for x in raw_outs.split(",") if x.strip()] if raw_outs else None,
+                triage=str(query.get("triage") or ""),
+                evidence_mode=str(query.get("evidence_mode") or ""),
+                col_filters=col_filters_obj,
                 entry_kind=str(query.get("entry_kind") or ""),
                 search=str(query.get("search") or ""),
                 include_amendments=include_am,
                 limit=limit,
+                offset=offset,
+                sort_col=str(query.get("sort_col") or ""),
+                sort_dir=str(query.get("sort_dir") or ""),
+                max_seq=max_seq,
                 include_system_audit=include_audit,
                 include_retracted=include_ret,
                 include_archived_epochs=include_arch,
@@ -446,9 +1042,20 @@ class Handler(BaseHTTPRequestHandler):
             ))
             return
 
+        def _list_api_devices():
+            from puma_canvas import device_provider
+            provider = device_provider.get_device_provider()
+            if type(provider) is device_provider.LocalAdbDeviceProvider:
+                rows = wb.devices()
+            elif callable(getattr(provider, "list_devices", None)):
+                rows = provider.list_devices()
+            else:
+                rows = provider.discover_devices()
+            return [{**d, "color": scenario_engine.device_color(d["id"])} for d in rows]
+
         getters = {
             "/api/runs": wb.runs,
-            "/api/devices": lambda: [{**d, "color": scenario_engine.device_color(d["id"])} for d in wb.devices()],
+            "/api/devices": _list_api_devices,
             "/api/personas": farm_domain.list_personas,
             "/api/apps": wb.catalog,
             "/api/catalogue": lambda: action_catalog.full_registry(wb.RESEARCH),
@@ -666,11 +1273,15 @@ class Handler(BaseHTTPRequestHandler):
             artifacts = wb.get_run(parts[3])["artifacts"]
             index = int(parts[4])
             if not 0 <= index < len(artifacts):
-                raise ValueError("Capture not found.")
+                raise LookupError("Capture not found.")
             artifact = artifacts[index]
             file = Path(artifact["path"])
             name = file.name
-            is_gtl_log = artifact["kind"] == "Log" and (name in GTL_LOG_NAMES or ("gtl" in name.lower() and file.suffix.lower() in {".log", ".txt", ".gtl"}))
+            is_gtl_log = artifact["kind"] == "Log" and (
+                name in GTL_LOG_NAMES
+                or file.suffix.lower() == ".gtl"
+                or ("gtl" in name.lower() and file.suffix.lower() in {".log", ".txt", ".gtl"})
+            )
             is_ui_xml = artifact["kind"] == "UI hierarchy" and file.suffix.lower() == ".xml"
             media = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(file.suffix.lower())
             is_screenshot = artifact["kind"] == "Screenshot" and bool(media)
@@ -795,6 +1406,30 @@ class Handler(BaseHTTPRequestHandler):
             filter_id = route.split("/")[4]
             self._json({"saved_filters": journal_store.delete_saved_filter(filter_id)}, 200)
             return
+        if route.startswith("/api/synthetic-studio/"):
+            status, payload, ctype = synthetic_studio.handle_synthetic_studio_route(
+                "DELETE",
+                route,
+                query=query,
+                output_root=wb.DATA / "synthetic_studio",
+                imports_root=wb.DATA / "synthetic_imports",
+            )
+            if isinstance(payload, (bytes, bytearray)):
+                self._send(bytes(payload), ctype, status)
+            else:
+                self._json(payload, status)
+            return
+        m_lib_col_item = re.fullmatch(r"/api/library/collections/([^/]+)/items/([^/]+)", route)
+        if m_lib_col_item:
+            cid = unquote(m_lib_col_item.group(1))
+            item_key = unquote(m_lib_col_item.group(2))
+            self._json(library_service.remove_item_from_collection(cid, item_key), 200)
+            return
+        m_lib_col = re.fullmatch(r"/api/library/collections/([^/]+)", route)
+        if m_lib_col:
+            cid = unquote(m_lib_col.group(1))
+            self._json(library_service.delete_collection(cid), 200)
+            return
         self._json({"error": "Resource not found."}, 404)
 
     def _require_live(self, action_name: str) -> None:
@@ -803,12 +1438,126 @@ class Handler(BaseHTTPRequestHandler):
                 f"Preview mode is isolated and execution-disabled: '{action_name}' cannot run on devices in preview mode."
             )
 
+    def _call_avd_manager_list(self) -> None:
+        import importlib
+        import inspect
+        try:
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json({"error": "AVD manager module is not available in this build.", "available": False}, 501)
+            return
+        fn = getattr(avd_manager, "list_all_avds", None)
+        kwargs: dict = {"avd_home": wb.DATA / "farm-avds", "include_host": True}
+        if callable(fn):
+            try:
+                sig = inspect.signature(fn)
+                if "registry_path" in sig.parameters:
+                    kwargs["registry_path"] = wb.DATA / "farm_avd_roots.json"
+            except (TypeError, ValueError):
+                pass
+        self._call_avd_manager("list_all_avds", **kwargs)
+
+    def _resolve_disposable_avd_port(self, avd_name: str, avd_home: Path, *, port: int | None = None) -> int | None:
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json(
+                {
+                    "error": "AVD manager module is not available in this build.",
+                    "available": False,
+                },
+                501,
+            )
+            return None
+        resolver = getattr(avd_manager, "resolve_running_disposable_avd_port", None)
+        if not callable(resolver):
+            self._json(
+                {
+                    "error": "AVD manager does not support verified running port resolution.",
+                    "available": False,
+                },
+                501,
+            )
+            return None
+        safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+        avd_exc = getattr(avd_manager, "AvdError", RuntimeError)
+        try:
+            return int(resolver(avd_name, avd_home, port=port))
+        except safety_exc as err:
+            self._json({"error": str(err)}, 403)
+            return None
+        except avd_exc as err:
+            self._json({"error": str(err)}, 400)
+            return None
+
+    def _resolve_farm_avd_home(self, avd_name: str) -> Path:
+        default_home = wb.DATA / "farm-avds"
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            return default_home
+        resolver = getattr(avd_manager, "resolve_farm_avd_home", None)
+        if callable(resolver):
+            safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+            try:
+                return resolver(
+                    avd_name,
+                    default_home,
+                    registry_path=wb.DATA / "farm_avd_roots.json",
+                )
+            except safety_exc as err:
+                raise PermissionError(str(err)) from err
+            except (ValueError, RuntimeError):
+                pass
+        return default_home
+
+    def _call_avd_manager(self, func_name: str, *args, status: int = 200, **kwargs) -> bool:
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json(
+                {
+                    "error": "AVD manager module is not available in this build.",
+                    "available": False,
+                },
+                501,
+            )
+            return False
+        fn = getattr(avd_manager, func_name, None)
+        if not callable(fn):
+            self._json(
+                {
+                    "error": f"AVD manager does not implement '{func_name}'.",
+                    "available": False,
+                },
+                501,
+            )
+            return False
+        safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+        avd_exc = getattr(avd_manager, "AvdError", RuntimeError)
+        try:
+            result = fn(*args, **kwargs)
+        except safety_exc as err:
+            self._json({"error": str(err)}, 403)
+            return False
+        except avd_exc as err:
+            self._json({"error": str(err)}, 400)
+            return False
+        if isinstance(result, list) and func_name == "list_snapshots":
+            result = {"snapshots": result}
+        self._json(result, status)
+        return True
+
     def _post(self, route: str, query: dict) -> None:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
             self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
             return
         size = int(self.headers.get("Content-Length", "-1"))
-        if not 0 <= size <= 24 * 1024 * 1024:
+        max_body = UPLOAD_DATASET_MAX_BODY_BYTES if route == "/api/synthetic/upload-dataset" else 24 * 1024 * 1024
+        if not 0 <= size <= max_body:
             raise ValueError("The request is too large or incomplete.")
         if route in {"/api/prepared-files/create", "/api/prepared-files/list", "/api/prepared-files/pack"}:
             if self.server.preview:
@@ -1115,12 +1864,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(wb.import_runs(path, str(body.get("app_id") or "")))
         elif route == "/api/import-history":
             self._json(wb.import_history())
-        elif route == "/api/discover":
-            self._require_live("ADB discovery")
-            reviewed = [os.environ[key] for key in ("PUMA_NORMAL_PROBE_USB", "PUMA_NORMAL_PROBE_WIFI") if os.environ.get(key)]
-            for endpoint in reviewed:
-                wb.discover_reviewed_usb(endpoint)
-            self._json(wb.devices() if reviewed else wb.discover_devices())
+        elif route in {"/api/discover", "/api/devices/discover"}:
+            from puma_canvas import device_provider
+            provider = device_provider.get_device_provider()
+            if type(provider) is not device_provider.LocalAdbDeviceProvider:
+                self._json(provider.discover_devices())
+            else:
+                self._require_live("ADB discovery")
+                reviewed = [os.environ[key] for key in ("PUMA_NORMAL_PROBE_USB", "PUMA_NORMAL_PROBE_WIFI") if os.environ.get(key)]
+                for endpoint in reviewed:
+                    wb.discover_reviewed_usb(endpoint)
+                self._json(wb.devices() if reviewed else wb.discover_devices())
         elif route == "/api/devices":
             self._json(farm_domain.register_device(body), 201)
         elif re.fullmatch(r"/api/devices/[0-9a-f]{64}/clear-direct-hold", route):
@@ -1621,6 +2375,136 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith("/api/blueprints/") and route.endswith("/delete"):
             blueprints.delete_blueprint(route.split("/")[3])
             self._json({"ok": True})
+        elif route == "/api/synthetic/import-bundle":
+            self._json(scenario_engine.import_synthetic_bundle(body), 201)
+        elif route == "/api/synthetic/upload-dataset":
+            self._json(_handle_upload_dataset(body), 201)
+        elif route == "/api/synthetic/import-dataset":
+            import uuid
+            from puma_canvas import synthetic_core
+            if not isinstance(body, dict):
+                raise ValueError("Dataset import payload must be a JSON object.")
+            raw_input = body.get("input_path")
+            if not isinstance(raw_input, str) or not raw_input.strip() or "\x00" in raw_input:
+                raise ValueError("input_path must be a non-empty valid path string.")
+            raw_kind = str(body.get("kind") or "auto").strip().lower()
+            if raw_kind not in synthetic_core.SUPPORTED_KINDS:
+                raise ValueError(
+                    f"Unsupported dataset kind {raw_kind!r}; expected one of {list(synthetic_core.SUPPORTED_KINDS)}."
+                )
+            copy_files = body.get("copy_files", False)
+            if not isinstance(copy_files, bool):
+                raise ValueError("copy_files must be a boolean.")
+            raw_allowed = body.get("allowed_root")
+            allowed_root: str | None = None
+            if raw_allowed is not None and str(raw_allowed).strip():
+                if not isinstance(raw_allowed, str) or "\x00" in raw_allowed:
+                    raise ValueError("allowed_root must be a valid path string.")
+                allowed_root = raw_allowed.strip()
+            imports_root = (wb.DATA / "synthetic_imports").resolve()
+            raw_out = body.get("output_dir")
+            import_id = f"import_{uuid.uuid4().hex[:12]}"
+            output_dir: str | None = None
+            if raw_out is not None and str(raw_out).strip():
+                if not isinstance(raw_out, str) or "\x00" in raw_out:
+                    raise ValueError("output_dir must be a valid path string.")
+                cand_out = Path(raw_out.strip())
+                if ".." in cand_out.parts:
+                    raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
+                abs_out = cand_out if cand_out.is_absolute() else (imports_root / cand_out)
+                resolved_out = abs_out.resolve(strict=False)
+                if resolved_out == imports_root or not resolved_out.is_relative_to(imports_root):
+                    raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
+                cur_out = abs_out
+                while True:
+                    if _is_reparse_point(cur_out):
+                        raise ValueError("output_dir must not traverse symlinks.")
+                    if cur_out.resolve(strict=False) == imports_root:
+                        break
+                    if cur_out.parent == cur_out:
+                        break
+                    cur_out = cur_out.parent
+                output_dir = str(resolved_out)
+            elif copy_files:
+                output_dir = str((imports_root / import_id).resolve())
+            target_role = str(body.get("target_role") or "device_a").strip() or "device_a"
+            try:
+                dataset = synthetic_core.import_dataset(
+                    raw_input.strip(),
+                    output_dir=output_dir,
+                    kind=raw_kind,
+                    copy_files=copy_files,
+                    allowed_root=allowed_root,
+                    target_role=target_role,
+                )
+            except FileNotFoundError as err:
+                raise LookupError(str(err)) from err
+            manifest_dict = dataset.manifest.to_dict() if dataset.manifest is not None else None
+            summary_dir = Path(output_dir).resolve() if output_dir else (imports_root / import_id).resolve()
+            if summary_dir == imports_root or not summary_dir.is_relative_to(imports_root):
+                raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
+            if summary_dir.parent == imports_root and synthetic_studio.SAFE_IMPORT_ID_RE.fullmatch(summary_dir.name):
+                import_id = summary_dir.name
+            summary = synthetic_studio.persist_import_summary(
+                summary_dir,
+                import_id=import_id,
+                detected_kind=dataset.detected_kind,
+                imported_items=list(dataset.imported_items),
+                suggested_actions=list(dataset.suggested_actions),
+                warnings=list(dataset.warnings),
+                source_filenames=[Path(raw_input.strip()).name],
+                file_count=len(dataset.files),
+                manifest_dict=manifest_dict,
+            )
+            self._json(
+                {
+                    "import_id": import_id,
+                    "content_origin": dataset.content_origin,
+                    "detected_kind": dataset.detected_kind,
+                    "is_synthetic": False,
+                    "output_dir": dataset.output_dir,
+                    "items": list(dataset.imported_items),
+                    "suggested_actions": list(dataset.suggested_actions),
+                    "warnings": list(dataset.warnings),
+                    "download_url": summary["download_url"],
+                    "manifest": manifest_dict,
+                },
+                200,
+            )
+        elif route.startswith("/api/synthetic-studio/"):
+            if self.server.preview and route in {"/api/synthetic-studio/provision", "/api/synthetic-studio/remove"}:
+                raise PermissionError("Controlled provisioning is disabled in demonstration mode.")
+            status, payload, ctype = synthetic_studio.handle_synthetic_studio_route(
+                "POST",
+                route,
+                body,
+                query=query,
+                output_root=wb.DATA / "synthetic_studio",
+                imports_root=wb.DATA / "synthetic_imports",
+                import_fn=scenario_engine.import_synthetic_bundle,
+            )
+            if isinstance(payload, (bytes, bytearray)):
+                self._send(bytes(payload), ctype, status)
+            else:
+                self._json(payload, status)
+        elif re.fullmatch(r"/api/library/items/([^/]+)/favorite", route):
+            item_key = unquote(route.split("/")[4])
+            fav_val = body.get("is_favorite") if "is_favorite" in body else None
+            self._json(library_service.set_favorite(item_key, is_favorite=fav_val))
+        elif re.fullmatch(r"/api/library/items/([^/]+)/notes", route):
+            item_key = unquote(route.split("/")[4])
+            notes_val = body.get("notes") if "notes" in body else None
+            tags_val = body.get("tags") if "tags" in body else None
+            self._json(library_service.save_notes(item_key, notes=notes_val, tags=tags_val))
+        elif route == "/api/library/collections":
+            self._json(library_service.create_collection(str(body.get("name") or "")), 201)
+        elif re.fullmatch(r"/api/library/collections/([^/]+)/items", route):
+            cid = unquote(route.split("/")[4])
+            self._json(library_service.add_item_to_collection(cid, str(body.get("item_key") or "")), 201)
+        elif route == "/api/library/ui-state":
+            self._json(library_service.update_ui_state(body))
+        elif farm_routes.handle_post(self, route, body):
+            return
         elif route == "/api/scenarios/unlink-blueprint":
             self._json(scenario_engine.unlink_blueprint_node(
                 body.get("scenario") or body,
@@ -1739,11 +2623,19 @@ class Handler(BaseHTTPRequestHandler):
                 entered_ids = list(raw_entered)
             else:
                 raise ValueError("entered_or_completed_node_ids must be a list of node ID strings.")
+            raw_fresh_sha = body.get("fresh_state_sha256")
+            if raw_fresh_sha is not None and not isinstance(raw_fresh_sha, str):
+                raise ValueError("fresh_state_sha256 must be a string when supplied.")
+            raw_epoch_id = body.get("device_epoch_id")
+            if raw_epoch_id is not None and not isinstance(raw_epoch_id, str):
+                raise ValueError("device_epoch_id must be a string when supplied.")
             res = scenario_engine.resume_mixed_plan(
                 parts[3],
                 str(body.get("node_id") or ""),
                 str(body.get("resume_token") or ""),
                 entered_or_completed_node_ids=entered_ids,
+                fresh_state_sha256=raw_fresh_sha,
+                device_epoch_id=raw_epoch_id,
             )
             self._json(res, 202)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/cancel"):
@@ -1831,6 +2723,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(farm_domain.log_activity(str(body.get("device_id") or ""), body), 201)
         elif route == "/api/journal/manual":
             self._json(journal_store.add_manual_entry(body), 201)
+        elif route == "/api/journal/capture-screenshot":
+            if not isinstance(body, dict):
+                raise ValueError("Provide a JSON object with device_id.")
+            raw_did = body.get("device_id")
+            if not isinstance(raw_did, str) or not raw_did.strip():
+                self._json({"error": "Provide a registered device_id."}, 400)
+                return
+            try:
+                att = journal_store.capture_phone_screenshot(raw_did.strip())
+            except journal_store.ScreenshotCaptureError as err:
+                self._json({"error": str(err)}, err.status_code)
+                return
+            self._json(att, 201)
         elif route == "/api/journal/query":
             self._json(journal_store.query_entries(body), 200)
         elif route == "/api/journal/bind-session":
@@ -1884,6 +2789,26 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(f"Journal export field '{name}' must be a list of strings.")
                 return val
 
+            def _opt_bool(val: object, default: bool = True) -> bool:
+                if val is None:
+                    return default
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, (int, str)):
+                    norm = str(val).strip().lower()
+                    if norm in {"1", "true", "yes"}:
+                        return True
+                    if norm in {"0", "false", "no"}:
+                        return False
+                raise ValueError("Journal export boolean filter fields must be true or false.")
+
+            def _opt_dict(val: object, name: str) -> dict | None:
+                if val is None:
+                    return None
+                if not isinstance(val, dict):
+                    raise ValueError(f"Journal export field '{name}' must be a JSON object.")
+                return val
+
             tz_raw = (
                 body.get("tz_name") if "tz_name" in body
                 else body.get("timezone") if "timezone" in body
@@ -1891,9 +2816,12 @@ class Handler(BaseHTTPRequestHandler):
             )
             from_raw = body.get("from_iso") if "from_iso" in body else body.get("from")
             to_raw = body.get("to_iso") if "to_iso" in body else body.get("to")
+            where_raw = body.get("where_clause") if "where_clause" in body else body.get("where")
             req_srun = _opt_str(body.get("scenario_run_id"))
             req_sruns = _opt_str_list(body.get("scenario_run_ids"), "scenario_run_ids")
             req_devs = _opt_str_list(body.get("device_ids"), "device_ids")
+            req_apps = _opt_str_list(body.get("app_ids"), "app_ids")
+            req_outcomes = _opt_str_list(body.get("outcomes"), "outcomes")
             req_formats = body.get("formats")
             fname, mime, data = export.export_journal_bundle(
                 scope=_opt_str(body.get("scope")),
@@ -1907,6 +2835,24 @@ class Handler(BaseHTTPRequestHandler):
                 entry_ids=body.get("entry_ids"),
                 from_iso=_opt_str(from_raw),
                 to_iso=_opt_str(to_raw),
+                search=_opt_str(body.get("search")),
+                where_clause=_opt_str(where_raw),
+                record_scope=_opt_str(body.get("record_scope")) or "effective_only",
+                outcome=_opt_str(body.get("outcome")),
+                outcomes=req_outcomes,
+                entry_kind=_opt_str(body.get("entry_kind")),
+                origin_class=_opt_str(body.get("origin_class")),
+                has_screenshot=_opt_bool(body.get("has_screenshot"), default=False),
+                include_system_audit=_opt_bool(body.get("include_system_audit"), default=True),
+                include_retracted=_opt_bool(body.get("include_retracted"), default=True),
+                include_archived_epochs=_opt_bool(body.get("include_archived_epochs"), default=True),
+                app_id=_opt_str(body.get("app_id")),
+                app_ids=req_apps,
+                triage=_opt_str(body.get("triage")),
+                col_filters=_opt_dict(body.get("col_filters"), "col_filters"),
+                active_filters=_opt_dict(body.get("active_filters"), "active_filters"),
+                sort_mode=_opt_str(body.get("sort_mode")) or "physical",
+                evidence_mode=_opt_str(body.get("evidence_mode")),
             )
             receipt = None
             if isinstance(req_formats, list) and any(
@@ -1959,6 +2905,175 @@ class Handler(BaseHTTPRequestHandler):
             self._send(wb_bytes,
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        filename=fname)
+        elif route == "/api/farm/devices/register":
+            self._json(farm_service.register_device(body), 201)
+        elif route == "/api/farm/devices/refresh":
+            probe_adb = (body.get("probe_adb", True) is not False) and not self.server.preview
+            create_snaps = body.get("create_snapshots", True) is not False
+            self._json(farm_service.refresh_inventory(probe_adb=probe_adb, create_snapshots=create_snaps))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/update", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.update_device(dev_id, body))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/operational-state", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.set_operational_state(
+                dev_id,
+                str(body.get("operational_state") or ""),
+                reason=str(body.get("reason") or ""),
+                actor=str(body.get("actor") or "practitioner"),
+            ))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/archive", route):
+            dev_id = unquote(route.split("/")[4])
+            archived_flag = body.get("archived", True) is not False
+            force_flag = body.get("force") is True
+            self._json(farm_service.archive_device(dev_id, archived=archived_flag, force=force_flag))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/snapshot", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.capture_snapshot(dev_id, reason=str(body.get("reason") or "manual")), 201)
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/check-profile", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(farm_service.evaluate_prep_profile(dev_id, str(body.get("profile_id") or "")))
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/accounts", route):
+            dev_id = unquote(route.split("/")[4])
+            record, created = farm_service.upsert_account_alias(dev_id, body)
+            self._json({"account": record, "created": created}, 201 if created else 200)
+        elif re.fullmatch(r"/api/farm/devices/([^/]+)/assign-role", route):
+            dev_id = unquote(route.split("/")[4])
+            self._json(
+                farm_service.assign_device_role(
+                    dev_id,
+                    str(body.get("role") or ""),
+                    scenario_id=str(body.get("scenario_id") or ""),
+                    actor=str(body.get("actor") or "practitioner"),
+                    replace=body.get("replace", True) is not False,
+                )
+            )
+        elif route == "/api/farm/appium/start":
+            if self.server.preview:
+                raise PermissionError("Managed Appium servers cannot be started in demonstration mode.")
+            raw_port = body.get("port")
+            port_val = None if raw_port in (None, "") else int(raw_port)
+            raw_wait = body.get("wait_ready_s")
+            wait_s = 0.0 if raw_wait in (None, "") else float(raw_wait)
+            self._json(
+                farm_service.start_managed_appium(
+                    port=port_val,
+                    device_id=str(body.get("device_id") or ""),
+                    use_drivers=str(body.get("use_drivers") or ""),
+                    wait_ready_s=wait_s,
+                ),
+                201,
+            )
+        elif route == "/api/farm/appium/stop":
+            raw_port = body.get("port")
+            if raw_port in (None, ""):
+                raise ValueError("Provide the managed Appium port to stop.")
+            self._json(farm_service.stop_managed_appium(int(raw_port)))
+        elif route == "/api/farm/leases/acquire":
+            ttl = body.get("ttl_seconds")
+            pref_port = body.get("preferred_port")
+            kwargs: dict = {}
+            if ttl not in (None, ""):
+                kwargs["ttl_seconds"] = int(ttl)
+            if pref_port not in (None, ""):
+                kwargs["preferred_port"] = int(pref_port)
+            self._json(
+                farm_service.acquire_lease(
+                    str(body.get("device_id") or ""),
+                    str(body.get("owner") or "practitioner"),
+                    **kwargs,
+                ),
+                201,
+            )
+        elif route == "/api/farm/leases/reap-stale":
+            self._json(farm_service.reap_stale_leases(now_iso=str(body.get("now_iso") or "")))
+        elif re.fullmatch(r"/api/farm/leases/([^/]+)/release", route):
+            lease_id = unquote(route.split("/")[4])
+            self._json(farm_service.release_lease(lease_id, reason=str(body.get("reason") or "released")))
+        elif route == "/api/farm/avds/create":
+            self._require_live("Create disposable AVD")
+            avd_home = wb.DATA / "farm-avds"
+            name = str(body.get("name") or "").strip()
+            system_image = str(body.get("system_image") or "").strip()
+            if not name or not system_image:
+                raise ValueError("Provide both an AVD name and a system image.")
+            kwargs = {}
+            if body.get("display_name"):
+                kwargs["display_name"] = str(body["display_name"]).strip()
+            if body.get("ram_mb") not in (None, ""):
+                kwargs["ram_mb"] = int(body["ram_mb"])
+            if body.get("cpu_cores") not in (None, ""):
+                kwargs["cpu_cores"] = int(body["cpu_cores"])
+            self._call_avd_manager("create_disposable_avd", name, system_image, avd_home, status=201, **kwargs)
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/start", route):
+            self._require_live("Start disposable AVD")
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            kwargs = {}
+            if body.get("port") not in (None, ""):
+                kwargs["port"] = int(body["port"])
+            if isinstance(body.get("headless"), bool):
+                kwargs["headless"] = body["headless"]
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            if self._call_avd_manager("start_avd", avd_name, avd_home, **kwargs):
+                farm_service.record_device_event(
+                    avd_name,
+                    "avd_started",
+                    summary=f"Started AVD '{avd_name}' from '{avd_home}'.",
+                    details={"avd_name": avd_name, "avd_home": str(avd_home), "port": kwargs.get("port")},
+                    allow_missing=True,
+                )
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/stop", route):
+            self._require_live("Stop disposable AVD")
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
+            verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
+            if verified_port is not None:
+                kwargs = {"avd_home": avd_home, "name": avd_name, "port": verified_port}
+                if self._call_avd_manager("stop_avd", **kwargs):
+                    farm_service.record_device_event(
+                        avd_name,
+                        "avd_stopped",
+                        summary=f"Stopped AVD '{avd_name}'.",
+                        details={"avd_name": avd_name, "avd_home": str(avd_home), "port": verified_port},
+                        allow_missing=True,
+                    )
+        elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
+            self._require_live("Manage AVD snapshot")
+            avd_name = unquote(route.split("/")[4])
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
+                raise ValueError("Invalid AVD name.")
+            action = str(body.get("action") or "save").strip().lower()
+            if action not in {"save", "restore"}:
+                raise ValueError("Unsupported snapshot action. Choose 'save' or 'restore'.")
+            snap_name = str(body.get("snapshot_name") or body.get("name") or "").strip()
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
+            verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
+            if verified_port is not None:
+                kwargs = {"port": verified_port, "avd_name": avd_name}
+                if action == "restore":
+                    if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
+                        farm_service.record_device_event(
+                            avd_name,
+                            "snapshot_restored",
+                            summary=f"Restored AVD snapshot '{snap_name}' on '{avd_name}'.",
+                            details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
+                            allow_missing=True,
+                        )
+                else:
+                    if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
+                        farm_service.record_device_event(
+                            avd_name,
+                            "snapshot_saved",
+                            summary=f"Saved AVD snapshot '{snap_name}' on '{avd_name}'.",
+                            details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
+                            allow_missing=True,
+                        )
         else:
             self._json({"error": "Action not found."}, 404)
 
@@ -1968,6 +3083,8 @@ def _prepare_native_startup(parser, args):
     if not native:
         if args.native_only:
             parser.error("Generate the verified public PUMA catalogue before starting the native installation.")
+        return False
+    if not args.native_only and not (wb.RESEARCH / "puma" / ".git").exists():
         return False
     from native_catalogue import build_register
     try:
@@ -2021,6 +3138,23 @@ def _port_error(error: OSError, port: int, preview: bool) -> str:
     return result
 
 
+def configure_device_provider(*, preview: bool = False, disable_farm_provider: bool = False) -> str:
+    """Register FarmDeviceProvider when Farm is enabled, or keep LocalAdbDeviceProvider for standalone mode."""
+    from puma_canvas import device_provider as dp
+    env_off = os.environ.get("PUMA_DISABLE_FARM_PROVIDER", "").strip().lower() in {"1", "true", "yes", "on"}
+    if preview or disable_farm_provider or env_off:
+        dp.reset_device_provider()
+        return "local_adb"
+    try:
+        from puma_canvas import farm_provider
+        farm_service.ensure_schema()
+        farm_provider.install_farm_provider(service=farm_service)
+        return "farm"
+    except Exception:
+        dp.reset_device_provider()
+        return "local_adb"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=None,
@@ -2029,6 +3163,8 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--preview", action="store_true", help="Run an isolated demo with physical execution disabled")
     parser.add_argument("--native-only", action="store_true", help="Require a verified public Native installation")
+    parser.add_argument("--standalone-provider", action="store_true",
+                        help="Use LocalAdbDeviceProvider instead of registering FarmDeviceProvider")
     args = parser.parse_args()
     if wb.CANVAS_RELEASE_STAGE == "offline_v1" and not args.preview:
         parser.error("This Canvas release is offline only. Use the Demo launcher. Physical execution is deferred.")
@@ -2096,6 +3232,11 @@ def main() -> None:
                 stack.callback(scheduled_stop.set)
         else:
             wb.setup()
+        active_provider = configure_device_provider(
+            preview=args.preview,
+            disable_farm_provider=args.standalone_provider,
+        )
+        server.active_provider = active_provider
         worker = None
         if not args.preview:
             worker = threading.Thread(target=wb.worker, name="puma-worker")

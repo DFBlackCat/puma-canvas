@@ -842,6 +842,49 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             "operational_fix": agg_op_fix,
         }
 
+    # Surface Farm compatibility readiness issues as non-blocking warnings when Farm is active.
+    compatibility_readiness: dict[str, Any] = {"checked_devices": 0, "issues": []}
+    if not bp_expand_failed:
+        try:
+            from puma_canvas import farm_service as _farm_svc
+            farm_ids = {row["id"] for row in _farm_svc.list_devices(include_archived=False)}
+            actions_by_device: dict[str, dict[str, list[str]]] = {}
+            for _node in eval_scn.get("nodes") or []:
+                if _node.get("kind") != "action":
+                    continue
+                _did = str(_node.get("device_id") or "").strip()
+                _aid = str(_node.get("app_id") or "").strip()
+                _act = str(_node.get("action_id") or "").strip()
+                if not _did or not _aid or _did not in farm_ids:
+                    continue
+                _bucket = actions_by_device.setdefault(_did, {}).setdefault(_aid, [])
+                if _act and _act not in _bucket:
+                    _bucket.append(_act)
+            for _did, _amap in sorted(actions_by_device.items()):
+                _compat_res = _farm_svc.get_compatibility_readiness_issues(
+                    _did, list(_amap.keys()), action_map=_amap,
+                )
+                compatibility_readiness["checked_devices"] += 1
+                for _iss in _compat_res.get("issues") or []:
+                    _tech = str(_iss.get("technical_details") or "")
+                    if "status=not_in_matrix" in _tech:
+                        continue
+                    _entry = {"device_id": _did, **_iss}
+                    compatibility_readiness["issues"].append(_entry)
+                    op_warnings.append({
+                        "node_id": "",
+                        "code": "compatibility_readiness",
+                        "device_id": _did,
+                        "app_id": _iss.get("app_id", ""),
+                        "compatibility_classification": _iss.get("classification", ""),
+                        "severity": _iss.get("severity", "warning"),
+                        "message": f"Farm compatibility ({_iss.get('app_id', '')}): {_iss.get('summary', '')}",
+                        "recommended_action": _iss.get("recommended_action", ""),
+                        "technical_details": _tech,
+                    })
+        except Exception:
+            compatibility_readiness = {"checked_devices": 0, "issues": []}
+
     if not bp_expand_failed:
         fp = scenario_fingerprint(eval_scn, devs=devs, defs=defs, resolved=exp_resolved, already_expanded=True)
     else:
@@ -989,8 +1032,10 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                 "devices": op_device_summaries,
                 "recorded_app_pins": recorded_app_pins,
                 "saved_app_versions": list(version_findings.values()),
+                "compatibility_readiness": compatibility_readiness,
             },
         },
+        "compatibility_readiness": compatibility_readiness,
         "execution_plan": waves,
         "run_review": _project_run_review(eval_scn, complete=not bp_expand_failed and not cycle_nodes),
         "node_issues": node_issues,

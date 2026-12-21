@@ -127,6 +127,20 @@ def render(manifest: dict, tz_name: str = "UTC") -> bytes:
                        (label, count), (f"Started · {tz_label}", started)]:
         out.append(f"<div><dt>{_text(key)}</dt><dd>{_text(value)}</dd></div>")
     out.append('</dl>')
+    syn_prov = run.get("synthetic_provenance") if isinstance(run.get("synthetic_provenance"), dict) else None
+    if syn_prov and syn_prov.get("is_synthetic") is True:
+        sp_bits = [
+            f"generator={syn_prov.get('generator') or 'unknown'}",
+            f"version={syn_prov.get('version')}" if syn_prov.get("version") else "",
+            f"seed={syn_prov.get('seed')}" if syn_prov.get("seed") is not None else "",
+            f"stage={syn_prov.get('provenance_stage') or 'generated'}",
+            f"manifest_sha256={syn_prov.get('manifest_sha256')}" if syn_prov.get("manifest_sha256") else "",
+        ]
+        out.append(
+            '<p class="note"><strong>SYNTHETIC PROVENANCE:</strong> '
+            + _text(" | ".join(b for b in sp_bits if b))
+            + " — distinctly synthetic; not organic or human-performed activity.</p>"
+        )
     if problems or integ["status"] != "verified":
         out.append('<p class="tag bad">Incomplete record. Check the exceptions before using these files.</p>')
         out.append('<ul>' + ''.join(f'<li>{_text(p)}</li>' for p in problems) + '</ul>')
@@ -232,7 +246,32 @@ def render(manifest: dict, tz_name: str = "UTC") -> bytes:
         out.append(f'<p><strong>{_text(cfg.get("node_id"))}</strong> · {_text(cfg.get("app_name"))} · '
                    f'{version_kind}: {_text(version)}<br>Catalogue revision: '
                    f'<code>{_text(cfg.get("integration_revision"))}</code></p>')
-    out.append('</details><details><summary>File checks at export</summary><ul>')
+    out.append('</details>')
+    dev_epochs = run.get("device_epochs") if isinstance(run.get("device_epochs"), dict) else {}
+    dev_snaps = run.get("device_snapshots") if isinstance(run.get("device_snapshots"), dict) else {}
+    if dev_epochs or dev_snaps:
+        out.append('<details><summary>Device epochs and environment snapshots</summary><ul>')
+        for did in sorted(set(dev_epochs.keys()) | set(dev_snaps.keys())):
+            ep = str(dev_epochs.get(did) or "")
+            snap = dev_snaps.get(did) if isinstance(dev_snaps.get(did), dict) else {}
+            bits = []
+            if ep:
+                bits.append(f"epoch=<code>{_text(ep)}</code>")
+            if snap.get("alias"):
+                bits.append(f"alias={_text(snap['alias'])}")
+            if snap.get("model"):
+                bits.append(f"model={_text(snap['model'])}")
+            if snap.get("android_version"):
+                bits.append(f"Android {_text(snap['android_version'])}")
+            if snap.get("timezone"):
+                bits.append(f"tz={_text(snap['timezone'])}")
+            if isinstance(snap.get("clock_offset_ms"), (int, float)) and not isinstance(snap.get("clock_offset_ms"), bool):
+                bits.append(f"offset={int(snap['clock_offset_ms'])}ms")
+            if snap.get("captured_at"):
+                bits.append(f"captured={_text(snap['captured_at'])}")
+            out.append(f"<li><code>{_text(did)}</code>" + (" · " + " | ".join(bits) if bits else "") + "</li>")
+        out.append('</ul></details>')
+    out.append('<details><summary>File checks at export</summary><ul>')
     for item in integ["items"]:
         out.append(f'<li>{_file_link(item)} · {_text(item["status"])} · '
                    f'<code>{_text(item.get("actual_sha256"), "No digest")}</code></li>')

@@ -3150,13 +3150,24 @@ fieldset.ic-field > legend {
 
 .ic-bp-lib-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   padding: 8px 12px;
   border-top: 1px solid var(--ic-border);
   background: var(--ic-bg);
   flex: 0 0 auto;
+}
+
+.ic-bp-lib-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ic-bp-lib-footer #bp-lib-summary {
+  white-space: nowrap;
 }
 
 .ic-bp-new-book-btn {
@@ -8031,4 +8042,281 @@ ul.ic-quick-run-checklist,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ==========================================================================
+   Unified Appearance Preference (Light / Dark / Auto) — Build & Journal
+   Specificity beats bare :root rules in concept-shell.css regardless of OS
+   prefers-color-scheme. Colour tokens only: zero layout shift.
+   ========================================================================== */
+:root[data-theme="light"],
+#app[data-theme="light"] {
+  color-scheme: light;
+
+  --ic-bg: #ffffff;
+  --ic-surface-subtle: #fafafa;
+  --ic-surface-muted: #f4f4f5;
+  --ic-surface-tint: #f8fafc;
+  --ic-ink: #09090b;
+  --ic-text: #18181b;
+  --ic-text-secondary: #3f3f46;
+  --ic-text-muted: #52525b;
+  --ic-text-subtle: #586373;
+  --ic-pressed: #27272a;
+  --ic-border: #e4e4e7;
+  --ic-border-strong: #d4d4d8;
+  --ic-border-control: #94a3b8;
+  --ic-accent: #1d4ed8;
+  --ic-accent-ink: #1d4ed8;
+  --ic-info-wash: #eff6ff;
+  --ic-info-tint: #dbeafe;
+  --ic-info-border: #bfdbfe;
+  --ic-good: #13813f;
+  --ic-good-ink: #166534;
+  --ic-good-wash: #f0fdf4;
+  --ic-good-tint: #dcfce7;
+  --ic-good-border: #bbf7d0;
+  --ic-warn: #ea580c;
+  --ic-warn-ink: #c2410c;
+  --ic-warn-wash: #fff7ed;
+  --ic-warn-tint: #ffedd5;
+  --ic-warn-border: #fdba74;
+  --ic-bad: #b91c1c;
+  --ic-bad-ink: #991b1b;
+  --ic-bad-wash: #fef2f2;
+  --ic-bad-tint: #fee2e2;
+  --ic-bad-border: #fecaca;
+  --ic-verified-ink: #0f766e;
+  --ic-verified-wash: #ccfbf1;
+  --ic-verified-border: #5eead4;
+  --ic-returned-ink: #075985;
+  --ic-returned-tint: #e0f2fe;
+  --ic-returned-border: #bae6fd;
+  --ic-group-ink: #5b21b6;
+  --ic-group-tint: #f5f3ff;
+  --ic-group-border: #ddd6fe;
+  --ic-float: rgba(255, 255, 255, 0.96);
+
+  --studio-shell: #fafcff;
+  --studio-board: #eef4fa;
+  --studio-card: #ffffff;
+  --studio-dots: #bbcde0;
+  --studio-line: #cbd8e7;
+  --studio-card-line: #a6bdd2;
+  --studio-raise: #e7f0f9;
+  --studio-primary: #205079;
+  --studio-primary-hover: #164064;
+  --studio-on: #ffffff;
+  --studio-focus: #204e79;
+  --studio-shadow: 0 14px 35px #21456929, 0 3px 9px #21456912;
+}
+
+:root[data-theme="dark"],
+#app[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ic-bg: #151d2a;
+  --ic-surface-subtle: #182232;
+  --ic-surface-muted: #212e42;
+  --ic-surface-tint: #1b2638;
+  --ic-ink: #f8fbff;
+  --ic-text: #eef4fc;
+  --ic-text-secondary: #d5e0ee;
+  --ic-text-muted: #b0c2d8;
+  --ic-text-subtle: #a3b6ce;
+  --ic-pressed: #dbe7f4;
+  --ic-border: #2f3e54;
+  --ic-border-strong: #445772;
+  --ic-border-control: #7d93b0;
+  --ic-accent: #7cb6ff;
+  --ic-accent-ink: #9bc8ff;
+  --ic-info-wash: #142b46;
+  --ic-info-tint: #1b395e;
+  --ic-info-border: #386393;
+  --ic-good: #69de9b;
+  --ic-good-ink: #92e4af;
+  --ic-good-wash: #142d26;
+  --ic-good-tint: #1c392e;
+  --ic-good-border: #337151;
+  --ic-warn: #fb923c;
+  --ic-warn-ink: #fdba74;
+  --ic-warn-wash: #331f10;
+  --ic-warn-tint: #472913;
+  --ic-warn-border: #9a3412;
+  --ic-bad: #ff9ba1;
+  --ic-bad-ink: #ffafb6;
+  --ic-bad-wash: #351b26;
+  --ic-bad-tint: #492634;
+  --ic-bad-border: #96455b;
+  --ic-verified-ink: #69dccd;
+  --ic-verified-wash: #123f43;
+  --ic-verified-border: #1b6e70;
+  --ic-returned-ink: #8bd5ff;
+  --ic-returned-tint: #133a52;
+  --ic-returned-border: #226892;
+  --ic-group-ink: #d5bcff;
+  --ic-group-tint: #30284a;
+  --ic-group-border: #684f9d;
+  --ic-float: rgba(21, 29, 42, 0.98);
+
+  --studio-shell: #131b28;
+  --studio-board: #0f1623;
+  --studio-card: #182130;
+  --studio-dots: #364963;
+  --studio-line: #31425a;
+  --studio-card-line: #4d6484;
+  --studio-raise: #203047;
+  --studio-primary: #93c5fd;
+  --studio-primary-hover: #bfdbfe;
+  --studio-on: #0f1c30;
+  --studio-focus: #b9d7ff;
+  --studio-shadow: 0 16px 46px rgba(0, 0, 0, 0.48), 0 2px 7px rgba(0, 0, 0, 0.28);
+}
+
+#app[data-theme="light"] .ic-chip [data-plat-icon="platform.ios"] img {
+  filter: none;
+}
+
+#app[data-theme="light"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
+  filter: invert(1);
+}
+
+#app[data-theme="dark"] .ic-chip [data-plat-icon="platform.ios"] img {
+  filter: invert(1);
+}
+
+#app[data-theme="dark"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
+  filter: none;
+}
+
+#app[data-theme="dark"] .ic-masthead {
+  background: var(--studio-board);
+  border-bottom-color: var(--studio-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-top-controls,
+#app[data-theme="dark"] .ic-inventory {
+  background: var(--studio-shell);
+  border-color: var(--studio-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-canvas {
+  background-color: var(--studio-board);
+  background-image: radial-gradient(var(--studio-dots) 1.2px, transparent 1.2px);
+}
+
+#app[data-theme="light"] .ic-canvas {
+  background-color: var(--studio-board);
+  background-image: radial-gradient(var(--studio-dots) 1.2px, transparent 1.2px);
+}
+
+#app[data-theme="dark"] .ic-node {
+  background-color: var(--studio-card);
+  border-top-color: var(--studio-card-line);
+  border-right-color: var(--studio-card-line);
+  border-bottom-color: var(--studio-card-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-bottom-controls {
+  background: var(--ic-float);
+  border-color: var(--studio-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-corner-brand {
+  border-radius: 10px;
+}
+
+#app[data-theme="dark"] .ic-app-icon {
+  background: transparent;
+}
+
+#app[data-theme="dark"] .ic-popover,
+#app[data-theme="dark"] .ic-device-popover,
+#app[data-theme="dark"] .ic-dialog,
+#app[data-theme="dark"] dialog,
+:root[data-theme="dark"] dialog.ic-dialog {
+  background: var(--studio-card);
+  border-color: var(--studio-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-dialog-head,
+:root[data-theme="dark"] dialog.ic-dialog .ic-dialog-head {
+  background: var(--studio-shell);
+  border-bottom-color: var(--studio-line);
+  color: var(--ic-text);
+}
+
+#app[data-theme="dark"] .ic-dialog::backdrop,
+:root[data-theme="dark"] dialog.ic-dialog::backdrop {
+  background: rgba(6, 10, 18, 0.64);
+}
+
+#app[data-theme="light"] .ic-dialog::backdrop,
+:root[data-theme="light"] dialog.ic-dialog::backdrop {
+  background: rgba(12, 24, 42, 0.42);
+}
+
+:root[data-theme="dark"] .ic-layer-card,
+:root[data-theme="dark"] .ic-settings-tab,
+:root[data-theme="dark"] .ic-inv-search,
+:root[data-theme="dark"] .ic-dialog input:not([type="checkbox"]):not([type="radio"]),
+:root[data-theme="dark"] .ic-dialog select,
+:root[data-theme="dark"] .ic-dialog textarea,
+#app[data-theme="dark"] .ic-layer-card,
+#app[data-theme="dark"] .ic-settings-tab,
+#app[data-theme="dark"] .ic-inv-search,
+#app[data-theme="dark"] .ic-dialog input:not([type="checkbox"]):not([type="radio"]),
+#app[data-theme="dark"] .ic-dialog select,
+#app[data-theme="dark"] .ic-dialog textarea {
+  background: var(--ic-surface-subtle);
+  border-color: var(--ic-border-strong);
+  color: var(--ic-text);
+}
+
+:root[data-theme="dark"] .ic-settings-tab[aria-selected="true"],
+#app[data-theme="dark"] .ic-settings-tab[aria-selected="true"] {
+  background: var(--studio-raise);
+  border-color: var(--studio-primary);
+  color: var(--ic-ink);
+}
+
+#app[data-theme="dark"] .ic-title-input {
+  color: var(--ic-ink);
+}
+
+#app[data-theme="dark"] .ic-marquee-box {
+  background: color-mix(in srgb, var(--ic-accent, #7cb6ff) 18%, transparent);
+}
+
+#app[data-theme="light"] .ic-marquee-box {
+  background: rgba(37, 99, 235, 0.10);
+}
+
+#app[data-board-skin="blueprint"][data-theme="light"] {
+  --cb-board: #edf3fa;
+  --cb-card: #ffffff;
+  --cb-hover: #eaf1fa;
+  --cb-line: #98abc8;
+  --cb-ink: #142640;
+  --cb-dim: #405573;
+  --cb-accent: #136482;
+  --cb-focus: #a43905;
+  --cb-dots: rgba(42, 85, 123, 0.22);
+}
+
+#app[data-board-skin="blueprint"][data-theme="dark"] {
+  --cb-board: #111725;
+  --cb-card: #1b283d;
+  --cb-hover: #22314a;
+  --cb-line: #445773;
+  --cb-ink: #f3f7fe;
+  --cb-dim: #b8c8dc;
+  --cb-accent: #64daf2;
+  --cb-focus: #ffcb80;
+  --cb-dots: rgba(152, 187, 220, 0.17);
 }

@@ -161,6 +161,8 @@ const IGNORED_PARAM_KEYS = new Set([
   "failure_reason",
   "stderr",
   "exception",
+  "device_snapshot",
+  "retrospective",
 ]);
 
 function fallbackEsc(value) {
@@ -298,7 +300,8 @@ function summarizeParams(params) {
     const valStr = formatRichParamValue(params[key], 56);
     if (!valStr) continue;
     seen.add(key);
-    parts.push(`${formatParamKey(key)}: ${valStr}`);
+    const label = formatParamKey(key);
+    parts.push({ key: label, value: valStr, full: `${label}: ${String(params[key] ?? "").replace(/\s+/g, " ").trim()}` });
     if (parts.length >= 4) return parts;
   }
   for (const [rawKey, rawVal] of Object.entries(params)) {
@@ -306,10 +309,43 @@ function summarizeParams(params) {
     if (seen.has(rawKey) || IGNORED_PARAM_KEYS.has(low)) continue;
     const valStr = formatRichParamValue(rawVal, 48);
     if (!valStr) continue;
-    parts.push(`${formatParamKey(rawKey)}: ${valStr}`);
+    const label = formatParamKey(rawKey);
+    parts.push({ key: label, value: valStr, full: `${label}: ${String(rawVal ?? "").replace(/\s+/g, " ").trim()}` });
     if (parts.length >= 4) break;
   }
   return parts;
+}
+
+function resolveRunStepMeta(entry) {
+  const entryKind = String(entry?.entry_kind || "").trim().toLowerCase();
+  const runId = String(entry?.scenario_run_id || entry?.run_id || "").trim();
+  const scenarioId = String(entry?.scenario_id || "").trim();
+  const stepId = String(entry?.node_id || entry?.step_id || "").trim();
+  const scenarioName = String(entry?.scenario_name || "").trim();
+  const isAutomated = Boolean(runId && entryKind !== "manual_activity" && entryKind !== "lifecycle_event");
+  if (!isAutomated) {
+    return { isAutomated: false, runId: "", scenarioId: "", stepId: "", label: "Manual", title: "Recorded manually" };
+  }
+  const explicitStepNum = Number(entry?.step_number);
+  let label = "";
+  if (Number.isFinite(explicitStepNum) && explicitStepNum > 0) {
+    label = `Step ${Math.trunc(explicitStepNum)} · Run`;
+  } else if (stepId) {
+    const m = stepId.match(/(?:^|[_-])(?:step|s|n|node)[_-]?(\d+)$/i);
+    if (m) {
+      label = `Step ${Number(m[1])} · Run`;
+    } else {
+      label = "Step · Run";
+    }
+  } else {
+    label = "View run";
+  }
+  const title = [
+    scenarioName || runId,
+    stepId ? `Step ${stepId}` : "",
+    "Open in Canvas",
+  ].filter(Boolean).join(" · ");
+  return { isAutomated: true, runId, scenarioId, stepId, label, title };
 }
 
 export function buildActivityContentSummary(params, maxLen = 96) {
@@ -363,21 +399,26 @@ function orderRowCols(cols, columnOrder) {
   if (!colList.length) return [];
 
   const byId = new Map();
+  const inspectCols = [];
   const rest = [];
   for (const col of colList) {
+    if (col.id === "inspect") {
+      if (!inspectCols.length) inspectCols.push(col);
+      continue;
+    }
     if (!byId.has(col.id)) {
       byId.set(col.id, col);
       rest.push(col);
     }
   }
 
-  if (!Array.isArray(columnOrder) || !columnOrder.length) return rest;
+  if (!Array.isArray(columnOrder) || !columnOrder.length) return [...rest, ...inspectCols];
 
   const ordered = [];
   const used = new Set();
   for (const rawId of columnOrder) {
     const id = String(rawId || "").trim();
-    if (!id || id === "chk") continue;
+    if (!id || id === "chk" || id === "inspect") continue;
     if (id === "phone_app") {
       const phoneKey = byId.has("phone") ? "phone" : (byId.has("device") ? "device" : "");
       if (phoneKey && !used.has(phoneKey)) {
@@ -407,7 +448,7 @@ function orderRowCols(cols, columnOrder) {
   for (const col of rest) {
     if (!used.has(col.id)) ordered.push(col);
   }
-  return ordered;
+  return [...ordered, ...inspectCols];
 }
 
 function resolveVerdictOptions(customOptions) {
@@ -712,8 +753,11 @@ function buildActivityCellHtml(entry, {
   retracted,
   retractionReason,
 }) {
+  const retroPill = entry?.retrospective
+    ? '<span class="ov-pill is-warn" title="Retrospective manual entry — Occurred at differs from Recorded at">Retrospective</span>'
+    : "";
   if (density === "clean") {
-    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span></div>`;
+    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span>${retroPill}</div>`;
     if (errMsg) {
       return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(errMsg)}">Error: ${esc(truncateText(errMsg, 84))}</span></div>`;
     }
@@ -735,7 +779,7 @@ function buildActivityCellHtml(entry, {
   const runPill = entry?.scenario_run_id
     ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run: ${esc(entry.scenario_name || entry.scenario_run_id)}">${esc(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12))}</button>`
     : "";
-  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${sessionPill}${runPill}</div>`;
+  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${retroPill}${sessionPill}${runPill}</div>`;
 
   if (density === "compact") {
     return line1;
@@ -743,16 +787,17 @@ function buildActivityCellHtml(entry, {
 
   if (density === "technical") {
     const chips = [
-      `<span class="ov-tech-chip">${esc(dispId)}</span>`,
+      `<span class="ov-tech-chip" title="Entry ID: ${esc(dispId)}">${esc(dispId)}</span>`,
       `<span class="ov-tech-chip is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>`,
     ];
     if (entry?.exit_code !== null && entry?.exit_code !== undefined && entry?.exit_code !== "") {
       const exitNum = Number(entry.exit_code);
       const exitTone = Number.isFinite(exitNum) && exitNum !== 0 ? " is-bad" : "";
-      chips.push(`<span class="ov-tech-chip${exitTone}">exit ${esc(entry.exit_code)}</span>`);
+      chips.push(`<span class="ov-tech-chip${exitTone}" title="Process exit code: ${esc(entry.exit_code)}">exit ${esc(entry.exit_code)}</span>`);
     }
     if (entry?.action_id) {
-      chips.push(`<span class="ov-tech-chip" title="Action ID">${esc(entry.action_id)}</span>`);
+      const friendlyAct = String(entry.action_id).trim();
+      chips.push(`<span class="ov-tech-chip" title="Action ID: ${esc(friendlyAct)}">${esc(truncateText(friendlyAct, 28))}</span>`);
     }
     const ledgerHash = String(entry?.ledger_hash || entry?.entry_hash || "").trim();
     if (ledgerHash) {
@@ -766,7 +811,7 @@ function buildActivityCellHtml(entry, {
 
   // Default: detailed 2-line narrative context
   const subParts = summarizeParams(params).map(
-    (item) => `<span class="ov-activity-param">${esc(item)}</span>`,
+    (item) => `<span class="ov-activity-param" title="${esc(item.full)}"><span class="ov-activity-param-key">${esc(item.key)}:</span> ${esc(item.value)}</span>`,
   );
   if (errMsg) {
     subParts.push(`<span class="ov-activity-err" title="${esc(errMsg)}">error: ${esc(truncateText(errMsg, 84))}</span>`);
@@ -775,7 +820,7 @@ function buildActivityCellHtml(entry, {
   }
 
   if (!subParts.length) return line1;
-  return `${line1}<div class="ov-activity-sub">${subParts.join('<span class="ov-sep" aria-hidden="true">·</span>')}</div>`;
+  return `${line1}<div class="ov-activity-sub">${subParts.join("")}</div>`;
 }
 
 export function renderEntryRow(entry, ctx = {}) {
@@ -839,6 +884,9 @@ export function renderEntryRow(entry, ctx = {}) {
   const platformIconHtml = renderPlatformBadge(entry, ctx.platformLogo);
   const clockOffsetHtml = buildClockOffsetBadge(entry, esc);
   const columnWidths = ctx.columnWidths;
+  const pinnedMeta = ctx.pinnedMeta && ctx.pinnedMeta.pinnedSet
+    ? ctx.pinnedMeta
+    : { pinnedSet: new Set(), leftById: {}, lastPinnedId: "" };
 
   const origin = typeof ctx.originChipInfo === "function"
     ? ctx.originChipInfo(entry)
@@ -846,36 +894,54 @@ export function renderEntryRow(entry, ctx = {}) {
   const st = typeof ctx.statePillInfo === "function"
     ? ctx.statePillInfo(entry)
     : fallbackStatePill(entry, retracted, po);
+  const runStepMeta = resolveRunStepMeta(entry);
+  const evRefs = Array.isArray(entry?.evidence_refs) ? entry.evidence_refs : [];
+
+  const cellMetaAttrs = (colId, cellVal) => {
+    const isPinned = pinnedMeta.pinnedSet.has(colId);
+    const isPinnedLast = pinnedMeta.lastPinnedId === colId;
+    return {
+      pinnedCls: `${isPinned ? " is-pinned-col" : ""}${isPinnedLast ? " is-pinned-last" : ""}`,
+      styleAttr: isPinned ? ` style="left:${pinnedMeta.leftById[colId] ?? 0}px;"` : "",
+      dataAttrs: `data-ov-col="${esc(colId)}" data-col-id="${esc(colId)}" data-cell-val="${esc(cellVal ?? "")}"`,
+    };
+  };
 
   const cells = cols.map((col) => {
     const explicitWidth = lookupColumnWidth(columnWidths, col.id);
     const resizedCls = explicitWidth ? " is-col-resized" : "";
-    const resizedStyle = explicitWidth ? ` style="max-width:none;"` : "";
     switch (col.id) {
-      case "id":
-        return `<td role="gridcell" class="is-${esc(col.id)} is-mono${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
+      case "id": {
+        const m = cellMetaAttrs(col.id, dispId);
+        return `<td role="gridcell" class="is-${esc(col.id)} is-mono${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
+      }
 
       case "ts":
       case "timestamp": {
         const rawTs = entry?.started_at || entry?.recorded_at;
         const { dateStr, timeStr } = formatDateTimeClean(rawTs, tsStr, tz);
         const timeTitle = [tsStr, dateStr, timeStr].filter(Boolean).join(" · ") || String(rawTs || "");
+        const m = cellMetaAttrs(col.id, rawTs || timeStr);
         if (density === "clean") {
           const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
           const durHtml = durStr ? `<span class="ov-ts-sub">${esc(durStr)}</span>` : "";
-          return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(timeTitle)}"${resizedStyle}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
+          return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
         }
         const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
-        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(timeTitle)}"${resizedStyle}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
       }
 
       case "phone":
-      case "device":
-        if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-muted-cell">—</span></td>`;
-        return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(devLabel)}"${resizedStyle}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
+      case "device": {
+        const m = cellMetaAttrs(col.id, devLabel);
+        if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-muted-cell">—</span></td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(devLabel)}"${m.styleAttr}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
+      }
 
-      case "app":
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(appLabel)}"${resizedStyle}><span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span>${appLabel ? `<span class="ov-app-label">${esc(appLabel)}</span>` : '<span class="ov-muted-cell">—</span>'}</span></td>`;
+      case "app": {
+        const m = cellMetaAttrs(col.id, appLabel);
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(appLabel)}"${m.styleAttr}>${appLabel ? `<span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>` : '<span class="ov-muted-cell">—</span>'}</td>`;
+      }
 
       case "phone_app": {
         const phoneLine = devLabel
@@ -885,11 +951,13 @@ export function renderEntryRow(entry, ctx = {}) {
           ? `<span class="ov-clean-app"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>`
           : "";
         const combinedTitle = [devLabel, hideAppInCombined ? "" : appLabel].filter(Boolean).join(" · ");
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}" title="${esc(combinedTitle)}"${resizedStyle}><div class="ov-clean-phone-app">${phoneLine}${appLine}</div></td>`;
+        const m = cellMetaAttrs(col.id, combinedTitle);
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(combinedTitle)}"${m.styleAttr}><div class="ov-clean-phone-app">${phoneLine}${appLine}</div></td>`;
       }
 
-      case "activity":
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${buildActivityCellHtml(entry, {
+      case "activity": {
+        const m = cellMetaAttrs(col.id, plainLabel(activityTitle));
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${buildActivityCellHtml(entry, {
           esc,
           density,
           origin,
@@ -903,27 +971,43 @@ export function renderEntryRow(entry, ctx = {}) {
           retracted,
           retractionReason,
         })}</td>`;
+      }
+
+      case "run_step": {
+        const m = cellMetaAttrs(col.id, runStepMeta.label);
+        const body = runStepMeta.isAutomated
+          ? `<button type="button" class="ov-run-step-link" data-ov-action="jump-canvas-step" data-run-id="${esc(runStepMeta.runId)}" data-scenario-id="${esc(runStepMeta.scenarioId)}" data-step-id="${esc(runStepMeta.stepId)}" title="${esc(runStepMeta.title)}">${esc(runStepMeta.label)}</button>`
+          : `<span class="ov-muted-cell ov-run-step-manual" title="${esc(runStepMeta.title)}">Manual</span>`;
+        return `<td role="gridcell" class="is-run_step${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(runStepMeta.title)}"${m.styleAttr}>${body}</td>`;
+      }
 
       case "state":
       case "execution": {
         const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
         const stTitle = st?.title ? ` title="${esc(st.title)}"` : "";
-        return `<td role="gridcell" class="${stateCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-pill is-${esc(st.tone)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
+        const m = cellMetaAttrs(col.id, plainLabel(st.label));
+        return `<td role="gridcell" class="${stateCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-pill is-${esc(st.tone)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
       }
 
-      case "relations":
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${renderRelationLinks(entry, {
+      case "relations": {
+        const relCount = Array.isArray(entry?.derived_relations) ? entry.derived_relations.length : 0;
+        const m = cellMetaAttrs(col.id, relCount ? String(relCount) : "");
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${renderRelationLinks(entry, {
           esc,
           entriesById: ctx.entriesById,
           deviceLabelById: ctx.deviceLabelById,
         })}</td>`;
+      }
 
-      case "evidence":
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${density === "clean" ? renderCleanEvidenceChip(entry, { esc }) : renderEvidenceIcons(entry, { esc })}</td>`;
+      case "evidence": {
+        const m = cellMetaAttrs(col.id, evRefs.length ? String(evRefs.length) : "");
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${density === "clean" ? renderCleanEvidenceChip(entry, { esc }) : renderEvidenceIcons(entry, { esc })}</td>`;
+      }
 
       case "review":
       case "verdict": {
         const reviewCls = col.id === "review" ? "is-review" : `is-${esc(col.id)} is-review`;
+        const m = cellMetaAttrs(col.id, po);
         const optsHtml = verdictOptions.map((opt) => {
           const optKey = normalizeVerdictKey(opt.key ?? opt.value);
           const optLabel = opt.label ?? optKey;
@@ -938,19 +1022,33 @@ export function renderEntryRow(entry, ctx = {}) {
             : st;
           const execTitle = cleanExecPill?.title ? ` title="${esc(cleanExecPill.title)}"` : "";
           const execChipHtml = `<span class="ov-pill ov-clean-exec-pill is-${esc(cleanExecPill.tone)}"${execTitle}>${esc(plainLabel(cleanExecPill.label))}</span>`;
-          return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}</div></td>`;
+          return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}</div></td>`;
         }
-        return `<td role="gridcell" class="${reviewCls}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}>${wrapHtml}</td>`;
+        return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${wrapHtml}</td>`;
       }
 
       case "notes": {
         const notesWidened = Boolean(explicitWidth && explicitWidth >= 240);
         const notesCls = `is-${esc(col.id)} ov-notes-cell${notesWidened ? " is-widened" : ""}${resizedCls}`;
-        return `<td role="gridcell" class="${notesCls}" data-ov-col="${esc(col.id)}" title="${esc(note)}"${resizedStyle}>${note ? `<div class="ov-notes-text">${esc(note)}</div>` : '<span class="ov-muted-cell">—</span>'}</td>`;
+        const m = cellMetaAttrs(col.id, note);
+        const editBtn = retracted
+          ? ""
+          : `<button type="button" class="ov-notes-edit-btn" data-ov-edit-note="${esc(entry.id)}" aria-label="Edit notes for ${esc(dispId)}" title="Edit notes (or double-click)">${PENCIL_ICON_SVG}</button>`;
+        const noteBody = note
+          ? `<div class="ov-notes-text">${esc(note)}</div>`
+          : '<span class="ov-muted-cell">—</span>';
+        return `<td role="gridcell" class="${notesCls}${m.pinnedCls}" ${m.dataAttrs} data-ov-notes-entry="${esc(entry.id)}" title="${esc(note || (retracted ? "" : "Double-click to edit notes"))}"${m.styleAttr}><div class="ov-notes-wrap">${noteBody}${editBtn}</div></td>`;
       }
 
-      default:
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}" data-ov-col="${esc(col.id)}"${resizedStyle}><span class="ov-muted-cell">—</span></td>`;
+      case "inspect": {
+        const m = cellMetaAttrs(col.id, "");
+        return `<td role="gridcell" class="is-inspect${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><button type="button" class="ov-row-inspect-btn" data-ov-action="inspect-row" data-entry-id="${esc(entry.id)}" aria-label="Inspect ${esc(dispId)}" title="Inspect screenshots, logs, provenance, and verdict">Inspect</button></td>`;
+      }
+
+      default: {
+        const m = cellMetaAttrs(col.id, "");
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-muted-cell">—</span></td>`;
+      }
     }
   }).join("");
 
@@ -962,6 +1060,9 @@ export function renderEntryRow(entry, ctx = {}) {
     retracted ? "is-retracted" : "",
     hasSkew ? "is-has-skew" : "",
   ].filter(Boolean).join(" ");
+  const chkPinned = pinnedMeta.pinnedSet.has("chk");
+  const chkCls = ["is-chk", chkPinned ? "is-pinned-col" : "", pinnedMeta.lastPinnedId === "chk" ? "is-pinned-last" : ""].filter(Boolean).join(" ");
+  const chkStyle = chkPinned ? ` style="left:${pinnedMeta.leftById.chk ?? 0}px;"` : "";
 
-  return `<tr class="${rowClasses}" role="row" aria-rowindex="${rowIndex}" aria-selected="${selected ? "true" : "false"}" tabindex="${focused ? "0" : "-1"}" data-ov-row="${esc(entry.id)}"><td role="gridcell" class="is-chk"><input type="checkbox" data-ov-chk="${esc(entry.id)}" aria-label="Select ${esc(dispId)}"${selected ? " checked" : ""}></td>${cells}</tr>`;
+  return `<tr class="${rowClasses}" role="row" aria-rowindex="${rowIndex}" aria-selected="${selected ? "true" : "false"}" tabindex="${focused ? "0" : "-1"}" data-ov-row="${esc(entry.id)}"><td role="gridcell" class="${chkCls}" data-ov-col="chk" data-col-id="chk" data-cell-val=""${chkStyle}><input type="checkbox" data-ov-chk="${esc(entry.id)}" aria-label="Select ${esc(dispId)}"${selected ? " checked" : ""}></td>${cells}</tr>`;
 }

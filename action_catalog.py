@@ -4,6 +4,7 @@ import ast
 import importlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -191,8 +192,40 @@ def _repo_head(repo: Path) -> str:
         return ""
 
 
+_PROJECT_ROOT = Path(__file__).resolve().parent
+_REGISTER_REL = Path("docs") / "puma_app_capabilities.json"
+
+
+def resolve_capability_register(research: Path | None = None) -> Path:
+    """Resolve docs/puma_app_capabilities.json in priority order.
+
+    1. Explicit ``research`` argument (when supplied and containing the file).
+    2. ``PUMA_RESEARCH_ROOT`` environment variable (when set and containing the file).
+    3. Installed sibling layout ``PROJECT.parent / "docs" / "puma_app_capabilities.json"``.
+    4. Repo-bundled ``PROJECT / "docs" / "puma_app_capabilities.json"``.
+    """
+    candidates: list[Path] = []
+    if research is not None:
+        candidates.append(Path(research) / _REGISTER_REL)
+    env_raw = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
+    if env_raw:
+        env_path = Path(env_raw) / _REGISTER_REL
+        if env_path not in candidates:
+            candidates.append(env_path)
+    sibling_path = _PROJECT_ROOT.parent / _REGISTER_REL
+    if sibling_path not in candidates:
+        candidates.append(sibling_path)
+    bundled_path = _PROJECT_ROOT / _REGISTER_REL
+    if bundled_path not in candidates:
+        candidates.append(bundled_path)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0] if candidates else bundled_path
+
+
 def native_distribution(research: Path) -> dict:
-    register = Path(research) / "docs" / "puma_app_capabilities.json"
+    register = resolve_capability_register(research)
     if not register.is_file():
         return {}
     return json.loads(register.read_text(encoding="utf-8-sig")).get("native_distribution") or {}
@@ -204,11 +237,18 @@ def catalog_cache_key(research: Path) -> tuple:
     The puma HEAD commit is included so local iOS sources invalidate the cache
     even when the Android capability register is unchanged.
     """
-    register = Path(research) / "docs" / "puma_app_capabilities.json"
+    register = resolve_capability_register(research)
     mtime = register.stat().st_mtime if register.is_file() else 0.0
     bundles = _bundles_root_str()
     bundle_mtime = Path(bundles).stat().st_mtime_ns if bundles and Path(bundles).is_dir() else 0
-    return (str(Path(research).resolve()), mtime, bundles, bundle_mtime, _repo_head(Path(research) / "puma"))
+    return (
+        str(Path(research).resolve()),
+        str(register.resolve()),
+        mtime,
+        bundles,
+        bundle_mtime,
+        _repo_head(Path(research) / "puma"),
+    )
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -423,7 +463,7 @@ def _extract_class_actions(repo: Path, commit: str, path: str, class_name: str,
 
 def definitions(research: Path) -> dict[str, dict]:
     """Return resolved Android and local iOS action definitions keyed by app ID."""
-    register = research / "docs" / "puma_app_capabilities.json"
+    register = resolve_capability_register(research)
     if not register.is_file():
         return {}
     cache_key = catalog_cache_key(research)
@@ -431,10 +471,15 @@ def definitions(research: Path) -> dict[str, dict]:
         if cache_key in _DEF_CACHE:
             return _DEF_CACHE[cache_key]
 
-    repo = research / "puma"
+    repo = Path(research) / "puma"
+    explicit_register = (Path(research) / _REGISTER_REL).is_file()
     refs, files, apps = {}, {}, {}
     raw = json.loads(register.read_text(encoding="utf-8-sig"))
     native = raw.get("native_distribution") or {}
+    if native and not (repo / ".git").exists() and (
+        not explicit_register or Path(research).resolve() == _PROJECT_ROOT.resolve()
+    ):
+        return {}
     for row in raw["applications"]:
         if native and not row.get("native_capability", {}).get("executable_on_host"):
             continue
@@ -682,7 +727,7 @@ def _ios_registry_rows(ios_defs) -> list[dict]:
 
 def full_registry(research: Path) -> list[dict]:
     """Return the capability registry: implemented Android, unimplemented Android, and local iOS."""
-    register = research / "docs" / "puma_app_capabilities.json"
+    register = resolve_capability_register(research)
     if not register.is_file():
         return []
     cache_key = catalog_cache_key(research)
@@ -1500,7 +1545,7 @@ def app_state_models(research: Path) -> dict[str, dict]:
 
 def _app_state_models_locked(research: Path) -> dict[str, dict]:
     """Extract real StateGraph metadata and per-action state specs for all supported Android apps."""
-    register = research / "docs" / "puma_app_capabilities.json"
+    register = resolve_capability_register(research)
     if not register.is_file():
         return {}
     cache_key = catalog_cache_key(research)

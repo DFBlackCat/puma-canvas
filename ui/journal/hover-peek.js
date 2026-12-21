@@ -106,6 +106,13 @@ function normalisePeekItem(raw) {
   const entryId = String(
     entry?.display_id || entry?.id || raw.display_id || raw.entry_id || raw.entryId || ""
   ).trim();
+  const activityLabel = String(
+    entry?.effective_action_label || entry?.effective_intended_activity || entry?.action_label || entry?.intended_activity
+    || raw.activity_label || raw.activity || ev.activity || ""
+  ).trim();
+  const appName = String(
+    entry?.app_name || entry?.app_id || raw.app_name || raw.app_id || ev.app_name || ""
+  ).trim();
   const deviceAlias = String(
     entry?.device_display_label || entry?.device_alias || entry?.device_label || entry?.device_id
     || raw.device_display_label || raw.device_alias || raw.device_label || raw.device_id
@@ -130,6 +137,8 @@ function normalisePeekItem(raw) {
       isText,
     },
     entryId,
+    activityLabel,
+    appName,
     deviceAlias,
     timestamp,
   };
@@ -184,12 +193,13 @@ function injectPeekStylesOnce() {
 :where(.ov-peek-popover) {
   position: fixed;
   z-index: 9400;
-  width: min(372px, calc(100vw - 24px));
-  max-height: min(460px, calc(100vh - 24px));
+  width: 380px;
+  max-width: min(420px, calc(100vw - 24px));
+  max-height: min(580px, calc(100vh - 24px));
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 11px;
+  padding: 11px 12px;
   border-radius: 10px;
   background: var(--ov-bg-elevated, var(--ov-bg-surface, #1c2430));
   color: var(--ov-text-primary, #f0f4f8);
@@ -249,12 +259,21 @@ function injectPeekStylesOnce() {
   color: var(--ov-accent, #79b8ff);
   border: 1px solid var(--ov-border, rgba(121, 184, 255, 0.24));
 }
+:where(.ov-peek-caption) {
+  font: 600 12px/1.35 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  color: var(--ov-text-primary, #f0f4f8);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 :where(.ov-peek-body) {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 84px;
-  max-height: 310px;
+  min-height: 96px;
+  max-height: min(454px, calc(100vh - 126px));
   overflow: auto;
   border-radius: 8px;
   background: var(--ov-bg-base, #0d1117);
@@ -280,14 +299,14 @@ function injectPeekStylesOnce() {
 :where(.ov-peek-img) {
   display: block;
   max-width: 100%;
-  max-height: 300px;
+  max-height: min(440px, calc(100vh - 140px));
   object-fit: contain;
   border-radius: 6px;
 }
 :where(.ov-peek-code) {
   margin: 0;
   width: 100%;
-  max-height: 298px;
+  max-height: min(430px, calc(100vh - 150px));
   padding: 8px 10px;
   overflow: auto;
   white-space: pre-wrap;
@@ -485,24 +504,35 @@ export function createHoverPeek({
 
     const maxW = Math.max(120, vw - VIEWPORT_MARGIN_PX * 2);
     const maxH = Math.max(100, vh - VIEWPORT_MARGIN_PX * 2);
-    const pw = Math.min(pRect.width || 340, maxW);
-    const ph = Math.min(pRect.height || 240, maxH);
+    const pw = Math.min(pRect.width || 380, maxW);
+    const ph = Math.min(pRect.height || 420, maxH);
 
     let left = aRect.left;
-    if (left + pw > vw - VIEWPORT_MARGIN_PX) {
-      left = vw - VIEWPORT_MARGIN_PX - pw;
-    }
-    left = Math.min(vw - VIEWPORT_MARGIN_PX - pw, Math.max(VIEWPORT_MARGIN_PX, left));
-
     let top = aRect.bottom + PEEK_OFFSET_PX;
+
     if (top + ph > vh - VIEWPORT_MARGIN_PX) {
       const above = aRect.top - ph - PEEK_OFFSET_PX;
       if (above >= VIEWPORT_MARGIN_PX) {
         top = above;
       } else {
-        top = vh - VIEWPORT_MARGIN_PX - ph;
+        const rightRoom = vw - aRect.right - PEEK_OFFSET_PX - VIEWPORT_MARGIN_PX;
+        const leftRoom = aRect.left - PEEK_OFFSET_PX - VIEWPORT_MARGIN_PX;
+        if (rightRoom >= pw) {
+          left = aRect.right + PEEK_OFFSET_PX;
+          top = aRect.top;
+        } else if (leftRoom >= pw) {
+          left = aRect.left - pw - PEEK_OFFSET_PX;
+          top = aRect.top;
+        } else {
+          top = vh - VIEWPORT_MARGIN_PX - ph;
+        }
       }
     }
+
+    if (left + pw > vw - VIEWPORT_MARGIN_PX) {
+      left = vw - VIEWPORT_MARGIN_PX - pw;
+    }
+    left = Math.min(vw - VIEWPORT_MARGIN_PX - pw, Math.max(VIEWPORT_MARGIN_PX, left));
     top = Math.min(vh - VIEWPORT_MARGIN_PX - ph, Math.max(VIEWPORT_MARGIN_PX, top));
 
     peekEl.style.left = `${Math.round(left)}px`;
@@ -519,11 +549,14 @@ export function createHoverPeek({
     if (norm.entryId) {
       metaParts.push(`<span class="ov-peek-pill">${safeEsc(norm.entryId)}</span>`);
     }
+    if (norm.appName) {
+      metaParts.push(`<span class="ov-peek-meta-item" title="App">${safeEsc(norm.appName)}</span>`);
+    }
     if (norm.deviceAlias) {
-      metaParts.push(`<span>${safeEsc(norm.deviceAlias)}</span>`);
+      metaParts.push(`<span class="ov-peek-meta-item" title="Phone">${safeEsc(norm.deviceAlias)}</span>`);
     }
     if (formattedTs) {
-      metaParts.push(`<span>${safeEsc(formattedTs)}</span>`);
+      metaParts.push(`<span class="ov-peek-meta-item" title="Timestamp">${safeEsc(formattedTs)}</span>`);
     }
 
     const rawEntryId = String(activeItem?.entry?.id || activeItem?.entry_id || norm.entryId || "").trim();
@@ -541,6 +574,7 @@ export function createHoverPeek({
         <span class="ov-peek-title" title="${safeEsc(title)}">${safeEsc(title)}</span>
         <span class="ov-peek-dims"${dimsText ? "" : " hidden"}>${safeEsc(dimsText)}</span>
       </div>
+      ${norm.activityLabel ? `<div class="ov-peek-caption" title="${safeEsc(norm.activityLabel)}">${safeEsc(norm.activityLabel)}</div>` : ""}
       ${metaParts.length ? `<div class="ov-peek-meta">${metaParts.join("")}</div>` : ""}
       <div class="ov-peek-body${ev.isImage ? " is-image" : ""}">${bodyHtml}</div>
       <div class="ov-peek-foot">

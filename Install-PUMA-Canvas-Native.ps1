@@ -142,7 +142,7 @@ if ($CanvasArchive) {
 } else {
     New-Item -ItemType Directory -Path $canvas | Out-Null
     Get-ChildItem -LiteralPath $CanvasDir -Force | Where-Object {
-        $_.Name -notin @('.git', '.github', '__pycache__', 'local-data', 'native-data', 'demo-data')
+        $_.Name -notin @('.git', '.github', '__pycache__', 'local-data', 'native-data', 'demo-data', 'research_prototypes')
     } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $canvas $_.Name) -Recurse -Force
     }
@@ -323,6 +323,29 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/modules/node-draft-and-variables.js','canvas/ui/modules/workbench-settings.js','canvas/ui/modules/run-overlay.js',
         'canvas/ui/modules/plan-authoring.js','canvas/ui/modules/run-status.js','canvas/ui/modules/verify-workspace.js',
         'canvas/puma_canvas/timezones.py','canvas/puma_canvas/iana_tz_data.json',
+        'canvas/puma_canvas/device_provider.py',
+        'canvas/puma_canvas/farm_provider.py',
+        'canvas/puma_canvas/farm_service.py',
+        'canvas/puma_canvas/farm_routes.py',
+        'canvas/puma_canvas/avd_manager.py',
+        'canvas/puma_canvas/virtual_regression_lab.py',
+        'canvas/puma_canvas/expected_outcomes.py',
+        'canvas/puma_canvas/persistent_appium.py',
+        'canvas/puma_canvas/controlled_browser_harness.py',
+        'canvas/puma_canvas/synthetic_core/__init__.py',
+        'canvas/puma_canvas/synthetic_core/__main__.py',
+        'canvas/puma_canvas/synthetic_core/spec.py',
+        'canvas/puma_canvas/synthetic_core/generator.py',
+        'canvas/puma_canvas/synthetic_core/media.py',
+        'canvas/puma_canvas/synthetic_core/importers.py',
+        'canvas/puma_canvas/synthetic_core/cli.py',
+        'canvas/puma_canvas/synthetic_studio.py','canvas/puma_canvas/synthetic_provisioner.py',
+        'canvas/puma_canvas/compatibility/__init__.py','canvas/puma_canvas/compatibility/adapters.py',
+        'canvas/puma_canvas/compatibility/diagnostics.py','canvas/puma_canvas/compatibility/matrix.py',
+        'canvas/ui/modules/synthetic-drawer.js',
+        'canvas/docs/upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md',
+        'canvas/docs/upstream_contributions/nfi_puma_android15_settings_search_bar.patch',
+        'canvas/docs/research_notes/android_brightness_gamma_mapping.md',
         'canvas/journal_store.py','canvas/journal_query.py','canvas/ui/modules/journal-workspace.js',
         'canvas/ui/modules/journal-where.js','canvas/ui/modules/journal-evidence.js',
         'canvas/ui/journal/journal-ui-contract.json','canvas/ui/journal/tokens.css',
@@ -330,8 +353,12 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/journal/grid.js','canvas/ui/journal/row.js','canvas/ui/journal/batch-bar.js',
         'canvas/ui/journal/session-tree.js','canvas/ui/journal/session-bind.js',
         'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
-        'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js',
-        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html')
+        'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
+        'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html',
+        'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',(@('canvas','ui','home','home.css') -join '/'),
+        'canvas/ui/modules/farm-workspace.js','canvas/ui/farm/farm.css',
+        'canvas/puma_canvas/library_service.py','canvas/ui/modules/library-workspace.js','canvas/ui/library/library.css',
+        'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {
     [ordered]@{ file = $_; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Destination $_)).Hash.ToLowerInvariant() }

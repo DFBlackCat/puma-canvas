@@ -49,7 +49,7 @@ from puma_canvas.engine.bindings import (
     _upstream_edge_paths,
 )
 from puma_canvas.engine.blueprint_compiler import expand_scenario_blueprints, unlink_blueprint_node, upgrade_blueprint_node
-from puma_canvas.engine.compiler import compile_node_config, compile_scenario_to_python
+from puma_canvas.engine.compiler import compile_node_config as _base_compile_node_config, compile_scenario_to_python
 from puma_canvas.engine.diagnostics import (
     _STAGE_LABELS, _TIMESTAMP_PROVENANCE_LABELS, _TIMING_BOUNDARIES_NOTE,
     _artifact_timestamp_entry, _build_attempt_timing, _build_evidence_items,
@@ -74,10 +74,11 @@ from puma_canvas.engine.planning import (
     _is_safe_navigation_prerequisite, _simulate_scenario_states, _verification_plan_gate,
     classify_blueprints_next, classify_next_actions, classify_placed_blueprint_link,
 )
-from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance
+from puma_canvas import device_provider
+from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance, normalize_synthetic_provenance
 from puma_canvas.engine.result_recording import (
     _ExecutionResult, _extract_step_diagnostics, _persist_partial_evidence_on_exception,
-    _resolve_runner_outcome, _result_for_execution,
+    _resolve_runner_outcome, _result_for_execution as _base_result_for_execution,
 )
 from puma_canvas.engine.run_history import (
     _recorded_execution_channel, duplicate_historical_scenario, get_scenario_run, list_all_scenario_runs,
@@ -845,19 +846,873 @@ def _recording_evidence(diag: dict | None, shot_path: str, run_id: str) -> tuple
     return evidence, detail, str(diag.get("app_version") or ""), str(diag.get("supported_version") or "")
 
 
+def _infer_device_environment_safe(dev: dict[str, Any] | None = None, serial: str = "") -> str:
+    """Resolve ``device_environment`` safely so ``emulator-*`` is always ``virtual``."""
+    d = dev if isinstance(dev, dict) else {}
+    eff_serial = str(serial or d.get("serial") or "").strip()
+    try:
+        import journal_store
+        return journal_store.infer_device_environment(
+            serial=eff_serial,
+            explicit=str(d.get("device_environment") or d.get("environment_kind") or "").strip(),
+            device_id=str(d.get("id") or "").strip(),
+            model=str(d.get("model") or "").strip(),
+            device_snapshot=d,
+        )
+    except Exception:
+        if eff_serial.lower().startswith("emulator-"):
+            return "virtual"
+        raw_kind = str(d.get("device_environment") or d.get("environment_kind") or "").strip().lower()
+        if raw_kind in {"virtual", "physical", "none", "unknown"}:
+            return raw_kind
+        origin = _derive_device_origin(d)
+        if origin in {"virtual", "synthetic"}:
+            return "virtual"
+        if origin == "physical":
+            return "physical"
+        return "unknown"
+
+
+def _step_check_mode(node: dict[str, Any]) -> str:
+    """Determine declared check mode for an expected-outcomes step without silent manual downgrade."""
+    explicit = str(node.get("check_mode") or node.get("expected_check_mode") or "").strip().lower()
+    if explicit in {"automated_state", "witness_http", "evidence_hash", "manual_review", "negative_control"}:
+        return explicit
+    assertions = node.get("assertions") if isinstance(node.get("assertions"), dict) else {}
+    if node.get("is_negative_control") is True or str(assertions.get("check") or "").strip().lower() == "negative_control":
+        return "negative_control"
+    if str(assertions.get("expected_sha256") or node.get("expected_sha256") or "").strip():
+        return "evidence_hash"
+    if str(assertions.get("check") or "").strip().lower() == "witness_http" or str(node.get("witness_url") or assertions.get("target_url") or "").strip():
+        return "witness_http"
+    a_mode = str(assertions.get("check_mode") or "").strip().lower()
+    if a_mode in {"automated_state", "witness_http", "evidence_hash", "manual_review", "negative_control"}:
+        return a_mode
+    if str(assertions.get("check") or "").strip().lower() == "manual":
+        return "manual_review"
+    return "automated_state"
+
+
+def _run_artifacts_dir(srun_id: str) -> Path:
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(srun_id or "").strip()) or "unknown_run"
+    return wb.DATA / "runs" / safe_id
+
+
+def update_device_claims(
+    target: dict[str, Any] | str,
+    *,
+    provisioned: bool | None = None,
+    read_back_confirmed: bool | None = None,
+    executed: bool | None = None,
+    verified: bool | None = None,
+    extracted_or_parsed: bool | None = None,
+    source_event: str = "",
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Update ``synthetic_provenance.device_claims`` accurately without fabricating unverified claims.
+
+    Refuses to mark ``read_back_confirmed`` or ``verified_on_device`` as True when
+    ``provisioned`` is False.
+    """
+    if isinstance(target, dict):
+        sp = target.setdefault("synthetic_provenance", {})
+        if not isinstance(sp, dict):
+            sp = {}
+            target["synthetic_provenance"] = sp
+        claims = dict(sp.get("device_claims") or {})
+        srun_id = ""
+        scn_id = str(target.get("id") or "").strip()
+    else:
+        clean_id = str(target or "").strip()
+        if not clean_id:
+            raise ValueError("target must be a scenario dict, scenario_id, or scenario_run_id.")
+        claims = {}
+        srun_id = clean_id if clean_id.startswith("srun-") else ""
+        scn_id = "" if srun_id else clean_id
+        with wb.transaction() as db:
+            if srun_id:
+                row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                if row is None:
+                    raise LookupError(f"Scenario run '{srun_id}' not found.")
+                fit = json.loads(row["fitness_json"] or "{}")
+                sp = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) else {}
+                claims = dict(sp.get("device_claims") or {})
+            else:
+                row = db.execute("SELECT body FROM scenarios WHERE id = ?", (scn_id,)).fetchone()
+                if row is None:
+                    raise LookupError(f"Scenario '{scn_id}' not found.")
+                body_obj = json.loads(row["body"] or "{}")
+                sp = body_obj.get("synthetic_provenance") if isinstance(body_obj.get("synthetic_provenance"), dict) else {}
+                claims = dict(sp.get("device_claims") or {})
+
+    current_prov = bool(claims.get("provisioned") or claims.get("provisioned_on_device"))
+    if provisioned is not None:
+        new_prov = bool(provisioned)
+        claims["provisioned"] = new_prov
+        claims["provisioned_on_device"] = new_prov
+    else:
+        new_prov = current_prov
+        claims.setdefault("provisioned", new_prov)
+        claims.setdefault("provisioned_on_device", new_prov)
+
+    if read_back_confirmed is True and not new_prov:
+        raise ValueError("Cannot mark read_back_confirmed=True before provisioning is verified.")
+    if verified is True and not (new_prov or executed is True or claims.get("executed_on_device") is True):
+        raise ValueError("Cannot mark verified_on_device=True before provisioning or execution is verified.")
+
+    if read_back_confirmed is not None:
+        claims["read_back_confirmed"] = bool(read_back_confirmed)
+    else:
+        claims.setdefault("read_back_confirmed", False)
+    if executed is not None:
+        claims["executed_on_device"] = bool(executed)
+    else:
+        claims.setdefault("executed_on_device", False)
+    if verified is not None:
+        claims["verified_on_device"] = bool(verified)
+    else:
+        claims.setdefault("verified_on_device", False)
+    if extracted_or_parsed is not None:
+        claims["extracted_or_parsed"] = bool(extracted_or_parsed)
+    else:
+        claims.setdefault("extracted_or_parsed", False)
+    if source_event:
+        claims["last_claim_event"] = str(source_event).strip()[:120]
+    claims["updated_at"] = wb.now()
+
+    if isinstance(target, dict):
+        sp["device_claims"] = copy.deepcopy(claims)
+        if isinstance(target.get("metadata"), dict):
+            meta_sp = target["metadata"].setdefault("synthetic_provenance", {})
+            if isinstance(meta_sp, dict):
+                meta_sp["device_claims"] = copy.deepcopy(claims)
+    if persist:
+        with wb.transaction() as db:
+            if srun_id:
+                row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                if row is not None:
+                    fit = json.loads(row["fitness_json"] or "{}")
+                    sp_db = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) else {"is_synthetic": True}
+                    sp_db["device_claims"] = copy.deepcopy(claims)
+                    fit["synthetic_provenance"] = sp_db
+                    fit["device_claims"] = copy.deepcopy(claims)
+                    db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+            elif scn_id:
+                row = db.execute("SELECT body FROM scenarios WHERE id = ?", (scn_id,)).fetchone()
+                if row is not None:
+                    body_obj = json.loads(row["body"] or "{}")
+                    sp_db = body_obj.get("synthetic_provenance") if isinstance(body_obj.get("synthetic_provenance"), dict) else {"is_synthetic": True}
+                    sp_db["device_claims"] = copy.deepcopy(claims)
+                    body_obj["synthetic_provenance"] = sp_db
+                    meta = body_obj.get("metadata") if isinstance(body_obj.get("metadata"), dict) else {}
+                    if isinstance(meta.get("synthetic_provenance"), dict):
+                        meta["synthetic_provenance"]["device_claims"] = copy.deepcopy(claims)
+                        body_obj["metadata"] = meta
+                    db.execute("UPDATE scenarios SET body = ? WHERE id = ?", (json.dumps(body_obj, ensure_ascii=False), scn_id))
+    return claims
+
+
+def apply_disposable_emulator_route_config(
+    cfg: dict[str, Any],
+    serial: str,
+    *,
+    allow_disposable_emulator: bool = False,
+    disposable_emulator_authorised: bool = False,
+    avd_name: str = "",
+    disposable_avd_name: str = "",
+    persistent_appium_session: Any = None,
+) -> dict[str, Any]:
+    """Attach and validate explicit disposable-emulator route and persistent session options."""
+    out = dict(cfg)
+    want_disp = bool(
+        allow_disposable_emulator
+        or disposable_emulator_authorised
+        or out.get("allow_disposable_emulator") is True
+        or out.get("disposable_emulator_authorised") is True
+    )
+    if want_disp:
+        eff_avd = str(
+            disposable_avd_name
+            or avd_name
+            or out.get("disposable_avd_name")
+            or out.get("avd_name")
+            or ""
+        ).strip()
+        candidate = dict(out)
+        candidate["allow_disposable_emulator"] = True
+        candidate["disposable_emulator_authorised"] = True
+        candidate["device_environment"] = "virtual"
+        if eff_avd:
+            candidate["avd_name"] = eff_avd
+            candidate["disposable_avd_name"] = eff_avd
+        import action_runner
+        route_info = action_runner.validate_disposable_emulator_route(candidate, serial)
+        candidate.update(route_info)
+        out = candidate
+    if persistent_appium_session is not None and persistent_appium_session is not False:
+        out["persistent_appium_session"] = copy.deepcopy(persistent_appium_session)
+    return out
+
+
+def compile_node_config(
+    node: dict,
+    scenario: dict,
+    device_map: dict[str, dict],
+    seq: int,
+    *,
+    runtime_outputs: dict[str, Any] | None = None,
+    runtime_states: dict[str, str] | None = None,
+    produced_file_receipts: dict[str, list[dict[str, Any]]] | None = None,
+    strict_runtime: bool = False,
+    planned_markers=None,
+    marker_iteration: int = 1,
+    marker_repetition: int = 1,
+    allow_disposable_emulator: bool = False,
+    disposable_emulator_authorised: bool = False,
+    avd_name: str = "",
+    disposable_avd_name: str = "",
+    persistent_appium_session: Any = None,
+) -> dict:
+    """Compile a node config and wire authorised disposable-AVD / persistent Appium metadata."""
+    cfg = _base_compile_node_config(
+        node,
+        scenario,
+        device_map,
+        seq,
+        runtime_outputs=runtime_outputs,
+        runtime_states=runtime_states,
+        produced_file_receipts=produced_file_receipts,
+        strict_runtime=strict_runtime,
+        planned_markers=planned_markers,
+        marker_iteration=marker_iteration,
+        marker_repetition=marker_repetition,
+    )
+    did = str(node.get("device_id") or "")
+    dev_obj = device_map.get(did) or {}
+    serial = str(dev_obj.get("serial") or "").strip()
+    scn_allow = bool(
+        allow_disposable_emulator
+        or disposable_emulator_authorised
+        or scenario.get("allow_disposable_emulator") is True
+        or scenario.get("disposable_emulator_authorised") is True
+        or str(scenario.get("execution_route") or "").strip().lower() == "disposable_emulator"
+    )
+    eff_avd = str(
+        disposable_avd_name
+        or avd_name
+        or scenario.get("disposable_avd_name")
+        or scenario.get("avd_name")
+        or (dev_obj.get("details") or {}).get("avd_name")
+        or ""
+    ).strip()
+    eff_persist = (
+        persistent_appium_session
+        if persistent_appium_session is not None
+        else scenario.get("persistent_appium_session")
+    )
+    cfg = apply_disposable_emulator_route_config(
+        cfg,
+        serial,
+        allow_disposable_emulator=scn_allow,
+        disposable_emulator_authorised=bool(
+            disposable_emulator_authorised
+            or scenario.get("disposable_emulator_authorised") is True
+            or scn_allow
+        ),
+        avd_name=eff_avd,
+        disposable_avd_name=eff_avd,
+        persistent_appium_session=eff_persist,
+    )
+    if serial and "device_environment" not in cfg:
+        cfg["device_environment"] = _infer_device_environment_safe(dev_obj, serial)
+    cfg["expected_check_mode"] = _step_check_mode(node)
+    return cfg
+
+
+def enforce_no_automated_downgrade(
+    check_mode: str,
+    observed: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Ensure a failed automated check is never silently downgraded to ``manual`` or ``passed``."""
+    obs = dict(observed) if isinstance(observed, dict) else {}
+    mode = str(check_mode or "automated_state").strip().lower()
+    if mode not in {"automated_state", "witness_http", "evidence_hash"}:
+        return obs
+    raw_check = str(obs.get("check") or "").strip().lower()
+    raw_mode = str(obs.get("check_mode") or "").strip().lower()
+    raw_state = str(obs.get("state") or "").strip().lower()
+    failed = bool(obs.get("passed") is False or obs.get("error") or raw_state in {"failed", "error"})
+    if failed and (raw_check == "manual" or raw_mode == "manual_review" or obs.get("fallback_to_manual") is True):
+        obs["check"] = mode
+        obs["check_mode"] = mode
+        obs["state"] = "failed"
+        obs["passed"] = False
+        obs["downgrade_prevented"] = True
+    return obs
+
+
+def _result_for_execution(node_out, node, cfg, *args: Any, **kwargs: Any):
+    res = _base_result_for_execution(node_out, node, cfg, *args, **kwargs)
+    mode = str((cfg if isinstance(cfg, dict) else {}).get("expected_check_mode") or "").strip().lower()
+    if mode in {"automated_state", "witness_http", "evidence_hash"}:
+        if res.verdict == "failed" and isinstance(res.diagnostics, dict):
+            if str(res.diagnostics.get("check") or "").strip().lower() == "manual":
+                res.diagnostics["check"] = mode
+                res.diagnostics["downgrade_prevented"] = True
+    return res
+
+
+def record_automated_action_with_provenance(
+    *,
+    device: dict[str, Any] | None = None,
+    device_serial: str = "",
+    device_environment: str = "",
+    provenance_dimensions: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Record an automated Journal entry with explicit environment, serial, and provenance dimensions."""
+    import journal_store
+    dev = device if isinstance(device, dict) else {}
+    eff_serial = str(device_serial or dev.get("serial") or "").strip()
+    eff_env = _infer_device_environment_safe(
+        {**dev, **({"device_environment": device_environment} if device_environment else {})},
+        eff_serial,
+    )
+    eff_dims = journal_store.normalise_provenance_dimensions(
+        {
+            "entry_kind": "automated_action",
+            "device_id": str(kwargs.get("device_id") or dev.get("id") or ""),
+            "device_snapshot": kwargs.get("device_snapshot") or {},
+            "synthetic_provenance": kwargs.get("synthetic_provenance"),
+            "parameters": kwargs.get("parameters") or {},
+        },
+        raw_dimensions=provenance_dimensions,
+        device_serial=eff_serial,
+        device_environment_hint=eff_env,
+    )
+    params = dict(kwargs.get("parameters") or {}) if isinstance(kwargs.get("parameters"), dict) else {}
+    if eff_serial and "device_serial" not in params:
+        params["device_serial"] = eff_serial
+    kwargs["parameters"] = params
+    return journal_store.record_automated_action(
+        device_environment=eff_env,
+        device_serial=eff_serial,
+        provenance_dimensions=eff_dims,
+        **kwargs,
+    )
+
+
+def build_run_expected_outcomes(
+    srun_id: str,
+    scn: dict[str, Any],
+    active_nodes: list[dict[str, Any]],
+    *,
+    devices: dict[str, dict[str, Any]] | None = None,
+    created_at: str | None = None,
+    author: str = "",
+    persist_to_journal: bool = True,
+    metadata: dict[str, Any] | None = None,
+) -> tuple[Any, Path]:
+    """Build, hash-lock, write ``expected_outcomes.json``, and attach it to Journal."""
+    from puma_canvas.expected_outcomes import (
+        ExpectedOutcome,
+        build_expected_outcomes_manifest,
+        write_expected_outcomes_json,
+    )
+
+    steps: list[ExpectedOutcome] = []
+    seen_ids: set[str] = set()
+    for node in active_nodes:
+        if not isinstance(node, dict) or node.get("kind") != "action":
+            continue
+        nid = str(node.get("id") or "").strip()
+        if not nid or nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        assertions = node.get("assertions") if isinstance(node.get("assertions"), dict) else {}
+        mode = _step_check_mode(node)
+        is_neg = mode == "negative_control" or node.get("is_negative_control") is True
+        exp_state = str(assertions.get("expected_state") or ("absent" if is_neg else ("manual_review" if mode == "manual_review" else "passed"))).strip()
+        raw_http = assertions.get("expected_http_status")
+        http_status = raw_http if (isinstance(raw_http, int) and not isinstance(raw_http, bool)) else None
+        steps.append(
+            ExpectedOutcome(
+                step_id=nid,
+                action_id=str(node.get("action_id") or "").strip(),
+                label=str(node.get("label") or node.get("action_id") or nid).strip(),
+                check_mode=mode,
+                expected_state=exp_state,
+                expected_value=assertions.get("expected_value"),
+                expected_sha256=str(assertions.get("expected_sha256") or node.get("expected_sha256") or "").strip(),
+                expected_http_status=http_status,
+                target_url=str(assertions.get("target_url") or node.get("witness_url") or "").strip(),
+                device_id=str(node.get("device_id") or "").strip(),
+                app_id=str(node.get("app_id") or "").strip(),
+                is_negative_control=is_neg,
+                description=str(assertions.get("description") or assertions.get("expected") or node.get("expected") or "").strip(),
+                parameters=dict(node.get("inputs") or {}) if isinstance(node.get("inputs"), dict) else {},
+            )
+        )
+
+    for idx, neg in enumerate(scn.get("negative_controls") or [], start=1):
+        if not isinstance(neg, dict):
+            continue
+        nid = str(neg.get("step_id") or neg.get("id") or f"negative_control_{idx}").strip()
+        if not nid or nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        steps.append(
+            ExpectedOutcome(
+                step_id=nid,
+                action_id=str(neg.get("action_id") or "negative_control").strip(),
+                label=str(neg.get("label") or neg.get("target") or nid).strip(),
+                check_mode="negative_control",
+                expected_state="absent",
+                device_id=str(neg.get("device_id") or "").strip(),
+                is_negative_control=True,
+                description=str(neg.get("description") or f"Expected absent: {neg.get('target') or nid}").strip(),
+                metadata={"target": str(neg.get("target") or nid)},
+            )
+        )
+
+    dev_envs = {}
+    for did, d in (devices or {}).items():
+        if isinstance(d, dict):
+            dev_envs[did] = _infer_device_environment_safe(d, str(d.get("serial") or ""))
+    meta = dict(metadata or {})
+    if dev_envs:
+        meta["device_environments"] = dev_envs
+
+    manifest = build_expected_outcomes_manifest(
+        srun_id,
+        str(scn.get("id") or "scenario"),
+        steps,
+        created_at=created_at,
+        author=author,
+        metadata=meta,
+    )
+    eo_path = _run_artifacts_dir(srun_id) / "expected_outcomes.json"
+    write_expected_outcomes_json(manifest, eo_path)
+
+    if persist_to_journal:
+        import journal_store
+        journal_store.attach_expected_outcomes(
+            srun_id,
+            manifest_sha256=manifest.manifest_sha256,
+            scenario_id=str(scn.get("id") or ""),
+            expected_outcomes_path=str(eo_path),
+            expected_outcomes_json=manifest.to_dict(),
+        )
+    return manifest, eo_path
+
+
+def finalize_run_outcomes(
+    srun_id: str,
+    manifest: Any,
+    *,
+    node_observations: dict[str, dict[str, Any]] | None = None,
+    negative_controls: list[dict[str, Any]] | None = None,
+    persist_to_journal: bool = True,
+) -> dict[str, Any]:
+    """Evaluate run outcomes strictly, populate ``NegativeSpaceLedger``, and persist both."""
+    from puma_canvas.expected_outcomes import (
+        NegativeSpaceLedger,
+        evaluate_outcome,
+        summarize_expected_outcomes,
+    )
+
+    node_rows: dict[str, dict[str, Any]] = {}
+    try:
+        with wb.transaction() as db:
+            rows = db.execute(
+                "SELECT node_id, device_id, state, outcome, error, run_id, started_at, ended_at "
+                "FROM scenario_node_runs WHERE scenario_run_id = ?",
+                (srun_id,),
+            ).fetchall()
+        for r in rows:
+            node_rows[str(r["node_id"])] = dict(r)
+    except Exception:
+        node_rows = {}
+
+    obs_map = node_observations if isinstance(node_observations, dict) else {}
+    ledger = NegativeSpaceLedger(srun_id)
+    evaluations: list[dict[str, Any]] = []
+
+    for step in manifest.steps:
+        explicit_obs = obs_map.get(step.step_id)
+        if isinstance(explicit_obs, dict):
+            obs = enforce_no_automated_downgrade(step.check_mode, explicit_obs)
+        else:
+            nr = node_rows.get(step.step_id)
+            if nr is None:
+                obs = {"attempted": False, "state": "not_attempted"}
+            else:
+                nr_state = str(nr.get("state") or "").strip().lower()
+                if nr_state in {"pending", "skipped", "cancelled", "not_attempted", ""}:
+                    obs = {"attempted": False, "state": nr_state or "not_attempted"}
+                elif nr_state == "passed":
+                    obs = {"attempted": True, "state": "passed", "passed": True}
+                elif nr_state == "failed":
+                    obs = {
+                        "attempted": True,
+                        "state": "failed",
+                        "passed": False,
+                        "error": str(nr.get("error") or nr.get("outcome") or "failed"),
+                    }
+                else:
+                    obs = {
+                        "attempted": True,
+                        "state": nr_state,
+                        "passed": False,
+                        "error": str(nr.get("error") or "") if nr_state == "error" else "",
+                    }
+            obs = enforce_no_automated_downgrade(step.check_mode, obs)
+
+        ev = evaluate_outcome(step, obs)
+        evaluations.append(ev)
+
+        if step.is_negative_control or step.check_mode == "negative_control":
+            if ev["status"] == "negative_control_absent":
+                ledger.record_negative_control(
+                    str(step.metadata.get("target") or step.label or step.step_id),
+                    absent=True,
+                    step_id=step.step_id,
+                    device_id=step.device_id,
+                    reason=ev["reason"],
+                    observed_evidence=ev.get("observed") or {},
+                )
+            elif ev["status"] == "negative_control_violated":
+                ledger.record_negative_control(
+                    str(step.metadata.get("target") or step.label or step.step_id),
+                    absent=False,
+                    step_id=step.step_id,
+                    device_id=step.device_id,
+                    reason=ev["reason"],
+                    observed_evidence=ev.get("observed") or {},
+                )
+            elif ev["status"] == "not_attempted":
+                ledger.record_not_attempted(
+                    str(step.metadata.get("target") or step.label or step.step_id),
+                    step_id=step.step_id,
+                    device_id=step.device_id,
+                    category="negative_control_unverified",
+                    reason=ev["reason"],
+                )
+        elif ev["status"] == "not_attempted":
+            ledger.record_not_attempted(
+                step.label or step.step_id,
+                step_id=step.step_id,
+                device_id=step.device_id,
+                reason=ev["reason"],
+            )
+        elif ev["status"] == "failed":
+            ledger.record_attempted_failure(
+                step.label or step.step_id,
+                step_id=step.step_id,
+                device_id=step.device_id,
+                reason=ev["reason"],
+                observed_evidence=ev.get("observed") or {},
+            )
+
+    for neg in negative_controls or []:
+        if not isinstance(neg, dict):
+            continue
+        target = str(neg.get("target") or neg.get("step_id") or "").strip()
+        if not target:
+            continue
+        if neg.get("checked") is False:
+            ledger.record_not_attempted(
+                target,
+                step_id=str(neg.get("step_id") or ""),
+                device_id=str(neg.get("device_id") or ""),
+                category="negative_control_unverified",
+                reason=str(neg.get("reason") or "Negative control was not checked."),
+            )
+        else:
+            ledger.record_negative_control(
+                target,
+                absent=bool(neg.get("absent", False)),
+                step_id=str(neg.get("step_id") or ""),
+                device_id=str(neg.get("device_id") or ""),
+                reason=str(neg.get("reason") or ""),
+                observed_evidence=neg.get("observed_evidence") if isinstance(neg.get("observed_evidence"), dict) else {},
+            )
+
+    ns_payload = ledger.to_dict()
+    ns_path = _run_artifacts_dir(srun_id) / "negative_space.json"
+    ns_path.parent.mkdir(parents=True, exist_ok=True)
+    ns_path.write_text(json.dumps(ns_payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    summary = summarize_expected_outcomes(
+        manifest,
+        evaluations=evaluations,
+        negative_space=ledger,
+    )
+    if persist_to_journal:
+        import journal_store
+        journal_store.attach_expected_outcomes(
+            srun_id,
+            manifest_sha256=manifest.manifest_sha256,
+            scenario_id=manifest.scenario_id,
+            expected_outcomes_path=str(_run_artifacts_dir(srun_id) / "expected_outcomes.json"),
+            expected_outcomes_json=manifest.to_dict(),
+            negative_space_json=ns_payload,
+        )
+    try:
+        with wb.transaction() as db:
+            row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+            if row is not None:
+                fit = json.loads(row["fitness_json"] or "{}")
+                fit["expected_outcomes_manifest_sha256"] = manifest.manifest_sha256
+                fit["expected_outcomes_summary"] = summary
+                fit["negative_space_summary"] = ledger.summary()
+                fit["negative_space_path"] = str(ns_path)
+                db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+    except Exception:
+        pass
+    return {
+        "manifest_sha256": manifest.manifest_sha256,
+        "evaluations": evaluations,
+        "negative_space": ns_payload,
+        "negative_space_path": str(ns_path),
+        "summary": summary,
+    }
+
+
+def _append_lifecycle_safe(
+    *,
+    event_type: str,
+    run_id: str = "",
+    device_id: str = "",
+    device_serial: str = "",
+    device_environment: str = "",
+    previous_epoch_id: str = "",
+    environment_epoch_id: str = "",
+    clock_offset_ms: int | None = None,
+    device_time_utc: str = "",
+    host_time_utc: str = "",
+    snapshot_name: str = "",
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    try:
+        import journal_store
+        return journal_store.append_environment_lifecycle_event(
+            event_type=event_type,
+            run_id=run_id,
+            device_id=device_id,
+            device_serial=device_serial,
+            device_environment=device_environment,
+            previous_epoch_id=previous_epoch_id,
+            environment_epoch_id=environment_epoch_id,
+            clock_offset_ms=clock_offset_ms,
+            device_time_utc=device_time_utc,
+            host_time_utc=host_time_utc,
+            snapshot_name=snapshot_name,
+            details=details,
+        )
+    except Exception:
+        return None
+
+
 def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionStop, device_serials: dict,
                                *, owner: ExitStack, synthetic_profile=None, **kwargs):
+    provider = device_provider.get_device_provider()
+    lease = None
+    device_snapshots: dict[str, dict[str, Any]] = {}
+    device_epochs: dict[str, str] = {}
+    devs: dict[str, dict[str, Any]] = {}
+    eo_manifest = None
+    run_errored = False
+    passed_transitions = kwargs.pop("environment_transition", None)
+    provisioning_manifest = kwargs.pop("provisioning_manifest", None)
+    allow_disp = kwargs.pop("allow_disposable_emulator", False)
+    disp_auth = kwargs.pop("disposable_emulator_authorised", False)
+    disp_avd_name = str(kwargs.pop("disposable_avd_name", "") or kwargs.pop("avd_name", "") or "").strip()
+    persist_appium = kwargs.pop("persistent_appium_session", None)
     try:
-        with claim_devices(device_serials.values(), synthetic_profile=synthetic_profile):
-            devs = {d["id"]: d for d in wb.devices()}
-            if any(devs.get(did, {}).get("serial", "") != serial for did, serial in device_serials.items()):
-                raise DeviceBusy("A device assignment changed while waiting to acquire execution ownership.")
-            if synthetic_profile is not None and any(
-                _derive_device_origin(devs.get(did, {})) != "synthetic" for did in device_serials
-            ):
-                raise DeviceBusy("The synthetic device origin changed after confirmation.")
-            _execute_scenario_worker(srun_id, scn, cancel_event, devices=devs, **kwargs)
+        device_ids = [str(did) for did in device_serials.keys() if str(did).strip()]
+        if device_ids:
+            lease = provider.acquire_reservation(device_ids, owner=srun_id)
+        devs = {d["id"]: d for d in wb.devices()}
+        if any(devs.get(did, {}).get("serial", "") != serial for did, serial in device_serials.items()):
+            raise DeviceBusy("A device assignment changed while waiting to acquire execution ownership.")
+        if synthetic_profile is not None and any(
+            _derive_device_origin(devs.get(did, {})) != "synthetic" for did in device_serials
+        ):
+            raise DeviceBusy("The synthetic device origin changed after confirmation.")
+
+        trans_list: list[dict[str, Any]] = []
+        if isinstance(passed_transitions, dict):
+            trans_list.append(passed_transitions)
+        elif isinstance(passed_transitions, list):
+            trans_list.extend(t for t in passed_transitions if isinstance(t, dict))
+
+        for did in device_ids:
+            dev_obj = devs.get(did) or {}
+            serial = str(dev_obj.get("serial") or device_serials.get(did) or "").strip()
+            dev_env = _infer_device_environment_safe(dev_obj, serial)
+            snap = None
+            try:
+                snap = provider.capture_environment_snapshot(did)
+            except (LookupError, ValueError):
+                snap = None
+            if isinstance(snap, dict):
+                snap_copy = copy.deepcopy(snap)
+            else:
+                snap_copy = {"device_id": did}
+            snap_copy["serial"] = serial
+            snap_copy["device_environment"] = dev_env
+            device_snapshots[did] = snap_copy
+            ep = str(
+                snap_copy.get("device_epoch_id")
+                or snap_copy.get("epoch_id")
+                or dev_obj.get("active_epoch_id")
+                or ""
+            )
+            if ep:
+                device_epochs[did] = ep
+
+            # Propagate fresh Farm environment transitions (e.g. snapshot_restored) into lifecycle ledger.
+            try:
+                from puma_canvas import farm_service as _fs
+                farm_trans = _fs.list_environment_transitions(did, limit=1)
+                if farm_trans:
+                    trans_list.append(farm_trans[0])
+            except Exception:
+                pass
+
+        # Record any fresh snapshot_restored transitions without duplicating epochs.
+        seen_recorded_epochs: set[tuple[str, str]] = set()
+        for tr in trans_list:
+            tr_did = str(tr.get("device_id") or (device_ids[0] if device_ids else "")).strip()
+            tr_ep = str(tr.get("environment_epoch_id") or "").strip()
+            tr_type = str(tr.get("event_type") or "").strip().lower()
+            if not tr_did or not tr_ep or (tr_did, tr_ep) in seen_recorded_epochs:
+                continue
+            seen_recorded_epochs.add((tr_did, tr_ep))
+            tr_dev = devs.get(tr_did) or {}
+            tr_serial = str(tr.get("device_serial") or tr_dev.get("serial") or device_serials.get(tr_did) or "").strip()
+            tr_env = _infer_device_environment_safe(tr_dev, tr_serial)
+            device_epochs[tr_did] = tr_ep
+            if tr_did in device_snapshots:
+                device_snapshots[tr_did]["device_epoch_id"] = tr_ep
+                if tr.get("clock_offset_ms") is not None:
+                    device_snapshots[tr_did]["clock_offset_ms"] = tr["clock_offset_ms"]
+            already_logged = False
+            try:
+                import journal_store
+                existing = journal_store.list_environment_lifecycle_events(
+                    device_id=tr_did,
+                    environment_epoch_id=tr_ep,
+                )
+                already_logged = any(ev.get("event_type") == tr_type for ev in existing)
+            except Exception:
+                pass
+            if not already_logged and tr_type in {"snapshot_restored", "epoch_started", "clock_measured"}:
+                _append_lifecycle_safe(
+                    event_type=tr_type,
+                    run_id=srun_id,
+                    device_id=tr_did,
+                    device_serial=tr_serial,
+                    device_environment=tr_env,
+                    previous_epoch_id=str(tr.get("previous_epoch_id") or ""),
+                    environment_epoch_id=tr_ep,
+                    clock_offset_ms=tr.get("clock_offset_ms"),
+                    device_time_utc=str(tr.get("device_time_utc") or ""),
+                    host_time_utc=str(tr.get("host_time_utc") or ""),
+                    snapshot_name=str(tr.get("snapshot_name") or ""),
+                    details={
+                        "fresh_clock_measurement": tr.get("clock_offset_ms") is not None,
+                        "source": "farm_environment_transition",
+                    },
+                )
+
+        # Update device_claims accurately when verified provisioning manifest is present.
+        if isinstance(provisioning_manifest, dict):
+            sc = provisioning_manifest.get("summary_counts") if isinstance(provisioning_manifest.get("summary_counts"), dict) else {}
+            prov_verified = bool(
+                provisioning_manifest.get("transfer_verified") is True
+                or (isinstance(sc.get("verified"), int) and sc["verified"] > 0)
+            )
+            readback_ok = bool(
+                provisioning_manifest.get("read_back_confirmed") is True
+                or provisioning_manifest.get("app_db_visibility") == "observed_in_app_db"
+            )
+            update_device_claims(
+                srun_id,
+                provisioned=prov_verified,
+                read_back_confirmed=readback_ok if prov_verified else False,
+                source_event="provisioning_manifest_attached",
+                persist=True,
+            )
+
+        # Wire authorised disposable emulator / persistent Appium settings onto execution scenario copy.
+        exec_scn = scn
+        if allow_disp or disp_auth or persist_appium is not None:
+            exec_scn = copy.deepcopy(scn)
+            if allow_disp or disp_auth:
+                exec_scn["allow_disposable_emulator"] = True
+                exec_scn["disposable_emulator_authorised"] = True
+                exec_scn["execution_route"] = "disposable_emulator"
+            if disp_avd_name:
+                exec_scn["avd_name"] = disp_avd_name
+                exec_scn["disposable_avd_name"] = disp_avd_name
+            if persist_appium is not None:
+                exec_scn["persistent_appium_session"] = copy.deepcopy(persist_appium)
+
+        # Build & hash-lock expected_outcomes.json before execution starts.
+        active_nodes_eo = [
+            n for n in (exec_scn.get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "action"
+        ]
+        try:
+            eo_manifest, eo_path = build_run_expected_outcomes(
+                srun_id, exec_scn, active_nodes_eo, devices=devs, persist_to_journal=True,
+            )
+            with wb.transaction() as db:
+                row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                if row is not None:
+                    fit = json.loads(row["fitness_json"] or "{}")
+                    fit["expected_outcomes_manifest_sha256"] = eo_manifest.manifest_sha256
+                    fit["expected_outcomes_path"] = str(eo_path)
+                    db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+        except Exception:
+            _LOG.exception("Failed to build expected_outcomes.json for run %s", srun_id)
+
+        # Append run_started lifecycle event per assigned device (or run-level if no devices).
+        if device_ids:
+            for did in device_ids:
+                dev_obj = devs.get(did) or {}
+                serial = str(dev_obj.get("serial") or device_serials.get(did) or "").strip()
+                _append_lifecycle_safe(
+                    event_type="run_started",
+                    run_id=srun_id,
+                    device_id=did,
+                    device_serial=serial,
+                    device_environment=_infer_device_environment_safe(dev_obj, serial),
+                    environment_epoch_id=device_epochs.get(did, ""),
+                    clock_offset_ms=device_snapshots.get(did, {}).get("clock_offset_ms"),
+                    details={"scenario_id": str(exec_scn.get("id") or "")},
+                )
+        else:
+            _append_lifecycle_safe(
+                event_type="run_started",
+                run_id=srun_id,
+                device_environment="none",
+                details={"scenario_id": str(exec_scn.get("id") or "")},
+            )
+
+        _execute_scenario_worker(
+            srun_id,
+            exec_scn,
+            cancel_event,
+            devices=devs,
+            device_snapshots=device_snapshots,
+            device_epochs=device_epochs,
+            **kwargs,
+        )
     except Exception as err:
+        run_errored = True
         from puma_canvas.normal_saved_plan import OwnedPlanChanged
         message = str(err) if isinstance(err, (DeviceBusy, OwnedPlanChanged)) else "Execution ended unexpectedly. Inspect the run log and device."
         with wb.transaction() as db:
@@ -868,6 +1723,64 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
             db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
                           WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
     finally:
+        final_state = "failed" if run_errored else "completed"
+        try:
+            with wb.transaction() as db:
+                row = db.execute("SELECT state FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                if row and row["state"]:
+                    final_state = str(row["state"]).strip().lower()
+        except Exception:
+            pass
+
+        # Evaluate expected outcomes + persist NegativeSpaceLedger.
+        if eo_manifest is not None:
+            try:
+                finalize_run_outcomes(srun_id, eo_manifest, persist_to_journal=True)
+            except Exception:
+                _LOG.exception("Failed to finalize expected outcomes for run %s", srun_id)
+
+        # Update executed_on_device honestly only when at least one non-synthetic node executed.
+        try:
+            with wb.transaction() as db:
+                exec_cnt = db.execute(
+                    "SELECT COUNT(*) FROM scenario_node_runs WHERE scenario_run_id = ? AND state IN ('passed', 'failed', 'inconclusive')",
+                    (srun_id,),
+                ).fetchone()
+                if exec_cnt and int(exec_cnt[0] or 0) > 0 and synthetic_profile is None:
+                    update_device_claims(
+                        srun_id,
+                        executed=True,
+                        source_event="scenario_execution_observed",
+                        persist=True,
+                    )
+        except Exception:
+            pass
+
+        end_ev_type = (
+            "run_interrupted"
+            if (run_errored or cancel_event.is_set() or final_state in {"failed", "cancelled", "cancelling"})
+            else "run_completed"
+        )
+        end_targets = list(device_serials.keys()) if device_serials else [""]
+        for did in end_targets:
+            dev_obj = devs.get(did) or {}
+            serial = str(dev_obj.get("serial") or device_serials.get(did, "") or "").strip()
+            _append_lifecycle_safe(
+                event_type=end_ev_type,
+                run_id=srun_id,
+                device_id=str(did or ""),
+                device_serial=serial,
+                device_environment=_infer_device_environment_safe(dev_obj, serial) if did else "none",
+                environment_epoch_id=device_epochs.get(str(did or ""), ""),
+                clock_offset_ms=device_snapshots.get(str(did or ""), {}).get("clock_offset_ms"),
+                details={"final_state": final_state},
+            )
+
+        if lease is not None:
+            try:
+                provider.release_reservation(lease)
+            except Exception:
+                _LOG.exception("Failed to release device reservation lease %s", getattr(lease, "lease_id", ""))
         try:
             import journal_store
             journal_store.sync_from_existing_history()
@@ -1136,7 +2049,7 @@ def _scenario_body_matches_existing(cand: dict, stored_body: str) -> bool:
     except (ValueError, TypeError):
         return False
     keys = ("name", "seed", "device_id", "defaults", "defaults_overrides", "params",
-            "nodes", "edges", "groups", "metadata")
+            "nodes", "edges", "groups", "metadata", "synthetic_provenance")
     return all(cand.get(k) == stored.get(k) for k in keys)
 
 
@@ -1191,7 +2104,14 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
                              recording_session_id: str = "", exploratory_grant: str = "",
                              rehearsal_fingerprint: str = "", checked_fingerprint: str = "", normal_bench_sha256: str = "",
                              normal_plan_digest: str = "", normal_device_permissions=None,
-                             direct_local_run: bool = False, marker_replay=None) -> dict:
+                             direct_local_run: bool = False, marker_replay=None,
+                             allow_disposable_emulator: bool = False,
+                             disposable_emulator_authorised: bool = False,
+                             avd_name: str = "",
+                             disposable_avd_name: str = "",
+                             persistent_appium_session: Any = None,
+                             environment_transition: Any = None,
+                             provisioning_manifest: dict | None = None) -> dict:
     """Native physical execution and bounded, opt-in demonstration rehearsal."""
     if normal_bench_sha256 and direct_local_run:
         raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
@@ -1321,6 +2241,11 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         for n in scn["nodes"]
         if n["id"] not in {nid for wave in waves for nid in wave}
     ]
+    syn_prov = (
+        copy.deepcopy(scn["synthetic_provenance"])
+        if isinstance(scn.get("synthetic_provenance"), dict) and scn["synthetic_provenance"].get("is_synthetic") is True
+        else None
+    )
     init_fit = {
         "execution_mode": exec_mode,
         "canvas_build": wb.CANVAS_BUILD,
@@ -1328,6 +2253,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         "rehearsal_fixture": rehearsal.FIXTURE if rehearsal_fingerprint else "",
         "execution_channel": exec_cls["execution_channel"],
         "is_synthetic_simulation": exec_cls["is_synthetic_simulation"],
+        **({"synthetic_provenance": syn_prov} if syn_prov is not None else {}),
         "ordered_node_ids": [nid for wave in waves for nid in wave],
         "owner_protocol": 1,
         "iterations_requested": max(1, min(50, int(iterations or 1))) if exec_mode == "repeat" else 1,
@@ -1397,6 +2323,14 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
             "direct_local_run": direct_local_run,
+            "synthetic_provenance": syn_prov,
+            "allow_disposable_emulator": allow_disposable_emulator,
+            "disposable_emulator_authorised": disposable_emulator_authorised,
+            "avd_name": avd_name,
+            "disposable_avd_name": disposable_avd_name,
+            "persistent_appium_session": persistent_appium_session,
+            "environment_transition": environment_transition,
+            "provisioning_manifest": provisioning_manifest,
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -1436,6 +2370,8 @@ def resume_mixed_plan(
     resume_token: str,
     *,
     entered_or_completed_node_ids: list[str] | None = None,
+    fresh_state_sha256: str | None = None,
+    device_epoch_id: str | None = None,
     node_executor=None,
     skip_live_check: bool = False,
     synchronous: bool = False,
@@ -1472,6 +2408,8 @@ def resume_mixed_plan(
                 node_id=node_id,
                 resume_token=resume_token,
                 entered_or_completed_node_ids=list(entered_or_completed_node_ids or []),
+                fresh_state_sha256=fresh_state_sha256,
+                device_epoch_id=device_epoch_id,
             )
             retained_markers = test_markers.retained(db, srun_id)
             if not allowed_remaining:
@@ -1510,6 +2448,15 @@ def resume_mixed_plan(
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
             "direct_local_run": direct_local_run,
+            "synthetic_provenance": (
+                copy.deepcopy(fit["synthetic_provenance"])
+                if isinstance(fit.get("synthetic_provenance"), dict) and fit["synthetic_provenance"].get("is_synthetic") is True
+                else (
+                    copy.deepcopy(saved_scn["synthetic_provenance"])
+                    if isinstance(saved_scn.get("synthetic_provenance"), dict) and saved_scn["synthetic_provenance"].get("is_synthetic") is True
+                    else None
+                )
+            ),
         }
         args = (srun_id, exec_scn, cancel_ev, device_serials)
         worker_owner = owner.pop_all()
@@ -1530,6 +2477,119 @@ def resume_mixed_plan(
                 wb.recover_scenario_owners()
                 raise
     return get_scenario_run(srun_id)
+
+
+def import_synthetic_bundle(payload: dict) -> dict:
+    """Validate explicit synthetic attribution from a generated bundle and save an editable scenario."""
+    import hmac
+
+    if not isinstance(payload, dict):
+        raise ValueError("Synthetic bundle payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
+    manifest = payload.get("manifest")
+    if not isinstance(manifest, dict):
+        raise ValueError("Synthetic bundle must include a 'manifest' JSON object.")
+
+    nested_sp = manifest.get("synthetic_provenance") if isinstance(manifest.get("synthetic_provenance"), dict) else {}
+    has_explicit_flag = manifest.get("is_synthetic") is True or nested_sp.get("is_synthetic") is True
+    if manifest.get("is_synthetic") is False or nested_sp.get("is_synthetic") is False or not has_explicit_flag:
+        raise ValueError(
+            "Synthetic bundle manifest must explicitly declare is_synthetic: true. "
+            "Bundles without explicit synthetic attribution are rejected."
+        )
+
+    computed_sha = hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    supplied_sha = str(payload.get("manifest_sha256") or "").strip().lower()
+    if supplied_sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", supplied_sha):
+            raise ValueError("manifest_sha256 must be a 64-character lowercase hex SHA-256 digest.")
+        if not hmac.compare_digest(supplied_sha, computed_sha):
+            raise ValueError("manifest_sha256 mismatch: synthetic bundle manifest digest does not match.")
+
+    merged_sp = {
+        "is_synthetic": True,
+        "generator": nested_sp.get("generator") or manifest.get("generator") or "puma-synthetic-090",
+        "version": nested_sp.get("version") or manifest.get("version") or manifest.get("generator_version") or "",
+        "seed": nested_sp.get("seed") if "seed" in nested_sp else manifest.get("seed"),
+        "manifest_sha256": computed_sha,
+        "provenance_stage": nested_sp.get("provenance_stage") or manifest.get("provenance_stage") or "generated",
+        "device_claims": nested_sp.get("device_claims") or manifest.get("device_claims") or {},
+        "bundle_name": manifest.get("bundle_name") or manifest.get("name") or "",
+        "bundle_id": manifest.get("bundle_id") or manifest.get("id") or "",
+        "created_at": manifest.get("created_at") or manifest.get("generated_at") or "",
+        "blueprint_id": manifest.get("blueprint_id") or payload.get("blueprint_id") or "",
+    }
+    syn_prov = normalize_synthetic_provenance(merged_sp, require_explicit=True)
+
+    raw_scn = payload.get("scenario")
+    overrides = payload.get("blueprint_parameter_overrides") if isinstance(payload.get("blueprint_parameter_overrides"), dict) else {}
+    if isinstance(raw_scn, dict):
+        scn_input = copy.deepcopy(raw_scn)
+        # Always force a fresh editable scenario ID when importing unless explicitly supplied with revision=1?
+        # Keep ID unset so importing never silently overwrites an existing non-synthetic scenario.
+        scn_input.pop("id", None)
+        scn_input.pop("revision", None)
+        scn_input.pop("expected_revision", None)
+        if overrides:
+            for node in scn_input.get("nodes") or []:
+                if isinstance(node, dict) and node.get("kind") == "blueprint":
+                    bp = node.setdefault("blueprint", {})
+                    if isinstance(bp, dict):
+                        pv = dict(bp.get("param_values") or {})
+                        pv.update(copy.deepcopy(overrides))
+                        bp["param_values"] = pv
+    elif str(manifest.get("blueprint_id") or payload.get("blueprint_id") or "").strip():
+        import blueprints
+        bp_id = str(manifest.get("blueprint_id") or payload.get("blueprint_id")).strip()
+        bp_obj = blueprints.get_blueprint(bp_id, revision=int(manifest.get("blueprint_revision") or 0))
+        param_vals = dict(manifest.get("blueprint_parameters") or {})
+        param_vals.update(copy.deepcopy(overrides))
+        scn_name = str(manifest.get("name") or manifest.get("bundle_name") or f"Synthetic: {bp_obj.get('name') or bp_id}")
+        scn_input = {
+            "name": scn_name[:120],
+            "seed": int(syn_prov["seed"]) if isinstance(syn_prov["seed"], int) else 1,
+            "nodes": [
+                {
+                    "id": "bp-synthetic-1",
+                    "kind": "blueprint",
+                    "label": str(bp_obj.get("name") or bp_id)[:90],
+                    "x": 160,
+                    "y": 160,
+                    "blueprint": {
+                        "blueprint_id": bp_id,
+                        "name": bp_obj.get("name") or bp_id,
+                        "version": bp_obj.get("version") or "1.0",
+                        "revision": int(bp_obj.get("revision") or 1),
+                        "param_values": param_vals,
+                        "role_bindings": dict(manifest.get("role_bindings") or {}),
+                        "pinned_snapshot": {k: v for k, v in bp_obj.items() if k != "revisions"},
+                    },
+                }
+            ],
+            "edges": [],
+        }
+    else:
+        scn_name = str(manifest.get("name") or manifest.get("bundle_name") or "Synthetic Imported Scenario")
+        scn_input = {
+            "name": scn_name[:120],
+            "seed": int(syn_prov["seed"]) if isinstance(syn_prov["seed"], int) else 1,
+            "nodes": copy.deepcopy(manifest.get("nodes")) if isinstance(manifest.get("nodes"), list) else [],
+            "edges": copy.deepcopy(manifest.get("edges")) if isinstance(manifest.get("edges"), list) else [],
+        }
+
+    scn_input["synthetic_provenance"] = copy.deepcopy(syn_prov)
+    meta = dict(scn_input.get("metadata") or {})
+    meta["synthetic_provenance"] = copy.deepcopy(syn_prov)
+    meta["origin"] = "synthetic_bundle_import"
+    scn_input["metadata"] = meta
+    saved = save_scenario(scn_input)
+    return {
+        "scenario": saved,
+        "synthetic_provenance": saved["synthetic_provenance"],
+        "manifest_sha256": computed_sha,
+    }
 
 
 def list_scenario_runs(scenario_id: str) -> list[dict]:

@@ -660,7 +660,9 @@ _BUILTIN_BLUEPRINT_FILES = {
     "maps-route": "bp-builtin-maps-route",
     "whatsapp-send-check": "bp-builtin-message-lifecycle",
     "display-brightness": "bp-builtin-device-settings",
-    "two-phone-multi-app-workflow": "bp-builtin-two-phone-multi-app-workflow"
+    "two-phone-multi-app-workflow": "bp-builtin-two-phone-multi-app-workflow",
+    "operation_wear_demo": "bp-demo-operation-wear",
+    "operation_wear_native": "bp-demo-operation-wear-native"
 }
 
 
@@ -730,6 +732,23 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
     ):
         specs.append(_load_builtin_blueprint("two-phone-multi-app-workflow"))
 
+    if (
+        _has_actions("discord", "send_message", "reply_to_message", "attach_file", "delete_message", "get_messages")
+        and _has_actions("open_camera", "take_picture")
+        and _has_actions("files_by_google", "rename_file")
+        and _has_actions("google_chrome", "visit_url_new_tab")
+    ):
+        specs.append(_load_builtin_blueprint("operation_wear_demo"))
+
+    if (
+        _has_actions("whatsapp", "send_message", "is_message_marked_sent", "reply_to_message", "delete_message_for_everyone")
+        and _has_actions("open_camera", "take_picture")
+        and _has_actions("google_chrome", "visit_url_new_tab")
+        and _has_actions("google_maps", "search_place")
+        and _has_actions("settings", "set_brightness")
+    ):
+        specs.append(_load_builtin_blueprint("operation_wear_native"))
+
     return specs
 
 
@@ -774,7 +793,8 @@ def ensure_builtin_books_and_blueprints() -> None:
             )
         for raw_spec in _builtin_blueprint_specs():
             if any(
-                not any(a["id"] == step.get("action_id") for a in defs.get(step.get("app_id"), {}).get("actions", []))
+                not (step.get("app_id") == "manual" and step.get("action_id") == "manual_checkpoint")
+                and not any(a["id"] == step.get("action_id") for a in defs.get(step.get("app_id"), {}).get("actions", []))
                 for step in raw_spec["steps"]
             ):
                 continue
