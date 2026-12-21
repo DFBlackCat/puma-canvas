@@ -16,7 +16,20 @@ const KIND_FILTERS = [
   { id: "all", label: "All", title: "Show all devices in inventory" },
   { id: "physical", label: "Physical", title: "Physical phones connected by USB or wireless debugging" },
   { id: "virtual", label: "Virtual", title: "Android emulators and virtual handsets" },
-  { id: "synthetic", label: "Synthetic", title: "Simulated fixture devices for dry runs without physical hardware" },
+];
+
+const OPERATIONAL_STATE_FILTERS = [
+  { id: "all", label: "All states", title: "Show devices in every operational state" },
+  { id: "available", label: "Available", title: "Devices available for scheduling and runs" },
+  { id: "reserved", label: "Reserved", title: "Devices with an active reservation" },
+  { id: "quarantined", label: "Quarantined", title: "Devices isolated from scheduling pending review" },
+  { id: "maintenance", label: "Maintenance", title: "Devices temporarily held for upkeep" },
+];
+
+const OPERATIONAL_STATE_CHOICES = [
+  { id: "available", label: "Available", cls: "fm-op-btn-available" },
+  { id: "quarantined", label: "Quarantine", cls: "fm-op-btn-quarantined" },
+  { id: "maintenance", label: "Maintenance", cls: "fm-op-btn-maintenance" },
 ];
 
 const DRILL_SECTIONS = [
@@ -195,6 +208,20 @@ function kindPillHtml(devOrKind, esc) {
   return `<span class="fm-pill">${esc("Unclassified")}</span>`;
 }
 
+function resolveOperationalState(dev) {
+  const raw = String(dev?.operational_state || "available").trim().toLowerCase();
+  if (raw === "quarantined") return "quarantined";
+  if (raw === "maintenance") return "maintenance";
+  return "available";
+}
+
+function operationalStatePillHtml(stateVal, esc) {
+  const val = String(stateVal || "available").trim().toLowerCase();
+  if (val === "quarantined") return `<span class="fm-pill is-bad">Quarantined</span>`;
+  if (val === "maintenance") return `<span class="fm-pill is-warn">Maintenance</span>`;
+  return `<span class="fm-pill is-good">Available</span>`;
+}
+
 function availabilityPillHtml(avail, esc) {
   const val = String(avail || "offline").toLowerCase();
   const map = {
@@ -262,6 +289,7 @@ function eventTypeLabel(raw) {
     account_updated: "Account updated",
     compatibility_recorded: "Compatibility updated",
     readiness_changed: "Readiness changed",
+    operational_state_changed: "Device status changed",
     archived: "Archived",
     restored: "Restored",
     screenshot_saved: "Screenshot saved",
@@ -279,7 +307,7 @@ function eventTypePillHtml(eventType, esc) {
     cls = "is-accent";
   } else if (["role_assigned", "snapshot_saved", "snapshot_restored", "account_updated", "compatibility_recorded", "profile_updated", "package_metadata_updated"].includes(val)) {
     cls = "is-violet";
-  } else if (["lease_reaped", "archived", "readiness_changed", "generation_reset"].includes(val)) {
+  } else if (["lease_reaped", "archived", "readiness_changed", "generation_reset", "operational_state_changed"].includes(val)) {
     cls = "is-warn";
   } else if (["apk_install_failed", "device_reconnect_failed"].includes(val)) {
     cls = "is-bad";
@@ -433,6 +461,7 @@ function humanizeFieldName(key) {
     timezone: "Timezone",
     locale: "Locale",
     availability: "Status",
+    operational_state: "Device status",
     canvas_role: "Scenario role",
   };
   if (map[key]) return map[key];
@@ -676,7 +705,7 @@ function mapSurfaceRoute(raw) {
 
 export function createFarmWorkspace({
   $, state, api, esc = defaultEsc, toast,
-  onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned, onOpenSyntheticStudio,
+  onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned, onOpenSyntheticStudio = null,
   getActiveRun, onOpenCanvas, onJumpToCanvasRun,
 }) {
   const fState = {
@@ -719,9 +748,15 @@ export function createFarmWorkspace({
 
     // Overview filters
     kindFilter: "all",
+    opStateFilter: "all",
     showArchived: false,
     search: "",
     registerOpen: false,
+
+    // Operational state & guided reset readiness
+    opStateBusy: false,
+    opReasonByDevice: {},
+    resetReadiness: { loading: false, deviceId: "", data: null, error: "" },
 
     // Device detail data
     deviceProfile: null,
@@ -804,16 +839,51 @@ export function createFarmWorkspace({
     return fState.devices.find((d) => d.id === targetId) || null;
   }
 
+  function isDeviceReserved(dev) {
+    if (!dev || !dev.id) return false;
+    if (fState.leases.some((l) => l.device_id === dev.id && String(l.status || "active").toLowerCase() === "active")) {
+      return true;
+    }
+    return String(dev.availability || "").toLowerCase() === "busy";
+  }
+
+  function operationalStateCounts() {
+    const pool = fState.devices.filter((d) => fState.showArchived || !d.archived);
+    const s = !fState.showArchived && fState.summary ? fState.summary : null;
+    const opMap = s?.operational_states && typeof s.operational_states === "object" ? s.operational_states : null;
+    const hasLoaded = fState.devices.length > 0;
+    return {
+      all: hasLoaded ? pool.length : Number(s?.total ?? 0),
+      available: hasLoaded
+        ? pool.filter((d) => resolveOperationalState(d) === "available").length
+        : Number(s?.operational_available ?? opMap?.available ?? 0),
+      reserved: hasLoaded
+        ? pool.filter(isDeviceReserved).length
+        : Number(s?.active_leases ?? 0),
+      quarantined: hasLoaded
+        ? pool.filter((d) => resolveOperationalState(d) === "quarantined").length
+        : Number(s?.quarantined ?? opMap?.quarantined ?? 0),
+      maintenance: hasLoaded
+        ? pool.filter((d) => resolveOperationalState(d) === "maintenance").length
+        : Number(s?.maintenance ?? opMap?.maintenance ?? 0),
+    };
+  }
+
   function filteredDevices() {
     const q = fState.search.trim().toLowerCase();
     return fState.devices.filter((d) => {
       if (!fState.showArchived && d.archived) return false;
       if (fState.kindFilter !== "all" && resolveDeviceKind(d) !== fState.kindFilter) return false;
+      if (fState.opStateFilter === "reserved") {
+        if (!isDeviceReserved(d)) return false;
+      } else if (fState.opStateFilter !== "all") {
+        if (resolveOperationalState(d) !== fState.opStateFilter) return false;
+      }
       if (!q) return true;
       return [
         d.id, d.friendly_name, d.serial, d.profile?.hardware_serial,
         d.model, d.manufacturer, d.android_version, d.profile?.os_version,
-        d.connection_type, d.notes, d.canvas_role,
+        d.connection_type, d.notes, d.canvas_role, d.operational_state,
       ].some((v) => String(v || "").toLowerCase().includes(q));
     });
   }
@@ -1123,7 +1193,7 @@ export function createFarmWorkspace({
         }
         updateTopbarBadge();
       } catch (err) {
-        fState.error = err.message || "Could not load Farm inventory.";
+        fState.error = err.message || "Could not load Device Manager inventory.";
       } finally {
         fState.loading = false;
         fState.coreLoadPromise = null;
@@ -1341,7 +1411,11 @@ export function createFarmWorkspace({
       `${s.total} device${s.total === 1 ? "" : "s"}`,
       `${s.ready} ready`,
     ];
+    const qCount = Number(s.quarantined ?? s.operational_states?.quarantined ?? 0);
+    const mCount = Number(s.maintenance ?? s.operational_states?.maintenance ?? 0);
     if (s.active_leases > 0) parts.push(`${s.active_leases} reserved`);
+    if (qCount > 0) parts.push(`${qCount} quarantined`);
+    if (mCount > 0) parts.push(`${mCount} maintenance`);
     if (s.archived > 0) parts.push(`${s.archived} archived`);
     return parts.join(" · ");
   }
@@ -1353,7 +1427,7 @@ export function createFarmWorkspace({
     const showViewToggle = fState.surface === "devices" && !fState.drillDeviceId;
     return `
       <div class="fm-topbar">
-        <div class="fm-surface-nav" role="tablist" aria-label="Farm surfaces">${surfaceTabs}</div>
+        <div class="fm-surface-nav" role="tablist" aria-label="Device Manager surfaces">${surfaceTabs}</div>
         <div class="fm-toolbar-actions">
           ${fState.refreshing ? `<span class="fm-scan-status" role="status">Scanning connected phones…</span>` : ""}
           ${showViewToggle ? `
@@ -1372,10 +1446,15 @@ export function createFarmWorkspace({
     const kindBtns = KIND_FILTERS.map((k) => `
       <button type="button" class="fm-seg-btn" data-fm-kind="${k.id}" title="${esc(k.title)}" aria-pressed="${fState.kindFilter === k.id}">${esc(k.label)}</button>
     `).join("");
+    const opCounts = operationalStateCounts();
+    const opBtns = OPERATIONAL_STATE_FILTERS.map((op) => `
+      <button type="button" class="fm-seg-btn fm-op-btn-${op.id}" data-fm-op-filter="${op.id}" title="${esc(op.title)}" aria-pressed="${fState.opStateFilter === op.id}">${esc(op.label)}<span class="fm-seg-count">${esc(opCounts[op.id] ?? 0)}</span></button>
+    `).join("");
     return `
       <div class="fm-filterbar">
         <div class="fm-filterbar-left">
           <div class="fm-seg" role="group" aria-label="Device type filter">${kindBtns}</div>
+          <div class="fm-seg" role="group" aria-label="Operational state filter">${opBtns}</div>
           <input id="fm-search" class="fm-search" type="search" placeholder="Search devices…" value="${esc(fState.search)}" aria-label="Search devices">
           <label class="fm-toggle-label">
             <input type="checkbox" id="fm-show-archived"${fState.showArchived ? " checked" : ""}>
@@ -1384,7 +1463,6 @@ export function createFarmWorkspace({
         </div>
         <div class="fm-filterbar-right">
           <span class="fm-status-line">${esc(renderStatusLine())}</span>
-          ${onOpenSyntheticStudio ? `<button type="button" class="fm-btn fm-btn-sm" data-fm-open-synthetic>Generate / import</button>` : ""}
         </div>
       </div>`;
   }
@@ -1405,7 +1483,6 @@ export function createFarmWorkspace({
             <select name="environment_kind" class="fm-select">
               <option value="physical">Physical</option>
               <option value="virtual">Virtual</option>
-              <option value="synthetic">Synthetic</option>
             </select>
           </label>
           <label class="fm-field">Platform
@@ -1471,13 +1548,16 @@ export function createFarmWorkspace({
           (d.profile?.os_version || d.android_version) ? `${platformLabel(d)} ${d.profile?.os_version || d.android_version}` : "",
         ].filter(Boolean).join(" · ");
         const hwSerial = d.profile?.hardware_serial || (!looksLikeWirelessEndpoint(d.serial) ? d.serial : "") || d.id;
+        const opState = resolveOperationalState(d);
+        const opCardCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
         return `
-          <button type="button" class="fm-device-card${d.archived ? " is-archived" : ""}" data-fm-open-device="${esc(d.id)}">
+          <button type="button" class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}" data-fm-open-device="${esc(d.id)}">
             <div class="fm-card-top-media">
               <div class="fm-svg-frame">
                 <img class="fm-device-svg" src="${esc(deviceSvgSrc(d))}" alt="" loading="lazy" data-fm-svg-fallback="1">
               </div>
               <div class="fm-card-pills">
+                ${opState !== "available" ? operationalStatePillHtml(opState, esc) : ""}
                 ${availabilityPillHtml(d.archived ? "archived" : d.availability, esc)}
                 ${kindPillHtml(d, esc)}
               </div>
@@ -1502,8 +1582,10 @@ export function createFarmWorkspace({
       ].filter(Boolean).join(" · ") || "—";
       const hwSerial = d.profile?.hardware_serial || (!looksLikeWirelessEndpoint(d.serial) ? d.serial : "") || d.id;
       const battText = d.battery_pct === null || d.battery_pct === undefined ? "—" : `${d.battery_pct}%`;
+      const opState = resolveOperationalState(d);
+      const opRowCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
       return `
-        <tr class="fm-device-row${d.archived ? " is-archived" : ""}" data-fm-open-device="${esc(d.id)}">
+        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}" data-fm-open-device="${esc(d.id)}">
           <td>
             <div class="fm-row-identity">
               <div class="fm-svg-frame fm-svg-frame-sm">
@@ -1516,7 +1598,7 @@ export function createFarmWorkspace({
             </div>
           </td>
           <td>${kindPillHtml(d, esc)}</td>
-          <td>${availabilityPillHtml(d.archived ? "archived" : d.availability, esc)}</td>
+          <td><div class="fm-inline-row" style="gap:4px;">${availabilityPillHtml(d.archived ? "archived" : d.availability, esc)}${opState !== "available" ? operationalStatePillHtml(opState, esc) : ""}</div></td>
           <td>${esc(modelLine)}</td>
           <td class="fm-mono">${esc(battText)}</td>
           <td>
@@ -1634,8 +1716,20 @@ export function createFarmWorkspace({
             <span class="fm-pill is-accent">Generation ${esc(gen)}</span>
           </div>
           <div class="fm-overview-meta-row">
-            <span class="fm-muted">Status</span>
+            <span class="fm-muted">Connection</span>
             ${availabilityPillHtml(dev.archived ? "archived" : dev.availability, esc)}
+          </div>
+          <div class="fm-op-status-panel" role="group" aria-label="Device status">
+            <div class="fm-op-status-head">
+              <span class="fm-muted">Device status</span>
+              ${operationalStatePillHtml(resolveOperationalState(dev), esc)}
+            </div>
+            <div class="fm-seg" role="group" aria-label="Change device operational state">
+              ${OPERATIONAL_STATE_CHOICES.map((opt) => `
+                <button type="button" class="fm-seg-btn ${opt.cls}" data-fm-set-op-state="${opt.id}" aria-pressed="${resolveOperationalState(dev) === opt.id}"${dev.archived || fState.opStateBusy ? " disabled" : ""}>${esc(opt.label)}</button>
+              `).join("")}
+            </div>
+            <input type="text" class="fm-input fm-op-reason-input" maxlength="240" data-fm-op-reason="${esc(dev.id)}" value="${esc(fState.opReasonByDevice[dev.id] || "")}" placeholder="Optional reason for status change…" aria-label="Reason for device status change"${dev.archived || fState.opStateBusy ? " disabled" : ""}>
           </div>
           <div class="fm-overview-meta-row">
             <span class="fm-muted">Phone baseline</span>
@@ -2219,6 +2313,7 @@ export function createFarmWorkspace({
           <div class="fm-drill-header-left">
             <button type="button" class="fm-btn fm-btn-xs fm-btn-ghost" data-fm-back-devices>‹ Back to devices</button>
             <h2 class="fm-drill-title">${esc(dev.friendly_name || dev.model || dev.id)}</h2>
+            ${resolveOperationalState(dev) !== "available" ? operationalStatePillHtml(resolveOperationalState(dev), esc) : ""}
             ${availabilityPillHtml(dev.archived ? "archived" : dev.availability, esc)}
             ${kindPillHtml(dev, esc)}
           </div>
@@ -2800,6 +2895,70 @@ export function createFarmWorkspace({
 
     if (m.type === "reset-generation" && dev) {
       const gen = deviceGeneration(dev);
+      const rr = fState.resetReadiness;
+      const matchesDev = rr.deviceId === dev.id;
+      const isLoading = !matchesDev || rr.loading;
+      const rrError = matchesDev ? rr.error : "";
+      const data = matchesDev ? rr.data : null;
+      const blockers = Array.isArray(data?.blockers) ? data.blockers : [];
+      const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
+      const hasBlockers = Boolean(data && (data.ready_to_reset === false || blockers.length > 0));
+      const canConfirm = Boolean(!isLoading && !rrError && data && !hasBlockers);
+      const leaseCount = Array.isArray(data?.active_leases) ? data.active_leases.length : 0;
+      const runCount = Array.isArray(data?.active_runs) ? data.active_runs.length : 0;
+      const accountCount = Array.isArray(data?.active_accounts) ? data.active_accounts.length : 0;
+
+      let readinessHtml = "";
+      if (isLoading) {
+        readinessHtml = `<div class="fm-readiness-box" role="status"><span>Checking active reservations, running scenarios, and recorded accounts…</span></div>`;
+      } else if (rrError) {
+        readinessHtml = `
+          <div class="fm-readiness-box is-bad" role="alert">
+            <div class="fm-readiness-head">
+              <span>Could not verify reset readiness</span>
+              <button type="button" class="fm-btn fm-btn-xs" data-fm-retry-reset-readiness>Retry check</button>
+            </div>
+            <span>${esc(rrError)}</span>
+          </div>`;
+      } else {
+        const parts = [];
+        if (hasBlockers) {
+          const metaBits = [];
+          if (leaseCount > 0) metaBits.push(`${leaseCount} active reservation${leaseCount === 1 ? "" : "s"}`);
+          if (runCount > 0) metaBits.push(`${runCount} running scenario${runCount === 1 ? "" : "s"}`);
+          parts.push(`
+            <div class="fm-readiness-box is-bad" role="alert">
+              <div class="fm-readiness-head">
+                <span>Blockers</span>
+                ${metaBits.length ? `<span class="fm-pill is-bad">${esc(metaBits.join(" · "))}</span>` : ""}
+              </div>
+              <ul class="fm-readiness-list">
+                ${(blockers.length ? blockers : [{ message: "Device is not ready to reset yet. Clear active work first." }]).map((b) => `<li>${esc(b?.message || b?.code || "Blocked")}</li>`).join("")}
+              </ul>
+            </div>`);
+        }
+        if (warnings.length) {
+          parts.push(`
+            <div class="fm-readiness-box is-warn" role="status">
+              <div class="fm-readiness-head">
+                <span>Warnings (non-blocking)</span>
+                ${accountCount > 0 ? `<span class="fm-pill is-warn">${esc(accountCount)} recorded account${accountCount === 1 ? "" : "s"}</span>` : ""}
+              </div>
+              <ul class="fm-readiness-list">
+                ${warnings.map((w) => `<li>${esc(w?.message || w?.code || "Check before resetting")}</li>`).join("")}
+              </ul>
+            </div>`);
+        }
+        if (!hasBlockers && !warnings.length) {
+          parts.push(`
+            <div class="fm-readiness-box is-good" role="status">
+              <div class="fm-readiness-head"><span>Ready to reset</span></div>
+              <span>No active reservations, running scenarios, or recorded account warnings found.</span>
+            </div>`);
+        }
+        readinessHtml = parts.join("");
+      }
+
       return `
         <div class="fm-modal-backdrop" data-fm-close-modal-backdrop>
           <form id="fm-modal-reset-form" class="fm-modal" role="dialog" aria-modal="true" aria-label="Start fresh generation" autocomplete="off">
@@ -2809,6 +2968,7 @@ export function createFarmWorkspace({
             </div>
             <div class="fm-modal-body">
               <p class="fm-muted">Automatically saves an immutable 'Pre-reset generation' JSON state record for Generation ${esc(gen)}, then advances <strong>${esc(dev.friendly_name || dev.id)}</strong> to <strong>Generation ${esc(gen + 1)}</strong>. Nothing on the physical phone is erased.</p>
+              ${readinessHtml}
               <label class="fm-field">Reason or note (optional)
                 <input name="notes" class="fm-input" maxlength="400" placeholder="Handset factory reset completed before new study">
               </label>
@@ -2819,7 +2979,7 @@ export function createFarmWorkspace({
             </div>
             <div class="fm-modal-foot">
               <button type="button" class="fm-btn" data-fm-close-modal>Cancel</button>
-              <button type="submit" class="fm-btn fm-btn-primary">Advance to Generation ${esc(gen + 1)}</button>
+              <button type="submit" class="fm-btn fm-btn-primary"${canConfirm ? "" : " disabled"}>Advance to Generation ${esc(gen + 1)}</button>
             </div>
           </form>
         </div>`;
@@ -2903,6 +3063,32 @@ export function createFarmWorkspace({
       ${renderModal()}`;
   }
 
+  async function loadResetReadiness(devId) {
+    if (!devId) return;
+    fState.resetReadiness = { loading: true, deviceId: devId, data: null, error: "" };
+    render();
+    try {
+      const resp = await api(`farm/devices/${encodeURIComponent(devId)}/reset-readiness`);
+      if (fState.modal?.type !== "reset-generation" || fState.resetReadiness.deviceId !== devId) return;
+      fState.resetReadiness = { loading: false, deviceId: devId, data: resp || null, error: "" };
+    } catch (err) {
+      if (fState.modal?.type !== "reset-generation" || fState.resetReadiness.deviceId !== devId) return;
+      fState.resetReadiness = {
+        loading: false,
+        deviceId: devId,
+        data: null,
+        error: err.message || "Reset readiness check failed.",
+      };
+    }
+    render();
+  }
+
+  function closeModal() {
+    fState.modal = null;
+    fState.resetReadiness = { loading: false, deviceId: "", data: null, error: "" };
+    render();
+  }
+
   async function saveProfileFields(dev, profilePatch, devicePatch, successMsg) {
     const tasks = [];
     if (profilePatch && Object.keys(profilePatch).length) {
@@ -2944,8 +3130,7 @@ export function createFarmWorkspace({
 
     mount.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && fState.modal) {
-        fState.modal = null;
-        render();
+        closeModal();
       }
     });
 
@@ -2982,6 +3167,11 @@ export function createFarmWorkspace({
           const eBtn = mount.querySelector("[data-fm-pop-execute]");
           if (eBtn) eBtn.disabled = !(canAct && fState.popDisposableConfirmed[dev.id]);
         }
+        return;
+      }
+      const opReasonDevId = e.target.dataset?.fmOpReason;
+      if (opReasonDevId !== undefined) {
+        fState.opReasonByDevice[opReasonDevId] = e.target.value;
         return;
       }
       const avdInput = e.target.dataset?.fmAvdSnapInput;
@@ -3176,6 +3366,12 @@ export function createFarmWorkspace({
       if (form.id === "fm-modal-reset-form") {
         const dev = currentDevice();
         if (!dev) return;
+        const rr = fState.resetReadiness;
+        if (rr.loading || rr.error || rr.deviceId !== dev.id || !rr.data) return;
+        if (rr.data.ready_to_reset === false || (Array.isArray(rr.data.blockers) && rr.data.blockers.length > 0)) {
+          toast?.("Resolve reset blockers before advancing the generation.", true);
+          return;
+        }
         const fd = new FormData(form);
         const notes = String(fd.get("notes") || "").trim();
         const clearAccounts = fd.get("clear_accounts") === "on";
@@ -3186,6 +3382,7 @@ export function createFarmWorkspace({
             notes,
           });
           fState.modal = null;
+          fState.resetReadiness = { loading: false, deviceId: "", data: null, error: "" };
           const nextGen = resp?.generation_number ?? resp?.device?.profile?.generation_number ?? (deviceGeneration(dev) + 1);
           toast?.(`Saved pre-reset state record and started Generation ${nextGen}.`);
           await loadCore({ force: true });
@@ -3355,8 +3552,7 @@ export function createFarmWorkspace({
 
     mount.addEventListener("click", async (e) => {
       if (e.target.hasAttribute?.("data-fm-close-modal-backdrop")) {
-        fState.modal = null;
-        render();
+        closeModal();
         return;
       }
 
@@ -3373,13 +3569,65 @@ export function createFarmWorkspace({
           return;
         }
         if (btn.dataset.fmCloseModal !== undefined) {
-          fState.modal = null;
-          render();
+          closeModal();
+          return;
+        }
+        if (btn.dataset.fmRetryResetReadiness !== undefined) {
+          const dev = currentDevice();
+          if (dev) void loadResetReadiness(dev.id);
           return;
         }
         if (btn.dataset.fmOpenModal !== undefined) {
-          fState.modal = { type: btn.dataset.fmOpenModal };
+          const modalType = btn.dataset.fmOpenModal;
+          fState.modal = { type: modalType };
+          if (modalType === "reset-generation") {
+            const dev = currentDevice();
+            if (dev) {
+              void loadResetReadiness(dev.id);
+            } else {
+              render();
+            }
+          } else {
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmOpFilter !== undefined) {
+          fState.opStateFilter = btn.dataset.fmOpFilter;
           render();
+          return;
+        }
+        if (btn.dataset.fmSetOpState !== undefined) {
+          const dev = currentDevice();
+          const nextState = String(btn.dataset.fmSetOpState || "").trim().toLowerCase();
+          if (!dev || dev.archived || fState.opStateBusy) return;
+          if (!["available", "quarantined", "maintenance"].includes(nextState)) return;
+          if (resolveOperationalState(dev) === nextState) return;
+          const reason = String(fState.opReasonByDevice[dev.id] || "").trim();
+          fState.opStateBusy = true;
+          render();
+          try {
+            const updated = await api(`farm/devices/${encodeURIComponent(dev.id)}/operational-state`, {
+              operational_state: nextState,
+              reason,
+            });
+            if (updated && updated.id) {
+              fState.devices = fState.devices.map((item) => (item.id === updated.id ? updated : item));
+            }
+            fState.opReasonByDevice[dev.id] = "";
+            const stateLabel = nextState === "quarantined"
+              ? "quarantined"
+              : nextState === "maintenance"
+                ? "in maintenance"
+                : "available";
+            toast?.(`${dev.friendly_name || dev.id} marked as ${stateLabel}.`);
+            await loadCore({ force: true });
+          } catch (err) {
+            toast?.(err.message || "Could not update device status.", true);
+          } finally {
+            fState.opStateBusy = false;
+            render();
+          }
           return;
         }
         if (btn.dataset.fmSurface !== undefined) {
@@ -3971,6 +4219,23 @@ export function createFarmWorkspace({
         fState.drillSection = opts.section;
       }
     }
+    if (opts.stageBundle && typeof opts.stageBundle === "object" && fState.devices.length) {
+      const targetVm = fState.devices.find((d) => isDisposableVirtualDevice(d))
+        || fState.devices.find((d) => resolveDeviceKind(d) === "virtual" && !isProtectedAvd(d) && !d.archived)
+        || null;
+      if (targetVm) {
+        fState.surface = "devices";
+        fState.selectedDeviceId = targetVm.id;
+        fState.drillDeviceId = targetVm.id;
+        fState.drillSection = "provision";
+        if (opts.stageBundle.localPath) {
+          fState.popBundleDirs[targetVm.id] = String(opts.stageBundle.localPath);
+        }
+        if (opts.stageBundle.contentOrigin) {
+          fState.popContentOrigins[targetVm.id] = String(opts.stageBundle.contentOrigin);
+        }
+      }
+    }
     const mount = getMount();
     if (mount) {
       mount.hidden = false;
@@ -3982,6 +4247,26 @@ export function createFarmWorkspace({
     } else {
       render();
       await loadActiveViewData();
+    }
+    if (opts.stageBundle && typeof opts.stageBundle === "object") {
+      const targetVm = fState.devices.find((d) => isDisposableVirtualDevice(d))
+        || fState.devices.find((d) => resolveDeviceKind(d) === "virtual" && !isProtectedAvd(d) && !d.archived)
+        || null;
+      if (targetVm) {
+        if (opts.stageBundle.localPath) {
+          fState.popBundleDirs[targetVm.id] = String(opts.stageBundle.localPath);
+        }
+        if (opts.stageBundle.contentOrigin) {
+          fState.popContentOrigins[targetVm.id] = String(opts.stageBundle.contentOrigin);
+        }
+        if (fState.drillDeviceId !== targetVm.id || fState.drillSection !== "provision") {
+          openDrillIn(targetVm.id, "provision");
+        }
+      } else {
+        fState.surface = "virtual";
+        render();
+        toast?.("Select or start a disposable virtual phone to stage this dataset.", false);
+      }
     }
   }
 

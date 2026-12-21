@@ -56,6 +56,14 @@ function iconCanvasSvg() {
   </svg>`;
 }
 
+function iconLibrarySvg() {
+  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="4" y="4.5" width="5" height="15" rx="1.2"></rect>
+    <rect x="10" y="6.5" width="4.5" height="13" rx="1.2"></rect>
+    <path d="M15.8 5.8 20.5 18.8l-3.8 1.2L12 7z"></path>
+  </svg>`;
+}
+
 function iconJournalSvg() {
   return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="4" y="3.5" width="16" height="17" rx="2"></rect>
@@ -70,14 +78,17 @@ export function createHomeLaunchpad(deps = {}) {
   const esc = deps.esc || defaultEsc;
   const onOpenWorkspace = deps.onOpenWorkspace || (() => {});
   const onOpenFarmTab = deps.onOpenFarmTab || ((tab) => onOpenWorkspace("farm", tab ? { tab } : {}));
+  const onOpenLibrary = deps.onOpenLibrary || ((opts) => onOpenWorkspace("library", opts || {}));
   const onOpenCanvas = deps.onOpenCanvas || (() => onOpenWorkspace("build"));
   const onOpenJournal = deps.onOpenJournal || ((opts) => onOpenWorkspace("journal", opts));
   const onOpenSettings = deps.onOpenSettings || null;
 
   let farmSummary = null;
+  let librarySummary = null;
   let journalSummary = null;
   let loadingStats = false;
   let farmError = false;
+  let libraryError = false;
   let journalError = false;
   let isOpen = false;
   let refreshInFlight = false;
@@ -208,11 +219,16 @@ export function createHomeLaunchpad(deps = {}) {
     const draftStepsCount = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes.length : 0;
 
     const farmOpts = { loading: loadingStats, unavailable: farmError };
+    const libOpts = { loading: loadingStats, unavailable: libraryError };
     const jrnOpts = { loading: loadingStats, unavailable: journalError };
 
     const farmDevicesVal = formatCount(farmSummary?.total, farmOpts);
     const farmReadyVal = formatCount(farmSummary?.ready, farmOpts);
     const farmVirtualVal = formatCount(farmSummary?.virtual, farmOpts);
+
+    const libScenariosVal = formatCount(librarySummary?.scenarios ?? savedScenariosCount, libOpts);
+    const libBlueprintsVal = formatCount(librarySummary?.blueprints ?? blueprintsCount, libOpts);
+    const libDatasetsVal = formatCount(librarySummary?.datasets ?? 0, libOpts);
 
     const jrnTotalVal = formatCount(journalSummary?.total, jrnOpts);
     const jrnUnreviewedVal = formatCount(journalSummary?.unreviewed, jrnOpts);
@@ -262,18 +278,18 @@ export function createHomeLaunchpad(deps = {}) {
           </div>
         </div>
 
-        <div class="hm-grid" role="group" aria-label="PUMA tools">
+        <div class="hm-grid" role="group" aria-label="PUMA tools" style="grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));">
           <article class="hm-card is-recommended">
             <div class="hm-card-top">
               <span class="hm-card-icon">${iconFarmSvg()}</span>
               <span class="hm-pill is-accent">Recommended first step</span>
             </div>
             <div class="hm-card-body">
-              <h2 class="hm-card-title">Farm</h2>
-              <p class="hm-card-desc">Inspect connected phones, run setup checks, and manage virtual devices before automating.</p>
-              <p class="hm-card-note">Set up your phone first for stronger automation and complete app, account, and hardware records in Journal.</p>
+              <h2 class="hm-card-title">Device Manager</h2>
+              <p class="hm-card-desc">Inspect connected phones, manage availability and quarantine status, and control virtual devices.</p>
+              <p class="hm-card-note">Set up your phone first for reliable automation and complete app, account, and hardware records in Journal.</p>
             </div>
-            <div class="hm-stats" aria-label="Farm summary">
+            <div class="hm-stats" aria-label="Device Manager summary">
               <div class="hm-stat">
                 <span class="hm-stat-val" data-hm-stat="farm-total">${esc(farmDevicesVal)}</span>
                 <span class="hm-stat-lbl">Devices</span>
@@ -288,7 +304,37 @@ export function createHomeLaunchpad(deps = {}) {
               </div>
             </div>
             <button type="button" class="hm-card-btn is-primary" data-hm-action="open-farm">
-              <span>Open Farm</span>
+              <span>Open Device Manager</span>
+              <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
+            </button>
+          </article>
+
+          <article class="hm-card">
+            <div class="hm-card-top">
+              <span class="hm-card-icon">${iconLibrarySvg()}</span>
+              <span class="hm-pill">Scenarios &amp; data</span>
+            </div>
+            <div class="hm-card-body">
+              <h2 class="hm-card-title">Library</h2>
+              <p class="hm-card-desc">Browse saved scenarios, reusable blueprints, and generated or imported test datasets in one place.</p>
+              <p class="hm-card-note">Filter by device readiness, organise collections, and launch workflows directly into Build or a virtual phone.</p>
+            </div>
+            <div class="hm-stats" aria-label="Library summary">
+              <div class="hm-stat">
+                <span class="hm-stat-val" data-hm-stat="library-scenarios">${esc(libScenariosVal)}</span>
+                <span class="hm-stat-lbl">Scenarios</span>
+              </div>
+              <div class="hm-stat">
+                <span class="hm-stat-val" data-hm-stat="library-blueprints">${esc(libBlueprintsVal)}</span>
+                <span class="hm-stat-lbl">Blueprints</span>
+              </div>
+              <div class="hm-stat">
+                <span class="hm-stat-val" data-hm-stat="library-datasets">${esc(libDatasetsVal)}</span>
+                <span class="hm-stat-lbl">Datasets</span>
+              </div>
+            </div>
+            <button type="button" class="hm-card-btn" data-hm-action="open-library">
+              <span>Open Library</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
             </button>
           </article>
@@ -299,11 +345,11 @@ export function createHomeLaunchpad(deps = {}) {
               <span class="hm-pill">Plan builder</span>
             </div>
             <div class="hm-card-body">
-              <h2 class="hm-card-title">Canvas</h2>
-              <p class="hm-card-desc">Build visual plans from actions and reusable blueprints, assign phones, and run steps when ready.</p>
+              <h2 class="hm-card-title">Build</h2>
+              <p class="hm-card-desc">Assemble visual plans from actions and blueprints, assign phones, and run steps when ready.</p>
               <p class="hm-card-note">Draft plans and explore examples at any time. No phone is required until you choose to run.</p>
             </div>
-            <div class="hm-stats" aria-label="Canvas summary">
+            <div class="hm-stats" aria-label="Build summary">
               <div class="hm-stat">
                 <span class="hm-stat-val" data-hm-stat="canvas-plans">${esc(String(savedScenariosCount))}</span>
                 <span class="hm-stat-lbl">Saved plans</span>
@@ -318,7 +364,7 @@ export function createHomeLaunchpad(deps = {}) {
               </div>
             </div>
             <button type="button" class="hm-card-btn" data-hm-action="open-canvas">
-              <span>Open Canvas</span>
+              <span>Open Build</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
             </button>
           </article>
@@ -390,6 +436,8 @@ export function createHomeLaunchpad(deps = {}) {
       const action = btn.dataset.hmAction;
       if (action === "open-farm") {
         onOpenWorkspace("farm");
+      } else if (action === "open-library") {
+        onOpenLibrary();
       } else if (action === "open-canvas") {
         onOpenCanvas();
       } else if (action === "open-journal") {
@@ -417,12 +465,14 @@ export function createHomeLaunchpad(deps = {}) {
     refreshInFlight = true;
     loadingStats = true;
     farmError = false;
+    libraryError = false;
     journalError = false;
     if (isOpen && !lastRendered) render();
 
     try {
-      const [farmRes, journalRes] = await Promise.allSettled([
+      const [farmRes, libraryRes, journalRes] = await Promise.allSettled([
         api("farm/summary"),
+        api("library/bootstrap"),
         api("journal?limit=1"),
       ]);
 
@@ -431,6 +481,13 @@ export function createHomeLaunchpad(deps = {}) {
         farmError = false;
       } else {
         farmError = true;
+      }
+
+      if (libraryRes.status === "fulfilled" && libraryRes.value && typeof libraryRes.value === "object") {
+        librarySummary = libraryRes.value.counts || null;
+        libraryError = false;
+      } else {
+        libraryError = true;
       }
 
       if (journalRes.status === "fulfilled" && journalRes.value && typeof journalRes.value === "object") {

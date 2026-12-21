@@ -359,6 +359,15 @@ function normaliseSupportedMap(raw) {
   return map;
 }
 
+/**
+ * @deprecated Cycle 7 moved test data generation and dataset importing into the
+ * full-page Library workspace (`createLibraryWorkspace` in `/modules/library-workspace.js`
+ * via `openGenerateDataset()` / `openImportDataset()`). This drawer remains exported
+ * for backward compatibility with existing callers and tests.
+ */
+export const SYNTHETIC_DRAWER_DEPRECATED_MESSAGE =
+  "Synthetic Studio generation and dataset importing now live in Library → Datasets & Packs.";
+
 export function createSyntheticDrawer(deps = {}) {
   const esc = typeof deps.esc === "function" ? deps.esc : defaultEsc;
   const fetchJson = typeof deps.fetchJson === "function" ? deps.fetchJson : defaultFetchJson;

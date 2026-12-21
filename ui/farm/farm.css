@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PUMA Farm — Full-Page Redesign Stylesheet (Cycle 6)
+   PUMA Device Manager — Full-Page Redesign Stylesheet (Cycle 6/7)
    Aligned with ui/design-tokens.css (Sanzo Wada + Helvetia/Salvia Blue +
    IDE Charcoal Dark) with full standalone fallbacks.
    Fills flex container height cleanly above the 38px bottom workspace bar.
@@ -364,6 +364,31 @@ svg#masthead-farm-mark {
   color: var(--fm-accent-ink);
 }
 
+.fm-seg-btn.fm-op-btn-quarantined[aria-pressed="true"] {
+  background: var(--fm-bad-bg);
+  color: var(--fm-bad);
+  box-shadow: inset 0 0 0 1px var(--fm-bad-border);
+}
+
+.fm-seg-btn.fm-op-btn-maintenance[aria-pressed="true"] {
+  background: var(--fm-warn-bg);
+  color: var(--fm-warn);
+  box-shadow: inset 0 0 0 1px var(--fm-warn-border);
+}
+
+.fm-seg-btn.fm-op-btn-available[aria-pressed="true"] {
+  background: var(--fm-good-bg);
+  color: var(--fm-good);
+  box-shadow: inset 0 0 0 1px var(--fm-good-border);
+}
+
+.fm-seg-count {
+  display: inline-block;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
 .fm-btn {
   appearance: none;
   display: inline-flex;
@@ -486,6 +511,12 @@ svg#masthead-farm-mark {
   color: var(--fm-accent);
 }
 
+.fm-banner.is-good {
+  background: var(--fm-good-bg);
+  border-color: var(--fm-good-border);
+  color: var(--fm-good);
+}
+
 /* ---- Scrollable Main Stage ---- */
 .fm-stage-scroll {
   flex: 1 1 auto;
@@ -527,6 +558,14 @@ svg#masthead-farm-mark {
 
 .fm-device-card.is-archived {
   opacity: 0.7;
+}
+
+.fm-device-card.is-quarantined {
+  border-color: var(--fm-bad-border);
+}
+
+.fm-device-card.is-maintenance {
+  border-color: var(--fm-warn-border);
 }
 
 .fm-card-top-media {
@@ -692,6 +731,14 @@ svg#masthead-farm-mark {
 
 .fm-device-row.is-archived {
   opacity: 0.7;
+}
+
+.fm-device-row.is-quarantined td:first-child {
+  box-shadow: inset 3px 0 0 var(--fm-bad);
+}
+
+.fm-device-row.is-maintenance td:first-child {
+  box-shadow: inset 3px 0 0 var(--fm-warn);
 }
 
 .fm-row-identity {
@@ -975,6 +1022,90 @@ svg#masthead-farm-mark {
   border: 1px solid var(--fm-border);
   background: var(--fm-bg-elevated);
   font-size: 11.5px;
+}
+
+.fm-op-status-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--fm-radius-sm);
+  border: 1px solid var(--fm-border);
+  background: var(--fm-bg-elevated);
+}
+
+.fm-op-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fm-op-status-panel .fm-seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.fm-op-status-panel .fm-seg-btn {
+  text-align: center;
+  height: 24px;
+}
+
+.fm-op-reason-input {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+/* ---- Reset Readiness Checklist (Guided Generation Reset) ---- */
+.fm-readiness-box {
+  padding: 9px 11px;
+  border-radius: var(--fm-radius-sm);
+  border: 1px solid var(--fm-border);
+  background: var(--fm-bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.fm-readiness-box.is-bad {
+  background: var(--fm-bad-bg);
+  border-color: var(--fm-bad-border);
+  color: var(--fm-bad);
+}
+
+.fm-readiness-box.is-warn {
+  background: var(--fm-warn-bg);
+  border-color: var(--fm-warn-border);
+  color: var(--fm-warn);
+}
+
+.fm-readiness-box.is-good {
+  background: var(--fm-good-bg);
+  border-color: var(--fm-good-border);
+  color: var(--fm-good);
+}
+
+.fm-readiness-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.fm-readiness-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fm-readiness-list li {
+  line-height: 1.35;
 }
 
 /* ---- Details / Expanders ---- */
@@ -1564,7 +1695,7 @@ svg#masthead-farm-mark {
   }
 }
 
-/* ---- Inline Farm Refresh Feedback ---- */
+/* ---- Inline Device Manager Refresh Feedback ---- */
 .fm-scan-status {
   font-size: 11.5px;
   font-weight: 500;
@@ -1572,7 +1703,7 @@ svg#masthead-farm-mark {
   white-space: nowrap;
 }
 
-/* ---- Condensed Live Canvas Mini-View (Farm Live Operations) ---- */
+/* ---- Condensed Live Canvas Mini-View (Device Manager Live Operations) ---- */
 .fm-live-canvas-strip {
   appearance: none;
   width: 100%;

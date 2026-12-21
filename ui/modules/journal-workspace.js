@@ -262,10 +262,17 @@ const FALLBACK_COLORS = [
   "#2563eb", "#0f766e", "#7c3aed", "#c2410c", "#0369a1", "#be123c", "#4338ca", "#15803d",
 ];
 
-const SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
+const SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"]);
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
+const CAPTURE_SNIPPET_URL_RE = /^\/api\/capture\/[A-Za-z0-9_-]+\/\d+(?:\?.*)?$/;
+
+function cleanCaptureSnippetUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!CAPTURE_SNIPPET_URL_RE.test(s)) return "";
+  return s.split("?")[0];
+}
 
 function isLocalEvidencePath(raw) {
   const s = String(raw || "").trim();
@@ -2033,17 +2040,22 @@ export function createJournalWorkspace({
     }
   }
 
-  async function loadSnippet(path) {
-    if (!path || jState.snippetLoading.has(path)) return;
-    jState.snippetLoading.add(path);
+  async function loadSnippet(pathOrUrl) {
+    const raw = String(pathOrUrl || "").trim();
+    const capUrl = cleanCaptureSnippetUrl(raw);
+    const key = capUrl || raw;
+    if (!key || jState.snippetLoading.has(key)) return;
+    jState.snippetLoading.add(key);
     renderInspector();
     try {
-      const res = await api(`journal/evidence-snippet?path=${encodeURIComponent(path)}&max_bytes=16384&max_lines=80`);
-      jState.snippetCache.set(path, res);
+      const res = capUrl
+        ? await api(`journal/capture-snippet?url=${encodeURIComponent(capUrl)}&max_bytes=65536&max_lines=400`)
+        : await api(`journal/evidence-snippet?path=${encodeURIComponent(raw)}&max_bytes=${/\.gtl$/i.test(raw) ? "65536&max_lines=400" : "16384&max_lines=80"}`);
+      jState.snippetCache.set(key, res);
     } catch (err) {
-      jState.snippetCache.set(path, { ok: false, error: err?.message || "Preview unavailable." });
+      jState.snippetCache.set(key, { ok: false, error: err?.message || "Preview unavailable." });
     } finally {
-      jState.snippetLoading.delete(path);
+      jState.snippetLoading.delete(key);
       renderInspector();
     }
   }
@@ -2345,13 +2357,22 @@ export function createJournalWorkspace({
     return "";
   }
 
-  async function fetchEvidenceSnippet(path, maxLines = 80, maxBytes = 16384) {
-    const clean = String(path || "").trim();
-    if (!clean || !isLocalEvidencePath(clean)) return null;
-    if (jState.snippetCache.has(clean)) return jState.snippetCache.get(clean);
-    const qs = `path=${encodeURIComponent(clean)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+  async function fetchEvidenceSnippet(pathOrUrl, maxLines = 80, maxBytes = 16384) {
+    const raw = String(pathOrUrl || "").trim();
+    if (!raw) return null;
+    const capUrl = cleanCaptureSnippetUrl(raw);
+    if (capUrl) {
+      if (jState.snippetCache.has(capUrl)) return jState.snippetCache.get(capUrl);
+      const qs = `url=${encodeURIComponent(capUrl)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+      const res = await api(`journal/capture-snippet?${qs}`);
+      jState.snippetCache.set(capUrl, res);
+      return res;
+    }
+    if (!isLocalEvidencePath(raw)) return null;
+    if (jState.snippetCache.has(raw)) return jState.snippetCache.get(raw);
+    const qs = `path=${encodeURIComponent(raw)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
     const res = await api(`journal/evidence-snippet?${qs}`);
-    jState.snippetCache.set(clean, res);
+    jState.snippetCache.set(raw, res);
     return res;
   }
 
@@ -3146,6 +3167,11 @@ export function createJournalWorkspace({
       fileExt,
       saveStatus: inspAutoSave?.getStatus?.() || "",
       draft: inspAutoSave?.getDraft?.() || null,
+      onAutoLoadSnippet: (target) => {
+        const key = cleanCaptureSnippetUrl(target) || String(target || "").trim();
+        if (!key || jState.snippetCache.has(key) || jState.snippetLoading.has(key)) return;
+        queueMicrotask(() => void loadSnippet(key));
+      },
     });
     if (inspAutoSave) {
       inspAutoSave.syncEntry(entry);
@@ -6264,18 +6290,52 @@ export function createJournalWorkspace({
     mount.dataset.journalOpen = "true";
     syncThemeAndDensity();
 
-    if (opts.deviceId) {
-      jState.filters.device_id = opts.deviceId;
-      jState.exportConfig.device_id = opts.deviceId;
-    }
-    if (opts.sessionId) {
-      jState.filters.session_id = opts.sessionId;
-      jState.exportConfig.session_id = opts.sessionId;
-    }
-    if (opts.runId) {
-      jState.selectedRunId = opts.runId;
-      jState.filters.scenario_run_id = opts.runId;
-      jState.exportConfig.scenario_run_id = opts.runId;
+    const targetRunId = String(opts.runId || "").trim();
+    const targetStepId = String(opts.stepId || opts.nodeId || "").trim();
+    const targetNodeRunId = String(opts.nodeRunId || "").trim();
+    const requestedInspTab = String(opts.focusInspectorTab || "").trim().toLowerCase();
+    const isRunJump = Boolean(targetRunId || targetStepId || targetNodeRunId);
+
+    if (isRunJump) {
+      jState.filters = {
+        device_id: opts.deviceId ? String(opts.deviceId) : "",
+        device_ids: new Set(),
+        app_id: "",
+        app_ids: new Set(),
+        exec_states: new Set(),
+        verdicts: new Set(),
+        evidence_mode: "",
+        col_text: { id: "", activity: "", notes: "" },
+        ts_from: "",
+        ts_to: "",
+        session_id: opts.sessionId ? String(opts.sessionId) : "",
+        scenario_run_id: targetRunId,
+        outcome: "",
+        outcomes: new Set(),
+        search: "",
+        triage: "",
+        clockSkewOnly: false,
+      };
+      jState.whereText = "";
+      jState.whereApplied = "";
+      jState.whereError = null;
+      jState.page = 1;
+      jState.snapshotMaxSeq = null;
+      if (targetRunId) {
+        jState.selectedRunId = targetRunId;
+        jState.exportConfig.scenario_run_id = targetRunId;
+      }
+      if (opts.deviceId) jState.exportConfig.device_id = opts.deviceId;
+      if (opts.sessionId) jState.exportConfig.session_id = opts.sessionId;
+    } else {
+      if (opts.deviceId) {
+        jState.filters.device_id = opts.deviceId;
+        jState.exportConfig.device_id = opts.deviceId;
+      }
+      if (opts.sessionId) {
+        jState.filters.session_id = opts.sessionId;
+        jState.exportConfig.session_id = opts.sessionId;
+      }
     }
 
     const tab = opts.tab || "timeline";
@@ -6294,16 +6354,59 @@ export function createJournalWorkspace({
 
     renderAll();
     await loadWorkspacePrefs();
+    if (isRunJump) {
+      jState.whereText = "";
+      jState.whereApplied = "";
+      jState.whereError = null;
+      if (targetRunId) jState.filters.scenario_run_id = targetRunId;
+    }
     await Promise.all([refresh(), loadFilterMetadata()]);
     ensureLivePolling();
 
-    if (tab === "runs" && opts.nodeId) {
-      const target = jState.rawEntries.find((e) =>
-        (!opts.runId || e.scenario_run_id === opts.runId) && e.node_id === opts.nodeId
-      );
+    const findJumpTarget = (pool) => {
+      if (!Array.isArray(pool) || !pool.length) return null;
+      if (targetNodeRunId) {
+        const byNodeRun = pool.find((e) => e.run_id === targetNodeRunId || e.scenario_run_id === targetNodeRunId);
+        if (byNodeRun) return byNodeRun;
+      }
+      if (targetStepId) {
+        const exact = pool.find((e) =>
+          (!targetRunId || e.scenario_run_id === targetRunId)
+          && (e.step_id === targetStepId || e.node_id === targetStepId)
+        );
+        if (exact) return exact;
+        const prefix = pool.find((e) =>
+          (!targetRunId || e.scenario_run_id === targetRunId)
+          && e.node_id && targetStepId.startsWith(`${e.node_id}__`)
+        );
+        if (prefix) return prefix;
+      }
+      if (targetRunId) {
+        const runMatches = pool.filter((e) => e.scenario_run_id === targetRunId || e.run_id === targetRunId);
+        if (requestedInspTab === "evidence") {
+          const issueMatch = runMatches.find((e) => ["failed", "error", "timeout", "inconclusive", "uncertain"].includes(String(e.run_outcome || e.execution_outcome || "").toLowerCase()));
+          if (issueMatch) return issueMatch;
+        }
+        return runMatches[0] || null;
+      }
+      return null;
+    };
+
+    if (isRunJump && (tab === "timeline" || tab === "ledger" || tab === "runs")) {
+      let target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
+      if (!target && targetNodeRunId && jState.filters.scenario_run_id) {
+        jState.filters.scenario_run_id = "";
+        await loadJournal({ resetPage: true, fresh: true });
+        target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
+      }
       if (target) {
         jState.focusedEntryId = target.id;
         jState.focusedEntry = target;
+        jState.inspectorOpen = true;
+        const desiredTab = requestedInspTab || (tab === "runs" ? "" : "evidence");
+        if (desiredTab) {
+          jState.inspectorTab = pickSmartInspectorTab(desiredTab, target);
+        }
         renderAll();
         requestAnimationFrame(() => {
           getMount()?.querySelector(`[data-ov-row="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: "center" });

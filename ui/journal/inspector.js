@@ -440,6 +440,25 @@ function bindInspectorDelegatedEvents(el) {
       if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
         navigator.clipboard.writeText(payload).then(done).catch(() => {});
       }
+      return;
+    }
+
+    const copySnippetBtn = target.closest("[data-ov-copy-snippet]");
+    if (copySnippetBtn) {
+      const box = copySnippetBtn.closest("[data-ov-snippet-box]") || el;
+      const pre = box && typeof box.querySelector === "function" ? box.querySelector(".ov-gtl-pre, .ov-json-pre") : null;
+      const payload = String(pre?.textContent || "");
+      if (!payload) return;
+      const done = () => {
+        const prev = copySnippetBtn.textContent;
+        copySnippetBtn.textContent = "Copied";
+        setTimeout(() => {
+          if (copySnippetBtn.textContent === "Copied") copySnippetBtn.textContent = prev || "Copy";
+        }, 1200);
+      };
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(payload).then(done).catch(() => {});
+      }
     }
   });
 }
@@ -539,8 +558,33 @@ function formatRelationType(raw) {
   return humaniseEnum(raw, RELATION_TYPE_LABELS, "Linked");
 }
 
-const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv"]);
+const DEFAULT_SNIPPET_EXTS = new Set([".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"]);
 const INSPECTOR_AUTO_SAVE_DEBOUNCE_MS = 1500;
+const CAPTURE_URL_RE = /^\/api\/capture\/[A-Za-z0-9_-]+\/\d+(?:\?.*)?$/;
+
+function cleanCaptureUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!CAPTURE_URL_RE.test(s)) return "";
+  return s.split("?")[0];
+}
+
+function renderDiagnosticFallbackHtml(fb, esc) {
+  if (!fb || typeof fb !== "object") return "";
+  const exParts = [fb.exception_type, fb.exception_message].filter(Boolean).join(": ");
+  const rows = [
+    ["Exception", exParts],
+    ["Stage", fb.execution_stage || ""],
+    ["Outcome", fb.outcome_status || ""],
+    ["Reason", fb.reconciliation_reason || ""],
+  ].filter(([, val]) => String(val || "").trim());
+  if (!rows.length) return "";
+  return `
+    <div class="ov-gtl-fallback-card" style="margin-top:6px;padding:7px 9px;border-radius:var(--ov-radius-xs,5px);border:1px solid var(--ov-border,#323741);background:var(--ov-bg-input,#17191e);font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:11.5px;">
+      <div style="font-weight:700;margin-bottom:4px;color:var(--ov-text-primary,#e5e9f0);">Failure diagnostics (results.json)</div>
+      ${rows.map(([k, v]) => `<div style="display:grid;grid-template-columns:76px minmax(0,1fr);gap:6px;padding:2px 0;"><span style="color:var(--ov-text-muted,#9aa3af);font-weight:600;">${esc(k)}</span><span style="color:var(--ov-text-primary,#e5e9f0);word-break:break-word;">${esc(String(v))}</span></div>`).join("")}
+    </div>
+  `;
+}
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -1156,7 +1200,9 @@ export function renderInspector(opts = {}) {
     draft = null,
     inspectorMeta = null,
     disableLazyEnrich = false,
+    onAutoLoadSnippet = null,
   } = opts;
+  const autoLoadQueue = [];
 
   if (!entry) {
     const emptyHtml = `
@@ -1417,19 +1463,72 @@ export function renderInspector(opts = {}) {
     bodyHtml = indexedRefs.length ? `${attachBtnHtml}${indexedRefs.map(({ ref, origIdx }, displayIdx) => {
       const kind = String(ref?.kind || ref?.type || "file").toLowerCase();
       const rPath = String(ref?.path || ref?.file_path || "");
+      const rUrl = String(ref?.url || "").trim();
+      const rUrlClean = cleanCaptureUrl(rUrl);
       const expectedSha = String(ref?.sha256 || ref?.expected_sha256 || "");
-      const isImg = kind === "screenshot" || IMAGE_EXT_RE.test(rPath);
+      const isGtl = kind === "gtl" || /\.gtl$/i.test(rPath || rUrlClean) || /gtl/i.test(String(ref?.label || ""));
+      const isTextCaptureUrl = Boolean(
+        rUrlClean && (
+          isGtl
+          || kind === "log"
+          || kind === "ui_hierarchy"
+          || /\.(log|txt|xml|json|jsonl|csv|gtl)$/i.test(rUrlClean)
+        )
+      );
+      const isImg = kind === "screenshot" || IMAGE_EXT_RE.test(rPath) || IMAGE_EXT_RE.test(rUrlClean);
       const safeFilePath = Boolean(rPath && !isRejectedScheme(rPath));
-      const shotUrl = isImg && safeFilePath ? resolveSafeThumbUrl(rPath, safeCaptureUrl) : "";
+      const shotUrl = isImg
+        ? (safeFilePath ? resolveSafeThumbUrl(rPath, safeCaptureUrl) : (rUrlClean || ""))
+        : "";
+      const snippetTarget = safeFilePath ? rPath : (isTextCaptureUrl ? rUrlClean : "");
       const vRes = safeFilePath ? lookupMapOrObject(verifyCache, rPath) : null;
-      const sRes = safeFilePath ? lookupMapOrObject(snippetCache, rPath) : null;
+      const sRes = snippetTarget ? lookupMapOrObject(snippetCache, snippetTarget) : null;
       const isSnip = Boolean(safeFilePath && activeSnippetExts.has(fileExt(rPath)));
-      const isLoadingSnip = Boolean(safeFilePath && hasInSetOrMap(snippetLoading, rPath));
+      const canPreviewInline = Boolean(snippetTarget && (isSnip || isGtl || isTextCaptureUrl));
+      const isLoadingSnip = Boolean(snippetTarget && hasInSetOrMap(snippetLoading, snippetTarget));
+      if (isGtl && canPreviewInline && !sRes && !isLoadingSnip && typeof onAutoLoadSnippet === "function") {
+        autoLoadQueue.push(snippetTarget);
+      }
+      const cardTitleSuffix = safeFilePath
+        ? ` · ${esc(fileBasename(rPath))}`
+        : (ref?.label ? ` · ${esc(String(ref.label))}` : "");
+      let snippetHtml = "";
+      if (sRes) {
+        if (sRes.ok && sRes.is_empty) {
+          snippetHtml = `
+            <div class="ov-gtl-empty-callout" role="note" style="padding:8px 10px;border-radius:var(--ov-radius-sm,7px);border:1px solid var(--puma-warn-border,#d9b06a);background:var(--puma-warn-pill-bg,#fdf5e6);color:var(--puma-warn,#7a4a06);font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:12px;">
+              <div style="font-weight:600;">${esc(sRes.empty_reason || "This log file is empty (0 bytes).")}</div>
+              ${renderDiagnosticFallbackHtml(sRes.diagnostic_fallback, esc)}
+            </div>
+          `;
+        } else if (sRes.ok) {
+          const metaParts = [];
+          if (sRes.line_count !== undefined && sRes.line_count !== null) {
+            const lc = Number(sRes.line_count);
+            metaParts.push(`${lc} ${lc === 1 ? "line" : "lines"}`);
+          }
+          if (sRes.byte_size !== undefined && sRes.byte_size !== null) {
+            metaParts.push(`${sRes.byte_size} bytes`);
+          }
+          if (sRes.truncated) metaParts.push("truncated");
+          snippetHtml = `
+            <div class="ov-gtl-snippet-box" data-ov-snippet-box="1" style="display:flex;flex-direction:column;gap:4px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--ov-font-sans,system-ui,sans-serif);font-size:11px;color:var(--ov-text-muted,#9aa3af);">
+                <span>${esc(metaParts.join(" · ") || "Inline preview")}</span>
+                <button type="button" class="ov-btn ov-btn-xs" data-ov-copy-snippet="1" title="Copy inline log preview">Copy</button>
+              </div>
+              <pre class="ov-json-pre ov-gtl-pre" style="font-family:var(--ov-font-mono);max-height:300px;white-space:pre-wrap;">${esc(sRes.snippet || "")}</pre>
+            </div>
+          `;
+        } else {
+          snippetHtml = `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`;
+        }
+      }
 
       return `
         <div class="ov-ev-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-family:var(--ov-font-sans);">
-            <strong>${esc(kind.toUpperCase())} ${displayIdx + 1}${safeFilePath ? ` · ${esc(fileBasename(rPath))}` : ""}</strong>
+            <strong>${esc(isGtl ? "GTL LOG" : kind.toUpperCase())} ${displayIdx + 1}${cardTitleSuffix}</strong>
             <button type="button" class="ov-ev-chip" style="font-family:var(--ov-font-sans);" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}">Inspect</button>
           </div>
           ${shotUrl ? `
@@ -1439,10 +1538,10 @@ export function renderInspector(opts = {}) {
           ` : ""}
           ${ref?.text ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(String(ref.text))}</pre>` : ""}
           ${expectedSha ? `<details class="ov-ev-digest-details"><summary>Recorded file hash</summary><div class="ov-hash-mono" title="${esc(expectedSha)}" style="word-break:break-all;font-family:var(--ov-font-mono);">${esc(expectedSha)}</div></details>` : ""}
-          ${safeFilePath ? `
+          ${(safeFilePath || canPreviewInline) ? `
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>
-              ${isSnip ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-snippet-path="${esc(rPath)}">${isLoadingSnip ? "Loading…" : "Preview snippet"}</button>` : ""}
+              ${safeFilePath ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-verify-path="${esc(rPath)}" data-ov-verify-sha="${esc(expectedSha)}">Verify SHA-256</button>` : ""}
+              ${canPreviewInline ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-snippet-path="${esc(snippetTarget)}">${isLoadingSnip ? "Loading…" : (isGtl ? "View GTL inline" : "Preview inline")}</button>` : ""}
             </div>
           ` : (rPath ? `<div class="ov-form-error">Blocked unsupported evidence file path.</div>` : "")}
           ${vRes ? `
@@ -1458,9 +1557,7 @@ export function renderInspector(opts = {}) {
               ${vRes.error ? `<br>${esc(vRes.error)}` : ""}
             </div>
           ` : ""}
-          ${sRes ? (sRes.ok
-            ? `<pre class="ov-json-pre" style="font-family:var(--ov-font-mono);">${esc(sRes.snippet || "")}</pre>`
-            : `<div class="ov-form-error">${esc(sRes.error || "Preview unavailable.")}</div>`) : ""}
+          ${snippetHtml}
         </div>
       `;
     }).join("")}` : `<div class="ov-empty-state">No evidence files attached to this entry.${retracted ? "" : `<div style="margin-top:8px;"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend">+ Attach file…</button></div>`}</div>`;
@@ -1685,6 +1782,11 @@ export function renderInspector(opts = {}) {
     bindInspectorDelegatedEvents(el);
     if (!disableLazyEnrich && !inspectorMeta) {
       maybeLazyEnrichInspector(el, entry, esc, formatTs);
+    }
+    if (autoLoadQueue.length && typeof onAutoLoadSnippet === "function") {
+      for (const target of autoLoadQueue) {
+        onAutoLoadSnippet(target);
+      }
     }
   }
   return html;

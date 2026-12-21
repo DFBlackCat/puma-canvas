@@ -6,8 +6,11 @@ export function createExecutionDiagnostics({
   derivePractitionerReviewSummary, deviceById, formatPractitionerTimestamp, formatTimestampSource,
   formatTimingOrNotRecorded, getStoredReviewer, openExecutionInspector, playSound, positionExecNodePopover,
   refreshRecording, refreshRunsSummaryBadge, renderCanvas, safeCaptureUrl, setStoredReviewer, toast,
-  validateCurrentScenario
+  validateCurrentScenario, onOpenStepInJournal = null,
 }) {
+  let execStepCtxMenuEl = null;
+  let execStepCtxBound = false;
+  let execStepCtxOpenedAt = 0;
   function collectNodeEvidence(runNode, diagSummary, legacyDiag) {
     const out = [];
     const seen = new Set();
@@ -342,6 +345,202 @@ export function createExecutionDiagnostics({
     }
   }
 
+  function buildNodeConciseSummary(srun, execNodeId, runNode) {
+    const meta = srun.node_meta?.[execNodeId] || {};
+    const diag = runNode.diagnostic_summary || {};
+    const legacyDiag = srun.fitness?.node_diagnostics?.[execNodeId] || {};
+    const badge = deriveExecNodeBadge(runNode);
+    const appId = diag.app_id || meta.app_id || state.scenario.nodes.find((n) => n.id === execNodeId)?.app_id || "";
+    const appName = diag.app_name || meta.app_name || state.apps[appId]?.name || appId || "Action";
+    const actionLabel = diag.action_label || meta.label || state.scenario.nodes.find((n) => n.id === execNodeId)?.label || execNodeId;
+    const headline = diag.headline || legacyDiag.reconciliation_reason || runNode.outcome || runNode.error || `State: ${badge.label}`;
+    const reviewSummary = derivePractitionerReviewSummary(runNode);
+    const stageLabel = diag.execution_stage_label || diag.execution_stage || "Not recorded";
+    const knownIssue = diag.known_compatibility_issue?.corroborated_by_hierarchy ? diag.known_compatibility_issue : null;
+    const guidance = diag.recovery_guidance;
+    const tech = diag.technical || {};
+    return buildConciseDiagnosticText({
+      actionLabel,
+      appName,
+      statusLabel: badge.label,
+      execStatusLabel: badge.label,
+      reviewSummary,
+      durationText: badge.durationText,
+      headline,
+      activityStartedText: diag.activity_started_text || "",
+      metaBits: [
+        stageLabel ? `Stage: ${stageLabel}` : "",
+        diag.version_drift ? `Installed version ${diag.installed_version || "?"} vs supported ${diag.supported_version || "?"}` : "",
+      ].filter(Boolean),
+      knownIssue,
+      guidance,
+      timing: runNode.timing,
+      legacyDiag,
+      errorSummary: runNode.error || tech.appium_error || legacyDiag.appium_error || "",
+      isSynthetic: Boolean(srun?.is_synthetic_simulation || srun?.execution_channel === "synthetic" || runNode?.is_synthetic_simulation),
+    });
+  }
+
+  function closeExecStepContextMenu() {
+    if (!execStepCtxMenuEl) return;
+    execStepCtxMenuEl.hidden = true;
+    execStepCtxMenuEl.innerHTML = "";
+    execStepCtxMenuEl._execStepCtxActions = null;
+  }
+
+  function openExecStepContextMenu({ event, execNodeId, anchorEl = null } = {}) {
+    const srun = state.activeRun;
+    const runNode = srun?.nodes?.[execNodeId];
+    if (!srun || !runNode || typeof document === "undefined") return;
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    closeExecStepContextMenu();
+
+    const isIssue = runNode.state === "failed" || runNode.state === "inconclusive";
+    const meta = srun.node_meta?.[execNodeId] || {};
+    const diag = runNode.diagnostic_summary || {};
+    const actionLabel = diag.action_label || meta.label || state.scenario.nodes.find((n) => n.id === execNodeId)?.label || execNodeId;
+    const jumpPayload = (focusTab) => ({
+      runId: srun.id || state.activeRunId || "",
+      stepId: execNodeId,
+      nodeRunId: runNode.run_id || "",
+      focusTab,
+    });
+
+    const items = [];
+    if (isIssue) {
+      items.push({
+        id: "view-failure",
+        label: "View failure & logs",
+        tone: runNode.state === "failed" ? "bad" : "warn",
+        action: () => onOpenStepInJournal?.(jumpPayload("evidence")),
+      });
+    }
+    items.push(
+      {
+        id: "view-status",
+        label: "View step status",
+        action: () => openExecNodePopover(execNodeId, anchorEl),
+      },
+      {
+        id: "open-journal",
+        label: "Open in Journal",
+        action: () => onOpenStepInJournal?.(jumpPayload("record")),
+      },
+      {
+        id: "copy-summary",
+        label: "Copy diagnostic summary",
+        action: () => copyDiagnosticSummary(buildNodeConciseSummary(srun, execNodeId, runNode)),
+      },
+    );
+
+    let menu = document.getElementById("exec-step-ctx-menu");
+    const createdFresh = !menu;
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = "exec-step-ctx-menu";
+      menu.className = "exec-step-ctx-menu";
+      menu.setAttribute("role", "menu");
+      document.body.append(menu);
+    } else if (menu.parentElement !== document.body) {
+      document.body.append(menu);
+    }
+    menu.hidden = false;
+    menu.setAttribute("aria-label", `Actions for ${actionLabel}`);
+    menu.style.cssText = "position:fixed;z-index:9900;min-width:220px;max-width:320px;max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:var(--puma-radius-panel,10px);background:var(--puma-bg-elevated,var(--ic-surface,#1e2127));color:var(--puma-text-primary,var(--ic-ink,#e5e9f0));border:1px solid var(--puma-border-strong,var(--ic-border,#464e5b));box-shadow:var(--puma-shadow-md,0 10px 26px rgba(0,0,0,0.34));font:500 12.5px/1.35 var(--puma-font-sans,system-ui,sans-serif);";
+
+    const actionMap = new Map();
+    menu.innerHTML = items.map((item) => {
+      actionMap.set(item.id, item.action);
+      const toneStyle = item.tone === "bad"
+        ? "color:var(--puma-bad,var(--ic-bad-ink,#9b1c26));font-weight:600;"
+        : (item.tone === "warn" ? "color:var(--puma-warn,var(--ic-warn-ink,#7a4a06));font-weight:600;" : "");
+      return `<button type="button" class="exec-step-ctx-item" role="menuitem" data-exec-ctx-item="${esc(item.id)}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:6px 10px;border:0;border-radius:var(--puma-radius-xs,5px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;${toneStyle}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.label)}</span></button>`;
+    }).join("");
+    menu._execStepCtxActions = actionMap;
+
+    if (createdFresh || !menu.dataset.execCtxBound) {
+      menu.dataset.execCtxBound = "1";
+      menu.addEventListener("pointerover", (ev) => {
+        const btn = ev.target.closest?.(".exec-step-ctx-item");
+        if (!btn) return;
+        for (const b of menu.querySelectorAll(".exec-step-ctx-item")) {
+          b.style.background = b === btn ? "var(--puma-bg-hover,rgba(128,128,128,0.14))" : "transparent";
+        }
+      });
+      menu.addEventListener("click", (ev) => {
+        const btn = ev.target.closest?.("[data-exec-ctx-item]");
+        if (!btn) return;
+        ev.stopPropagation();
+        const fn = menu._execStepCtxActions?.get?.(btn.dataset.execCtxItem);
+        closeExecStepContextMenu();
+        fn?.();
+      });
+      menu.addEventListener("keydown", (ev) => {
+        const btns = Array.from(menu.querySelectorAll(".exec-step-ctx-item"));
+        if (!btns.length) return;
+        const idx = btns.indexOf(document.activeElement);
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeExecStepContextMenu();
+        } else if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          btns[(idx + 1) % btns.length]?.focus();
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          btns[(idx - 1 + btns.length) % btns.length]?.focus();
+        } else if (ev.key === "Home") {
+          ev.preventDefault();
+          btns[0]?.focus();
+        } else if (ev.key === "End") {
+          ev.preventDefault();
+          btns[btns.length - 1]?.focus();
+        }
+      });
+    }
+
+    execStepCtxMenuEl = menu;
+    execStepCtxOpenedAt = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+
+    const vw = globalThis.innerWidth || 1366;
+    const vh = globalThis.innerHeight || 768;
+    const bottomClearance = 48; // 38px bottom workspace switcher bar + 10px margin
+    const maxMenuH = Math.max(120, vh - 56);
+    const mw = menu.offsetWidth || 236;
+    const mh = Math.min(menu.offsetHeight || 180, maxMenuH);
+    const rect = anchorEl?.getBoundingClientRect?.();
+    const rawX = Number.isFinite(event?.clientX) ? event.clientX : (rect ? rect.left : 24);
+    const rawY = Number.isFinite(event?.clientY) ? event.clientY : (rect ? rect.bottom + 4 : 64);
+    const left = Math.max(8, Math.min(vw - mw - 8, rawX));
+    const top = Math.max(8, Math.min(vh - mh - bottomClearance, rawY));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+
+    if (!execStepCtxBound) {
+      execStepCtxBound = true;
+      document.addEventListener("pointerdown", (ev) => {
+        if (!execStepCtxMenuEl || execStepCtxMenuEl.hidden) return;
+        if (execStepCtxMenuEl.contains(ev.target)) return;
+        closeExecStepContextMenu();
+      }, true);
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && execStepCtxMenuEl && !execStepCtxMenuEl.hidden) {
+          closeExecStepContextMenu();
+        }
+      });
+      document.addEventListener("scroll", (scrollEv) => {
+        if (!execStepCtxMenuEl || execStepCtxMenuEl.hidden) return;
+        const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        if (now - execStepCtxOpenedAt < 150) return;
+        if (scrollEv?.target && execStepCtxMenuEl.contains(scrollEv.target)) return;
+        closeExecStepContextMenu();
+      }, true);
+      window.addEventListener("resize", () => closeExecStepContextMenu());
+    }
+    requestAnimationFrame(() => menu.querySelector(".exec-step-ctx-item")?.focus?.({ preventScroll: true }));
+  }
+
   function execToneClassForBadge(badgeKey) {
     if (badgeKey === "running") return "tone-running";
     if (badgeKey === "verified") return "tone-verified";
@@ -387,7 +586,16 @@ export function createExecutionDiagnostics({
       : "";
 
     const headline = diag.headline || legacyDiag.reconciliation_reason || runNode.outcome || runNode.error || `State: ${badge.label}`;
-    const reviewSummary = derivePractitionerReviewSummary(runNode);
+    const isIssueStep = runNode.state === "failed" || runNode.state === "inconclusive";
+    const hasExplicitGtlField = Object.prototype.hasOwnProperty.call(runNode, "gtl_log");
+    const rawGtlStr = typeof runNode.gtl_log === "string" ? runNode.gtl_log.trim() : "";
+    const showGtlFallbackNote = isIssueStep && (
+      (hasExplicitGtlField && (!rawGtlStr || /stopped before|pre[- ]driver/i.test(rawGtlStr)))
+      || /stopped before (?:the )?(?:driver )?start|pre[- ]driver/i.test(String(diag.headline || runNode.outcome || runNode.error || ""))
+    );
+    const gtlFallbackNoteHtml = showGtlFallbackNote
+      ? `<div class="ic-exec-gtl-note" role="note" style="margin-top:6px;padding:6px 8px;border-radius:var(--puma-radius-xs,5px);border:1px solid var(--ic-warn-border,var(--puma-warn-border));background:var(--ic-warn-tint,var(--puma-warn-pill-bg));color:var(--ic-warn-ink,var(--puma-warn));font-size:11.5px;line-height:1.35;">GTL log is empty or stopped before the driver started. Select View failure &amp; logs to inspect the saved results.json diagnostic details.</div>`
+      : "";
     const stageLabel = diag.execution_stage_label || diag.execution_stage || "Not recorded";
     const knownIssue = diag.known_compatibility_issue?.corroborated_by_hierarchy ? diag.known_compatibility_issue : null;
     const compatCardHtml = (diag.installed_version || diag.supported_version || diag.execution_stage || knownIssue)
@@ -446,26 +654,15 @@ export function createExecutionDiagnostics({
       runNode.error ? `Error: ${runNode.error}` : "",
     ].filter(Boolean).join("\n");
     const rawTrace = String(tech.traceback || legacyDiag.traceback || "").trim();
-    const conciseSummaryText = buildConciseDiagnosticText({
-      actionLabel,
-      appName,
-      statusLabel: badge.label,
-      execStatusLabel: badge.label,
-      reviewSummary,
-      durationText: badge.durationText,
-      headline,
-      activityStartedText: diag.activity_started_text || "",
-      metaBits: [
-        stageLabel ? `Stage: ${stageLabel}` : "",
-        diag.version_drift ? `Installed version ${diag.installed_version || "?"} vs supported ${diag.supported_version || "?"}` : "",
-      ].filter(Boolean),
-      knownIssue,
-      guidance,
-      timing: runNode.timing,
-      legacyDiag,
-      errorSummary: runNode.error || tech.appium_error || legacyDiag.appium_error || "",
-      isSynthetic: Boolean(srun?.is_synthetic_simulation || srun?.execution_channel === "synthetic" || runNode?.is_synthetic_simulation),
-    });
+    const conciseSummaryText = buildNodeConciseSummary(srun, execNodeId, runNode);
+    const journalBtnStyle = isIssueStep
+      ? (runNode.state === "failed"
+        ? "background:var(--ic-bad-tint,var(--puma-bad-pill-bg));color:var(--ic-bad-ink,var(--puma-bad));border-color:var(--ic-bad-border,var(--puma-bad-border));font-weight:600;"
+        : "background:var(--ic-warn-tint,var(--puma-warn-pill-bg));color:var(--ic-warn-ink,var(--puma-warn));border-color:var(--ic-warn-border,var(--puma-warn-border));font-weight:600;")
+      : "";
+    const journalBtnHtml = isIssueStep
+      ? `<button type="button" id="exec-pop-journal-btn" class="ic-btn-xs ic-exec-journal-btn" style="${journalBtnStyle}" title="Open this step, GTL log, and failure diagnostics in Journal">View failure &amp; logs</button>`
+      : `<button type="button" id="exec-pop-journal-btn" class="ic-btn-xs ic-exec-journal-btn" title="Open this step record in Journal">Open in Journal</button>`;
 
     const rev = runNode.review;
     const reviewHtml = renderStepReviewFormHtml(rev, "exec-pop", "exec-verdict");
@@ -483,7 +680,8 @@ export function createExecutionDiagnostics({
           </div>
           <span class="ic-node-status ${badge.pillCls}" style="margin-top:0;">${esc(badge.label)}${badge.durationText ? ` · ${esc(badge.durationText)}` : ""}</span>
         </div>
-        <div class="ic-exec-pop-actions">
+        <div class="ic-exec-pop-actions" style="flex-wrap:wrap;">
+          ${journalBtnHtml}
           <button type="button" id="exec-pop-full-btn" class="ic-btn-xs" title="Open full-run Execution Inspector at this step">Full view</button>
           <button type="button" id="exec-pop-copy-btn" class="ic-btn-xs ic-copy-diag-btn" title="Copy concise diagnostic summary without raw traceback">Copy summary</button>
           <button type="button" id="exec-pop-close" class="ic-mini-btn" aria-label="Close" title="Close (Esc)">✕</button>
@@ -495,7 +693,7 @@ export function createExecutionDiagnostics({
           ${diag.activity_started_text ? `<div class="ic-exec-activity-started ic-muted" data-exec-section="2-activity">${esc(diag.activity_started_text)}${paramSummary ? ` (${esc(paramSummary)})` : ""}</div>` : ""}
         </div>
         ${compatCardHtml ? `<div data-exec-section="3-compat">${compatCardHtml}</div>` : ""}
-        <div data-exec-section="4-evidence">${evidenceHtml}</div>
+        <div data-exec-section="4-evidence">${evidenceHtml}${gtlFallbackNoteHtml}</div>
         <div class="ic-exec-timing-block" data-exec-section="5-timing"><h4>Execution timing</h4>${renderTimingGridHtml(runNode.timing, legacyDiag)}<div class="ic-muted" style="font-size:10.5px;">Host start and runner return timestamps reflect the workstation clock and do not prove the exact moment an on-device activity occurred.</div></div>
         ${guidanceHtml ? `<div data-exec-section="6-recovery">${guidanceHtml}</div>` : ""}
         <details class="ic-details ic-exec-tech" data-exec-section="7-technical"${prevTechOpen ? " open" : ""}>
@@ -509,6 +707,15 @@ export function createExecutionDiagnostics({
     `;
 
     pop.hidden = false;
+    $("#exec-pop-journal-btn", pop)?.addEventListener("click", () => {
+      closeExecNodePopover();
+      onOpenStepInJournal?.({
+        runId: srun.id || state.activeRunId || "",
+        stepId: execNodeId,
+        nodeRunId: runNode.run_id || "",
+        focusTab: isIssueStep ? "evidence" : "record",
+      });
+    });
     $("#exec-pop-full-btn", pop)?.addEventListener("click", () => {
       closeExecNodePopover();
       openExecutionInspector(srun, [], execNodeId);
@@ -552,5 +759,5 @@ export function createExecutionDiagnostics({
 
   return { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderTimingGridHtml,
     buildConciseDiagnosticText, copyDiagnosticSummary, renderConfigSnapshotHtml, renderStepReviewFormHtml,
-    submitStepReview, execToneClassForBadge, openExecNodePopover };
+    submitStepReview, execToneClassForBadge, openExecNodePopover, openExecStepContextMenu, closeExecStepContextMenu };
 }

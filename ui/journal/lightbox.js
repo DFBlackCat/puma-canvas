@@ -10,7 +10,74 @@ const TITLE_ID = "ov-lightbox-title";
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const TEXT_EXT_RE = /\.(log|txt|xml|json|jsonl|csv|gtl)$/i;
 const JSON_EXT_RE = /\.json$/i;
+const CAPTURE_TEXT_URL_RE = /^\/api\/capture\/[A-Za-z0-9_-]+\/\d+(?:\?.*)?$/;
 const SIDE_LOG_MIN_WIDTH_PX = 900;
+
+function cleanCaptureSnippetUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!CAPTURE_TEXT_URL_RE.test(s)) return "";
+  return s.split("?")[0];
+}
+
+function isCaptureTextUrl(rawUrl, ev = null) {
+  const clean = cleanCaptureSnippetUrl(rawUrl);
+  if (!clean) return false;
+  if (!ev) return true;
+  const kind = String(ev.kind || "").toLowerCase();
+  const ext = getFileExtension(ev);
+  return Boolean(
+    ev.isText
+    || kind === "gtl"
+    || kind.includes("gtl")
+    || kind.includes("log")
+    || kind.includes("hierarchy")
+    || TEXT_EXT_RE.test(ext)
+  );
+}
+
+function resolveSnippetSource(ev) {
+  if (!ev) return "";
+  const p = String(ev.path || "").trim();
+  if (p) return p;
+  if (isCaptureTextUrl(ev.url, ev)) return cleanCaptureSnippetUrl(ev.url);
+  return "";
+}
+
+function isGtlEvidence(ev) {
+  if (!ev) return false;
+  const kind = String(ev.kind || "").toLowerCase();
+  return Boolean(
+    kind === "gtl"
+    || kind.includes("gtl")
+    || getFileExtension(ev) === ".gtl"
+    || /\bgtl\b/i.test(String(ev.label || ev.filename || ""))
+  );
+}
+
+function formatEmptySnippetText(res) {
+  const lines = [String(res?.empty_reason || "No text output was recorded for this file.")];
+  const fb = res?.diagnostic_fallback;
+  if (fb && typeof fb === "object") {
+    const details = [];
+    if (fb.exception_type || fb.exception_message) {
+      details.push(`Exception: ${[fb.exception_type, fb.exception_message].filter(Boolean).join(": ")}`);
+    }
+    if (fb.execution_stage) details.push(`Stage: ${fb.execution_stage}`);
+    if (fb.outcome_status) details.push(`Outcome: ${fb.outcome_status}`);
+    if (fb.reconciliation_reason) details.push(`Reason: ${fb.reconciliation_reason}`);
+    if (details.length) {
+      lines.push("", "Failure diagnostics (results.json):", ...details);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatEmptySnippetMeta(res) {
+  const sizePart = (res?.byte_size !== undefined && res?.byte_size !== null) ? formatByteSize(res.byte_size) : "0 B";
+  return /stopped before/i.test(String(res?.empty_reason || ""))
+    ? `${sizePart} · Stopped before driver start`
+    : `${sizePart} · Empty file`;
+}
 
 const OUTCOME_OPTIONS = Object.freeze([
   Object.freeze({ key: "confirmed", label: "Confirmed", tone: "good", shortcut: "1" }),
@@ -1272,16 +1339,21 @@ export function createEvidenceLightbox({
     return defaultResolveDownloadUrl(ev);
   }
 
-  async function loadSnippet(path, maxLines, maxBytes) {
-    const cleanPath = String(path || "").trim();
-    if (!cleanPath) return null;
-    const key = `${cleanPath}|${maxLines}|${maxBytes}`;
+  async function loadSnippet(pathOrUrl, maxLines, maxBytes) {
+    const raw = String(pathOrUrl || "").trim();
+    if (!raw) return null;
+    const capUrl = cleanCaptureSnippetUrl(raw);
+    const cleanTarget = capUrl || raw;
+    const key = `${cleanTarget}|${maxLines}|${maxBytes}`;
     if (snippetCache.has(key)) return snippetCache.get(key);
     let res = null;
     if (externalFetchSnippet) {
-      res = await externalFetchSnippet(cleanPath, maxLines, maxBytes);
+      res = await externalFetchSnippet(cleanTarget, maxLines, maxBytes);
+    } else if (capUrl) {
+      const qs = `url=${encodeURIComponent(capUrl)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+      res = await callApi(api, `journal/capture-snippet?${qs}`);
     } else {
-      const qs = `path=${encodeURIComponent(cleanPath)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
+      const qs = `path=${encodeURIComponent(cleanTarget)}&max_lines=${encodeURIComponent(String(maxLines))}&max_bytes=${encodeURIComponent(String(maxBytes))}`;
       res = await callApi(api, `journal/evidence-snippet?${qs}`);
     }
     snippetCache.set(key, res);
@@ -1356,7 +1428,9 @@ export function createEvidenceLightbox({
 
   function findPairedLogItem(entryItems, currentFlatIdx) {
     const candidates = entryItems.filter(
-      (x) => x.flatIdx !== currentFlatIdx && x.item.evidence?.isText && (x.item.evidence.text || x.item.evidence.path)
+      (x) => x.flatIdx !== currentFlatIdx
+        && x.item.evidence?.isText
+        && (x.item.evidence.text || x.item.evidence.path || isCaptureTextUrl(x.item.evidence.url, x.item.evidence))
     );
     if (!candidates.length) return null;
     candidates.sort((a, b) => {
@@ -1754,6 +1828,7 @@ export function createEvidenceLightbox({
       `;
       if (sideLogVisible && pairedLog) {
         const logEv = pairedLog.item.evidence;
+        const logSrc = resolveSnippetSource(logEv);
         const logName = logEv.filename || logEv.label || "Log";
         const initialLogText = logEv.text ? maybePrettyJson(logEv.text, logEv) : "";
         currentSideLogText = initialLogText;
@@ -1763,27 +1838,28 @@ export function createEvidenceLightbox({
             <aside class="ov-lb-log-col" aria-label="Attached log preview">
               <div class="ov-lb-log-head">
                 <span class="ov-lb-log-title" title="${safeEsc(logName)}">${safeEsc(logName)}</span>
-                <span class="ov-lb-log-meta">${initialLogText ? "Inline" : (logEv.path ? "Loading…" : "Empty")}</span>
+                <span class="ov-lb-log-meta">${initialLogText ? "Inline" : (logSrc ? "Loading…" : "Empty")}</span>
                 <div class="ov-lb-log-actions">
                   <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="toggle-wrap-log" aria-pressed="${wrapLogs ? "true" : "false"}" title="Toggle line wrapping">Wrap</button>
                   <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-side-log">Copy</button>
                   <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-lb-jump="${pairedLog.flatIdx}" title="Open full log view">Open</button>
                 </div>
               </div>
-              <pre class="ov-lb-log-pre${wrapLogs ? " is-wrapped" : ""}"><code>${safeEsc(initialLogText || (logEv.path ? "Loading…" : "No text preview available."))}</code></pre>
+              <pre class="ov-lb-log-pre${wrapLogs ? " is-wrapped" : ""}"><code>${safeEsc(initialLogText || (logSrc ? "Loading…" : "No text preview available."))}</code></pre>
             </aside>
           </div>
         `;
       } else {
         stageHtml = mediaHtml;
       }
-    } else if (ev.isText && (ev.text || ev.path)) {
+    } else if (ev.isText && (ev.text || resolveSnippetSource(ev))) {
       const initialCode = ev.text ? maybePrettyJson(ev.text, ev) : "";
+      const isGtlEv = isGtlEvidence(ev);
       currentSnippetText = initialCode;
       stageHtml = `
         <div class="ov-lightbox-code-wrap">
           <div class="ov-lightbox-code-bar">
-            <span class="ov-lightbox-code-meta">${initialCode ? (isJsonArtefact(ev) ? "Formatted JSON excerpt" : "Inline excerpt") : "Loading snippet…"}</span>
+            <span class="ov-lightbox-code-meta">${initialCode ? (isJsonArtefact(ev) ? "Formatted JSON excerpt" : (isGtlEv ? "GTL log" : "Inline excerpt")) : (isGtlEv ? "Loading GTL log…" : "Loading snippet…")}</span>
             <div class="ov-lb-log-actions">
               <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="toggle-wrap-log" aria-pressed="${wrapLogs ? "true" : "false"}" title="Toggle line wrapping">Wrap</button>
               <button type="button" class="ov-lightbox-btn ov-lb-stage-btn" data-ov-action="copy-code">Copy</button>
@@ -1812,6 +1888,7 @@ export function createEvidenceLightbox({
         <div class="ov-lightbox-id-group">
           <h2 id="${TITLE_ID}" class="ov-lightbox-filename" title="${safeEsc(filename)}">${safeEsc(filename)}</h2>
           <span class="ov-lightbox-id-counter">· ${activeItemIdx + 1} / ${total}</span>
+          ${isGtlEvidence(ev) ? `<span class="ov-lightbox-badge">GTL log</span>` : ""}
           ${badge ? `<span class="ov-lightbox-badge">${safeEsc(badge)}</span>` : ""}
         </div>
         <div class="ov-lightbox-controls">
@@ -1928,12 +2005,26 @@ export function createEvidenceLightbox({
 
       if (pairedLog) {
         const logEv = pairedLog.item.evidence;
-        if (!logEv.text && logEv.path) {
-          loadSnippet(logEv.path, LIGHTBOX_MAX_LINES, LIGHTBOX_MAX_BYTES)
+        const logSrc = resolveSnippetSource(logEv);
+        if (!logEv.text && logSrc) {
+          loadSnippet(logSrc, LIGHTBOX_MAX_LINES, LIGHTBOX_MAX_BYTES)
             .then((res) => {
               if (reqId !== lightboxReqSeq || !lightboxOpen || !dialogEl) return;
               const codeEl = dialogEl.querySelector(".ov-lb-log-pre code");
               const metaEl = dialogEl.querySelector(".ov-lb-log-meta");
+              if (res?.is_empty === true) {
+                const emptyText = formatEmptySnippetText(res);
+                currentSideLogText = emptyText;
+                if (codeEl) codeEl.textContent = emptyText;
+                if (metaEl) metaEl.textContent = formatEmptySnippetMeta(res);
+                return;
+              }
+              if (res && res.ok === false) {
+                currentSideLogText = "";
+                if (codeEl) codeEl.textContent = res.error || "Unable to load log snippet.";
+                if (metaEl) metaEl.textContent = "Unavailable";
+                return;
+              }
               const rawSnippet = typeof res === "string" ? res : res?.snippet;
               if (typeof rawSnippet === "string" && rawSnippet.length > 0) {
                 const formatted = maybePrettyJson(rawSnippet, logEv);
@@ -1959,14 +2050,28 @@ export function createEvidenceLightbox({
       return;
     }
 
-    if (ev.isText && !ev.text && ev.path) {
-      loadSnippet(ev.path, LIGHTBOX_MAX_LINES, LIGHTBOX_MAX_BYTES)
+    const evSrc = resolveSnippetSource(ev);
+    if (ev.isText && !ev.text && evSrc) {
+      loadSnippet(evSrc, LIGHTBOX_MAX_LINES, LIGHTBOX_MAX_BYTES)
         .then((res) => {
           if (reqId !== lightboxReqSeq || !lightboxOpen || !dialogEl) return;
           const codeEl = dialogEl.querySelector(".ov-lightbox-code code");
           const metaEl = dialogEl.querySelector(".ov-lightbox-code-meta");
+          if (res?.is_empty === true) {
+            const emptyText = formatEmptySnippetText(res);
+            currentSnippetText = emptyText;
+            if (codeEl) codeEl.textContent = emptyText;
+            if (metaEl) metaEl.textContent = formatEmptySnippetMeta(res);
+            return;
+          }
+          if (res && res.ok === false) {
+            currentSnippetText = "";
+            if (codeEl) codeEl.textContent = res.error || "Unable to load evidence snippet.";
+            if (metaEl) metaEl.textContent = "Snippet unavailable";
+            return;
+          }
           const rawSnippet = typeof res === "string" ? res : res?.snippet;
-          if (typeof rawSnippet === "string") {
+          if (typeof rawSnippet === "string" && rawSnippet.length > 0) {
             const formatted = maybePrettyJson(rawSnippet, ev);
             currentSnippetText = formatted;
             if (codeEl) codeEl.textContent = formatted;
