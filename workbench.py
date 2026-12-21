@@ -107,6 +107,8 @@ def setup() -> None:
         session_recorder.ensure_schema(db)
         import journal_store
         journal_store.ensure_schema(db)
+        from puma_canvas import library_service
+        library_service.ensure_schema(db)
         from puma_canvas.engine.recovery import ensure_schema
         ensure_schema(db)
         from puma_canvas.engine.continuation import ensure_schema as ensure_tickets

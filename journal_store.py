@@ -143,7 +143,7 @@ CAUSAL_REVERSE_RELATIONS = frozenset({
     "caused_by", "reply_to", "reacts_to", "edits", "deletes", "unsends", "forwards",
 })
 
-_ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv"})
+_ALLOWED_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"})
 _IMAGE_MIME_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",

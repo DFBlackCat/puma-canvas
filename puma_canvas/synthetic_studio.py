@@ -26,11 +26,14 @@ import binascii
 import copy
 import hashlib
 import html
+import io
 import json
 import math
 import random
 import re
+import shutil
 import struct
+import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -70,6 +73,7 @@ STUDIO_SOURCE_CONTEXT = f"Synthetic Core {CORE_VERSION} (offline deterministic g
 STUDIO_SCHEMA = "puma-synthetic-studio-config-v1"
 MANIFEST_SCHEMA = "puma-synthetic-ground-truth-v1"
 MANIFEST_FILENAME = "synthetic_ground_truth_manifest.json"
+IMPORT_SUMMARY_FILENAME = "import_summary.json"
 SCENARIO_SCHEMA = "puma-scenario-v1"
 SCENARIO_FILENAME = "canvas_scenario.json"
 IMPORT_BUNDLE_SCHEMA = "puma-synthetic-import-bundle-v1"
@@ -90,6 +94,7 @@ DRAMA_PHONE_RE = re.compile(r"^07700 900\d{3}$")
 EXAMPLE_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.example$")
 ZZ99_POSTCODE_RE = re.compile(r"^ZZ99 \d[A-Z]{2}$")
 SAFE_BUNDLE_ID_RE = re.compile(r"^studio_s\d+_[0-9a-f]{12}$")
+SAFE_IMPORT_ID_RE = re.compile(r"^import_[0-9a-f]{12}$")
 SAFE_ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ALLOWED_BRIEF_URL_RE = re.compile(
     r"^(?:http://(?:10\.0\.2\.2|127\.0\.0\.1):\d{1,5}/[^\s\"'<>]+|https://example\.org/[^\s\"'<>]+)$"
@@ -1875,10 +1880,106 @@ def _resolve_bundle_dir(output_root: Path, bundle_id: str) -> Path:
     if not SAFE_BUNDLE_ID_RE.fullmatch(cleaned):
         raise ValueError(f"Invalid synthetic studio bundle_id: {cleaned!r}")
     root_res = output_root.resolve()
-    candidate = (root_res / cleaned).resolve()
-    if root_res not in candidate.parents:
-        raise ValueError("Bundle path escapes synthetic studio root")
-    return candidate
+    candidate = root_res / cleaned
+    if candidate.is_symlink():
+        raise ValueError("Bundle path cannot be a symlink.")
+    resolved = candidate.resolve()
+    if root_res not in resolved.parents:
+        raise ValueError("Bundle path escapes synthetic studio root.")
+    return resolved
+
+
+def _resolve_import_dir(imports_root: Path, import_id: str) -> Path:
+    cleaned = str(import_id or "").strip()
+    if not SAFE_IMPORT_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid synthetic import_id: {cleaned!r}")
+    root_res = imports_root.resolve()
+    candidate = root_res / cleaned
+    if candidate.is_symlink():
+        raise ValueError("Import path cannot be a symlink.")
+    resolved = candidate.resolve()
+    if root_res not in resolved.parents:
+        raise ValueError("Import path escapes synthetic imports root.")
+    return resolved
+
+
+def _build_directory_zip_bytes(target_dir: Path) -> bytes:
+    """Create a deterministic ZIP archive of regular files strictly within target_dir."""
+    root_res = target_dir.resolve()
+    entries: list[tuple[str, Path]] = []
+    for path in sorted(root_res.rglob("*")):
+        if path.is_symlink():
+            continue
+        if not path.is_file():
+            continue
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root_res):
+            continue
+        rel = resolved.relative_to(root_res).as_posix()
+        entries.append((rel, resolved))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel, file_path in sorted(entries, key=lambda pair: pair[0]):
+            zf.write(file_path, arcname=rel)
+    return buf.getvalue()
+
+
+def persist_import_summary(
+    output_dir: str | Path,
+    *,
+    import_id: str,
+    detected_kind: str,
+    imported_items: list[dict[str, Any]],
+    suggested_actions: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+    source_filenames: list[str] | None = None,
+    file_count: int = 0,
+    manifest_dict: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist ``import_summary.json`` so imported user-supplied packs appear in Library."""
+    out_path = Path(output_dir).resolve()
+    out_path.mkdir(parents=True, exist_ok=True)
+    clean_sources = [str(n) for n in (source_filenames or []) if str(n).strip()]
+    mf_path = out_path / "manifest.json"
+    manifest_sha256 = ""
+    if mf_path.is_file() and not mf_path.is_symlink():
+        manifest_sha256 = _sha256_bytes(mf_path.read_bytes())
+    elif isinstance(manifest_dict, dict):
+        manifest_sha256 = _canonical_compact_sha256(manifest_dict)
+    content_digest = str((manifest_dict or {}).get("content_digest_sha256") or "")
+    title = clean_sources[0] if len(clean_sources) == 1 else (
+        f"{clean_sources[0]} (+{len(clean_sources) - 1} more)" if clean_sources else f"Imported Pack {import_id}"
+    )
+    created_at = _format_utc(datetime.now(timezone.utc))
+    summary: dict[str, Any] = {
+        "import_id": import_id,
+        "title": title,
+        "content_origin": "user_supplied",
+        "is_synthetic": False,
+        "detected_kind": detected_kind,
+        "source_filenames": clean_sources,
+        "counts": {
+            "items": len(imported_items),
+            "suggested_actions": len(suggested_actions),
+            "files": int(file_count),
+            "warnings": len(warnings),
+        },
+        "manifest_sha256": manifest_sha256,
+        "content_digest_sha256": content_digest,
+        "warnings": list(warnings),
+        "suggested_actions": list(suggested_actions[:50]),
+        "items": list(imported_items[:12]),
+        "items_total": len(imported_items),
+        "local_path": str(out_path),
+        "download_url": (
+            f"/api/synthetic-studio/imports/{import_id}/download"
+            if SAFE_IMPORT_ID_RE.fullmatch(import_id)
+            else ""
+        ),
+        "created_at": created_at,
+    }
+    _write_rel(out_path, IMPORT_SUMMARY_FILENAME, _canonical_json_bytes(summary))
+    return summary
 
 
 def _bundle_id_for_config(cfg: dict[str, Any]) -> str:
@@ -1894,18 +1995,20 @@ def handle_synthetic_studio_route(
     *,
     query: dict[str, Any] | None = None,
     output_root: str | Path | None = None,
+    imports_root: str | Path | None = None,
     import_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     adb_runner: Callable[[list[str]], tuple[int, str, str]] | None = None,
 ) -> tuple[int, dict[str, Any] | bytes, str]:
     """HTTP route dispatcher for ``/api/synthetic-studio/*`` endpoints.
 
-    Returns ``(status_code, payload_or_html_bytes, content_type)`` so ``server.py``
-    can mount all Synthetic Studio and disposable provisioning routes in 2 lines.
+    Returns ``(status_code, payload_or_bytes, content_type)`` so ``server.py``
+    can mount all Synthetic Studio and disposable provisioning routes cleanly.
     """
     _ = query
     upper_method = str(method or "").upper()
     clean_route = str(route or "").split("?", 1)[0]
     root = Path(output_root).resolve() if output_root is not None else _default_output_root()
+    imp_root = Path(imports_root).resolve() if imports_root is not None else (root.parent / "synthetic_imports").resolve()
     payload = body if isinstance(body, dict) else {}
 
     try:
@@ -1932,22 +2035,39 @@ def handle_synthetic_studio_route(
             bundles: list[dict[str, Any]] = []
             if root.is_dir():
                 for child in sorted(root.iterdir()):
-                    if not child.is_dir() or not SAFE_BUNDLE_ID_RE.fullmatch(child.name):
+                    if child.is_symlink() or not child.is_dir() or not SAFE_BUNDLE_ID_RE.fullmatch(child.name):
                         continue
                     mf = child / MANIFEST_FILENAME
-                    if not mf.is_file():
+                    if not mf.is_file() or mf.is_symlink():
                         continue
-                    manifest = json.loads(mf.read_text(encoding="utf-8"))
+                    try:
+                        mf_bytes = mf.read_bytes()
+                        manifest = json.loads(mf_bytes.decode("utf-8"))
+                        if not isinstance(manifest, dict):
+                            continue
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    manifest_sha = _sha256_bytes(mf_bytes)
+                    created_at = str(manifest.get("generation_time") or "")
+                    if not created_at:
+                        created_at = datetime.fromtimestamp(child.stat().st_mtime, tz=timezone.utc).isoformat(timespec="milliseconds")
                     bundles.append(
                         {
                             "bundle_id": child.name,
                             "seed": manifest.get("seed"),
                             "name": manifest.get("name"),
+                            "content_origin": "generated",
                             "summary_counts": manifest.get("summary_counts", {}),
                             "content_digest_sha256": manifest.get("content_digest_sha256", ""),
+                            "manifest_sha256": manifest_sha,
+                            "file_count": len(manifest.get("files") or []),
+                            "local_path": str(child.resolve()),
                             "case_brief_url": manifest.get("case_brief_url", ""),
                             "preview_url": f"/api/synthetic-studio/preview/{child.name}/preview.html",
                             "case_brief_local_url": f"/api/synthetic-studio/preview/{child.name}/case_brief.html",
+                            "download_url": f"/api/synthetic-studio/bundles/{child.name}/download",
+                            "generation_time": manifest.get("generation_time", ""),
+                            "created_at": created_at,
                         }
                     )
             return 200, {
@@ -1955,6 +2075,42 @@ def handle_synthetic_studio_route(
                 "sourceContext": STUDIO_SOURCE_CONTEXT,
                 "bundles": bundles,
             }, "application/json"
+
+        m_bundle_dl = re.fullmatch(r"/api/synthetic-studio/bundles/([^/]+)/download", clean_route)
+        if upper_method == "GET" and m_bundle_dl:
+            bundle_id = m_bundle_dl.group(1)
+            bdir = _resolve_bundle_dir(root, bundle_id)
+            if not bdir.is_dir():
+                return 404, {"error": f"Synthetic studio bundle {bundle_id!r} not found."}, "application/json"
+            zip_bytes = _build_directory_zip_bytes(bdir)
+            return 200, zip_bytes, "application/zip"
+
+        m_bundle_del = re.fullmatch(r"/api/synthetic-studio/bundles/([^/]+)", clean_route)
+        if upper_method == "DELETE" and m_bundle_del:
+            bundle_id = m_bundle_del.group(1)
+            bdir = _resolve_bundle_dir(root, bundle_id)
+            if not bdir.is_dir():
+                return 404, {"error": f"Synthetic studio bundle {bundle_id!r} not found."}, "application/json"
+            shutil.rmtree(bdir)
+            return 200, {"deleted": True, "bundle_id": bundle_id}, "application/json"
+
+        m_import_dl = re.fullmatch(r"/api/synthetic-studio/imports/([^/]+)/download", clean_route)
+        if upper_method == "GET" and m_import_dl:
+            import_id = m_import_dl.group(1)
+            idir = _resolve_import_dir(imp_root, import_id)
+            if not idir.is_dir():
+                return 404, {"error": f"Imported dataset {import_id!r} not found."}, "application/json"
+            zip_bytes = _build_directory_zip_bytes(idir)
+            return 200, zip_bytes, "application/zip"
+
+        m_import_del = re.fullmatch(r"/api/synthetic-studio/imports/([^/]+)", clean_route)
+        if upper_method == "DELETE" and m_import_del:
+            import_id = m_import_del.group(1)
+            idir = _resolve_import_dir(imp_root, import_id)
+            if not idir.is_dir():
+                return 404, {"error": f"Imported dataset {import_id!r} not found."}, "application/json"
+            shutil.rmtree(idir)
+            return 200, {"deleted": True, "import_id": import_id}, "application/json"
 
         m_prev = re.fullmatch(r"/api/synthetic-studio/preview/([^/]+)/(preview\.html|case_brief\.html)", clean_route)
         if upper_method == "GET" and m_prev:
@@ -1993,8 +2149,10 @@ def handle_synthetic_studio_route(
             bdir = _resolve_bundle_dir(root, bundle_id)
             result = generate_studio_bundle(cfg, bdir, strict_safety=strict)
             result["bundle_id"] = bundle_id
+            result["local_path"] = str(bdir)
             result["preview_url"] = f"/api/synthetic-studio/preview/{bundle_id}/preview.html"
             result["case_brief_local_url"] = f"/api/synthetic-studio/preview/{bundle_id}/case_brief.html"
+            result["download_url"] = f"/api/synthetic-studio/bundles/{bundle_id}/download"
             return 201, result, "application/json"
 
         if upper_method == "POST" and clean_route == "/api/synthetic-studio/import":

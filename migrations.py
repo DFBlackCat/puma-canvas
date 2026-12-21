@@ -1033,6 +1033,8 @@ def apply_migrations(db: sqlite3.Connection) -> int:
         )
         db.execute("PRAGMA user_version = 13")
         current = 13
+    from puma_canvas import library_service
+    library_service.ensure_schema(db)
     return current
 
 

@@ -58,6 +58,7 @@ MANAGED_APPIUM_PORT_END = 4799
 DEFAULT_LEASE_TTL_SECONDS = 900
 VALID_ENV_KINDS = ("physical", "virtual", "unknown")
 VALID_AVAILABILITIES = ("ready", "busy", "offline", "archived", "needs_prep")
+VALID_OPERATIONAL_STATES = ("available", "quarantined", "maintenance")
 VALID_ACCOUNT_STATUSES = ("unprepared", "pending", "ready", "needs_attention", "archived")
 VALID_PROFILE_PLATFORMS = ("android", "ios", "virtual")
 VALID_PRIMARY_ACCOUNT_TYPES = ("google", "apple", "other")
@@ -214,6 +215,8 @@ CREATE TABLE IF NOT EXISTS farm_devices (
     connection_type TEXT NOT NULL DEFAULT '',
     availability TEXT NOT NULL DEFAULT 'offline'
         CHECK (availability IN ('ready', 'busy', 'offline', 'archived', 'needs_prep')),
+    operational_state TEXT NOT NULL DEFAULT 'available'
+        CHECK (operational_state IN ('available', 'quarantined', 'maintenance')),
     battery_pct INTEGER,
     charging INTEGER,
     storage_free_mb INTEGER,
@@ -500,11 +503,21 @@ def _migrate_account_aliases_locked(db: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_operational_state_locked(db: sqlite3.Connection) -> None:
+    """Idempotently add operational_state to existing farm_devices tables."""
+    cols = {str(r["name"]) for r in db.execute("PRAGMA table_info(farm_devices)").fetchall()}
+    if "operational_state" not in cols:
+        db.execute(
+            "ALTER TABLE farm_devices ADD COLUMN operational_state TEXT NOT NULL DEFAULT 'available'"
+        )
+
+
 def ensure_schema(db: sqlite3.Connection | None = None) -> None:
     """Create all ``farm_*`` tables, run idempotent migrations, and seed defaults."""
     conn, owns = _open_db(db)
     try:
         conn.executescript(_SCHEMA_SQL)
+        _migrate_operational_state_locked(conn)
         _migrate_account_aliases_locked(conn)
         ts = _iso_utc()
         for profile in _BUILTIN_PROFILES:
@@ -749,6 +762,10 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         storage_free_mb=storage_free,
         raw_profile=raw_profile,
     )
+    keys = row.keys()
+    raw_op_state = str(row["operational_state"] or "available").strip().lower() if "operational_state" in keys else "available"
+    if raw_op_state not in VALID_OPERATIONAL_STATES:
+        raw_op_state = "available"
     return {
         "id": str(row["id"]),
         "friendly_name": str(row["friendly_name"] or ""),
@@ -760,6 +777,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "build_fingerprint": str(row["build_fingerprint"] or ""),
         "connection_type": str(row["connection_type"] or ""),
         "availability": str(row["availability"] or "offline"),
+        "operational_state": raw_op_state,
         "battery_pct": row["battery_pct"],
         "charging": None if charging_val is None else bool(charging_val),
         "storage_free_mb": storage_free,
@@ -1395,6 +1413,7 @@ def list_devices(
     include_archived: bool = False,
     environment_kind: str = "",
     availability: str = "",
+    operational_state: str = "",
     search: str = "",
 ) -> list[dict[str, Any]]:
     reap_stale_leases()
@@ -1414,6 +1433,12 @@ def list_devices(
             raise ValueError(f"Unsupported availability: {avail!r}.")
         clauses.append("availability = ?")
         params.append(avail)
+    op_filt = str(operational_state or "").strip().lower()
+    if op_filt and op_filt != "all":
+        if op_filt not in VALID_OPERATIONAL_STATES:
+            raise ValueError(f"Unsupported operational_state: {op_filt!r}.")
+        clauses.append("operational_state = ?")
+        params.append(op_filt)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with wb.transaction() as db:
         ensure_schema(db)
@@ -1777,6 +1802,245 @@ def reset_device_generation(
         "cleared_account_rows": cleared_account_rows,
         "software_only": True,
         "event": event,
+    }
+
+
+def set_operational_state(
+    device_id: str,
+    operational_state: str,
+    *,
+    reason: str = "",
+    actor: str = "practitioner",
+) -> dict[str, Any]:
+    """Update a device's operational state and record a field-level audit entry."""
+    new_state = str(operational_state or "").strip().lower()
+    if new_state not in VALID_OPERATIONAL_STATES:
+        raise ValueError(
+            f"Unsupported operational_state {operational_state!r}. "
+            f"Choose one of: {', '.join(VALID_OPERATIONAL_STATES)}."
+        )
+    clean_reason = str(reason or "").strip()[:500]
+    clean_actor = str(actor or "practitioner").strip()[:120] or "practitioner"
+    ts = _iso_utc()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        current = _row_to_device(_require_device_row(db, device_id))
+        prev_state = str(current.get("operational_state") or "available")
+        db.execute(
+            "UPDATE farm_devices SET operational_state = ?, updated_at = ? WHERE id = ?",
+            (new_state, ts, current["id"]),
+        )
+        updated = _row_to_device(_require_device_row(db, current["id"]))
+        changes = [
+            {
+                "field": "operational_state",
+                "label": "Operational state",
+                "old_value": prev_state,
+                "new_value": new_state,
+                "version_from": "",
+                "version_to": "",
+            }
+        ]
+        summary_text = f"Operational state changed from {prev_state} to {new_state}."
+        if clean_reason:
+            summary_text = f"Operational state changed from {prev_state} to {new_state}: {clean_reason}"
+        _record_event_locked(
+            db,
+            current["id"],
+            "operational_state_changed",
+            summary=summary_text,
+            details={
+                "changes": changes,
+                "from": prev_state,
+                "to": new_state,
+                "reason": clean_reason,
+            },
+            actor=clean_actor,
+            occurred_at=ts,
+        )
+    return updated
+
+
+def get_reset_readiness(device_id: str) -> dict[str, Any]:
+    """Assess whether a device has active leases, active runs, or recorded accounts before reset."""
+    reap_stale_leases()
+    with wb.transaction() as db:
+        ensure_schema(db)
+        device = _row_to_device(_require_device_row(db, device_id))
+        dev_id = device["id"]
+        dev_serial = str(device.get("serial") or "").strip()
+        disp_name = str(device.get("friendly_name") or dev_id)
+        match_ids = {dev_id}
+        if dev_serial:
+            match_ids.add(dev_serial)
+
+        active_leases = [
+            _row_to_lease(r)
+            for r in db.execute(
+                "SELECT * FROM farm_leases WHERE device_id = ? AND status = 'active' ORDER BY created_at DESC",
+                (dev_id,),
+            ).fetchall()
+        ]
+
+        active_runs: list[dict[str, Any]] = []
+        has_sruns = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_runs' LIMIT 1"
+        ).fetchone()
+        has_snodes = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_node_runs' LIMIT 1"
+        ).fetchone()
+        has_devs = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'devices' LIMIT 1"
+        ).fetchone()
+        if has_devs and dev_serial:
+            for drow in db.execute("SELECT id FROM devices WHERE serial = ?", (dev_serial,)).fetchall():
+                if drow["id"]:
+                    match_ids.add(str(drow["id"]))
+
+        if has_sruns:
+            run_rows = db.execute(
+                """SELECT id, scenario_id, scenario_revision, state, started_at, summary, validation_json
+                     FROM scenario_runs
+                    WHERE state IN ('running', 'cancelling')
+                    ORDER BY started_at DESC"""
+            ).fetchall()
+            seen_run_ids: set[str] = set()
+            for rr in run_rows:
+                srun_id = str(rr["id"])
+                matched = False
+                if has_snodes:
+                    placeholders = ",".join("?" for _ in match_ids)
+                    hit = db.execute(
+                        f"SELECT 1 FROM scenario_node_runs WHERE scenario_run_id = ? AND device_id IN ({placeholders}) LIMIT 1",
+                        (srun_id, *sorted(match_ids)),
+                    ).fetchone()
+                    if hit:
+                        matched = True
+                if not matched:
+                    try:
+                        val_obj = json.loads(rr["validation_json"] or "{}")
+                        role_bindings = val_obj.get("role_bindings") if isinstance(val_obj, dict) else {}
+                        if isinstance(role_bindings, dict):
+                            if any(str(v or "").strip() in match_ids for v in role_bindings.values()):
+                                matched = True
+                    except (ValueError, TypeError):
+                        pass
+                if matched and srun_id not in seen_run_ids:
+                    seen_run_ids.add(srun_id)
+                    active_runs.append(
+                        {
+                            "id": srun_id,
+                            "scenario_id": str(rr["scenario_id"] or ""),
+                            "scenario_revision": int(rr["scenario_revision"] or 1),
+                            "state": str(rr["state"] or ""),
+                            "started_at": str(rr["started_at"] or ""),
+                            "summary": str(rr["summary"] or ""),
+                        }
+                    )
+
+        active_accounts: list[dict[str, Any]] = []
+        alias_rows = db.execute(
+            """SELECT * FROM farm_account_aliases
+                WHERE device_id = ? AND status != 'archived'
+                ORDER BY app_id ASC, account_alias ASC""",
+            (dev_id,),
+        ).fetchall()
+        for ar in alias_rows:
+            rec = _row_to_account_alias(ar)
+            active_accounts.append(
+                {
+                    "source": "farm_account_alias",
+                    "app_id": rec["app_id"],
+                    "app_name": rec["app_name"],
+                    "account_alias": rec["account_alias"],
+                    "email": rec["email"],
+                    "display_name": rec["display_name"],
+                    "status": rec["status"],
+                }
+            )
+        profile = device.get("profile") if isinstance(device.get("profile"), dict) else {}
+        primary_type = str(profile.get("primary_account_type") or "").strip()
+        primary_email = str(profile.get("primary_account_email") or "").strip()
+        primary_name = str(profile.get("primary_account_display_name") or "").strip()
+        if primary_type or primary_email or primary_name:
+            active_accounts.append(
+                {
+                    "source": "device_profile_primary",
+                    "app_id": primary_type or "primary_device",
+                    "app_name": f"Primary {primary_type.title()} account" if primary_type else "Primary device account",
+                    "account_alias": primary_email or primary_name or primary_type,
+                    "email": primary_email,
+                    "display_name": primary_name,
+                    "status": "recorded",
+                }
+            )
+        has_legacy_accts = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'accounts' LIMIT 1"
+        ).fetchone()
+        if has_legacy_accts:
+            placeholders = ",".join("?" for _ in match_ids)
+            for lac in db.execute(
+                f"""SELECT scope, platform, app_package, display_name, login_identifier, status
+                      FROM accounts
+                     WHERE device_id IN ({placeholders})""",
+                tuple(sorted(match_ids)),
+            ).fetchall():
+                ident = str(lac["login_identifier"] or lac["display_name"] or "").strip()
+                if not ident:
+                    continue
+                active_accounts.append(
+                    {
+                        "source": "legacy_account",
+                        "app_id": str(lac["app_package"] or lac["scope"] or ""),
+                        "app_name": str(lac["platform"] or lac["scope"] or ""),
+                        "account_alias": ident,
+                        "email": ident if "@" in ident else "",
+                        "display_name": str(lac["display_name"] or ""),
+                        "status": str(lac["status"] or ""),
+                    }
+                )
+
+    blockers: list[dict[str, Any]] = []
+    for lease in active_leases:
+        blockers.append(
+            {
+                "code": "active_lease",
+                "message": (
+                    f"Active lease '{lease['id']}' is held by '{lease['owner']}' "
+                    f"until {lease['expires_at']}."
+                ),
+            }
+        )
+    for run in active_runs:
+        blockers.append(
+            {
+                "code": "active_run",
+                "message": f"Active scenario run '{run['id']}' ({run['state']}) references this device.",
+            }
+        )
+
+    warnings: list[dict[str, Any]] = []
+    if active_accounts:
+        warnings.append(
+            {
+                "code": "frp_activation_lock_reminder",
+                "message": (
+                    f"{len(active_accounts)} recorded account(s) remain listed on this device. "
+                    "Sign out of Google, Apple, or device accounts before resetting to avoid "
+                    "Factory Reset Protection (FRP) or Activation Lock."
+                ),
+            }
+        )
+
+    return {
+        "device_id": dev_id,
+        "display_name": disp_name,
+        "ready_to_reset": len(blockers) == 0,
+        "blockers": blockers,
+        "warnings": warnings,
+        "active_leases": active_leases,
+        "active_runs": active_runs,
+        "active_accounts": active_accounts,
     }
 
 
@@ -5895,6 +6159,10 @@ def get_summary() -> dict[str, Any]:
         accounts_count = db.execute("SELECT COUNT(*) FROM farm_account_aliases").fetchone()[0]
         compat_count = db.execute("SELECT COUNT(*) FROM farm_app_compatibility").fetchone()[0]
     active_rows = [d for d in all_rows if not d["archived"]]
+    op_counts = {
+        state: sum(1 for d in active_rows if str(d.get("operational_state") or "available") == state)
+        for state in VALID_OPERATIONAL_STATES
+    }
     return {
         "total": len(active_rows),
         "archived": sum(1 for d in all_rows if d["archived"]),
@@ -5905,6 +6173,10 @@ def get_summary() -> dict[str, Any]:
         "busy": sum(1 for d in active_rows if d["availability"] == "busy"),
         "offline": sum(1 for d in active_rows if d["availability"] == "offline"),
         "needs_prep": sum(1 for d in active_rows if d["availability"] == "needs_prep"),
+        "operational_states": op_counts,
+        "operational_available": op_counts["available"],
+        "quarantined": op_counts["quarantined"],
+        "maintenance": op_counts["maintenance"],
         "active_leases": int(active_leases),
         "profiles_count": int(profiles_count),
         "appium_ports_allocated": int(allocated_ports),
