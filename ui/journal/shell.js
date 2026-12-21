@@ -207,6 +207,7 @@ export function renderWhereBar({
   const timingHtml = queryMs !== undefined && queryMs !== null && Number.isFinite(Number(queryMs))
     ? `<span class="ov-where-timing" title="Last query duration">${esc(queryMs)} ms</span>`
     : "";
+  const cleanOrder = String(effectiveOrder || "").replace(/^\s*ORDER\s+BY\s+/i, "");
   const html = `
     <div class="ov-where-bar${hasApplied ? " is-applied" : ""}">
       <span class="ov-where-prefix" aria-hidden="true">WHERE</span>
@@ -217,7 +218,7 @@ export function renderWhereBar({
         <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="where-clear">Clear</button>
       </div>
       ${timingHtml}
-      <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY ${esc(effectiveOrder)}</span>
+      <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY ${esc(cleanOrder)}</span>
     </div>
     ${errHtml}
   `;

@@ -4273,6 +4273,8 @@ dialog.ov-modal textarea {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
   white-space: nowrap;
   vertical-align: middle;
 }
@@ -4283,10 +4285,11 @@ dialog.ov-modal textarea {
 }
 .ov-verdict-select {
   font: 600 var(--ov-text-xs)/1.2 var(--ov-font-sans);
-  min-width: 132px;
+  flex: 1 1 0;
+  min-width: 120px;
   width: 100%;
   max-width: 156px;
-  padding-right: 24px;
+  padding-right: 22px;
   box-sizing: border-box;
   vertical-align: middle;
 }
@@ -4409,11 +4412,10 @@ dialog.ov-modal textarea {
   opacity: 0.8;
 }
 
-/* Cycle 9b: ensure Detailed & Technical fit cleanly at 1366×768 with zero verdict/timezone clipping */
+/* Cycle 9b: ensure Detailed & Technical honor explicit column widths inside #ov-grid-scroll with zero verdict/timezone clipping */
 .ov-grid-table:not(.is-clean):not(.has-col-widths) {
   table-layout: fixed;
   width: 100%;
-  max-width: 100%;
 }
 .ov-grid-table:not(.is-clean) th,
 .ov-grid-table:not(.is-clean) td {

@@ -662,6 +662,7 @@ export function createJournalWorkspace({
   let ctxMenuEl = null;
   let ctxMenuBound = false;
   let ctxMenuReturnFocus = null;
+  let ctxMenuOpenedAt = 0;
 
   function formatLiveClockText() {
     try {
@@ -4663,6 +4664,7 @@ export function createJournalWorkspace({
     }
     ctxMenuEl = menu;
     jState.ctxMenuOpen = true;
+    ctxMenuOpenedAt = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
 
     const vw = globalThis.innerWidth || 1366;
     const vh = globalThis.innerHeight || 768;
@@ -4675,7 +4677,13 @@ export function createJournalWorkspace({
 
     if (!ctxMenuBound && typeof document !== "undefined") {
       ctxMenuBound = true;
-      document.addEventListener("scroll", () => closeCtxMenu(), true);
+      document.addEventListener("scroll", (scrollEv) => {
+        if (!jState.ctxMenuOpen) return;
+        const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        if (now - ctxMenuOpenedAt < 180) return;
+        if (ctxMenuEl && scrollEv?.target && typeof ctxMenuEl.contains === "function" && ctxMenuEl.contains(scrollEv.target)) return;
+        closeCtxMenu();
+      }, true);
       window.addEventListener("resize", () => closeCtxMenu());
     }
     requestAnimationFrame(() => menu.querySelector(".ov-ctx-item:not([disabled])")?.focus({ preventScroll: true }));
