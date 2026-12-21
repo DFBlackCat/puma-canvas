@@ -40,7 +40,12 @@ export function renderBarOne({
   exportOpen = false,
   settingsOpen = false,
   filtersOpen = false,
+  whereOpen = false,
+  whereApplied = false,
   quickRecordOpen = false,
+  liveUpdating = false,
+  streaming = false,
+  refreshing = false,
   activeFilterCount = 0,
   searchValue = "",
 } = {}) {
@@ -69,7 +74,9 @@ export function renderBarOne({
   const prevCaretStart = searchFocused ? document.activeElement.selectionStart : null;
   const prevCaretEnd = searchFocused ? document.activeElement.selectionEnd : null;
 
+  const isStreaming = Boolean(liveUpdating || streaming);
   const sidebarIconSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>`;
+  const refreshIconSvg = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>`;
   const inspectorIconSvg = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>`;
   const viewIconSvg = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4h8M13 4h1M2 8h2M7 8h7M2 12h6M11 12h3"/><circle cx="11.5" cy="4" r="1.5"/><circle cx="5.5" cy="8" r="1.5"/><circle cx="9.5" cy="12" r="1.5"/></svg>`;
 
@@ -103,10 +110,12 @@ export function renderBarOne({
       </div>
 
       <button type="button" class="ov-btn${filtersOpen || fltCount > 0 ? " is-active" : ""}" id="ov-filters-btn" data-ov-action="toggle-filters-pop" aria-haspopup="dialog" aria-expanded="${filtersOpen ? "true" : "false"}">Filters${fltCount > 0 ? ` (${fltCount})` : ""} ▾</button>
+      <button type="button" class="ov-btn ov-where-toggle-btn${whereOpen || whereApplied ? " is-active" : ""}" id="ov-where-btn" data-ov-action="toggle-where" aria-pressed="${whereOpen ? "true" : "false"}" aria-expanded="${whereOpen ? "true" : "false"}" aria-controls="ov-where-drawer" title="Toggle filter query bar (WHERE)">WHERE</button>
       ${fltCount > 0 ? `<button type="button" class="ov-btn ov-btn-reset" id="ov-reset-filters-btn" data-ov-action="reset-filters" title="Reset all filters">Reset</button>` : ""}
     </div>
 
     <div class="ov-bar-1-right">
+      <button type="button" class="ov-btn ov-refresh-btn${isStreaming ? " is-live-updating" : ""}${refreshing ? " is-refreshing" : ""}" id="ov-refresh-btn" data-ov-action="refresh" title="${esc(isStreaming ? "Refresh journal (Canvas run updates streaming)" : "Refresh journal")}" aria-label="Refresh journal">${refreshIconSvg}<span>Refresh</span>${isStreaming ? '<span class="ov-refresh-live-dot" aria-hidden="true"></span>' : ""}</button>
       <button type="button" class="ov-btn ov-btn-primary${quickRecordOpen ? " is-active" : ""}" id="ov-record-activity-btn" data-ov-action="toggle-quick-record" aria-pressed="${quickRecordOpen ? "true" : "false"}" title="Quick record manual activity (Shift+M)">Record activity</button>
       <button type="button" class="ov-btn${exportOpen ? " is-active" : ""}" data-ov-action="toggle-export" aria-pressed="${exportOpen ? "true" : "false"}">Export</button>
       <button type="button" class="ov-btn${inspectorOpen ? " is-active" : ""}" data-ov-action="toggle-inspector" aria-pressed="${inspectorOpen ? "true" : "false"}" title="Show or hide entry inspector (\\)">${inspectorIconSvg}<span>Inspector</span></button>
@@ -188,6 +197,7 @@ export function renderFiltersPopoverHtml({
   selectedOutcomes,
   selectedOutcome = "",
   outcome = "",
+  savedFilters = [],
   recentFilters,
   devColorFor = () => "#3b82f6",
 } = {}) {
@@ -224,6 +234,19 @@ export function renderFiltersPopoverHtml({
   const allDevsChecked = devSet.size === 0;
   const allAppsChecked = appSet.size === 0;
   const allOutcomesChecked = outcomeSet.size === 0;
+  const savedList = asArray(savedFilters)
+    .map((sf) => {
+      if (typeof sf === "string") {
+        const expr = sf.trim();
+        return expr ? { id: "", name: expr, where_clause: expr } : null;
+      }
+      if (!sf || typeof sf !== "object") return null;
+      const expr = String(sf.where_clause ?? sf.expr ?? sf.clause ?? "").trim();
+      const name = String(sf.name ?? sf.label ?? expr).trim();
+      if (!expr && !name) return null;
+      return { id: String(sf.id ?? ""), name: name || expr, where_clause: expr };
+    })
+    .filter(Boolean);
   const rawRecent = recentFilters !== undefined ? asArray(recentFilters) : loadRecentFilters();
   const recentList = [];
   const seenRecent = new Set();
@@ -307,6 +330,21 @@ export function renderFiltersPopoverHtml({
           }).join("")}
         </div>
       </div>
+
+      ${savedList.length ? `
+      <div class="ov-filters-sec" id="ov-fp-saved" role="group" aria-label="Saved filters">
+        <div class="ov-filters-group-head">
+          <span class="ov-filters-sec-title ov-settings-title">Saved filters</span>
+          <span class="ov-filters-group-count">${savedList.length}</span>
+        </div>
+        <div class="ov-filters-saved-list">
+          ${savedList.map((sf) => {
+            const shortLabel = sf.name.length > 34 ? `${sf.name.slice(0, 33)}…` : sf.name;
+            const tip = sf.where_clause && sf.where_clause !== sf.name ? `${sf.name} — ${sf.where_clause}` : (sf.where_clause || sf.name);
+            return `<div class="ov-filters-saved-row"><button type="button" class="ov-filters-triage-pill ov-btn ov-btn-xs ov-filters-saved-btn" data-ov-fp-saved="${esc(sf.where_clause)}" data-ov-fp-saved-id="${esc(sf.id)}" title="${esc(tip)}">${esc(shortLabel)}</button>${sf.id ? `<button type="button" class="ov-filters-saved-del" data-ov-del-filter="${esc(sf.id)}" aria-label="Delete saved filter ${esc(sf.name)}" title="Delete saved filter">×</button>` : ""}</div>`;
+          }).join("")}
+        </div>
+      </div>` : ""}
 
       ${recentList.length ? `
       <div class="ov-filters-sec" id="ov-fp-recent" role="group" aria-label="Recent filters">

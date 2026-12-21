@@ -2299,15 +2299,100 @@ const rawOpenExecutionInspector = createRunInspector({
   setStoredReviewer, showEvidencePreview, submitStepReview, toast, validateCurrentScenario,
 });
 
+async function jumpToCanvasStep(payload = {}) {
+  const { runId = "", scenarioId = "", stepId = "", entry = null } = payload && typeof payload === "object" ? payload : {};
+  const cleanRunId = String(runId || entry?.scenario_run_id || "").trim();
+  const cleanStepId = String(stepId || entry?.node_id || entry?.step_id || "").trim();
+  openWorkspaceMode("build");
+
+  let srun = null;
+  if (cleanRunId) {
+    try {
+      srun = await api("scenario-runs/" + encodeURIComponent(cleanRunId));
+    } catch {
+      srun = null;
+    }
+  }
+
+  const targetScenarioId = String(scenarioId || srun?.scenario_id || entry?.scenario_id || "").trim();
+  if (targetScenarioId && targetScenarioId !== state.scenario?.id) {
+    if (isScenarioDirty() && !confirmUnsavedScenarioChanges()) {
+      toast("Save or discard changes before opening another scenario.");
+      return false;
+    }
+    try {
+      const scn = await api("scenarios/" + encodeURIComponent(targetScenarioId));
+      if (scn && scn.id) applyLoadedScenario(scn);
+    } catch (err) {
+      toast(err.message || "Could not open target scenario.", true);
+      return false;
+    }
+  }
+
+  if (srun && (!state.scenario?.id || !srun.scenario_id || srun.scenario_id === state.scenario.id)) {
+    state.activeRun = srun;
+    state.activeRunId = srun.id;
+    state.lastRunId = srun.id;
+    const isActive = ["running", "cancelling"].includes(String(srun.state || "").toLowerCase());
+    if ($("#run-btn")) $("#run-btn").hidden = isActive;
+    if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
+    if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
+    syncJournalChrome();
+    if (isActive) startRunPolling();
+  }
+
+  const nodes = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes : [];
+  let targetNode = null;
+  if (cleanStepId) {
+    const bpPrefix = cleanStepId.includes("::") ? cleanStepId.split("::")[0] : "";
+    targetNode = nodes.find((n) => n.id === cleanStepId)
+      || (bpPrefix ? nodes.find((n) => n.id === bpPrefix) : null)
+      || nodes.find((n) => Array.isArray(n.blueprint?.steps) && n.blueprint.steps.some((st) => st.id === cleanStepId))
+      || null;
+  }
+
+  if (targetNode) {
+    state.selectedNodes = new Set([targetNode.id]);
+    state.selectedEdgeId = "";
+    renderCanvas();
+    requestAnimationFrame(() => {
+      revealEditedNode?.(targetNode.id);
+      if (planProjectionActive?.()) {
+        const card = document.querySelector(
+          `#plan-projection-content [data-timeline-node-id="${CSS.escape(targetNode.id)}"], #plan-projection-content [data-projection-node="${CSS.escape(targetNode.id)}"]`,
+        );
+        card?.scrollIntoView?.({ block: "center", inline: "center", behavior: "smooth" });
+      }
+      if (srun && state.activeRun?.id === srun.id) {
+        openExecNodePopover?.(targetNode.id);
+      }
+    });
+    return true;
+  }
+
+  if (srun) {
+    renderCanvas();
+    return true;
+  }
+  if (cleanStepId) {
+    toast("Opened Canvas. Target step was not found in the current scenario.");
+  }
+  return true;
+}
+
 const journalWorkspace = createJournalWorkspace({
   $, $$, state, api, esc, appLogo, deviceColor,
   applyLoadedScenario, confirmUnsavedScenarioChanges,
   openExecutionInspector: rawOpenExecutionInspector,
   playSound, toast, onSwitchMode: setWorkspaceMode,
+  onJumpToCanvasStep: (payload) => void jumpToCanvasStep(payload),
 });
 
 const farmWorkspace = createFarmWorkspace({
   $, state, api, esc, toast,
+  getActiveRun: () => state.activeRun || null,
+  onOpenCanvas: () => openWorkspaceMode("build"),
+  onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
   onUseInCanvas: async (deviceId) => {
     setWorkspaceMode("build");
     if (!deviceById(deviceId)) {
@@ -2702,6 +2787,323 @@ function openEvolutionModal() {
   $("#aux-dialog").showModal();
 }
 
+// --- Global Ctrl+K Quick Jump Palette (Home, Farm, Build; Journal keeps its own Ctrl+K) ---
+const globalPalette = {
+  open: false,
+  query: "",
+  activeIdx: 0,
+  el: null,
+  returnFocus: null,
+};
+
+function closeGlobalPalette() {
+  globalPalette.open = false;
+  globalPalette.query = "";
+  globalPalette.activeIdx = 0;
+  if (globalPalette.el) {
+    globalPalette.el.remove();
+    globalPalette.el = null;
+  }
+  const ret = globalPalette.returnFocus;
+  globalPalette.returnFocus = null;
+  if (ret && ret.isConnected && typeof ret.focus === "function") {
+    try { ret.focus(); } catch { /* ignore */ }
+  }
+}
+
+function collectGlobalPaletteDevices() {
+  const byId = new Map();
+  const farmDevs = farmWorkspace?.getDevices?.();
+  for (const d of (Array.isArray(farmDevs) ? farmDevs : [])) {
+    if (d?.id) byId.set(d.id, d);
+  }
+  for (const d of (Array.isArray(state.devices) ? state.devices : [])) {
+    if (d?.id && !byId.has(d.id)) byId.set(d.id, d);
+  }
+  return [...byId.values()].filter((d) => !d.archived);
+}
+
+function buildGlobalPaletteItems(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const workspaces = [
+    {
+      section: "Workspaces",
+      label: "Home",
+      sub: "Launchpad and optional setup",
+      hint: "Workspace",
+      search: "home launchpad start overview",
+      run: () => openWorkspaceMode("home"),
+    },
+    {
+      section: "Workspaces",
+      label: "Farm — Device prep & info",
+      sub: "Connected phones, apps, accounts, and state records",
+      hint: "Farm",
+      search: "farm devices prep inventory physical",
+      run: () => openWorkspaceMode("farm", { tab: "devices" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Farm — Live operations",
+      sub: "Active screens, Appium connections, and hosts",
+      hint: "Farm",
+      search: "farm live ops screen appium hosts",
+      run: () => openWorkspaceMode("farm", { tab: "live-ops" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Farm — Virtual phones",
+      sub: "Emulators, SDK tooling, and VM checkpoints",
+      hint: "Farm",
+      search: "farm virtual phones avd emulator sdk",
+      run: () => openWorkspaceMode("farm", { tab: "virtual" }),
+    },
+    {
+      section: "Workspaces",
+      label: "Canvas",
+      sub: "Visual scenario builder and executor",
+      hint: "Build",
+      search: "canvas build scenario editor flow",
+      run: () => openWorkspaceMode("build"),
+    },
+    {
+      section: "Workspaces",
+      label: "Journal",
+      sub: "Run history, inspection, outcomes, and exports",
+      hint: "Journal",
+      search: "journal runs timeline history export ledger",
+      run: () => openWorkspaceMode("journal", { tab: "timeline" }),
+    },
+  ];
+
+  if (state.activeRun && ["running", "cancelling", "paused"].includes(String(state.activeRun.state || "").toLowerCase())) {
+    workspaces.unshift({
+      section: "Active run",
+      label: state.activeRun.scenario_name || state.scenario?.name || "Active scenario run",
+      sub: `Jump to live run (${state.activeRun.state})`,
+      hint: "Live",
+      search: `active live run ${state.activeRun.id || ""} ${state.activeRun.scenario_name || ""}`,
+      run: () => void jumpToCanvasStep({ runId: state.activeRun.id, scenarioId: state.activeRun.scenario_id }),
+    });
+  }
+
+  const devices = collectGlobalPaletteDevices().map((d) => {
+    const label = String(d.friendly_name || d.alias || d.model || d.id);
+    const kind = String(d.device_environment || d.environment_kind || (String(d.serial || "").startsWith("emulator-") ? "virtual" : "")).trim();
+    const meta = [d.model, d.serial].filter(Boolean).join(" · ");
+    return {
+      section: "Devices",
+      label,
+      sub: meta,
+      hint: kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Device",
+      search: `${label} ${meta} ${kind} ${d.id}`.toLowerCase(),
+      run: () => openWorkspaceMode("farm", { deviceId: d.id }),
+    };
+  });
+
+  const scenarios = (Array.isArray(state.savedScenarios) ? state.savedScenarios : []).map((s) => ({
+    section: "Scenarios",
+    label: String(s.name || s.id || "Untitled scenario"),
+    sub: `r${s.revision || 1} · ${s.node_count || 0} action${s.node_count === 1 ? "" : "s"}`,
+    hint: "Canvas",
+    search: `${s.name || ""} ${s.id || ""} scenario`.toLowerCase(),
+    run: async () => {
+      openWorkspaceMode("build");
+      if (state.scenario?.id !== s.id) {
+        if (isScenarioDirty() && !confirmUnsavedScenarioChanges()) return;
+        try {
+          const loaded = await api("scenarios/" + encodeURIComponent(s.id));
+          if (loaded?.id) applyLoadedScenario(loaded);
+        } catch (err) {
+          toast(err.message || "Could not load scenario.", true);
+        }
+      }
+    },
+  }));
+
+  const blueprints = (Array.isArray(state.blueprints) ? state.blueprints : []).map((bp) => ({
+    section: "Blueprints",
+    label: String(bp.name || bp.id || "Blueprint"),
+    sub: `${Array.isArray(bp.steps) ? bp.steps.length : 0} step${bp.steps?.length === 1 ? "" : "s"}`,
+    hint: "Blueprint",
+    search: `${bp.name || ""} ${bp.id || ""} ${bp.description || ""} blueprint`.toLowerCase(),
+    run: () => {
+      openWorkspaceMode("build");
+      switchInventoryTab("blueprints");
+      void openInspectBlueprintModal(bp.id);
+    },
+  }));
+
+  const actions = [
+    {
+      section: "Actions",
+      label: "New blank scenario",
+      sub: "Start a fresh flow in Canvas",
+      hint: "Canvas",
+      search: "new blank scenario reset canvas",
+      run: () => {
+        openWorkspaceMode("build");
+        if (!isScenarioDirty() || confirmUnsavedScenarioChanges()) resetToBlankScenario();
+      },
+    },
+  ];
+  if (state.workspaceMode === "build") {
+    actions.push({
+      section: "Actions",
+      label: "Save current scenario",
+      sub: state.scenario?.name || "Untitled scenario",
+      hint: "Ctrl+S",
+      search: "save scenario",
+      run: () => void saveCurrentScenario().catch((err) => toast(err.message, true)),
+    });
+  }
+  actions.push({
+    section: "Actions",
+    label: "Settings & about",
+    sub: "Appearance, sound, suite links, and diagnostics",
+    hint: "Settings",
+    search: "settings about theme appearance version",
+    run: () => openAboutModal(),
+  });
+
+  if (q) {
+    const rawTrim = String(rawQuery || "").trim();
+    const journalSearch = {
+      section: "Journal",
+      label: `Search Journal for "${rawTrim}"`,
+      sub: "Open Journal timeline filtered to this query",
+      hint: "Journal",
+      search: rawTrim.toLowerCase(),
+      run: async () => {
+        setWorkspaceMode("journal");
+        await journalWorkspace?.open?.({ tab: "timeline" });
+        requestAnimationFrame(() => {
+          const inp = $("#ov-flt-search");
+          if (inp) {
+            inp.value = rawTrim;
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.focus();
+          }
+        });
+      },
+    };
+    const matched = [...workspaces, ...devices, ...scenarios, ...blueprints, ...actions].filter((item) => (
+      item.label.toLowerCase().includes(q)
+      || String(item.sub || "").toLowerCase().includes(q)
+      || String(item.search || "").includes(q)
+    )).slice(0, 28);
+    return [...matched, journalSearch];
+  }
+
+  return [
+    ...workspaces,
+    ...devices.slice(0, 5),
+    ...scenarios.slice(0, 5),
+    ...blueprints.slice(0, 4),
+    ...actions,
+  ];
+}
+
+function renderGlobalPaletteList() {
+  const list = globalPalette.el?.querySelector("#puma-cmd-list");
+  if (!list) return;
+  const items = buildGlobalPaletteItems(globalPalette.query);
+  if (!items.length) {
+    list.innerHTML = `<div class="puma-cmd-empty">No matching workspaces, devices, scenarios, or blueprints.</div>`;
+    return;
+  }
+  if (globalPalette.activeIdx >= items.length) globalPalette.activeIdx = 0;
+  let lastSec = "";
+  list.innerHTML = items.map((item, idx) => {
+    const secHead = item.section !== lastSec ? `<div class="puma-cmd-sec">${esc(item.section)}</div>` : "";
+    lastSec = item.section;
+    return `${secHead}<button type="button" class="puma-cmd-item${idx === globalPalette.activeIdx ? " is-active" : ""}" data-puma-cmd-idx="${idx}">
+      <span class="puma-cmd-item-copy">
+        <span class="puma-cmd-item-label">${esc(item.label)}</span>
+        ${item.sub ? `<span class="puma-cmd-item-sub">${esc(item.sub)}</span>` : ""}
+      </span>
+      ${item.hint ? `<span class="puma-cmd-kbd">${esc(item.hint)}</span>` : ""}
+    </button>`;
+  }).join("");
+  const activeEl = list.querySelector(".puma-cmd-item.is-active");
+  activeEl?.scrollIntoView?.({ block: "nearest" });
+}
+
+function openGlobalPalette() {
+  if (globalPalette.open) return;
+  globalPalette.returnFocus = document.activeElement;
+  globalPalette.open = true;
+  globalPalette.query = "";
+  globalPalette.activeIdx = 0;
+  const bd = document.createElement("div");
+  bd.id = "puma-cmd-backdrop";
+  bd.className = "puma-cmd-backdrop";
+  bd.setAttribute("role", "dialog");
+  bd.setAttribute("aria-modal", "true");
+  bd.setAttribute("aria-label", "Quick command and search palette");
+  bd.innerHTML = `
+    <div class="puma-cmd-dialog">
+      <div class="puma-cmd-input-row">
+        <input id="puma-cmd-input" class="puma-cmd-input" type="search" aria-label="Jump to workspace, device, scenario, blueprint, or search Journal" placeholder="Jump to workspace, device, scenario, blueprint, or search Journal…">
+        <span class="puma-cmd-kbd" aria-hidden="true">Esc</span>
+      </div>
+      <div id="puma-cmd-list" class="puma-cmd-list"></div>
+      <div class="puma-cmd-foot">
+        <span>Use arrow keys to select and Enter to open</span>
+        <span class="puma-cmd-kbd" aria-hidden="true">Ctrl+K</span>
+      </div>
+    </div>`;
+  bd.addEventListener("click", (ev) => {
+    if (ev.target === bd) {
+      closeGlobalPalette();
+      return;
+    }
+    const btn = ev.target.closest("[data-puma-cmd-idx]");
+    if (btn) {
+      const items = buildGlobalPaletteItems(globalPalette.query);
+      const chosen = items[Number(btn.dataset.pumaCmdIdx)];
+      closeGlobalPalette();
+      void chosen?.run?.();
+    }
+  });
+  const input = bd.querySelector("#puma-cmd-input");
+  input?.addEventListener("input", (ev) => {
+    globalPalette.query = ev.target.value || "";
+    globalPalette.activeIdx = 0;
+    renderGlobalPaletteList();
+  });
+  input?.addEventListener("keydown", (ev) => {
+    const items = buildGlobalPaletteItems(globalPalette.query);
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      globalPalette.activeIdx = items.length ? (globalPalette.activeIdx + 1) % items.length : 0;
+      renderGlobalPaletteList();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      globalPalette.activeIdx = items.length ? (globalPalette.activeIdx - 1 + items.length) % items.length : 0;
+      renderGlobalPaletteList();
+    } else if (ev.key === "Enter" && items[globalPalette.activeIdx]) {
+      ev.preventDefault();
+      const chosen = items[globalPalette.activeIdx];
+      closeGlobalPalette();
+      void chosen.run?.();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeGlobalPalette();
+    }
+  });
+  document.body.append(bd);
+  globalPalette.el = bd;
+  renderGlobalPaletteList();
+  requestAnimationFrame(() => input?.focus());
+}
+
+function toggleGlobalPalette() {
+  if (globalPalette.open) closeGlobalPalette();
+  else openGlobalPalette();
+}
+
 // --- Event Wiring ---
 function setupEvents() {
   bindInventoryInteractions({
@@ -2741,6 +3143,21 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      if (state.workspaceMode === "journal") return;
+      if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
+      e.preventDefault();
+      toggleGlobalPalette();
+      return;
+    }
+    if (globalPalette.open) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeGlobalPalette();
+      }
+      return;
+    }
     const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm" || state.workspaceMode === "home";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
       if (inJournal) return;

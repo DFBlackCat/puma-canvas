@@ -335,9 +335,9 @@ function renderProvenanceSectionHtml({ entry, enrichedMeta, esc, formatTs }) {
   const lifecycle = resolveLifecycleEvents(entry, enrichedMeta);
 
   const chipRow = (label, pillHtml, extraHtml = "") => `
-    <div style="display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid var(--ov-border);border-radius:var(--ov-radius-card,8px);background:var(--ov-bg-subtle);min-width:0;">
-      <span style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:var(--ov-text-muted);">${esc(label)}</span>
-      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${pillHtml}${extraHtml}</div>
+    <div class="ov-prov-card">
+      <span class="ov-prov-label" title="${esc(label)}">${esc(label)}</span>
+      <div class="ov-prov-val">${pillHtml}${extraHtml}</div>
     </div>`;
 
   return `
@@ -346,13 +346,13 @@ function renderProvenanceSectionHtml({ entry, enrichedMeta, esc, formatTs }) {
         <span class="ov-kv-section-title">Provenance &amp; lifecycle</span>
         <span class="ov-kv-muted" style="font-size:11px;">6 dimensions</span>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px;">
-        ${chipRow("Content origin", `<span class="ov-pill is-${co.tone}">${esc(co.label)}</span>`)}
-        ${chipRow("Execution method", `<span class="ov-pill is-${em.tone}">${esc(em.label)}</span>`)}
-        ${chipRow("Device environment", `<span class="ov-pill is-${de.tone}">${esc(de.label)}</span>`)}
-        ${chipRow("Activity outcome", `<span class="ov-pill is-${ao.tone}" title="${esc(ao.hint)}">${esc(ao.label)}</span>`)}
-        ${chipRow("Observed evidence", `<span class="ov-pill is-${dims.evCount > 0 ? "good" : "slate"}">${esc(evText)}</span>`)}
-        ${chipRow("Practitioner verdict", `<span class="ov-pill is-${pv.tone}">${esc(pv.label)}</span>`)}
+      <div class="ov-prov-grid">
+        ${chipRow("Content origin", `<span class="ov-pill is-${co.tone}" title="${esc(co.label)}">${esc(co.label)}</span>`)}
+        ${chipRow("Execution method", `<span class="ov-pill is-${em.tone}" title="${esc(em.label)}">${esc(em.label)}</span>`)}
+        ${chipRow("Device environment", `<span class="ov-pill is-${de.tone}" title="${esc(de.label)}">${esc(de.label)}</span>`)}
+        ${chipRow("Activity outcome", `<span class="ov-pill is-${ao.tone}" title="${esc(ao.label)} — ${esc(ao.hint)}">${esc(ao.label)}</span>`)}
+        ${chipRow("Observed evidence", `<span class="ov-pill is-${dims.evCount > 0 ? "good" : "slate"}" title="${esc(evText)}">${esc(evText)}</span>`)}
+        ${chipRow("Practitioner verdict", `<span class="ov-pill is-${pv.tone}" title="${esc(pv.label)}">${esc(pv.label)}</span>`)}
       </div>
       ${(dims.actOutcome === "failed" || dims.actOutcome === "not_attempted" || dims.actOutcome === "skipped")
         ? `<div class="ov-kv-muted" style="font-size:11px;margin-bottom:8px;">${esc(ao.hint)}</div>`
@@ -1407,13 +1407,13 @@ export function renderInspector(opts = {}) {
           </div>` : ""}
         ` : `
         <div class="ov-kv-row ov-kv-row-add">
-          <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
+          <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend" title="Add observation or media note"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
         </div>`}
       </section>
       <div data-ov-prov-slot="1">${renderProvenanceSectionHtml({ entry, enrichedMeta: effectiveInspectorMeta, esc, formatTs })}</div>
     `;
   } else if (activeTab === "evidence") {
-    const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
+    const attachBtnHtml = `<div class="ov-ev-toolbar"><button type="button" class="ov-insp-inline-add" data-ov-action="open-amend" title="Attach file"${retracted ? " disabled" : ""}>+ Attach file…</button></div>`;
     bodyHtml = indexedRefs.length ? `${attachBtnHtml}${indexedRefs.map(({ ref, origIdx }, displayIdx) => {
       const kind = String(ref?.kind || ref?.type || "file").toLowerCase();
       const rPath = String(ref?.path || ref?.file_path || "");

@@ -239,6 +239,19 @@ function bindBatchBarEvents(el) {
       }
     }
   });
+  el.addEventListener("change", (ev) => {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const verdictSel = target.closest("[data-ov-batch-verdict-select]");
+    if (!verdictSel || verdictSel.disabled) return;
+    const val = String(verdictSel.value || "").trim().toLowerCase();
+    if (!val) return;
+    const props = batchBarStateByEl.get(el) || {};
+    if (typeof props.onSetVerdict === "function") {
+      verdictSel.value = "";
+      props.onSetVerdict(val);
+    }
+  });
 }
 
 export function renderBatchBar({
@@ -253,6 +266,7 @@ export function renderBatchBar({
   helpers = null,
   onCopyCsv = null,
   onCopyJson = null,
+  onSetVerdict = null,
 } = {}) {
   if (!el) return;
   const count = Math.max(0, Number(selectedCount) || 0);
@@ -263,12 +277,13 @@ export function renderBatchBar({
     return;
   }
 
-  batchBarStateByEl.set(el, { rows, selectedRows, columns, helpers, onCopyCsv, onCopyJson });
+  batchBarStateByEl.set(el, { rows, selectedRows, columns, helpers, onCopyCsv, onCopyJson, onSetVerdict });
   const safeEsc = typeof esc === "function" ? esc : fallbackEsc;
   const total = Math.max(count, Number(totalVisible) || 0);
   const disabledAttr = busy ? " disabled" : "";
+  const confirmLabel = busy ? "Updating…" : "Confirm selected";
 
   el.hidden = false;
-  el.innerHTML = `<div class="ov-batch-bar-inner" role="region" aria-label="Batch actions for selected entries"><span class="ov-batch-count"><strong>${safeEsc(count)}</strong> of ${safeEsc(total)} selected</span><div class="ov-batch-actions"><button type="button" class="ov-btn ov-btn-good" data-ov-action="batch-confirm"${disabledAttr}>Confirm selected</button><button type="button" class="ov-btn" data-ov-action="open-bind"${disabledAttr}>Add to session…</button><span class="ov-batch-copy-group" role="group" aria-label="Copy selected entries" style="display:inline-flex;align-items:center;gap:4px;"><span class="ov-batch-copy-label" style="font-size:11.5px;color:var(--ov-text-secondary);">Copy selected:</span><button type="button" class="ov-btn ov-btn-xs" data-ov-batch-copy="csv" aria-label="Copy selected entries as CSV" title="Copy selected entries as CSV"${disabledAttr}>CSV</button><button type="button" class="ov-btn ov-btn-xs" data-ov-batch-copy="json" aria-label="Copy selected entries as JSON" title="Copy selected entries as JSON"${disabledAttr}>JSON</button></span><button type="button" class="ov-btn ov-btn-primary" data-ov-action="export-selected"${disabledAttr}>Export selected →</button><button type="button" class="ov-btn ov-btn-ghost" data-ov-action="clear-selection">Clear selection</button></div></div>`;
+  el.innerHTML = `<div class="ov-batch-bar-inner" role="region" aria-label="Batch actions for selected entries" aria-busy="${busy ? "true" : "false"}"><span class="ov-batch-count"><strong>${safeEsc(count)}</strong> of ${safeEsc(total)} selected</span><div class="ov-batch-actions"><button type="button" class="ov-btn ov-btn-good" data-ov-action="batch-confirm"${disabledAttr}>${confirmLabel}</button><button type="button" class="ov-btn" data-ov-action="batch-reset-unreviewed" title="Reset selected entries to unreviewed"${disabledAttr}>Reset unreviewed</button><select class="ov-select ov-batch-verdict-select" id="ov-batch-verdict-select" data-ov-batch-verdict-select="1" aria-label="Set verdict for selected entries" title="Set a verdict for all selected entries"${disabledAttr}><option value="">Set verdict…</option><option value="confirmed">Confirmed</option><option value="partial">Partial</option><option value="failed">Failed</option><option value="unable_to_confirm">Unable to confirm</option><option value="unreviewed">Reset to unreviewed</option></select><button type="button" class="ov-btn" data-ov-action="open-bind"${disabledAttr}>Add to session…</button><span class="ov-batch-copy-group" role="group" aria-label="Copy selected entries" style="display:inline-flex;align-items:center;gap:4px;"><span class="ov-batch-copy-label" style="font-size:11.5px;color:var(--ov-text-secondary);">Copy selected:</span><button type="button" class="ov-btn ov-btn-xs" data-ov-batch-copy="csv" aria-label="Copy selected entries as CSV" title="Copy selected entries as CSV"${disabledAttr}>CSV</button><button type="button" class="ov-btn ov-btn-xs" data-ov-batch-copy="json" aria-label="Copy selected entries as JSON" title="Copy selected entries as JSON"${disabledAttr}>JSON</button></span><button type="button" class="ov-btn ov-btn-primary" data-ov-action="export-selected"${disabledAttr}>Export selected →</button><button type="button" class="ov-btn ov-btn-ghost" data-ov-action="clear-selection">Clear selection</button></div></div>`;
   bindBatchBarEvents(el);
 }

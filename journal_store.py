@@ -560,6 +560,41 @@ def _is_virtual_device_indicator(
     return False
 
 
+_PHYSICAL_TRANSPORT_TOKENS = frozenset({
+    "usb",
+    "usb adb",
+    "wireless adb",
+    "wi-fi",
+    "wifi",
+    "wireless",
+    "physical",
+    "hardware",
+})
+
+
+def _classify_origin_safe(
+    serial: str = "",
+    *,
+    transport: str = "",
+    props: dict[str, Any] | None = None,
+    is_synthetic: bool = False,
+) -> str:
+    try:
+        from farm_domain import classify_device_origin
+        return classify_device_origin(
+            serial,
+            transport=transport,
+            props=props,
+            is_synthetic=is_synthetic,
+        )
+    except Exception:
+        if is_synthetic:
+            return "synthetic"
+        if _is_virtual_device_indicator(serial=serial, transport=transport):
+            return "virtual"
+        return "physical"
+
+
 def infer_device_environment(
     *,
     serial: str = "",
@@ -570,6 +605,9 @@ def infer_device_environment(
     transport: str = "",
     model: str = "",
     is_emulator: Any = None,
+    device_origin: str = "",
+    origin_provenance: str = "",
+    is_synthetic: Any = None,
 ) -> str:
     """Resolve ``device_environment`` without ever classifying ``emulator-*`` serials as physical."""
     snap = device_snapshot if isinstance(device_snapshot, dict) else {}
@@ -581,6 +619,16 @@ def infer_device_environment(
     eff_is_emu = is_emulator if is_emulator is not None else (
         snap.get("is_emulator") if "is_emulator" in snap else params.get("is_emulator")
     )
+    eff_origin = str(device_origin or snap.get("device_origin") or params.get("device_origin") or "").strip().lower()
+    eff_prov = str(origin_provenance or snap.get("origin_provenance") or params.get("origin_provenance") or "").strip().lower()
+    eff_syn = bool(
+        is_synthetic is True
+        or snap.get("is_synthetic") is True
+        or params.get("is_synthetic") is True
+        or eff_origin == "synthetic"
+        or eff_prov == "synthetic_fixture"
+        or eff_transport.casefold() == "simulated fixture"
+    )
 
     if _is_virtual_device_indicator(
         serial=eff_serial,
@@ -591,16 +639,48 @@ def infer_device_environment(
     ):
         return "virtual"
 
-    for cand in (explicit, snap.get("device_environment"), params.get("device_environment")):
+    for cand in (
+        explicit,
+        snap.get("device_environment"),
+        snap.get("environment_kind"),
+        params.get("device_environment"),
+        params.get("environment_kind"),
+    ):
         norm = str(cand or "").strip().lower()
         if norm in VALID_DEVICE_ENVIRONMENTS and norm != "unknown":
             return norm
 
+    if eff_syn:
+        return "unknown"
+
     if eff_is_emu is False:
         return "physical"
+
+    if eff_prov == "manual_registration" or eff_origin == "unknown":
+        has_device = bool(str(device_id or "").strip() or eff_serial or snap.get("device_id"))
+        return "unknown" if has_device else "none"
+
     tr_low = eff_transport.lower()
-    if tr_low in {"usb", "physical", "hardware"}:
-        return "physical"
+    if (
+        tr_low in _PHYSICAL_TRANSPORT_TOKENS
+        or eff_origin == "physical"
+        or eff_prov == "adb_discovery"
+    ):
+        classified = _classify_origin_safe(
+            eff_serial,
+            transport=eff_transport,
+            props={
+                "model": eff_model,
+                "device_origin": eff_origin,
+                "origin_provenance": eff_prov,
+                "is_synthetic": eff_syn,
+            },
+            is_synthetic=eff_syn,
+        )
+        if classified == "virtual":
+            return "virtual"
+        if classified == "physical":
+            return "physical"
 
     has_device = bool(str(device_id or "").strip() or eff_serial or snap.get("device_id"))
     if not has_device:
@@ -722,8 +802,10 @@ def normalise_provenance_dimensions(
     else:
         execution_method = "not_executed"
 
-    # 3. device_environment (emulator-* is ALWAYS virtual, never physical)
-    explicit_env = str(raw_in.get("device_environment") or device_environment_hint or "").strip().lower()
+    # 3. device_environment (emulator-* is ALWAYS virtual, never physical; ignore stale "unknown" when a stronger hint exists)
+    raw_env = str(raw_in.get("device_environment") or "").strip().lower()
+    hint_env = str(device_environment_hint or "").strip().lower()
+    explicit_env = raw_env if (raw_env and raw_env != "unknown") else (hint_env or raw_env)
     device_environment = infer_device_environment(
         serial=device_serial,
         device_snapshot=snap,
@@ -1264,20 +1346,44 @@ def _lookup_device_label(db: sqlite3.Connection, device_id: str, fallback: str =
     return str(det.get("model") or fallback or device_id)
 
 
+def _load_farm_device_env_rows(db: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    try:
+        rows = db.execute("SELECT id, environment_kind, serial, connection_type FROM farm_devices").fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        did = str(r["id"] or "").strip()
+        if not did:
+            continue
+        out[did] = {
+            "environment_kind": str(r["environment_kind"] or "").strip().lower(),
+            "serial": str(r["serial"] or "").strip(),
+            "connection_type": str(r["connection_type"] or "").strip(),
+        }
+    return out
+
+
 def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, str]], dict[str, str], dict[str, str]]:
     """Return known_devices, device_display_map, and device_short_map using persistent aliases."""
     raw_rows = db.execute("SELECT id, serial, alias, details FROM devices ORDER BY alias ASC").fetchall()
-    parsed: list[dict[str, str]] = []
+    farm_env_rows = _load_farm_device_env_rows(db)
+    parsed: list[dict[str, Any]] = []
     alias_counts: dict[str, int] = {}
     for r in raw_rows:
         did = str(r["id"] or "")
-        serial = str(r["serial"] or "").strip()
+        farm_info = farm_env_rows.get(did) or {}
+        serial = str(r["serial"] or farm_info.get("serial") or "").strip()
         alias = str(r["alias"] or "").strip()
         det = _safe_json_loads(r["details"], {})
         model = str(det.get("model") or "").strip()
         os_version = str(det.get("os_version") or det.get("android_version") or det.get("release") or "").strip()
         platform = str(det.get("platform") or "android").strip()
-        transport = str(det.get("transport") or "").strip()
+        transport = str(det.get("transport") or farm_info.get("connection_type") or "").strip()
+        device_origin = str(det.get("device_origin") or "").strip().lower()
+        origin_provenance = str(det.get("origin_provenance") or "").strip().lower()
+        is_synthetic = bool(det.get("is_synthetic") or device_origin == "synthetic" or transport.casefold() == "simulated fixture")
+        env_kind = str(det.get("device_environment") or farm_info.get("environment_kind") or "").strip().lower()
         base = alias or model or did
         parsed.append({
             "id": did,
@@ -1288,12 +1394,17 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
             "os_version": os_version,
             "platform": platform,
             "transport": transport,
+            "device_origin": device_origin,
+            "origin_provenance": origin_provenance,
+            "environment_kind": env_kind,
+            "is_synthetic": is_synthetic,
+            "is_emulator": det.get("is_emulator") if "is_emulator" in det else None,
         })
         ak = base.strip().lower()
         if ak:
             alias_counts[ak] = alias_counts.get(ak, 0) + 1
 
-    known_devices: list[dict[str, str]] = []
+    known_devices: list[dict[str, Any]] = []
     display_map: dict[str, str] = {}
     short_map: dict[str, str] = {}
     for item in parsed:
@@ -1304,6 +1415,17 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
         disp = f"{base} · ID {short_id}" if (collides and short_id) else base
         short_map[did] = short_id
         display_map[did] = disp
+        env_resolved = infer_device_environment(
+            serial=item["serial"],
+            explicit=item["environment_kind"],
+            device_id=did,
+            transport=item["transport"],
+            model=item["model"],
+            is_emulator=item["is_emulator"],
+            device_origin=item["device_origin"],
+            origin_provenance=item["origin_provenance"],
+            is_synthetic=item["is_synthetic"],
+        )
         known_devices.append({
             "id": did,
             "alias": item["alias"],
@@ -1313,6 +1435,12 @@ def _build_device_display_maps(db: sqlite3.Connection) -> tuple[list[dict[str, s
             "os_version": item["os_version"],
             "platform": item["platform"],
             "transport": item["transport"],
+            "device_origin": item["device_origin"],
+            "origin_provenance": item["origin_provenance"],
+            "environment_kind": env_resolved,
+            "device_environment": env_resolved,
+            "is_synthetic": item["is_synthetic"],
+            "is_emulator": item["is_emulator"],
             "short_id": short_id,
             "display_label": disp,
         })
@@ -1501,14 +1629,43 @@ def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, 
         row = db.execute("SELECT id, serial, alias, details FROM devices WHERE id = ?", (did,)).fetchone()
     except sqlite3.Error:
         return None
+    farm_env_rows = _load_farm_device_env_rows(db)
+    farm_info = farm_env_rows.get(did) or {}
     if not row:
-        return None
-    serial = str(row["serial"] or "").strip()
+        if not farm_info:
+            return None
+        serial = farm_info.get("serial", "")
+        transport = farm_info.get("connection_type", "")
+        env_kind = farm_info.get("environment_kind", "")
+        is_emu = _is_virtual_device_indicator(serial=serial, device_id=did, transport=transport)
+        dev_env = infer_device_environment(
+            serial=serial,
+            explicit=env_kind,
+            device_id=did,
+            transport=transport,
+        )
+        return {
+            "device_id": did,
+            "alias": "",
+            "model": "",
+            "manufacturer": "",
+            "android_version": "",
+            "device_environment": dev_env,
+            "is_emulator": is_emu,
+            "clock_offset_ms": None,
+            "timezone": "",
+            "clock_measured_at": "",
+            "clock_source": "",
+        }
+    serial = str(row["serial"] or farm_info.get("serial") or "").strip()
     det = _safe_json_loads(row["details"], {})
     alias = str(row["alias"] or "").strip()
     model = str(det.get("model") or "").strip()
     manufacturer = str(det.get("manufacturer") or "").strip()
-    transport = str(det.get("transport") or "").strip()
+    transport = str(det.get("transport") or farm_info.get("connection_type") or "").strip()
+    device_origin = str(det.get("device_origin") or "").strip().lower()
+    origin_provenance = str(det.get("origin_provenance") or "").strip().lower()
+    is_synthetic = bool(det.get("is_synthetic") or device_origin == "synthetic" or transport.casefold() == "simulated fixture")
     is_emu = _is_virtual_device_indicator(
         serial=serial,
         device_id=did,
@@ -1516,13 +1673,17 @@ def _build_device_snapshot(db: sqlite3.Connection, device_id: str) -> dict[str, 
         model=model,
         is_emulator=det.get("is_emulator"),
     )
+    explicit_env = str(det.get("device_environment") or farm_info.get("environment_kind") or "").strip()
     dev_env = infer_device_environment(
         serial=serial,
-        explicit=str(det.get("device_environment") or ""),
+        explicit=explicit_env,
         device_id=did,
         transport=transport,
         model=model,
         is_emulator=det.get("is_emulator"),
+        device_origin=device_origin,
+        origin_provenance=origin_provenance,
+        is_synthetic=is_synthetic,
     )
     android_version = str(
         det.get("android_version") or det.get("os_version") or det.get("android") or det.get("release") or ""
@@ -1605,7 +1766,7 @@ def _build_device_clock_map(db: sqlite3.Connection) -> dict[str, dict[str, Any]]
     return clock_map
 
 
-def _device_env_map_from_known_devices(devices_list: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
+def _device_env_map_from_known_devices(devices_list: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     env_map: dict[str, dict[str, Any]] = {}
     for dev in devices_list or []:
         did = str(dev.get("id") or "").strip()
@@ -1614,16 +1775,115 @@ def _device_env_map_from_known_devices(devices_list: list[dict[str, str]]) -> di
         serial = str(dev.get("serial") or "").strip()
         transport = str(dev.get("transport") or "").strip()
         model = str(dev.get("model") or "").strip()
-        is_emu = _is_virtual_device_indicator(serial=serial, device_id=did, transport=transport, model=model)
-        env = infer_device_environment(
+        device_origin = str(dev.get("device_origin") or "").strip().lower()
+        origin_provenance = str(dev.get("origin_provenance") or "").strip().lower()
+        is_synthetic = bool(dev.get("is_synthetic"))
+        is_emu = _is_virtual_device_indicator(
             serial=serial,
             device_id=did,
             transport=transport,
             model=model,
-            is_emulator=is_emu if is_emu else None,
+            is_emulator=dev.get("is_emulator"),
+        )
+        explicit_env = str(dev.get("device_environment") or dev.get("environment_kind") or "").strip().lower()
+        env = infer_device_environment(
+            serial=serial,
+            explicit=explicit_env,
+            device_id=did,
+            transport=transport,
+            model=model,
+            is_emulator=True if is_emu else dev.get("is_emulator"),
+            device_origin=device_origin,
+            origin_provenance=origin_provenance,
+            is_synthetic=is_synthetic,
         )
         env_map[did] = {"serial": serial, "device_environment": env, "is_emulator": is_emu}
     return env_map
+
+
+def _build_run_step_lookup(db: sqlite3.Connection, entries: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Map ``(scenario_run_id, node_id)`` to 1-based ``step_index``, 0-based ``stage_index``, and scenario metadata."""
+    srun_ids = sorted({
+        str(item.get("scenario_run_id") or "").strip()
+        for item in (entries or [])
+        if str(item.get("scenario_run_id") or "").strip()
+    })
+    if not srun_ids:
+        return {}
+    lookup: dict[tuple[str, str], dict[str, Any]] = {}
+    for i in range(0, len(srun_ids), 200):
+        chunk = srun_ids[i : i + 200]
+        ph = ",".join("?" for _ in chunk)
+        try:
+            rows = db.execute(
+                f"""SELECT sr.id, sr.scenario_id,
+                           COALESCE(rev.name, sc.name, '') AS scenario_name,
+                           COALESCE(rev.body, sc.body, '{{}}') AS scenario_body
+                      FROM scenario_runs sr
+                      LEFT JOIN scenario_revisions rev
+                        ON rev.scenario_id = sr.scenario_id AND rev.revision = sr.scenario_revision
+                      LEFT JOIN scenarios sc
+                        ON sc.id = sr.scenario_id
+                     WHERE sr.id IN ({ph})""",
+                chunk,
+            ).fetchall()
+        except sqlite3.Error:
+            return lookup
+        for r in rows:
+            srun_id = str(r["id"] or "").strip()
+            scn_id = str(r["scenario_id"] or "").strip()
+            scn_name = str(r["scenario_name"] or "").strip()
+            body = _safe_json_loads(r["scenario_body"], {})
+            nodes = body.get("nodes") if isinstance(body, dict) and isinstance(body.get("nodes"), list) else []
+            step_idx = 0
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                nid = str(node.get("id") or "").strip()
+                if not nid:
+                    continue
+                if node.get("kind") in (None, "", "action", "blueprint", "check", "manual"):
+                    stage_idx = step_idx
+                    step_idx += 1
+                    cur_step = step_idx
+                else:
+                    stage_idx = None
+                    cur_step = None
+                lookup[(srun_id, nid)] = {
+                    "step_index": cur_step,
+                    "stage_index": stage_idx,
+                    "scenario_id": scn_id,
+                    "scenario_name": scn_name,
+                    "action_label": str(node.get("label") or "").strip(),
+                }
+            lookup[(srun_id, "")] = {
+                "step_index": None,
+                "stage_index": None,
+                "scenario_id": scn_id,
+                "scenario_name": scn_name,
+                "action_label": "",
+            }
+    return lookup
+
+
+def _annotate_run_step_linkage(entries: list[dict[str, Any]], step_lookup: dict[tuple[str, str], dict[str, Any]] | None = None) -> None:
+    """Ensure automated entries expose consistent run_id, scenario_id, scenario_name, step_id, step_index, and stage_index."""
+    smap = step_lookup or {}
+    for item in entries:
+        srun_id = str(item.get("scenario_run_id") or "").strip()
+        node_id = str(item.get("node_id") or item.get("step_id") or "").strip()
+        if not item.get("run_id") and srun_id:
+            item["run_id"] = srun_id
+        meta = smap.get((srun_id, node_id)) or smap.get((srun_id, "")) or {}
+        if not item.get("scenario_id") and meta.get("scenario_id"):
+            item["scenario_id"] = meta["scenario_id"]
+        if not item.get("scenario_name") and meta.get("scenario_name"):
+            item["scenario_name"] = meta["scenario_name"]
+        item["step_id"] = node_id
+        if "step_index" not in item or item.get("step_index") is None:
+            item["step_index"] = meta.get("step_index")
+        if "stage_index" not in item or item.get("stage_index") is None:
+            item["stage_index"] = meta.get("stage_index")
 
 
 def _annotate_provenance_dimensions(entries: list[dict[str, Any]], env_map: dict[str, dict[str, Any]]) -> None:
@@ -1637,13 +1897,15 @@ def _annotate_provenance_dimensions(entries: list[dict[str, Any]], env_map: dict
         hint = str(info.get("device_environment") or "")
         if raw_pd and raw_pd.get("device_environment") not in (None, "", "unknown") and not info.get("is_emulator"):
             hint = str(raw_pd.get("device_environment"))
-        item["provenance_dimensions"] = normalise_provenance_dimensions(
+        dims = normalise_provenance_dimensions(
             item,
             raw_dimensions=raw_pd,
             device_serial=str(info.get("serial") or ""),
             device_environment_hint=hint,
             is_emulator_hint=True if info.get("is_emulator") else None,
         )
+        item["provenance_dimensions"] = dims
+        item["device_environment"] = dims["device_environment"]
 
 
 def _lifecycle_row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -1964,6 +2226,7 @@ def get_entry_inspector_metadata(entry_id: str) -> dict[str, Any]:
         rel_rows = _fetch_relationships_for_roots(db, [root_id])
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
+        step_lookup = _build_run_step_lookup(db, lineage_rows)
     hydrated = _hydrate_with_amendments(
         lineage_rows,
         relationships=rel_rows,
@@ -1974,6 +2237,7 @@ def get_entry_inspector_metadata(entry_id: str) -> dict[str, Any]:
         raise LookupError(f"Journal entry '{entry_id}' not found.")
     _annotate_device_clock(hydrated, clock_map)
     _annotate_provenance_dimensions(hydrated, _device_env_map_from_known_devices(devices_list))
+    _annotate_run_step_linkage(hydrated, step_lookup)
     entry = hydrated[0]
     run_id = str(entry.get("scenario_run_id") or entry.get("run_id") or "").strip()
     device_id = str(entry.get("device_id") or "").strip()
@@ -2359,7 +2623,7 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
         latest_dict = _row_to_dict(latest_row)
         root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
         expected_rev = body.get("expected_revision")
-        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+        if expected_rev not in (None, "") and int(latest_dict["revision_n"]) != int(expected_rev):
             raise ConflictError(
                 f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
                 current=latest_dict,
@@ -2477,7 +2741,12 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             preserved_pd.pop("practitioner_verdict", None)
             preserved_pd.pop("observed_evidence", None)
             amend_row["provenance_dimensions"] = preserved_pd
-        return _insert_entry_row(db, amend_row)
+        created = _insert_entry_row(db, amend_row)
+        created["latest_revision_n"] = int(created["revision_n"])
+        devices_list, _, _ = _build_device_display_maps(db)
+        _annotate_provenance_dimensions([created], _device_env_map_from_known_devices(devices_list))
+        _annotate_run_step_linkage([created], _build_run_step_lookup(db, [created]))
+        return created
 
 
 def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -2493,14 +2762,14 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
         latest_dict = _row_to_dict(latest_row)
         root_id = str(latest_dict.get("root_entry_id") or latest_dict.get("amends_entry_id") or latest_dict["id"])
         expected_rev = body.get("expected_revision")
-        if expected_rev is not None and int(latest_dict["revision_n"]) != int(expected_rev):
+        if expected_rev not in (None, "") and int(latest_dict["revision_n"]) != int(expected_rev):
             raise ConflictError(
                 f"Entry {root_id} is at revision {latest_dict['revision_n']}, not {expected_rev}.",
                 current=latest_dict,
             )
         if latest_dict["retracted"]:
             raise ValueError("Journal entry is already retracted.")
-        return _insert_entry_row(db, {
+        created = _insert_entry_row(db, {
             "entry_kind": "amendment",
             "device_id": latest_dict["device_id"],
             "device_label": latest_dict["device_label"],
@@ -2549,6 +2818,8 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "retracted": 1,
             "retraction_reason": reason,
         })
+        created["latest_revision_n"] = int(created["revision_n"])
+        return created
 
 
 def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str = "") -> dict[str, Any]:
@@ -4719,6 +4990,7 @@ def list_entries(
             lineage_rows = _fetch_lineages(db, top_root_ids)
             rel_rows = _fetch_relationships_for_roots(db, top_root_ids)
             sessions_list = _sessions_from_meta(db, meta)
+            step_lookup = _build_run_step_lookup(db, lineage_rows)
 
         hydrated_page = _hydrate_with_amendments(
             lineage_rows,
@@ -4730,6 +5002,7 @@ def list_entries(
         _annotate_discrepancies(hydrated_page, timeline["discrepancies"])
         _annotate_device_clock(hydrated_page, clock_map)
         _annotate_provenance_dimensions(hydrated_page, _device_env_map_from_known_devices(devices_list))
+        _annotate_run_step_linkage(hydrated_page, step_lookup)
         order_pos = {rid: idx for idx, rid in enumerate(top_root_ids)}
         hydrated_page.sort(key=lambda r: order_pos.get(r["id"], len(order_pos)))
         page_entries = hydrated_page[: int(limit)]
@@ -4937,6 +5210,9 @@ def list_entries(
         disc_list = []
     _annotate_device_clock(filtered, clock_map)
     _annotate_provenance_dimensions(filtered, _device_env_map_from_known_devices(devices_list))
+    with wb.transaction() as db:
+        step_lookup = _build_run_step_lookup(db, filtered)
+    _annotate_run_step_linkage(filtered, step_lookup)
     if cf_dict.get("clock_skew_only"):
         filtered = [e for e in filtered if e.get("clock_discrepancy")]
 
@@ -5019,6 +5295,7 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
         rel_rows = _fetch_relationships_for_roots(db, matched_root_ids)
         devices_list, display_map, short_map = _build_device_display_maps(db)
         clock_map = _build_device_clock_map(db)
+        step_lookup = _build_run_step_lookup(db, lineage_rows)
         hydrated_all = _hydrate_with_amendments(
             lineage_rows,
             relationships=rel_rows,
@@ -5116,6 +5393,8 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
     timeline = analyze_causal_timeline(matched_list, rel_rows)
     _annotate_discrepancies(matched_list, timeline["discrepancies"])
     _annotate_device_clock(rows_out, clock_map)
+    _annotate_provenance_dimensions(rows_out, _device_env_map_from_known_devices(devices_list))
+    _annotate_run_step_linkage(rows_out, step_lookup)
     disc_by_root: dict[str, dict[str, Any]] = {}
     for disc in timeline["discrepancies"]:
         disc_by_root.setdefault(str(disc["earlier_root_id"]), disc)

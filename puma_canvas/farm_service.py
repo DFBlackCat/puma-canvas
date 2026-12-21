@@ -17,6 +17,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import threading
 import time
 import uuid
 from typing import Any, Callable
@@ -2268,8 +2269,139 @@ def _probe_build_fingerprint(serial: str) -> str:
     return ""
 
 
-def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) -> dict[str, Any]:
-    """Sync device inventory from workbench/ADB safely, capturing snapshots when requested."""
+def _probe_device_fast_bundle(serial: str) -> dict[str, Any] | None:
+    """Run ONE batched ``adb shell`` command for props, meminfo, df, wm size, battery, and clock."""
+    if not serial:
+        return None
+    try:
+        t_before = time.time()
+        output = str(wb._adb("-s", serial, "shell", wb.FAST_BUNDLE_SHELL_CMD, timeout=10) or "")
+        t_after = time.time()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+    host_epoch = (t_before + t_after) / 2.0
+    return wb._parse_fast_bundle(output, serial=serial, host_epoch=host_epoch)
+
+
+_ORIG_PROBE_BATTERY = _probe_battery
+_ORIG_PROBE_HARDWARE_PROFILE = _probe_hardware_profile
+_ORIG_PROBE_STORAGE_FREE_MB = _probe_storage_free_mb
+_ORIG_PROBE_RESOLUTION = _probe_resolution
+_ORIG_PROBE_BUILD_FINGERPRINT = _probe_build_fingerprint
+_ORIG_WB_DISCOVER = wb.discover_devices
+_ORIG_WB_ADB = wb._adb
+
+_REFRESH_LOCK = threading.Lock()
+_REFRESH_INFLIGHT: dict[tuple[str, bool], dict[str, Any]] = {}
+_REFRESH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_REFRESH_CACHE_TTL_SECONDS = 2.5
+
+
+def _probe_helpers_patched() -> bool:
+    return (
+        _probe_battery is not _ORIG_PROBE_BATTERY
+        or _probe_hardware_profile is not _ORIG_PROBE_HARDWARE_PROFILE
+        or _probe_storage_free_mb is not _ORIG_PROBE_STORAGE_FREE_MB
+        or _probe_resolution is not _ORIG_PROBE_RESOLUTION
+        or _probe_build_fingerprint is not _ORIG_PROBE_BUILD_FINGERPRINT
+    )
+
+
+def _packages_have_timestamps(packages: list[dict[str, Any]]) -> bool:
+    for pkg in packages or []:
+        if not isinstance(pkg, dict):
+            continue
+        for key in ("first_install_at", "last_update_at", "installed_at", "updated_at"):
+            val = str(pkg.get(key) or "").strip()
+            if val and not _is_epoch_1970(val):
+                return True
+    return False
+
+
+def _raw_fast_bundle_is_fresh(raw: dict[str, Any], *, max_age_seconds: float = 10.0) -> bool:
+    fb_dt = _parse_iso(str(raw.get("fast_bundle_at") or ""))
+    if fb_dt is None:
+        return False
+    return abs((_utc_now() - fb_dt).total_seconds()) <= max_age_seconds
+
+
+def refresh_inventory(
+    *,
+    probe_adb: bool = True,
+    create_snapshots: bool = True,
+    force: bool = False,
+    refresh_package_timestamps: bool = False,
+) -> dict[str, Any]:
+    """Sync device inventory from workbench/ADB with in-flight coalescing and short TTL caching."""
+    cache_key = (str(wb.DATA.resolve()), bool(probe_adb))
+    can_use_ttl = (
+        not force
+        and not refresh_package_timestamps
+        and not _probe_helpers_patched()
+        and wb.discover_devices is _ORIG_WB_DISCOVER
+        and wb._adb is _ORIG_WB_ADB
+    )
+    while True:
+        owner = False
+        wait_slot: dict[str, Any] | None = None
+        my_slot: dict[str, Any] | None = None
+        with _REFRESH_LOCK:
+            if can_use_ttl:
+                cached = _REFRESH_CACHE.get(cache_key)
+                if cached and (time.monotonic() - cached[0]) < _REFRESH_CACHE_TTL_SECONDS:
+                    return copy.deepcopy(cached[1])
+            existing_slot = _REFRESH_INFLIGHT.get(cache_key)
+            if existing_slot is not None and not force:
+                wait_slot = existing_slot
+            else:
+                my_slot = {"event": threading.Event(), "done": False, "result": None}
+                _REFRESH_INFLIGHT[cache_key] = my_slot
+                owner = True
+        if wait_slot is not None:
+            wait_slot["event"].wait(timeout=45.0)
+            if wait_slot["done"] and wait_slot["result"] is not None:
+                return copy.deepcopy(wait_slot["result"])
+            can_use_ttl = (
+                not force
+                and not refresh_package_timestamps
+                and not _probe_helpers_patched()
+                and wb.discover_devices is _ORIG_WB_DISCOVER
+                and wb._adb is _ORIG_WB_ADB
+            )
+            continue
+        if owner and my_slot is not None:
+            try:
+                result = _refresh_inventory_impl(
+                    probe_adb=probe_adb,
+                    create_snapshots=create_snapshots,
+                    force=force,
+                    refresh_package_timestamps=refresh_package_timestamps,
+                )
+                my_slot["result"] = copy.deepcopy(result)
+                my_slot["done"] = True
+                with _REFRESH_LOCK:
+                    if (
+                        not _probe_helpers_patched()
+                        and wb.discover_devices is _ORIG_WB_DISCOVER
+                        and wb._adb is _ORIG_WB_ADB
+                    ):
+                        _REFRESH_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+                return result
+            finally:
+                with _REFRESH_LOCK:
+                    if _REFRESH_INFLIGHT.get(cache_key) is my_slot:
+                        _REFRESH_INFLIGHT.pop(cache_key, None)
+                my_slot["event"].set()
+
+
+def _refresh_inventory_impl(
+    *,
+    probe_adb: bool = True,
+    create_snapshots: bool = True,
+    force: bool = False,
+    refresh_package_timestamps: bool = False,
+) -> dict[str, Any]:
+    """Core device inventory sync from workbench/ADB, using batched probes and zero duplicate dumpsys."""
     reap_stale_leases()
     warnings: list[str] = []
     adb_probed = False
@@ -2339,6 +2471,15 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
             )
             manual_overrides = set(existing_profile.get("manual_overrides") or [])
 
+            existing_pkgs_by_name = {
+                str(p.get("package") or "").strip(): p
+                for p in (existing["packages"] if existing else [])
+                if str(p.get("package") or "").strip()
+            }
+            base_packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else copy.deepcopy(
+                existing["packages"] if existing else []
+            )
+            helpers_patched = _probe_helpers_patched()
             charging_val = existing["charging"] if existing else None
             storage_free_mb = existing["storage_free_mb"] if existing else None
             resolution = existing["resolution"] if existing else ""
@@ -2346,23 +2487,75 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
             hw_probe: dict[str, Any] = {}
             pkg_timestamps: dict[str, dict[str, str]] = {}
             if adb_probed and is_online and serial and not is_synthetic:
-                batt_probe = _probe_battery(serial)
-                if batt_probe["battery_pct"] is not None:
-                    battery_pct = batt_probe["battery_pct"]
-                if batt_probe["charging"] is not None:
-                    charging_val = batt_probe["charging"]
-                hw_probe = _probe_hardware_profile(serial) or {}
-                probed_storage = hw_probe.get("storage_free_mb")
-                if probed_storage is None:
-                    probed_storage = _probe_storage_free_mb(serial)
-                if probed_storage is not None and "storage_free_mb" not in manual_overrides:
-                    storage_free_mb = probed_storage
-                probed_res = _probe_resolution(serial)
-                if probed_res:
-                    resolution = probed_res
-                if not raw.get("build_fingerprint"):
-                    probed_fp = _probe_build_fingerprint(serial)
-                pkg_timestamps = _probe_package_timestamps(serial) or {}
+                if (not force) and (not helpers_patched) and _raw_fast_bundle_is_fresh(raw):
+                    if raw.get("charging") is not None:
+                        charging_val = bool(raw.get("charging"))
+                    hw_probe = {
+                        k: raw[k]
+                        for k in (
+                            "hardware_serial",
+                            "architecture",
+                            "os_build",
+                            "security_patch",
+                            "bootloader_state",
+                            "carrier",
+                            "carrier_2",
+                            "ram_gb",
+                            "storage_total_gb",
+                            "storage_free_mb",
+                        )
+                        if raw.get(k) not in (None, "")
+                    }
+                    raw_storage = hw_probe.get("storage_free_mb")
+                    if raw_storage is not None and "storage_free_mb" not in manual_overrides:
+                        storage_free_mb = int(raw_storage)
+                    raw_res = str(raw.get("resolution") or "").strip()
+                    if raw_res:
+                        resolution = raw_res
+                    probed_fp = str(raw.get("build_fingerprint") or "").strip()
+                else:
+                    bundle = None if helpers_patched else _probe_device_fast_bundle(serial)
+                    if bundle is not None:
+                        batt_probe = bundle.get("battery") or {"battery_pct": None, "charging": None}
+                        if batt_probe.get("battery_pct") is not None:
+                            battery_pct = batt_probe["battery_pct"]
+                        if batt_probe.get("charging") is not None:
+                            charging_val = batt_probe["charging"]
+                        hw_probe = dict(bundle.get("hardware_profile") or {})
+                        probed_storage = hw_probe.get("storage_free_mb")
+                        if probed_storage is None:
+                            probed_storage = bundle.get("storage_free_mb")
+                        if probed_storage is not None and "storage_free_mb" not in manual_overrides:
+                            storage_free_mb = probed_storage
+                        probed_res = str(bundle.get("resolution") or "").strip()
+                        if probed_res:
+                            resolution = probed_res
+                        if not raw.get("build_fingerprint"):
+                            probed_fp = str(bundle.get("build_fingerprint") or "").strip()
+                    else:
+                        batt_probe = _probe_battery(serial)
+                        if batt_probe["battery_pct"] is not None:
+                            battery_pct = batt_probe["battery_pct"]
+                        if batt_probe["charging"] is not None:
+                            charging_val = batt_probe["charging"]
+                        hw_probe = _probe_hardware_profile(serial) or {}
+                        probed_storage = hw_probe.get("storage_free_mb")
+                        if probed_storage is None:
+                            probed_storage = _probe_storage_free_mb(serial)
+                        if probed_storage is not None and "storage_free_mb" not in manual_overrides:
+                            storage_free_mb = probed_storage
+                        probed_res = _probe_resolution(serial)
+                        if probed_res:
+                            resolution = probed_res
+                        if not raw.get("build_fingerprint"):
+                            probed_fp = _probe_build_fingerprint(serial)
+                # Avoid a duplicate full `dumpsys package` scan when packages already carry timestamps.
+                need_pkg_timestamps = refresh_package_timestamps or (
+                    not _packages_have_timestamps(base_packages)
+                    and not _packages_have_timestamps(list(existing_pkgs_by_name.values()))
+                )
+                if need_pkg_timestamps:
+                    pkg_timestamps = _probe_package_timestamps(serial) or {}
 
             raw_offset = raw.get("manual_clock_offset_ms")
             if raw_offset is None:
@@ -2378,15 +2571,6 @@ def refresh_inventory(*, probe_adb: bool = True, create_snapshots: bool = True) 
                 or (existing["timezone"] if existing else "")
             ).strip()
             locale_val = str(raw.get("locale") or (existing["locale"] if existing else "")).strip()
-
-            existing_pkgs_by_name = {
-                str(p.get("package") or "").strip(): p
-                for p in (existing["packages"] if existing else [])
-                if str(p.get("package") or "").strip()
-            }
-            base_packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else copy.deepcopy(
-                existing["packages"] if existing else []
-            )
             packages: list[dict[str, Any]] = []
             for pkg_entry in base_packages:
                 pkg_key = str(pkg_entry.get("package") or "").strip()
@@ -5267,18 +5451,44 @@ def refresh_device_readiness(
     ts = _iso_utc()
 
     if probe_adb and serial and not is_synthetic and not wb.PREVIEW_ONLY:
-        batt = _probe_battery(serial)
-        if batt["battery_pct"] is not None:
-            updates["battery_pct"] = batt["battery_pct"]
-        if batt["charging"] is not None:
-            updates["charging"] = 1 if batt["charging"] else 0
-        free_mb = _probe_storage_free_mb(serial)
-        if free_mb is not None:
-            updates["storage_free_mb"] = free_mb
-        res = _probe_resolution(serial)
-        if res:
-            updates["resolution"] = res
-        clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
+        helpers_patched = _probe_helpers_patched()
+        bundle = None if helpers_patched else _probe_device_fast_bundle(serial)
+        if bundle is not None:
+            batt = bundle.get("battery") or {"battery_pct": None, "charging": None}
+            if batt.get("battery_pct") is not None:
+                updates["battery_pct"] = batt["battery_pct"]
+            if batt.get("charging") is not None:
+                updates["charging"] = 1 if batt["charging"] else 0
+            free_mb = bundle.get("storage_free_mb")
+            if free_mb is not None:
+                updates["storage_free_mb"] = free_mb
+            res = str(bundle.get("resolution") or "").strip()
+            if res:
+                updates["resolution"] = res
+            b_clock = bundle.get("clock") or {}
+            if measure_clock_fn is None and b_clock.get("clock_offset_ms") is not None:
+                clock_info = {
+                    "device_time_utc": str(b_clock.get("device_time_utc") or ""),
+                    "host_time_utc": str(b_clock.get("host_time_utc") or _iso_utc()),
+                    "clock_offset_ms": int(b_clock["clock_offset_ms"]),
+                    "clock_source": "adb_fast_bundle",
+                    "clock_measurement_error": "",
+                }
+            else:
+                clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
+        else:
+            batt = _probe_battery(serial)
+            if batt["battery_pct"] is not None:
+                updates["battery_pct"] = batt["battery_pct"]
+            if batt["charging"] is not None:
+                updates["charging"] = 1 if batt["charging"] else 0
+            free_mb = _probe_storage_free_mb(serial)
+            if free_mb is not None:
+                updates["storage_free_mb"] = free_mb
+            res = _probe_resolution(serial)
+            if res:
+                updates["resolution"] = res
+            clock_info = _measure_live_clock_offset(serial, measure_clock_fn=measure_clock_fn)
         # Explicitly overwrite clock_offset_ms (None on failure) so stale offsets never persist.
         updates["clock_offset_ms"] = clock_info["clock_offset_ms"]
         details["clock_source"] = clock_info["clock_source"]

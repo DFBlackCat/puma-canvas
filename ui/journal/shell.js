@@ -180,6 +180,54 @@ export function renderWhereErrorHtml({
   return `<div class="ov-where-error" role="alert"><span class="ov-where-error-text">${esc(msg)}${pos}${hint}</span>${restoreBtn}</div>`;
 }
 
+/**
+ * Render the sleek single-line OpenVAL-style collapsible WHERE bar inside #ov-where-drawer.
+ */
+export function renderWhereBar({
+  esc = defaultEsc,
+  el,
+  whereText = "",
+  whereApplied = "",
+  whereOpen = false,
+  whereError = null,
+  orderByLabel = "",
+  sortMode = "physical",
+  lastValidFilter = "",
+  queryMs,
+} = {}) {
+  if (!el) return "";
+  const effectiveOrder = String(orderByLabel || "").trim()
+    || (String(sortMode || "").toLowerCase() === "causal" ? "Linked order" : "Time (newest)");
+  const errHtml = renderWhereErrorHtml({
+    esc,
+    error: whereError,
+    lastValidFilter: lastValidFilter || getLastValidFilter(),
+  });
+  const hasApplied = Boolean(String(whereApplied || "").trim());
+  const timingHtml = queryMs !== undefined && queryMs !== null && Number.isFinite(Number(queryMs))
+    ? `<span class="ov-where-timing" title="Last query duration">${esc(queryMs)} ms</span>`
+    : "";
+  const html = `
+    <div class="ov-where-bar${hasApplied ? " is-applied" : ""}">
+      <span class="ov-where-prefix" aria-hidden="true">WHERE</span>
+      <input type="text" class="ov-input ov-where-input" id="ov-where-input" value="${esc(whereText)}" placeholder="e.g. app = 'Google Chrome' AND outcome = 'confirmed'" spellcheck="false" autocomplete="off" aria-label="WHERE filter query">
+      <div class="ov-where-bar-actions">
+        <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="where-apply">Apply</button>
+        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-save">Save…</button>
+        <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="where-clear">Clear</button>
+      </div>
+      ${timingHtml}
+      <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY ${esc(effectiveOrder)}</span>
+    </div>
+    ${errHtml}
+  `;
+  if (el) {
+    el.hidden = !whereOpen;
+    el.innerHTML = html;
+  }
+  return html;
+}
+
 function bindShellFilterEnhancements(mount) {
   if (!mount || typeof mount.addEventListener !== "function" || shellEnhancedMounts.has(mount)) return;
   shellEnhancedMounts.add(mount);
@@ -310,11 +358,18 @@ function bindShellFilterEnhancements(mount) {
     document.addEventListener("click", (ev) => {
       const target = ev.target;
       if (!target || typeof target.closest !== "function") return;
+      if (target.closest("[data-ov-del-filter]")) return;
+      const savedBtn = target.closest("[data-ov-fp-saved]");
       const recentBtn = target.closest("[data-ov-fp-recent]");
-      if (!recentBtn) return;
-      const expr = String(recentBtn.getAttribute("data-ov-fp-recent") || "").trim();
+      const chipBtn = savedBtn || recentBtn;
+      if (!chipBtn) return;
+      const expr = String(
+        savedBtn
+          ? (savedBtn.getAttribute("data-ov-fp-saved") || "")
+          : (recentBtn.getAttribute("data-ov-fp-recent") || ""),
+      ).trim();
       if (!expr) return;
-      const pop = recentBtn.closest(".ov-filters-pop");
+      const pop = chipBtn.closest(".ov-filters-pop");
       const root = document.querySelector("#journal-workspace");
       if (!root) return;
       const drawer = root.querySelector("#ov-where-drawer");
@@ -347,7 +402,18 @@ export function renderShellSkeleton(mount) {
     <div class="ov-bar-2" id="ov-bar-2" hidden role="region" aria-label="Journal filters and views"></div>
     <div class="ov-quick-record" id="ov-quick-record" hidden role="region" aria-label="Quick manual activity recorder"></div>
     <div class="ov-gtd-overview" id="ov-gtd-overview" hidden aria-hidden="true" role="region" aria-label="Dataset overview"></div>
-    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor"></div>
+    <div class="ov-where-drawer" id="ov-where-drawer" hidden role="region" aria-label="Filter query editor">
+      <div class="ov-where-bar">
+        <span class="ov-where-prefix" aria-hidden="true">WHERE</span>
+        <input type="text" class="ov-input ov-where-input" id="ov-where-input" value="" placeholder="e.g. app = 'Google Chrome' AND outcome = 'confirmed'" spellcheck="false" autocomplete="off" aria-label="WHERE filter query">
+        <div class="ov-where-bar-actions">
+          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="where-apply">Apply</button>
+          <button type="button" class="ov-btn ov-btn-xs" data-ov-action="where-save">Save…</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="where-clear">Clear</button>
+        </div>
+        <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY Time (newest)</span>
+      </div>
+    </div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
       <aside class="ov-tree-pane" id="ov-tree-pane" aria-label="Runs and sessions"></aside>
@@ -361,6 +427,7 @@ export function renderShellSkeleton(mount) {
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>
     <div id="ov-modal-root" class="ov-modal-root" aria-live="polite"></div>
+    <div id="ov-ctx-menu" class="ov-ctx-menu" role="menu" hidden></div>
     <div id="ov-live-announcer" class="ov-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
   bindShellFilterEnhancements(mount);

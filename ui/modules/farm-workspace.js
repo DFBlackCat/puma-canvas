@@ -677,10 +677,12 @@ function mapSurfaceRoute(raw) {
 export function createFarmWorkspace({
   $, state, api, esc = defaultEsc, toast,
   onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned, onOpenSyntheticStudio,
+  getActiveRun, onOpenCanvas, onJumpToCanvasRun,
 }) {
   const fState = {
     opened: false,
     loading: false,
+    refreshing: false,
     error: "",
     warnings: [],
     summary: null,
@@ -691,6 +693,21 @@ export function createFarmWorkspace({
     hosts: [],
     hostsMessage: "",
     timezones: FALLBACK_TIMEZONES,
+
+    // Request deduplication & freshness guards
+    coreLoadPromise: null,
+    refreshPromise: null,
+    avdLoadPromise: null,
+    liveRunFetchPromise: null,
+    lastDevicesLoadedAt: 0,
+    lastRefreshAt: 0,
+    lastRefreshResult: null,
+    avdsLoadedAt: 0,
+    avdLoading: false,
+
+    // Live Canvas mini-view state (Live operations surface only)
+    polledLiveRun: null,
+    liveRunPollTimer: null,
 
     // Navigation
     surface: "devices",
@@ -857,44 +874,264 @@ export function createFarmWorkspace({
     }
   }
 
-  async function loadCore() {
-    fState.loading = true;
-    fState.error = "";
-    render();
-    try {
-      const [summary, devResp, profResp, leaseResp, appiumResp] = await Promise.all([
-        api("farm/summary"),
-        api("farm/devices?include_archived=1"),
-        api("farm/profiles"),
-        api("farm/leases?status=active"),
-        api("farm/appium/status?probe=0"),
-        ensureTimezones(),
-      ]);
-      fState.summary = summary || null;
-      fState.devices = Array.isArray(devResp?.devices) ? devResp.devices : [];
-      fState.profiles = Array.isArray(profResp?.profiles) ? profResp.profiles : [];
-      fState.leases = Array.isArray(leaseResp?.leases) ? leaseResp.leases : [];
-      fState.appium = appiumResp || null;
+  const REFRESH_COOLDOWN_MS = 5000;
+  const LIVE_RUN_POLL_MS = 2500;
 
-      if (!fState.selectedDeviceId || !fState.devices.some((d) => d.id === fState.selectedDeviceId)) {
-        const firstActive = fState.devices.find((d) => !d.archived) || fState.devices[0] || null;
-        fState.selectedDeviceId = firstActive ? firstActive.id : "";
-      }
-      if (fState.drillDeviceId && !fState.devices.some((d) => d.id === fState.drillDeviceId)) {
-        fState.drillDeviceId = "";
-      }
-      const dev = currentDevice();
-      if (dev && !fState.selectedProfileId) {
-        fState.selectedProfileId = dev.prep_profile_id || fState.profiles[0]?.id || "";
-      }
-      updateTopbarBadge();
-    } catch (err) {
-      fState.error = err.message || "Could not load Farm inventory.";
-    } finally {
-      fState.loading = false;
+  function isActiveRunState(rawState) {
+    return ["running", "cancelling", "paused"].includes(String(rawState || "").toLowerCase());
+  }
+
+  function isActivelyRunningState(rawState) {
+    return ["running", "cancelling"].includes(String(rawState || "").toLowerCase());
+  }
+
+  function resolveActiveCanvasRun() {
+    const hostRun = typeof getActiveRun === "function" ? getActiveRun() : null;
+    if (hostRun && isActiveRunState(hostRun.state)) return hostRun;
+    if (fState.polledLiveRun && isActiveRunState(fState.polledLiveRun.state)) return fState.polledLiveRun;
+    return null;
+  }
+
+  function stopLiveRunPolling() {
+    if (fState.liveRunPollTimer !== null) {
+      clearTimeout(fState.liveRunPollTimer);
+      fState.liveRunPollTimer = null;
     }
+  }
+
+  function scheduleLiveRunPollingIfNeeded() {
+    stopLiveRunPolling();
+    if (!fState.opened || fState.surface !== "live-ops") return;
+    const active = resolveActiveCanvasRun();
+    if (!active || !isActivelyRunningState(active.state)) return;
+    fState.liveRunPollTimer = setTimeout(() => {
+      fState.liveRunPollTimer = null;
+      void pollLiveCanvasRun();
+    }, LIVE_RUN_POLL_MS);
+  }
+
+  async function pollLiveCanvasRun({ renderAfter = true } = {}) {
+    if (!fState.opened || fState.surface !== "live-ops") {
+      stopLiveRunPolling();
+      return null;
+    }
+    if (fState.liveRunFetchPromise) return fState.liveRunFetchPromise;
+    fState.liveRunFetchPromise = (async () => {
+      try {
+        const resp = await api("scenario-runs?limit=1");
+        const items = Array.isArray(resp?.items) ? resp.items : (Array.isArray(resp) ? resp : []);
+        const latest = items[0] || null;
+        fState.polledLiveRun = latest && isActiveRunState(latest.state) ? latest : null;
+      } catch {
+        // Keep last known run state quietly without interrupting Live operations.
+      } finally {
+        fState.liveRunFetchPromise = null;
+      }
+      if (renderAfter && fState.opened && fState.surface === "live-ops") {
+        render();
+      }
+      scheduleLiveRunPollingIfNeeded();
+      return resolveActiveCanvasRun();
+    })();
+    return fState.liveRunFetchPromise;
+  }
+
+  function formatElapsedCompact(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return "";
+    const totalSec = Math.floor(n / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins < 60) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return `${hrs}h ${String(remMins).padStart(2, "0")}m`;
+  }
+
+  function buildLiveCanvasRunVm(run) {
+    if (!run || !isActiveRunState(run.state)) return null;
+    const rawState = String(run.state || "").toLowerCase();
+    const statusLabel = rawState === "paused" ? "Paused" : rawState === "cancelling" ? "Stopping" : "Running";
+    const statusCls = rawState === "running" ? "is-good" : "is-warn";
+
+    const scenarioName = String(
+      run.scenario_name ||
+      run.fitness?.scenario_name ||
+      (state?.scenario?.id && state.scenario.id === run.scenario_id ? state.scenario.name : "") ||
+      state?.scenario?.name ||
+      "Active scenario",
+    ).trim();
+
+    const finishedSet = new Set(["passed", "completed", "completed_with_review", "failed", "skipped", "aborted", "cancelled", "inconclusive"]);
+    let total = 0;
+    let done = 0;
+    let currentStepLabel = "";
+    const deviceNames = [];
+    const seenDevices = new Set();
+
+    const addDevName = (raw) => {
+      const val = String(raw || "").trim();
+      if (!val || seenDevices.has(val)) return;
+      seenDevices.add(val);
+      deviceNames.push(val);
+    };
+
+    if (Array.isArray(run.devices)) {
+      for (const d of run.devices) addDevName(d);
+    }
+
+    const nodeEntries = run.nodes && typeof run.nodes === "object" && !Array.isArray(run.nodes)
+      ? Object.entries(run.nodes)
+      : [];
+
+    if (nodeEntries.length) {
+      const plannedIds = Array.isArray(run.fitness?.ordered_node_ids) ? run.fitness.ordered_node_ids : [];
+      const scnNodes = Array.isArray(state?.scenario?.nodes) ? state.scenario.nodes : [];
+      total = Math.max(
+        plannedIds.length,
+        Number(run.fitness?.steps_total || 0),
+        run.scenario_id && state?.scenario?.id === run.scenario_id ? scnNodes.length : 0,
+        nodeEntries.length,
+      );
+      for (const [, nr] of nodeEntries) {
+        if (finishedSet.has(String(nr?.state || "").toLowerCase())) done += 1;
+        if (nr?.device_id && !deviceNames.length) {
+          const match = fState.devices.find((d) => d.id === nr.device_id)
+            || (Array.isArray(state?.devices) ? state.devices.find((d) => d.id === nr.device_id) : null);
+          addDevName(match?.friendly_name || match?.alias || match?.model || nr.device_id);
+        }
+      }
+      const curId = String(run.current_node_id || "").trim();
+      if (curId) {
+        const scnNode = scnNodes.find((n) => n.id === curId);
+        const nr = run.nodes[curId];
+        currentStepLabel = String(scnNode?.label || nr?.label || nr?.action_id || curId).trim();
+      }
+    } else {
+      total = Math.max(0, Number(run.planned_total || 0));
+      const oc = run.outcome_counts && typeof run.outcome_counts === "object" ? run.outcome_counts : {};
+      const counted = Object.entries(oc).reduce((sum, [k, v]) => (
+        finishedSet.has(String(k).toLowerCase()) ? sum + (Number(v) || 0) : sum
+      ), 0);
+      done = counted > 0 ? counted : Math.max(0, Number(run.step_count || 0));
+      if (run.summary) currentStepLabel = String(run.summary).trim();
+    }
+
+    if (!currentStepLabel && run.summary) {
+      currentStepLabel = String(run.summary).trim();
+    }
+    if (currentStepLabel.length > 96) {
+      currentStepLabel = `${currentStepLabel.slice(0, 93)}…`;
+    }
+
+    const stepNum = total > 0
+      ? Math.min(total, rawState === "running" && done < total ? done + 1 : Math.max(done, 1))
+      : 0;
+    const stepText = total > 0
+      ? `Step ${stepNum} of ${total}`
+      : done > 0
+        ? `${done} step${done === 1 ? "" : "s"} done`
+        : "Preparing steps";
+    const pct = total > 0 ? Math.max(4, Math.min(100, Math.round((done / total) * 100))) : 0;
+
+    let elapsedMs = Number(run.elapsed_ms);
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+      const startedMs = Date.parse(String(run.started_at || ""));
+      elapsedMs = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : NaN;
+    }
+
+    return {
+      id: String(run.id || ""),
+      state: rawState,
+      statusLabel,
+      statusCls,
+      scenarioName,
+      stepText,
+      currentStepLabel,
+      deviceLabel: deviceNames.slice(0, 2).join(", ") + (deviceNames.length > 2 ? ` +${deviceNames.length - 2}` : ""),
+      elapsedText: Number.isFinite(elapsedMs) ? formatElapsedCompact(elapsedMs) : "",
+      pct,
+    };
+  }
+
+  async function refreshDevices({ force = false } = {}) {
+    if (fState.refreshPromise) return fState.refreshPromise;
+    if (!force && fState.lastRefreshAt && Date.now() - fState.lastRefreshAt < REFRESH_COOLDOWN_MS) {
+      return fState.lastRefreshResult;
+    }
+    fState.refreshing = true;
     render();
-    await loadActiveViewData();
+    fState.refreshPromise = (async () => {
+      try {
+        const resp = await api("farm/devices/refresh", { probe_adb: !state.config?.preview, create_snapshots: true });
+        fState.lastRefreshAt = Date.now();
+        fState.lastRefreshResult = resp || null;
+        fState.warnings = Array.isArray(resp?.warnings) ? resp.warnings : [];
+        toast?.(`Inventory refreshed (${resp?.refreshed_count || 0} synced).`);
+        await onDevicesChanged?.();
+        await loadCore({ force: true });
+        return resp;
+      } catch (err) {
+        toast?.(err.message || "Refresh failed.", true);
+        return null;
+      } finally {
+        fState.refreshing = false;
+        fState.refreshPromise = null;
+        render();
+      }
+    })();
+    return fState.refreshPromise;
+  }
+
+  async function loadCore({ force = false } = {}) {
+    if (fState.coreLoadPromise) return fState.coreLoadPromise;
+    if (!force && fState.lastDevicesLoadedAt && Date.now() - fState.lastDevicesLoadedAt < REFRESH_COOLDOWN_MS) {
+      await loadActiveViewData();
+      return;
+    }
+    fState.coreLoadPromise = (async () => {
+      fState.loading = true;
+      fState.error = "";
+      render();
+      try {
+        const [summary, devResp, profResp, leaseResp, appiumResp] = await Promise.all([
+          api("farm/summary"),
+          api("farm/devices?include_archived=1"),
+          api("farm/profiles"),
+          api("farm/leases?status=active"),
+          api("farm/appium/status?probe=0"),
+          ensureTimezones(),
+        ]);
+        fState.summary = summary || null;
+        fState.devices = Array.isArray(devResp?.devices) ? devResp.devices : [];
+        fState.profiles = Array.isArray(profResp?.profiles) ? profResp.profiles : [];
+        fState.leases = Array.isArray(leaseResp?.leases) ? leaseResp.leases : [];
+        fState.appium = appiumResp || null;
+        fState.lastDevicesLoadedAt = Date.now();
+
+        if (!fState.selectedDeviceId || !fState.devices.some((d) => d.id === fState.selectedDeviceId)) {
+          const firstActive = fState.devices.find((d) => !d.archived) || fState.devices[0] || null;
+          fState.selectedDeviceId = firstActive ? firstActive.id : "";
+        }
+        if (fState.drillDeviceId && !fState.devices.some((d) => d.id === fState.drillDeviceId)) {
+          fState.drillDeviceId = "";
+        }
+        const dev = currentDevice();
+        if (dev && !fState.selectedProfileId) {
+          fState.selectedProfileId = dev.prep_profile_id || fState.profiles[0]?.id || "";
+        }
+        updateTopbarBadge();
+      } catch (err) {
+        fState.error = err.message || "Could not load Farm inventory.";
+      } finally {
+        fState.loading = false;
+        fState.coreLoadPromise = null;
+      }
+      render();
+      await loadActiveViewData();
+    })();
+    return fState.coreLoadPromise;
   }
 
   async function loadDeviceProfile(devId) {
@@ -987,27 +1224,39 @@ export function createFarmWorkspace({
     }
   }
 
-  async function loadAvds() {
-    try {
-      const [sdkResp, listResp] = await Promise.all([
-        api("farm/avds/sdk"),
-        api("farm/avds"),
-      ]);
-      fState.avdAvailable = true;
-      fState.avdMessage = "";
-      fState.avdSdk = sdkResp || null;
-      fState.avds = Array.isArray(listResp) ? listResp : (Array.isArray(listResp?.avds) ? listResp.avds : []);
-    } catch (err) {
-      if (err.status === 501) {
-        fState.avdAvailable = false;
-        fState.avdMessage = err.message || "Virtual phone management is not enabled in this build.";
-        fState.avdSdk = null;
-        fState.avds = [];
-      } else {
-        fState.avdAvailable = true;
-        fState.avdMessage = err.message || "Could not load virtual phones.";
-      }
+  async function loadAvds({ force = false } = {}) {
+    if (fState.avdLoadPromise) return fState.avdLoadPromise;
+    if (!force && fState.avdsLoadedAt && Date.now() - fState.avdsLoadedAt < REFRESH_COOLDOWN_MS) {
+      return;
     }
+    fState.avdLoading = true;
+    fState.avdLoadPromise = (async () => {
+      try {
+        const [sdkResp, listResp] = await Promise.all([
+          api("farm/avds/sdk"),
+          api("farm/avds"),
+        ]);
+        fState.avdAvailable = true;
+        fState.avdMessage = "";
+        fState.avdSdk = sdkResp || null;
+        fState.avds = Array.isArray(listResp) ? listResp : (Array.isArray(listResp?.avds) ? listResp.avds : []);
+        fState.avdsLoadedAt = Date.now();
+      } catch (err) {
+        if (err.status === 501) {
+          fState.avdAvailable = false;
+          fState.avdMessage = err.message || "Virtual phone management is not enabled in this build.";
+          fState.avdSdk = null;
+          fState.avds = [];
+        } else {
+          fState.avdAvailable = true;
+          fState.avdMessage = err.message || "Could not load virtual phones.";
+        }
+      } finally {
+        fState.avdLoading = false;
+        fState.avdLoadPromise = null;
+      }
+    })();
+    return fState.avdLoadPromise;
   }
 
   async function loadDrillData(dev) {
@@ -1023,29 +1272,37 @@ export function createFarmWorkspace({
   }
 
   async function loadActiveViewData() {
+    if (fState.surface !== "live-ops") {
+      stopLiveRunPolling();
+    }
     if (fState.surface === "virtual") {
       await loadAvds();
       render();
       return;
     }
     if (fState.surface === "live-ops") {
+      const tasks = [pollLiveCanvasRun({ renderAfter: false })];
       if (fState.liveSubTab === "appium") {
-        try {
-          const [leaseResp, appiumResp] = await Promise.all([
-            api("farm/leases?status=active"),
-            api("farm/appium/status?probe=1"),
-          ]);
-          fState.leases = Array.isArray(leaseResp?.leases) ? leaseResp.leases : [];
-          fState.appium = appiumResp || fState.appium;
-        } catch (err) {
-          fState.error = err.message || "Could not refresh Appium status.";
-        }
+        tasks.push((async () => {
+          try {
+            const [leaseResp, appiumResp] = await Promise.all([
+              api("farm/leases?status=active"),
+              api("farm/appium/status?probe=1"),
+            ]);
+            fState.leases = Array.isArray(leaseResp?.leases) ? leaseResp.leases : [];
+            fState.appium = appiumResp || fState.appium;
+          } catch (err) {
+            fState.error = err.message || "Could not refresh Appium status.";
+          }
+        })());
       } else if (fState.liveSubTab === "hosts") {
-        await loadHosts();
+        tasks.push(loadHosts());
       } else if (fState.selectedDeviceId) {
-        await loadDeviceScreenshots(fState.selectedDeviceId);
+        tasks.push(loadDeviceScreenshots(fState.selectedDeviceId));
       }
+      await Promise.all(tasks);
       render();
+      scheduleLiveRunPollingIfNeeded();
       return;
     }
     if (fState.drillDeviceId) {
@@ -1077,6 +1334,7 @@ export function createFarmWorkspace({
   }
 
   function renderStatusLine() {
+    if (fState.refreshing) return "Scanning connected phones…";
     const s = fState.summary;
     if (!s) return "Loading inventory…";
     const parts = [
@@ -1097,12 +1355,13 @@ export function createFarmWorkspace({
       <div class="fm-topbar">
         <div class="fm-surface-nav" role="tablist" aria-label="Farm surfaces">${surfaceTabs}</div>
         <div class="fm-toolbar-actions">
+          ${fState.refreshing ? `<span class="fm-scan-status" role="status">Scanning connected phones…</span>` : ""}
           ${showViewToggle ? `
             <div class="fm-seg" role="group" aria-label="Device layout">
               <button type="button" class="fm-seg-btn" data-fm-view-mode="grid" aria-pressed="${fState.viewMode === "grid"}">Grid</button>
               <button type="button" class="fm-seg-btn" data-fm-view-mode="list" aria-pressed="${fState.viewMode === "list"}">List</button>
             </div>` : ""}
-          <button type="button" class="fm-btn" data-fm-refresh>Refresh</button>
+          <button type="button" class="fm-btn" data-fm-refresh${fState.refreshing ? " disabled" : ""}>${fState.refreshing ? "Scanning…" : "Refresh"}</button>
           <button type="button" class="fm-btn fm-btn-primary" data-fm-open-register>+ Register device</button>
         </div>
       </div>`;
@@ -2197,6 +2456,32 @@ export function createFarmWorkspace({
       </div>`;
   }
 
+  function renderLiveCanvasMiniView() {
+    const run = resolveActiveCanvasRun();
+    const vm = buildLiveCanvasRunVm(run);
+    if (!vm) return "";
+    return `
+      <button type="button" class="fm-live-canvas-strip${vm.state === "paused" ? " is-paused" : ""}" data-fm-jump-canvas-run="${esc(vm.id)}" aria-label="Open active Canvas run ${esc(vm.scenarioName)}">
+        <div class="fm-live-canvas-main">
+          <div class="fm-live-canvas-head">
+            <span class="fm-live-pulse${vm.state === "paused" ? " is-paused" : ""}" aria-hidden="true"></span>
+            <span class="fm-live-canvas-title">${esc(vm.scenarioName)}</span>
+            <span class="fm-pill ${vm.statusCls}">${esc(vm.statusLabel)}</span>
+            ${vm.deviceLabel ? `<span class="fm-live-canvas-meta">${esc(vm.deviceLabel)}</span>` : ""}
+            ${vm.elapsedText ? `<span class="fm-live-canvas-meta">${esc(vm.elapsedText)}</span>` : ""}
+          </div>
+          <div class="fm-live-canvas-progress-row">
+            <div class="fm-live-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(vm.pct)}" aria-label="Scenario run progress">
+              <div class="fm-live-progress-fill" style="width:${esc(vm.pct)}%"></div>
+            </div>
+            <span class="fm-live-canvas-step">${esc(vm.stepText)}</span>
+            ${vm.currentStepLabel ? `<span class="fm-live-canvas-action" title="${esc(vm.currentStepLabel)}">${esc(vm.currentStepLabel)}</span>` : ""}
+          </div>
+        </div>
+        <span class="fm-live-canvas-cta">Open in Canvas →</span>
+      </button>`;
+  }
+
   function renderLiveOpsSurface() {
     const subTabs = LIVE_SUBTABS.map((t) => `
       <button type="button" class="fm-seg-btn" data-fm-live-sub="${t.id}" aria-pressed="${fState.liveSubTab === t.id}">${esc(t.label)}</button>
@@ -2209,6 +2494,7 @@ export function createFarmWorkspace({
     return `
       <div class="fm-stage-scroll">
         <div class="fm-list-stack">
+          ${renderLiveCanvasMiniView()}
           <div class="fm-inline-between">
             <div class="fm-seg" role="group" aria-label="Live operations views">${subTabs}</div>
             <span class="fm-status-line">${esc(fState.appium?.any_reachable ? "Appium online" : "Appium offline")}</span>
@@ -2230,6 +2516,9 @@ export function createFarmWorkspace({
     }
     const rawSdk = fState.avdSdk || {};
     const sdk = rawSdk.sdk && typeof rawSdk.sdk === "object" ? rawSdk.sdk : rawSdk;
+    const hostRes = (rawSdk.host_resources && typeof rawSdk.host_resources === "object")
+      ? rawSdk.host_resources
+      : (sdk.host_resources && typeof sdk.host_resources === "object" ? sdk.host_resources : {});
     const sysImages = (Array.isArray(sdk.system_images) ? sdk.system_images : [])
       .map((img) => {
         if (typeof img === "string") return { id: img, label: img };
@@ -2240,15 +2529,29 @@ export function createFarmWorkspace({
       })
       .filter((x) => x.id);
 
-    const totalRamMb = Number(sdk.host_ram_total_mb ?? sdk.total_ram_mb ?? sdk.memory?.total_mb ?? NaN);
-    const freeRamMb = Number(sdk.host_ram_free_mb ?? sdk.available_ram_mb ?? sdk.memory?.available_mb ?? NaN);
+    const toFiniteNum = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+    const totalRamMb = toFiniteNum(
+      hostRes.total_ram_mb ?? sdk.host_ram_total_mb ?? sdk.total_ram_mb ?? sdk.memory?.total_mb,
+    );
+    const freeRamMb = toFiniteNum(
+      hostRes.available_ram_mb ?? sdk.host_ram_free_mb ?? sdk.available_ram_mb ?? sdk.memory?.available_mb,
+    );
+    const usedPctRaw = toFiniteNum(
+      hostRes.used_ram_percent ?? sdk.used_ram_percent ?? sdk.memory?.used_percent,
+    );
+    const usedPct = Number.isFinite(usedPctRaw)
+      ? Math.round(usedPctRaw)
+      : (Number.isFinite(freeRamMb) && Number.isFinite(totalRamMb) && totalRamMb > 0
+        ? Math.round(((totalRamMb - freeRamMb) / totalRamMb) * 100)
+        : NaN);
+    const usedSuffix = Number.isFinite(usedPct) ? ` (${usedPct}% used)` : "";
     const runningRamMb = fState.avds
       .filter((a) => a?.running || a?.state === "running")
       .reduce((sum, a) => sum + (Number(a?.ram_mb) || 0), 0);
-    const ramSummary = Number.isFinite(freeRamMb) && Number.isFinite(totalRamMb)
-      ? `${formatGbFromMb(freeRamMb)} free of ${formatGbFromMb(totalRamMb)}`
+    const ramSummary = Number.isFinite(freeRamMb) && Number.isFinite(totalRamMb) && totalRamMb > 0
+      ? `${formatGbFromMb(freeRamMb)} free of ${formatGbFromMb(totalRamMb)}${usedSuffix}`
       : Number.isFinite(freeRamMb)
-        ? `${formatGbFromMb(freeRamMb)} free`
+        ? `${formatGbFromMb(freeRamMb)} free${usedSuffix}`
         : runningRamMb > 0
           ? `${formatGbFromMb(runningRamMb)} assigned to running VMs`
           : "Unavailable";
@@ -2333,7 +2636,7 @@ export function createFarmWorkspace({
             <div class="fm-card-head">
               <h3>Virtual phones &amp; SDK tooling</h3>
               <div class="fm-inline-row">
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-refresh>Refresh</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-refresh${fState.avdLoading ? " disabled" : ""}>${fState.avdLoading ? "Refreshing…" : "Refresh"}</button>
                 <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-avd-create-toggle>+ Create virtual phone</button>
               </div>
             </div>
@@ -2615,7 +2918,7 @@ export function createFarmWorkspace({
     }
     await Promise.all(tasks);
     toast?.(successMsg);
-    await loadCore();
+    await loadCore({ force: true });
   }
 
   function bindEvents() {
@@ -2764,7 +3067,7 @@ export function createFarmWorkspace({
           const created = await api("farm/devices/register", payload);
           fState.registerOpen = false;
           toast?.(`Registered ${created.friendly_name || created.id}.`);
-          await loadCore();
+          await loadCore({ force: true });
           if (created?.id) openDrillIn(created.id, "overview");
         } catch (err) {
           toast?.(err.message || "Could not register device.", true);
@@ -2863,7 +3166,7 @@ export function createFarmWorkspace({
           await api(`farm/devices/${encodeURIComponent(dev.id)}/packages/metadata`, payload);
           fState.modal = null;
           toast?.("App metadata saved.");
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not save app metadata.", true);
         }
@@ -2885,7 +3188,7 @@ export function createFarmWorkspace({
           fState.modal = null;
           const nextGen = resp?.generation_number ?? resp?.device?.profile?.generation_number ?? (deviceGeneration(dev) + 1);
           toast?.(`Saved pre-reset state record and started Generation ${nextGen}.`);
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not start fresh generation.", true);
         }
@@ -2927,7 +3230,7 @@ export function createFarmWorkspace({
           await api(`farm/devices/${encodeURIComponent(dev.id)}/assign-role`, { role, scenario_id });
           toast?.(role ? `Assigned scenario role '${role}'.` : "Scenario role cleared.");
           onRoleAssigned?.(dev.id, role, scenario_id);
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not update scenario role.", true);
         }
@@ -2988,7 +3291,7 @@ export function createFarmWorkspace({
           });
           fState.apkInstallOpen = false;
           toast?.(`Installed ${res.apk_name || "APK"}.`);
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not install local APK.", true);
         } finally {
@@ -3007,7 +3310,7 @@ export function createFarmWorkspace({
         try {
           const started = await api("farm/appium/start", payload);
           toast?.(`Started managed Appium on port ${started.port}.`);
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not start managed Appium.", true);
         }
@@ -3025,7 +3328,7 @@ export function createFarmWorkspace({
             ttl_seconds: Number(fd.get("ttl_seconds") || 900),
           });
           toast?.(`Device reserved on port ${lease.appium_port}.`);
-          await loadCore();
+          await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not reserve device.", true);
         }
@@ -3042,7 +3345,7 @@ export function createFarmWorkspace({
           fState.avdCreateOpen = false;
           fState.avdCustomImage = false;
           toast?.("Virtual phone created.");
-          await loadAvds();
+          await loadAvds({ force: true });
           render();
         } catch (err) {
           toast?.(err.message || "Could not create virtual phone.", true);
@@ -3170,16 +3473,18 @@ export function createFarmWorkspace({
           onOpenSyntheticStudio?.();
           return;
         }
-        if (btn.dataset.fmRefresh !== undefined) {
-          try {
-            const resp = await api("farm/devices/refresh", { probe_adb: !state.config?.preview, create_snapshots: true });
-            fState.warnings = Array.isArray(resp?.warnings) ? resp.warnings : [];
-            toast?.(`Inventory refreshed (${resp?.refreshed_count || 0} synced).`);
-            await onDevicesChanged?.();
-            await loadCore();
-          } catch (err) {
-            toast?.(err.message || "Refresh failed.", true);
+        if (btn.dataset.fmJumpCanvasRun !== undefined) {
+          const runId = btn.dataset.fmJumpCanvasRun || "";
+          const activeRun = resolveActiveCanvasRun();
+          if (typeof onJumpToCanvasRun === "function") {
+            onJumpToCanvasRun(runId, activeRun);
+          } else {
+            onOpenCanvas?.();
           }
+          return;
+        }
+        if (btn.dataset.fmRefresh !== undefined) {
+          await refreshDevices({ force: true });
           return;
         }
         if (btn.dataset.fmOpenDevice !== undefined) {
@@ -3296,7 +3601,7 @@ export function createFarmWorkspace({
               res.reconnected ? `Reconnected ${res.serial}.` : `Reconnect ended with state '${res.adb_state}'.`,
               !res.reconnected,
             );
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not reconnect device.", true);
           } finally {
@@ -3346,7 +3651,7 @@ export function createFarmWorkspace({
           try {
             await api(`farm/devices/${encodeURIComponent(dev.id)}/update`, { prep_profile_id: fState.selectedProfileId });
             toast?.("Default prep profile saved.");
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not save default profile.", true);
           }
@@ -3359,7 +3664,7 @@ export function createFarmWorkspace({
             await api(`farm/devices/${encodeURIComponent(dev.id)}/assign-role`, { role: "" });
             toast?.("Scenario role cleared.");
             onRoleAssigned?.(dev.id, "", "");
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not clear scenario role.", true);
           }
@@ -3392,7 +3697,7 @@ export function createFarmWorkspace({
           try {
             await api(`farm/devices/${encodeURIComponent(did)}/archive`, { archived: !currentlyArchived });
             toast?.(currentlyArchived ? "Device restored." : "Device archived.");
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not update archive status.", true);
           }
@@ -3402,7 +3707,7 @@ export function createFarmWorkspace({
           try {
             await api(`farm/leases/${encodeURIComponent(btn.dataset.fmReleaseLease)}/release`, { reason: "manual_release" });
             toast?.("Reservation released.");
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not release reservation.", true);
           }
@@ -3412,7 +3717,7 @@ export function createFarmWorkspace({
           try {
             const resp = await api("farm/leases/reap-stale", {});
             toast?.(`Cleared ${resp?.reaped_count || 0} expired reservation(s).`);
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not clear expired reservations.", true);
           }
@@ -3432,7 +3737,7 @@ export function createFarmWorkspace({
           try {
             await api("farm/appium/stop", { port: targetPort });
             toast?.(`Stopped managed Appium on port ${targetPort}.`);
-            await loadCore();
+            await loadCore({ force: true });
           } catch (err) {
             toast?.(err.message || "Could not stop managed Appium.", true);
           }
@@ -3535,7 +3840,9 @@ export function createFarmWorkspace({
           return;
         }
         if (btn.dataset.fmAvdRefresh !== undefined) {
-          await loadAvds();
+          const p = loadAvds({ force: true });
+          render();
+          await p;
           render();
           return;
         }
@@ -3549,7 +3856,7 @@ export function createFarmWorkspace({
           try {
             await api(`farm/avds/${encodeURIComponent(name)}/start`, {});
             toast?.(`Started ${name}.`);
-            await loadAvds();
+            await loadAvds({ force: true });
             render();
           } catch (err) {
             toast?.(err.message || `Could not start ${name}.`, true);
@@ -3561,7 +3868,7 @@ export function createFarmWorkspace({
           try {
             await api(`farm/avds/${encodeURIComponent(name)}/stop`, {});
             toast?.(`Stopped ${name}.`);
-            await loadAvds();
+            await loadAvds({ force: true });
             render();
           } catch (err) {
             toast?.(err.message || `Could not stop ${name}.`, true);
@@ -3652,6 +3959,7 @@ export function createFarmWorkspace({
     if (opts.deviceId) {
       fState.selectedDeviceId = opts.deviceId;
       fState.drillDeviceId = opts.deviceId;
+      if (!opts.tab && !opts.view) fState.surface = "devices";
     }
     if (opts.tab || opts.view) {
       applyRoute(opts.tab || opts.view);
@@ -3669,12 +3977,18 @@ export function createFarmWorkspace({
       mount.dataset.farmOpen = "true";
     }
     syncTheme();
-    await loadCore();
+    if (!fState.lastDevicesLoadedAt || opts.force || Date.now() - fState.lastDevicesLoadedAt >= REFRESH_COOLDOWN_MS) {
+      await loadCore({ force: Boolean(opts.force) });
+    } else {
+      render();
+      await loadActiveViewData();
+    }
   }
 
   function close() {
     fState.opened = false;
     fState.modal = null;
+    stopLiveRunPolling();
     const mount = getMount();
     if (mount) {
       mount.hidden = true;
@@ -3682,5 +3996,5 @@ export function createFarmWorkspace({
     }
   }
 
-  return { open, close, syncTheme, setTab, setView, getDevices: () => fState.devices };
+  return { open, close, syncTheme, setTab, setView, refresh: refreshDevices, getDevices: () => fState.devices };
 }

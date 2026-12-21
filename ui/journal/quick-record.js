@@ -114,7 +114,7 @@ export function renderQuickRecordBar({
   const cameraIconSvg = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h1.6L6.2 2.5h3.6L10.9 4h1.6A1.5 1.5 0 0 1 14 5.5v6A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-6Z"/><circle cx="8" cy="8.5" r="2.25"/></svg>`;
 
   el.innerHTML = `
-    <form class="ov-qr-form" id="ov-qr-form" autocomplete="off">
+    <form class="ov-qr-form" id="ov-qr-form" autocomplete="off" aria-busy="${busy ? "true" : "false"}">
       <div class="ov-qr-top">
         <span class="ov-qr-title">Quick record</span>
         <div class="ov-qr-chips" role="group" aria-label="Frequent activity presets">
