@@ -811,16 +811,24 @@ def get_ui_state() -> dict[str, Any]:
 
 
 def update_ui_state(patch: dict[str, Any]) -> dict[str, Any]:
-    """Merge a validated partial UI-state patch into ``library_ui_state``."""
+    """Merge a validated partial UI-state patch into ``library_ui_state`` atomically."""
     if not isinstance(patch, dict):
         raise ValueError("UI state patch must be a JSON object.")
     farm_domain.reject_secrets(patch)
-    cur = get_ui_state()
-    for k, v in patch.items():
-        if k in cur:
-            cur[k] = v
     with wb.transaction() as db:
         ensure_schema(db)
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        cur = dict(_DEFAULT_UI_STATE)
+        row = db.execute("SELECT state_json FROM library_ui_state WHERE id = 1").fetchone()
+        if row and row["state_json"]:
+            loaded = _parse_json_dict(row["state_json"])
+            for k, v in loaded.items():
+                if k in cur:
+                    cur[k] = v
+        for k, v in patch.items():
+            if k in cur:
+                cur[k] = v
         db.execute(
             "INSERT OR REPLACE INTO library_ui_state(id, state_json, updated_at) VALUES (1, ?, ?)",
             (json.dumps(cur), _utc_now()),

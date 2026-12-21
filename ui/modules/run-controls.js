@@ -1354,7 +1354,7 @@ export function createRunControls({
         const needSaveNow = !state.scenario.id || isScenarioDirty();
         if (needSaveNow) {
           statusEl.textContent = "Saving plan…";
-          const saved = await saveCurrentScenario();
+          const saved = await saveCurrentScenario({ allowDuringDispatch: true });
           if (!saved || state.scenario !== saved || isScenarioDirty()) {
             toast("Could not save the draft. Run was not started.", true);
             statusEl.textContent = "Save failed or was cancelled. Run was not started.";
@@ -1501,7 +1501,7 @@ export function createRunControls({
     // Normal review checks the current draft without writing it. Execution
     // still requires an explicitly saved, freshly reviewed exact revision.
     if (state.config.preview && needsSave) {
-      const saved = await saveCurrentScenario();
+      const saved = await saveCurrentScenario({ allowDuringDispatch: true });
       if (!saved || state.scenario !== saved || isScenarioDirty()) {
         toast("Finish saving your latest changes before starting.", true);
         return;

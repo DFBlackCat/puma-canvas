@@ -1609,6 +1609,7 @@
 
 .lib-modal-head {
   display: flex;
+  flex-shrink: 0;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -1630,15 +1631,22 @@
 }
 
 .lib-modal-body {
-  padding: 16px 18px;
+  padding: 16px 18px 28px;
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
+.lib-modal-body > * {
+  flex-shrink: 0;
+}
+
 .lib-modal-foot {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -1804,6 +1812,7 @@
 }
 
 .lib-expander {
+  flex-shrink: 0;
   border: 1px solid var(--lib-border);
   border-radius: var(--lib-radius-card);
   background: var(--lib-bg-elevated);

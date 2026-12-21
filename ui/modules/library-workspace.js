@@ -522,6 +522,16 @@ export function createLibraryWorkspace({
   let mountEl = null;
   let bound = false;
   let dragCleanup = null;
+  let bootstrapReqSeq = 0;
+  let detailReqSeq = 0;
+  let notesReqSeq = 0;
+
+  function nextUniquePrefixedId(items, field, prefix) {
+    const used = new Set((items || []).map((x) => String(x?.[field] || "").trim()));
+    let n = 1;
+    while (used.has(`${prefix}_${String(n).padStart(2, "0")}`)) n += 1;
+    return { n, id: `${prefix}_${String(n).padStart(2, "0")}` };
+  }
 
   function resolveMount() {
     const el = qEl("#library-workspace");
@@ -706,11 +716,13 @@ export function createLibraryWorkspace({
   }
 
   async function loadBootstrap({ applySavedUi = false } = {}) {
+    const mySeq = ++bootstrapReqSeq;
     ls.loading = true;
     ls.error = "";
     render();
     try {
       const data = await requestJson("library/bootstrap");
+      if (mySeq !== bootstrapReqSeq) return;
       syncItems(data.items);
       syncCollections(data.collections);
       ls.counts = data.counts || {};
@@ -733,10 +745,13 @@ export function createLibraryWorkspace({
       }
       ls.initialized = true;
     } catch (err) {
+      if (mySeq !== bootstrapReqSeq) return;
       ls.error = `Could not load Library: ${err.message}`;
     } finally {
-      ls.loading = false;
-      render();
+      if (mySeq === bootstrapReqSeq) {
+        ls.loading = false;
+        render();
+      }
     }
   }
 
@@ -770,11 +785,14 @@ export function createLibraryWorkspace({
 
   async function openItemDetail(itemKey, { recordHistory = true } = {}) {
     if (!itemKey) return;
+    const mySeq = ++detailReqSeq;
     ls.selectedItemKey = itemKey;
+    ls.detail = null;
     ls.manageOpen = false;
     ls.confirmDeleteKey = "";
     ls.detailLoading = true;
     ls.detailError = "";
+    ls.noteSaving = false;
     const cached = ls.itemMap.get(itemKey);
     ls.noteDraft = String(cached?.notes || "");
     ls.tagsDraft = Array.isArray(cached?.tags) ? cached.tags.join(", ") : "";
@@ -782,19 +800,25 @@ export function createLibraryWorkspace({
     render();
     try {
       const res = await requestJson(`library/items/${encodeURIComponent(itemKey)}`);
-      ls.detail = res;
+      if (mySeq !== detailReqSeq || ls.selectedItemKey !== itemKey) return;
       if (res?.item) {
+        ls.detail = res;
         ls.itemMap.set(res.item.item_key, res.item);
         const idx = ls.items.findIndex((x) => x.item_key === res.item.item_key);
         if (idx >= 0) ls.items[idx] = res.item;
         ls.noteDraft = String(res.item.notes || "");
         ls.tagsDraft = Array.isArray(res.item.tags) ? res.item.tags.join(", ") : "";
+      } else {
+        ls.detail = null;
       }
     } catch (err) {
+      if (mySeq !== detailReqSeq || ls.selectedItemKey !== itemKey) return;
       ls.detailError = `Could not load item details: ${err.message}`;
     } finally {
-      ls.detailLoading = false;
-      render();
+      if (mySeq === detailReqSeq && ls.selectedItemKey === itemKey) {
+        ls.detailLoading = false;
+        render();
+      }
     }
   }
 
@@ -1215,12 +1239,31 @@ export function createLibraryWorkspace({
   }
 
   function renderDatasetsView() {
+    const totalDatasets = ls.items.filter((i) => i.kind === "dataset").length;
     const allDatasets = ls.items.filter((i) => i.kind === "dataset" && matchesLocalSearch(i));
     const genCount = allDatasets.filter((i) => i.content_origin === "generated").length;
     const usrCount = allDatasets.filter((i) => i.content_origin === "user_supplied").length;
     const visible = sortItemsList(
       allDatasets.filter((i) => ls.datasetOriginFilter === "all" || i.content_origin === ls.datasetOriginFilter)
     );
+    const hasActiveFilter = Boolean(ls.searchText.trim() || ls.readyOnly || ls.datasetOriginFilter !== "all");
+
+    const emptyHtml = totalDatasets > 0 && hasActiveFilter
+      ? `<div class="lib-empty">
+          <h3>No packs match your filters</h3>
+          <p>Adjust your search text, origin filter, or readiness toggle to view saved packs.</p>
+          <div class="lib-action-group" style="justify-content:center">
+            <button type="button" class="lib-btn" data-lib-clear-filters>Clear filters</button>
+          </div>
+        </div>`
+      : `<div class="lib-empty">
+          <h3>No packs saved yet</h3>
+          <p>Generate a deterministic offline test pack with one click, or import your own CSV, JSON, JSONL, text, or media files.</p>
+          <div class="lib-action-group" style="justify-content:center">
+            <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>+ Generate test data</button>
+            <button type="button" class="lib-btn" data-lib-open-import>+ Import dataset</button>
+          </div>
+        </div>`;
 
     return `
       <div class="lib-pane-inner">
@@ -1244,14 +1287,7 @@ export function createLibraryWorkspace({
         </div>
         ${visible.length
           ? `<div class="lib-card-grid">${visible.map((it) => renderCard(it, { showDatasetQuick: true })).join("")}</div>`
-          : `<div class="lib-empty">
-              <h3>No packs saved yet</h3>
-              <p>Generate a deterministic offline test pack with one click, or import your own CSV, JSON, JSONL, text, or media files.</p>
-              <div class="lib-action-group" style="justify-content:center">
-                <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>+ Generate test data</button>
-                <button type="button" class="lib-btn" data-lib-open-import>+ Import dataset</button>
-              </div>
-            </div>`}
+          : emptyHtml}
       </div>
     `;
   }
@@ -1405,7 +1441,8 @@ export function createLibraryWorkspace({
   }
 
   function renderHeroDetail() {
-    const item = ls.detail?.item || ls.itemMap.get(ls.selectedItemKey);
+    const matchedDetail = ls.detail?.item?.item_key === ls.selectedItemKey ? ls.detail : null;
+    const item = matchedDetail?.item || ls.itemMap.get(ls.selectedItemKey);
     if (ls.detailLoading && !item) {
       return `<div class="lib-pane-inner"><div class="lib-empty"><span class="lib-spin"></span><p>Loading details…</p></div></div>`;
     }
@@ -1421,7 +1458,7 @@ export function createLibraryWorkspace({
     const badge = itemBadgeMeta(item);
     const kindLbl = itemKindLabel(item);
     const reqApps = Array.isArray(item.required_apps) ? item.required_apps : [];
-    const runs = Array.isArray(ls.detail?.runs) ? ls.detail.runs : [];
+    const runs = Array.isArray(matchedDetail?.runs) ? matchedDetail.runs : [];
     const dlUrl = safeDownloadUrl(item.download_url);
     const prevUrl = safePreviewUrl(item.preview_url);
     const briefUrl = safePreviewUrl(item.case_brief_local_url);
@@ -1492,7 +1529,7 @@ export function createLibraryWorkspace({
         </div>
       `;
     } else if (item.kind === "blueprint") {
-      const bpSteps = Array.isArray(ls.detail?.blueprint?.steps) ? ls.detail.blueprint.steps : [];
+      const bpSteps = Array.isArray(matchedDetail?.blueprint?.steps) ? matchedDetail.blueprint.steps : [];
       actionLeft = `
         <button type="button" class="lib-btn lib-btn-primary" data-lib-open-build="${esc(item.item_key)}">Open in Build</button>
         <span class="lib-pill">v${esc(item.version || "1.0")}</span>
@@ -2168,34 +2205,43 @@ export function createLibraryWorkspace({
   }
 
   async function handleSaveNotes(itemKey) {
-    ls.noteSaving = true;
-    renderBodyOnly();
+    const mySeq = ++notesReqSeq;
+    const savedKey = String(itemKey || "");
+    const submittedNotes = ls.noteDraft;
     const tags = ls.tagsDraft
       .split(",")
       .map((t) => t.trim())
       .filter(Boolean);
+    ls.noteSaving = true;
+    renderBodyOnly();
     try {
-      const res = await requestJson(`library/items/${encodeURIComponent(itemKey)}/notes`, {
+      const res = await requestJson(`library/items/${encodeURIComponent(savedKey)}/notes`, {
         method: "POST",
-        body: { notes: ls.noteDraft, tags },
+        body: { notes: submittedNotes, tags },
       });
-      const item = ls.itemMap.get(itemKey);
+      const item = ls.itemMap.get(savedKey);
       if (item) {
         item.notes = res.notes || "";
         item.tags = Array.isArray(res.tags) ? res.tags : [];
       }
-      if (ls.detail?.item?.item_key === itemKey) {
+      if (ls.detail?.item?.item_key === savedKey) {
         ls.detail.item.notes = res.notes || "";
         ls.detail.item.tags = Array.isArray(res.tags) ? res.tags : [];
       }
-      ls.noteDraft = res.notes || "";
-      ls.tagsDraft = Array.isArray(res.tags) ? res.tags.join(", ") : "";
+      if (ls.selectedItemKey === savedKey && mySeq === notesReqSeq) {
+        ls.noteDraft = res.notes || "";
+        ls.tagsDraft = Array.isArray(res.tags) ? res.tags.join(", ") : "";
+      }
       notify("Notes and tags saved.");
     } catch (err) {
-      notify(`Could not save notes: ${err.message}`, "warn");
+      if (ls.selectedItemKey === savedKey && mySeq === notesReqSeq) {
+        notify(`Could not save notes: ${err.message}`, "warn");
+      }
     } finally {
-      ls.noteSaving = false;
-      renderBodyOnly();
+      if (mySeq === notesReqSeq && ls.selectedItemKey === savedKey) {
+        ls.noteSaving = false;
+        renderBodyOnly();
+      }
     }
   }
 
@@ -2208,7 +2254,7 @@ export function createLibraryWorkspace({
       ls.addingCollection = false;
       ls.newCollectionName = "";
       if (res.collection?.collection_id) {
-        ls.expandedCols.add(res.collection_id);
+        ls.expandedCols.add(res.collection.collection_id);
         if (ls.manageOpen && ls.selectedItemKey) {
           await handleSetMembership(res.collection.collection_id, ls.selectedItemKey, true);
         } else {
@@ -2571,6 +2617,7 @@ export function createLibraryWorkspace({
         ls.searchText = "";
         ls.readyOnly = false;
         ls.kindFilter = "all";
+        ls.datasetOriginFilter = "all";
         schedulePersistUi();
         render();
         return;
@@ -2681,13 +2728,15 @@ export function createLibraryWorkspace({
       }
       const launchBtn = target.closest("[data-lib-launch-item]");
       if (launchBtn) {
-        const it = ls.detail?.item || ls.itemMap.get(launchBtn.getAttribute("data-lib-launch-item"));
+        const key = launchBtn.getAttribute("data-lib-launch-item");
+        const it = (ls.detail?.item?.item_key === key ? ls.detail.item : null) || ls.itemMap.get(key);
         openLaunchModal(it);
         return;
       }
       const openBuildBtn = target.closest("[data-lib-open-build]");
       if (openBuildBtn) {
-        const it = ls.detail?.item || ls.itemMap.get(openBuildBtn.getAttribute("data-lib-open-build"));
+        const key = openBuildBtn.getAttribute("data-lib-open-build");
+        const it = (ls.detail?.item?.item_key === key ? ls.detail.item : null) || ls.itemMap.get(key);
         if (it && typeof onOpenInBuild === "function") {
           onOpenInBuild({ kind: it.kind, id: it.entity_id, item: it });
         } else {
@@ -2793,10 +2842,10 @@ export function createLibraryWorkspace({
       }
       if (target.closest("[data-lib-gen-add-p]")) {
         const parts = ls.gen.config.participants || [];
-        const n = parts.length + 1;
+        const { n, id: personaId } = nextUniquePrefixedId(parts, "persona_id", "p");
         const seed = Number(ls.gen.config.seed || 42);
         parts.push({
-          persona_id: `p_${String(n).padStart(2, "0")}`,
+          persona_id: personaId,
           blueprint_slot: `contact_${n}`,
           display_name: `Contact ${n}`,
           handle: `@contact.${n}.s${seed}`,
@@ -2825,8 +2874,9 @@ export function createLibraryWorkspace({
             (r) => r.source_id !== removedId && r.target_id !== removedId
           );
           if (!ls.gen.config.relationships.length && parts.length >= 2) {
+            const { id: edgeId } = nextUniquePrefixedId(ls.gen.config.relationships, "edge_id", "edge");
             ls.gen.config.relationships = [{
-              edge_id: "edge_01",
+              edge_id: edgeId,
               source_id: parts[0].persona_id,
               target_id: parts[1].persona_id,
               relation_type: "colleague",
@@ -2843,8 +2893,9 @@ export function createLibraryWorkspace({
         const parts = ls.gen.config.participants || [];
         if (parts.length >= 2) {
           const rels = ls.gen.config.relationships || [];
+          const { id: edgeId } = nextUniquePrefixedId(rels, "edge_id", "edge");
           rels.push({
-            edge_id: `edge_${String(rels.length + 1).padStart(2, "0")}`,
+            edge_id: edgeId,
             source_id: parts[0].persona_id,
             target_id: parts[Math.min(1, parts.length - 1)].persona_id,
             relation_type: "colleague",

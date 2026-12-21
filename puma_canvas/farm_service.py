@@ -1672,6 +1672,99 @@ def update_package_metadata(device_id: str, payload: dict[str, Any]) -> dict[str
     }
 
 
+def _collect_reset_blockers_locked(db: Any, device: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect active leases, active/paused scenario runs, and blockers inside an open transaction."""
+    dev_id = device["id"]
+    dev_serial = str(device.get("serial") or "").strip()
+    match_ids = {dev_id}
+    if dev_serial:
+        match_ids.add(dev_serial)
+
+    active_leases = [
+        _row_to_lease(r)
+        for r in db.execute(
+            "SELECT * FROM farm_leases WHERE device_id = ? AND status = 'active' ORDER BY created_at DESC",
+            (dev_id,),
+        ).fetchall()
+    ]
+
+    active_runs: list[dict[str, Any]] = []
+    has_sruns = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_runs' LIMIT 1"
+    ).fetchone()
+    has_snodes = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_node_runs' LIMIT 1"
+    ).fetchone()
+    has_devs = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'devices' LIMIT 1"
+    ).fetchone()
+    if has_devs and dev_serial:
+        for drow in db.execute("SELECT id FROM devices WHERE serial = ?", (dev_serial,)).fetchall():
+            if drow["id"]:
+                match_ids.add(str(drow["id"]))
+
+    if has_sruns:
+        run_rows = db.execute(
+            """SELECT id, scenario_id, scenario_revision, state, started_at, summary, validation_json
+                 FROM scenario_runs
+                WHERE state IN ('running', 'cancelling', 'paused')
+                ORDER BY started_at DESC"""
+        ).fetchall()
+        seen_run_ids: set[str] = set()
+        for rr in run_rows:
+            srun_id = str(rr["id"])
+            matched = False
+            if has_snodes:
+                placeholders = ",".join("?" for _ in match_ids)
+                hit = db.execute(
+                    f"SELECT 1 FROM scenario_node_runs WHERE scenario_run_id = ? AND device_id IN ({placeholders}) LIMIT 1",
+                    (srun_id, *sorted(match_ids)),
+                ).fetchone()
+                if hit:
+                    matched = True
+            if not matched:
+                try:
+                    val_obj = json.loads(rr["validation_json"] or "{}")
+                    role_bindings = val_obj.get("role_bindings") if isinstance(val_obj, dict) else {}
+                    if isinstance(role_bindings, dict):
+                        if any(str(v or "").strip() in match_ids for v in role_bindings.values()):
+                            matched = True
+                except (ValueError, TypeError):
+                    pass
+            if matched and srun_id not in seen_run_ids:
+                seen_run_ids.add(srun_id)
+                active_runs.append(
+                    {
+                        "id": srun_id,
+                        "scenario_id": str(rr["scenario_id"] or ""),
+                        "scenario_revision": int(rr["scenario_revision"] or 1),
+                        "state": str(rr["state"] or ""),
+                        "started_at": str(rr["started_at"] or ""),
+                        "summary": str(rr["summary"] or ""),
+                    }
+                )
+
+    blockers: list[dict[str, Any]] = []
+    for lease in active_leases:
+        blockers.append(
+            {
+                "code": "active_lease",
+                "message": (
+                    f"Active lease '{lease['id']}' is held by '{lease['owner']}' "
+                    f"until {lease['expires_at']}."
+                ),
+            }
+        )
+    for run in active_runs:
+        blockers.append(
+            {
+                "code": "active_run",
+                "message": f"Active scenario run '{run['id']}' ({run['state']}) references this device.",
+            }
+        )
+    return active_leases, active_runs, blockers
+
+
 def reset_device_generation(
     device_id: str,
     *,
@@ -1689,10 +1782,24 @@ def reset_device_generation(
     clean_actor = str(actor or "practitioner").strip()[:120] or "practitioner"
     clear_flag = bool(clear_accounts)
     ts = _iso_utc()
+    reap_stale_leases()
 
     with wb.transaction() as db:
         ensure_schema(db)
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         current = _row_to_device(_require_device_row(db, device_id))
+        active_leases, active_runs, blockers = _collect_reset_blockers_locked(db, current)
+        if blockers:
+            raise LeaseConflictError(
+                blockers[0]["message"],
+                current={
+                    "device_id": current["id"],
+                    "blockers": blockers,
+                    "active_leases": active_leases,
+                    "active_runs": active_runs,
+                },
+            )
         acct_rows = db.execute(
             """SELECT * FROM farm_account_aliases
                 WHERE device_id = ?
@@ -1868,27 +1975,12 @@ def get_reset_readiness(device_id: str) -> dict[str, Any]:
         ensure_schema(db)
         device = _row_to_device(_require_device_row(db, device_id))
         dev_id = device["id"]
-        dev_serial = str(device.get("serial") or "").strip()
         disp_name = str(device.get("friendly_name") or dev_id)
         match_ids = {dev_id}
+        dev_serial = str(device.get("serial") or "").strip()
         if dev_serial:
             match_ids.add(dev_serial)
-
-        active_leases = [
-            _row_to_lease(r)
-            for r in db.execute(
-                "SELECT * FROM farm_leases WHERE device_id = ? AND status = 'active' ORDER BY created_at DESC",
-                (dev_id,),
-            ).fetchall()
-        ]
-
-        active_runs: list[dict[str, Any]] = []
-        has_sruns = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_runs' LIMIT 1"
-        ).fetchone()
-        has_snodes = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_node_runs' LIMIT 1"
-        ).fetchone()
+        active_leases, active_runs, blockers = _collect_reset_blockers_locked(db, device)
         has_devs = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'devices' LIMIT 1"
         ).fetchone()
@@ -1896,47 +1988,6 @@ def get_reset_readiness(device_id: str) -> dict[str, Any]:
             for drow in db.execute("SELECT id FROM devices WHERE serial = ?", (dev_serial,)).fetchall():
                 if drow["id"]:
                     match_ids.add(str(drow["id"]))
-
-        if has_sruns:
-            run_rows = db.execute(
-                """SELECT id, scenario_id, scenario_revision, state, started_at, summary, validation_json
-                     FROM scenario_runs
-                    WHERE state IN ('running', 'cancelling')
-                    ORDER BY started_at DESC"""
-            ).fetchall()
-            seen_run_ids: set[str] = set()
-            for rr in run_rows:
-                srun_id = str(rr["id"])
-                matched = False
-                if has_snodes:
-                    placeholders = ",".join("?" for _ in match_ids)
-                    hit = db.execute(
-                        f"SELECT 1 FROM scenario_node_runs WHERE scenario_run_id = ? AND device_id IN ({placeholders}) LIMIT 1",
-                        (srun_id, *sorted(match_ids)),
-                    ).fetchone()
-                    if hit:
-                        matched = True
-                if not matched:
-                    try:
-                        val_obj = json.loads(rr["validation_json"] or "{}")
-                        role_bindings = val_obj.get("role_bindings") if isinstance(val_obj, dict) else {}
-                        if isinstance(role_bindings, dict):
-                            if any(str(v or "").strip() in match_ids for v in role_bindings.values()):
-                                matched = True
-                    except (ValueError, TypeError):
-                        pass
-                if matched and srun_id not in seen_run_ids:
-                    seen_run_ids.add(srun_id)
-                    active_runs.append(
-                        {
-                            "id": srun_id,
-                            "scenario_id": str(rr["scenario_id"] or ""),
-                            "scenario_revision": int(rr["scenario_revision"] or 1),
-                            "state": str(rr["state"] or ""),
-                            "started_at": str(rr["started_at"] or ""),
-                            "summary": str(rr["summary"] or ""),
-                        }
-                    )
 
         active_accounts: list[dict[str, Any]] = []
         alias_rows = db.execute(
@@ -1999,25 +2050,6 @@ def get_reset_readiness(device_id: str) -> dict[str, Any]:
                         "status": str(lac["status"] or ""),
                     }
                 )
-
-    blockers: list[dict[str, Any]] = []
-    for lease in active_leases:
-        blockers.append(
-            {
-                "code": "active_lease",
-                "message": (
-                    f"Active lease '{lease['id']}' is held by '{lease['owner']}' "
-                    f"until {lease['expires_at']}."
-                ),
-            }
-        )
-    for run in active_runs:
-        blockers.append(
-            {
-                "code": "active_run",
-                "message": f"Active scenario run '{run['id']}' ({run['state']}) references this device.",
-            }
-        )
 
     warnings: list[dict[str, Any]] = []
     if active_accounts:
@@ -3935,6 +3967,12 @@ def acquire_lease(
         device = _row_to_device(_require_device_row(db, device_id))
         if device["archived"]:
             raise ValueError(f"Device '{device['friendly_name'] or device_id}' is archived and cannot be leased.")
+        op_state = str(device.get("operational_state") or "available").strip().lower()
+        if op_state != "available":
+            raise LeaseConflictError(
+                f"Device '{device['friendly_name'] or device['id']}' is {op_state} and cannot be leased.",
+                current={"device_id": device["id"], "operational_state": op_state},
+            )
         existing_active = db.execute(
             "SELECT * FROM farm_leases WHERE device_id = ? AND status = 'active' LIMIT 1",
             (device["id"],),
@@ -5767,10 +5805,24 @@ def refresh_device_readiness(
         updates["details_json"] = _canonical_json(details)
 
     if updates:
+        telemetry_detail_keys = ("clock_source", "clock_measurement_error")
+        has_detail_updates = "details_json" in updates
+        updates.pop("details_json", None)
         updates["updated_at"] = ts
-        cols = ", ".join(f"{k} = ?" for k in updates)
         with wb.transaction() as db:
             ensure_schema(db)
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            if has_detail_updates:
+                latest_row = _require_device_row(db, device["id"])
+                latest_details = json.loads(latest_row["details_json"] or "{}") if latest_row["details_json"] else {}
+                if not isinstance(latest_details, dict):
+                    latest_details = {}
+                for dkey in telemetry_detail_keys:
+                    if dkey in details:
+                        latest_details[dkey] = details[dkey]
+                updates["details_json"] = _canonical_json(latest_details)
+            cols = ", ".join(f"{k} = ?" for k in updates)
             db.execute(
                 f"UPDATE farm_devices SET {cols} WHERE id = ?",
                 [*updates.values(), device["id"]],

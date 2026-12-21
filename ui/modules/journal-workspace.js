@@ -6393,10 +6393,11 @@ export function createJournalWorkspace({
     };
 
     if (isRunJump && (tab === "timeline" || tab === "ledger" || tab === "runs")) {
+      const MAX_JUMP_PAGES = 20;
       let target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
-      if (!target && targetNodeRunId && jState.filters.scenario_run_id) {
-        jState.filters.scenario_run_id = "";
-        await loadJournal({ resetPage: true, fresh: true });
+      while (!target && jState.hasMore && Number(jState.page || 1) < MAX_JUMP_PAGES) {
+        jState.page = Number(jState.page || 1) + 1;
+        await loadJournal({ resetPage: false, fresh: false });
         target = findJumpTarget(jState.entries) || findJumpTarget(jState.rawEntries);
       }
       if (target) {

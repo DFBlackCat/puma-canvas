@@ -258,6 +258,47 @@ def _read_sibling_results_fallback(log_file: Path, run_id: str) -> dict | None:
     }
 
 
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if os.name == "nt" and path.exists():
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x0400)
+        except OSError:
+            return False
+    return False
+
+
+def _validate_capture_artifact_path(file: Path) -> Path:
+    """Confine a capture artefact strictly beneath authorised data/exploration roots and reject symlinks."""
+    raw = str(file)
+    if not raw or "\x00" in raw:
+        raise ValueError("Invalid capture artefact path.")
+    if _is_reparse_point(file):
+        raise PermissionError("Symlinked capture artefacts are not permitted.")
+    roots = [wb.DATA.resolve()]
+    if wb.RESEARCH is not None:
+        roots.append((wb.RESEARCH / "exploration").resolve())
+    abs_cand = file if file.is_absolute() else (wb.DATA / file)
+    resolved = abs_cand.resolve(strict=False)
+    matched_root = next((r for r in roots if resolved.is_relative_to(r)), None)
+    if matched_root is None:
+        raise PermissionError("Capture artefact escapes authorised workspace roots.")
+    # Check every path component inside the authorised root (and candidate itself) for symlinks/reparse points.
+    cur = abs_cand
+    while True:
+        if _is_reparse_point(cur):
+            raise PermissionError("Capture artefact path must not traverse symlinks.")
+        if cur.resolve(strict=False) == matched_root:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return resolved
+
+
 def _read_capture_snippet(capture_url: str, *, max_bytes: int = 65536, max_lines: int = 400) -> dict:
     """Read a bounded text preview for an allowlisted /api/capture/<run_id>/<idx> artefact."""
     cleaned_url = str(capture_url or "").strip()
@@ -270,7 +311,7 @@ def _read_capture_snippet(capture_url: str, *, max_bytes: int = 65536, max_lines
     if not 0 <= index < len(artifacts):
         raise LookupError("Capture not found.")
     artifact = artifacts[index]
-    file = Path(artifact["path"])
+    file = _validate_capture_artifact_path(Path(artifact["path"]))
     name = file.name
     suffix = file.suffix.lower()
     is_gtl_log = artifact["kind"] == "Log" and (
@@ -291,32 +332,30 @@ def _read_capture_snippet(capture_url: str, *, max_bytes: int = 65536, max_lines
     if byte_size > CAPTURE_MAX_BYTES:
         raise ValueError("This capture exceeds the inline preview limit.")
 
-    expected_sha = str(artifact.get("sha256") or "")
-    if expected_sha:
-        hasher = hashlib.sha256()
-        preview_chunks: list[bytes] = []
-        preview_len = 0
-        total_read = 0
-        with file.open("rb") as handle:
-            while True:
-                chunk = handle.read(65536)
-                if not chunk:
-                    break
-                total_read += len(chunk)
-                if total_read > CAPTURE_MAX_BYTES:
-                    raise ValueError("This capture exceeds the inline preview limit.")
-                hasher.update(chunk)
-                if preview_len < byte_cap + 1:
-                    need = (byte_cap + 1) - preview_len
-                    preview_chunks.append(chunk[:need])
-                    preview_len += min(len(chunk), need)
-        if hasher.hexdigest() != expected_sha:
-            raise ValueError("The capture changed since import.")
-        raw_bytes = b"".join(preview_chunks)
-        byte_size = total_read
-    else:
-        with file.open("rb") as handle:
-            raw_bytes = handle.read(byte_cap + 1)
+    expected_sha = str(artifact.get("sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ValueError("The capture lacks a valid integrity digest.")
+    hasher = hashlib.sha256()
+    preview_chunks: list[bytes] = []
+    preview_len = 0
+    total_read = 0
+    with file.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > CAPTURE_MAX_BYTES:
+                raise ValueError("This capture exceeds the inline preview limit.")
+            hasher.update(chunk)
+            if preview_len < byte_cap + 1:
+                need = (byte_cap + 1) - preview_len
+                preview_chunks.append(chunk[:need])
+                preview_len += min(len(chunk), need)
+    if hasher.hexdigest() != expected_sha:
+        raise ValueError("The capture changed since import.")
+    raw_bytes = b"".join(preview_chunks)
+    byte_size = total_read
 
     truncated = len(raw_bytes) > byte_cap
     if truncated:
@@ -420,13 +459,15 @@ def _handle_upload_dataset(body: dict) -> dict:
         safe_name = synthetic_core.sanitise_filename(raw_name, fallback=f"upload_{idx + 1:03d}{ext}")
         if not safe_name.lower().endswith(ext):
             safe_name = f"{safe_name}{ext}"
-        if safe_name in used_names:
+        folded = safe_name.casefold()
+        if folded in used_names:
             stem = Path(safe_name).stem
             counter = 2
-            while f"{stem}_{counter}{ext}" in used_names:
+            while f"{stem}_{counter}{ext}".casefold() in used_names:
                 counter += 1
             safe_name = f"{stem}_{counter}{ext}"
-        used_names.add(safe_name)
+            folded = safe_name.casefold()
+        used_names.add(folded)
         decoded_entries.append((safe_name, raw_bytes, ext))
 
     import_id = f"import_{uuid.uuid4().hex[:12]}"
@@ -588,6 +629,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(err)}, 403)
         except LookupError as err:
             self._json({"error": str(err)}, 404)
+        except sqlite3.OperationalError as err:
+            msg = str(err).lower()
+            if "locked" in msg or "busy" in msg:
+                self._json(
+                    {"error": "The workspace database is temporarily busy. Wait a moment and try again."},
+                    503,
+                )
+            else:
+                self._json({"error": "A database operation failed."}, 500)
+        except sqlite3.DatabaseError:
+            self._json({"error": "A database error occurred."}, 500)
         except (ValueError, TypeError, OSError, subprocess.SubprocessError) as err:
             self._json({"error": str(err) or type(err).__name__}, 400)
 
@@ -1221,7 +1273,7 @@ class Handler(BaseHTTPRequestHandler):
             artifacts = wb.get_run(parts[3])["artifacts"]
             index = int(parts[4])
             if not 0 <= index < len(artifacts):
-                raise ValueError("Capture not found.")
+                raise LookupError("Capture not found.")
             artifact = artifacts[index]
             file = Path(artifact["path"])
             name = file.name
@@ -1405,20 +1457,60 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self._call_avd_manager("list_all_avds", **kwargs)
 
+    def _resolve_disposable_avd_port(self, avd_name: str, avd_home: Path, *, port: int | None = None) -> int | None:
+        try:
+            import importlib
+            avd_manager = importlib.import_module("puma_canvas.avd_manager")
+        except ImportError:
+            self._json(
+                {
+                    "error": "AVD manager module is not available in this build.",
+                    "available": False,
+                },
+                501,
+            )
+            return None
+        resolver = getattr(avd_manager, "resolve_running_disposable_avd_port", None)
+        if not callable(resolver):
+            self._json(
+                {
+                    "error": "AVD manager does not support verified running port resolution.",
+                    "available": False,
+                },
+                501,
+            )
+            return None
+        safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+        avd_exc = getattr(avd_manager, "AvdError", RuntimeError)
+        try:
+            return int(resolver(avd_name, avd_home, port=port))
+        except safety_exc as err:
+            self._json({"error": str(err)}, 403)
+            return None
+        except avd_exc as err:
+            self._json({"error": str(err)}, 400)
+            return None
+
     def _resolve_farm_avd_home(self, avd_name: str) -> Path:
         default_home = wb.DATA / "farm-avds"
         try:
             import importlib
             avd_manager = importlib.import_module("puma_canvas.avd_manager")
-            resolver = getattr(avd_manager, "resolve_farm_avd_home", None)
-            if callable(resolver):
+        except ImportError:
+            return default_home
+        resolver = getattr(avd_manager, "resolve_farm_avd_home", None)
+        if callable(resolver):
+            safety_exc = getattr(avd_manager, "AvdSafetyError", PermissionError)
+            try:
                 return resolver(
                     avd_name,
                     default_home,
                     registry_path=wb.DATA / "farm_avd_roots.json",
                 )
-        except (ImportError, ValueError, RuntimeError):
-            pass
+            except safety_exc as err:
+                raise PermissionError(str(err)) from err
+            except (ValueError, RuntimeError):
+                pass
         return default_home
 
     def _call_avd_manager(self, func_name: str, *args, status: int = 200, **kwargs) -> bool:
@@ -2309,15 +2401,32 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(raw_allowed, str) or "\x00" in raw_allowed:
                     raise ValueError("allowed_root must be a valid path string.")
                 allowed_root = raw_allowed.strip()
+            imports_root = (wb.DATA / "synthetic_imports").resolve()
             raw_out = body.get("output_dir")
             import_id = f"import_{uuid.uuid4().hex[:12]}"
             output_dir: str | None = None
             if raw_out is not None and str(raw_out).strip():
                 if not isinstance(raw_out, str) or "\x00" in raw_out:
                     raise ValueError("output_dir must be a valid path string.")
-                output_dir = raw_out.strip()
+                cand_out = Path(raw_out.strip())
+                if ".." in cand_out.parts:
+                    raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
+                abs_out = cand_out if cand_out.is_absolute() else (imports_root / cand_out)
+                resolved_out = abs_out.resolve(strict=False)
+                if resolved_out == imports_root or not resolved_out.is_relative_to(imports_root):
+                    raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
+                cur_out = abs_out
+                while True:
+                    if _is_reparse_point(cur_out):
+                        raise ValueError("output_dir must not traverse symlinks.")
+                    if cur_out.resolve(strict=False) == imports_root:
+                        break
+                    if cur_out.parent == cur_out:
+                        break
+                    cur_out = cur_out.parent
+                output_dir = str(resolved_out)
             elif copy_files:
-                output_dir = str((wb.DATA / "synthetic_imports" / import_id).resolve())
+                output_dir = str((imports_root / import_id).resolve())
             target_role = str(body.get("target_role") or "device_a").strip() or "device_a"
             try:
                 dataset = synthetic_core.import_dataset(
@@ -2331,8 +2440,9 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError as err:
                 raise LookupError(str(err)) from err
             manifest_dict = dataset.manifest.to_dict() if dataset.manifest is not None else None
-            imports_root = (wb.DATA / "synthetic_imports").resolve()
             summary_dir = Path(output_dir).resolve() if output_dir else (imports_root / import_id).resolve()
+            if summary_dir == imports_root or not summary_dir.is_relative_to(imports_root):
+                raise ValueError("output_dir must remain strictly beneath synthetic_imports.")
             if summary_dir.parent == imports_root and synthetic_studio.SAFE_IMPORT_ID_RE.fullmatch(summary_dir.name):
                 import_id = summary_dir.name
             summary = synthetic_studio.persist_import_summary(
@@ -2881,6 +2991,7 @@ class Handler(BaseHTTPRequestHandler):
             lease_id = unquote(route.split("/")[4])
             self._json(farm_service.release_lease(lease_id, reason=str(body.get("reason") or "released")))
         elif route == "/api/farm/avds/create":
+            self._require_live("Create disposable AVD")
             avd_home = wb.DATA / "farm-avds"
             name = str(body.get("name") or "").strip()
             system_image = str(body.get("system_image") or "").strip()
@@ -2895,6 +3006,7 @@ class Handler(BaseHTTPRequestHandler):
                 kwargs["cpu_cores"] = int(body["cpu_cores"])
             self._call_avd_manager("create_disposable_avd", name, system_image, avd_home, status=201, **kwargs)
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/start", route):
+            self._require_live("Start disposable AVD")
             avd_name = unquote(route.split("/")[4])
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
                 raise ValueError("Invalid AVD name.")
@@ -2913,48 +3025,55 @@ class Handler(BaseHTTPRequestHandler):
                     allow_missing=True,
                 )
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/stop", route):
+            self._require_live("Stop disposable AVD")
             avd_name = unquote(route.split("/")[4])
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
                 raise ValueError("Invalid AVD name.")
             avd_home = self._resolve_farm_avd_home(avd_name)
-            kwargs = {"avd_home": avd_home, "name": avd_name}
-            if body.get("port") not in (None, ""):
-                kwargs["port"] = int(body["port"])
-            if self._call_avd_manager("stop_avd", **kwargs):
-                farm_service.record_device_event(
-                    avd_name,
-                    "avd_stopped",
-                    summary=f"Stopped AVD '{avd_name}'.",
-                    details={"avd_name": avd_name, "avd_home": str(avd_home), "port": kwargs.get("port")},
-                    allow_missing=True,
-                )
+            requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
+            verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
+            if verified_port is not None:
+                kwargs = {"avd_home": avd_home, "name": avd_name, "port": verified_port}
+                if self._call_avd_manager("stop_avd", **kwargs):
+                    farm_service.record_device_event(
+                        avd_name,
+                        "avd_stopped",
+                        summary=f"Stopped AVD '{avd_name}'.",
+                        details={"avd_name": avd_name, "avd_home": str(avd_home), "port": verified_port},
+                        allow_missing=True,
+                    )
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
+            self._require_live("Manage AVD snapshot")
             avd_name = unquote(route.split("/")[4])
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", avd_name):
                 raise ValueError("Invalid AVD name.")
             action = str(body.get("action") or "save").strip().lower()
+            if action not in {"save", "restore"}:
+                raise ValueError("Unsupported snapshot action. Choose 'save' or 'restore'.")
             snap_name = str(body.get("snapshot_name") or body.get("name") or "").strip()
-            kwargs = {}
-            if body.get("port") not in (None, ""):
-                kwargs["port"] = int(body["port"])
-            if action == "restore":
-                if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
-                    farm_service.record_device_event(
-                        avd_name,
-                        "snapshot_restored",
-                        summary=f"Restored AVD snapshot '{snap_name}' on '{avd_name}'.",
-                        details={"avd_name": avd_name, "snapshot_name": snap_name, "port": kwargs.get("port")},
-                        allow_missing=True,
-                    )
-            else:
-                if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
-                    farm_service.record_device_event(
-                        avd_name,
-                        "snapshot_saved",
-                        summary=f"Saved AVD snapshot '{snap_name}' on '{avd_name}'.",
-                        details={"avd_name": avd_name, "snapshot_name": snap_name, "port": kwargs.get("port")},
-                        allow_missing=True,
-                    )
+            avd_home = self._resolve_farm_avd_home(avd_name)
+            requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
+            verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
+            if verified_port is not None:
+                kwargs = {"port": verified_port, "avd_name": avd_name}
+                if action == "restore":
+                    if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
+                        farm_service.record_device_event(
+                            avd_name,
+                            "snapshot_restored",
+                            summary=f"Restored AVD snapshot '{snap_name}' on '{avd_name}'.",
+                            details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
+                            allow_missing=True,
+                        )
+                else:
+                    if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
+                        farm_service.record_device_event(
+                            avd_name,
+                            "snapshot_saved",
+                            summary=f"Saved AVD snapshot '{snap_name}' on '{avd_name}'.",
+                            details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
+                            allow_missing=True,
+                        )
         else:
             self._json({"error": "Action not found."}, 404)
 

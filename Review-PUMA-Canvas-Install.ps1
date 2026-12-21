@@ -135,7 +135,8 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/journal/hover-peek.js','canvas/ui/journal/lightbox.js',
         'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
         'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html',
-        'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',
+        'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',(@('canvas','ui','home','home.css') -join '/'),
+        'canvas/ui/modules/farm-workspace.js','canvas/ui/farm/farm.css',
         'canvas/puma_canvas/library_service.py','canvas/ui/modules/library-workspace.js','canvas/ui/library/library.css',
         'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }

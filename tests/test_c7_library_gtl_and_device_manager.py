@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -608,7 +609,15 @@ class TestC7HttpEndpoints(_HttpC7TestCase):
         self.assertEqual(len(rr1["warnings"]), 1)
         self.assertIn("Factory Reset Protection", rr1["warnings"][0]["message"])
 
-        # Add an active lease + active scenario run -> blockers, ready_to_reset = False.
+        # Quarantined device cannot be leased (409).
+        with self.assertRaises(farm_service.LeaseConflictError):
+            farm_service.acquire_lease(did, "operator-q")
+        st_ql, q_err, _ = self._req("POST", "/api/farm/leases/acquire", {"device_id": did, "owner": "operator-q"})
+        self.assertEqual(st_ql, 409)
+        self.assertIn("quarantined", q_err["error"])
+
+        # Restore to available so leasing succeeds, then check reset blockers.
+        farm_service.set_operational_state(did, "available", reason="Cable replaced")
         lease = farm_service.acquire_lease(did, "operator-z")
         with wb.transaction() as db:
             db.execute(
@@ -620,17 +629,250 @@ class TestC7HttpEndpoints(_HttpC7TestCase):
                    VALUES ('srun-active-1', 'n1', ?, 1, 'running')""",
                 (did,),
             )
+            db.execute(
+                """INSERT INTO scenario_runs(id, scenario_id, scenario_revision, state, started_at, summary, validation_json)
+                   VALUES ('srun-paused-1', 'scn-1', 1, 'paused', '2026-12-21T10:05:00Z', 'Paused', '{}')"""
+            )
+            db.execute(
+                """INSERT INTO scenario_node_runs(scenario_run_id, node_id, device_id, attempt, state)
+                   VALUES ('srun-paused-1', 'n1', ?, 1, 'paused')""",
+                (did,),
+            )
         st, rr2, _ = self._req("GET", f"/api/farm/devices/{did}/reset-readiness")
         self.assertEqual(st, 200)
         self.assertFalse(rr2["ready_to_reset"])
         self.assertEqual(len(rr2["active_leases"]), 1)
-        self.assertEqual(len(rr2["active_runs"]), 1)
-        self.assertEqual(len(rr2["blockers"]), 2)
+        self.assertEqual(len(rr2["active_runs"]), 2)
+        self.assertEqual({r["state"] for r in rr2["active_runs"]}, {"running", "paused"})
+        self.assertEqual(len(rr2["blockers"]), 3)
 
+        # Server-side reset guard refuses active lease / active or paused run with 409.
+        with self.assertRaises(farm_service.LeaseConflictError):
+            farm_service.reset_device_generation(did, reason="should fail while leased")
         farm_service.release_lease(lease["id"])
+        # Still blocked by running + paused scenario runs.
+        with self.assertRaises(farm_service.LeaseConflictError):
+            farm_service.reset_device_generation(did, reason="should fail while paused")
+        with wb.transaction() as db:
+            db.execute("UPDATE scenario_runs SET state = 'completed' WHERE id = 'srun-active-1'")
+        # Still blocked by paused run alone.
+        st_pr, pr_err, _ = self._req(
+            "POST",
+            f"/api/farm/devices/{did}/reset-generation",
+            {"reason": "blocked by paused run"},
+        )
+        self.assertEqual(st_pr, 409, msg=pr_err)
+        self.assertIn("paused", pr_err["error"])
+        with wb.transaction() as db:
+            db.execute("UPDATE scenario_runs SET state = 'completed' WHERE id = 'srun-paused-1'")
+        farm_service.set_operational_state(did, "quarantined", reason="Re-check summary")
         summary = farm_service.get_summary()
         self.assertEqual(summary["quarantined"], 1)
         self.assertEqual(summary["operational_states"]["quarantined"], 1)
+
+    def test_phase1_security_hardening_regressions(self) -> None:
+        # 1. Capture snippet integrity + root confinement + raw capture 404.
+        outside_dir = Path(tempfile.mkdtemp(prefix="puma-c7-outside-"))
+        try:
+            outside_file = outside_dir / "secret.log"
+            outside_bytes = b"outside secret\n"
+            outside_file.write_bytes(outside_bytes)
+
+            run_dir = wb.DATA / "runs" / "run-sec-1"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            unhashed = run_dir / "unhashed.log"
+            unhashed.write_bytes(b"hello\n")
+            run_body = {
+                "id": "run-sec-1",
+                "run_label": "Sec run",
+                "started": "2026-12-21T10:00:00Z",
+                "case_rows": [],
+                "events": [],
+                "artifacts": [
+                    {"name": "unhashed.log", "kind": "Log", "path": str(unhashed), "size": 6, "sha256": ""},
+                    {
+                        "name": "secret.log",
+                        "kind": "Log",
+                        "path": str(outside_file),
+                        "size": len(outside_bytes),
+                        "sha256": hashlib.sha256(outside_bytes).hexdigest(),
+                    },
+                ],
+            }
+            with wb.transaction() as db:
+                db.execute(
+                    "INSERT INTO runs(id, source, imported, body) VALUES (?, ?, ?, ?)",
+                    ("run-sec-1", str(run_dir), "2026-12-21T10:01:00Z", json.dumps(run_body)),
+                )
+            st_no_sha, _, _ = self._req("GET", "/api/journal/capture-snippet?url=/api/capture/run-sec-1/0")
+            self.assertEqual(st_no_sha, 400)
+            st_escape, _, _ = self._req("GET", "/api/journal/capture-snippet?url=/api/capture/run-sec-1/1")
+            self.assertEqual(st_escape, 403)
+            st_raw_404, _, _ = self._req("GET", "/api/capture/run-sec-1/999")
+            self.assertEqual(st_raw_404, 404)
+
+            # Symlink capture artefact check (only if OS permits symlink creation).
+            sym_path = run_dir / "linked.log"
+            try:
+                sym_path.symlink_to(outside_file)
+                run_body["artifacts"].append({
+                    "name": "linked.log",
+                    "kind": "Log",
+                    "path": str(sym_path),
+                    "size": len(outside_bytes),
+                    "sha256": hashlib.sha256(outside_bytes).hexdigest(),
+                })
+                with wb.transaction() as db:
+                    db.execute("UPDATE runs SET body = ? WHERE id = 'run-sec-1'", (json.dumps(run_body),))
+                st_sym, _, _ = self._req("GET", "/api/journal/capture-snippet?url=/api/capture/run-sec-1/2")
+                self.assertEqual(st_sym, 403)
+            except OSError:
+                pass
+        finally:
+            import shutil
+            shutil.rmtree(outside_dir, ignore_errors=True)
+
+        # 2. _handle() maps sqlite3 locked/busy -> 503 and DatabaseError -> 500 JSON.
+        with mock.patch.object(library_service, "update_ui_state", side_effect=sqlite3.OperationalError("database is locked")):
+            st_503, body_503, _ = self._req("POST", "/api/library/ui-state", {"view_mode": "list"})
+            self.assertEqual(st_503, 503)
+            self.assertIn("busy", body_503["error"].lower())
+        with mock.patch.object(library_service, "update_ui_state", side_effect=sqlite3.DatabaseError("malformed")):
+            st_500, body_500, _ = self._req("POST", "/api/library/ui-state", {"view_mode": "list"})
+            self.assertEqual(st_500, 500)
+            self.assertIn("error", body_500)
+
+        # 3. /api/synthetic/import-dataset confines output_dir strictly under DATA/synthetic_imports.
+        in_dir = Path(self._tmpdir.name) / "imp_in"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        src_csv = in_dir / "rows.csv"
+        src_csv.write_text("sender,recipient,body\na,b,hi\n", encoding="utf-8")
+        bad_out = Path(self._tmpdir.name) / "escape_out"
+        st_bad_out, _, _ = self._req(
+            "POST",
+            "/api/synthetic/import-dataset",
+            {"input_path": str(src_csv), "allowed_root": str(in_dir), "output_dir": str(bad_out), "copy_files": True},
+        )
+        self.assertEqual(st_bad_out, 400)
+        self.assertFalse(bad_out.exists())
+        st_trav_out, _, _ = self._req(
+            "POST",
+            "/api/synthetic/import-dataset",
+            {"input_path": str(src_csv), "allowed_root": str(in_dir), "output_dir": "../escape", "copy_files": True},
+        )
+        self.assertEqual(st_trav_out, 400)
+        good_out = wb.DATA / "synthetic_imports" / "import_abcdef123456"
+        st_good_out, body_good_out, _ = self._req(
+            "POST",
+            "/api/synthetic/import-dataset",
+            {"input_path": str(src_csv), "allowed_root": str(in_dir), "output_dir": str(good_out), "copy_files": True},
+        )
+        self.assertEqual(st_good_out, 200, msg=body_good_out)
+        self.assertTrue(Path(body_good_out["output_dir"]).resolve().is_relative_to((wb.DATA / "synthetic_imports").resolve()))
+
+        # 4. Multi-file upload case-colliding filenames produce distinct files on Windows.
+        b64_a = base64.b64encode(b"sender,recipient,body\na,b,first\n").decode("ascii")
+        b64_b = base64.b64encode(b"sender,recipient,body\na,b,second\n").decode("ascii")
+        st_up, up_res, _ = self._req(
+            "POST",
+            "/api/synthetic/upload-dataset",
+            {
+                "kind": "auto",
+                "files": [
+                    {"filename": "Notes.csv", "content_base64": b64_a},
+                    {"filename": "notes.csv", "content_base64": b64_b},
+                ],
+            },
+        )
+        self.assertEqual(st_up, 201, msg=up_res)
+        src_files = sorted(p.name.casefold() for p in (wb.DATA / "synthetic_imports" / up_res["import_id"] / "source").iterdir())
+        self.assertEqual(len(src_files), 2)
+        self.assertIn("notes.csv", src_files)
+        self.assertIn("notes_2.csv", src_files)
+
+        # 5. Readiness refresh preserves concurrent manual profile edits inside final write txn.
+        dev = farm_service.register_device(
+            {"friendly_name": "Race Pixel", "environment_kind": "physical", "serial": "RACE-01", "availability": "ready"}
+        )
+        did = dev["id"]
+
+        def _concurrent_profile_edit(_serial: str) -> dict:
+            farm_service.update_device_profile(did, {"carrier": "LabTel", "account_note": "Keep this edit"})
+            return {"battery_pct": 77, "charging": True}
+
+        with (
+            mock.patch.object(farm_service, "_probe_battery", side_effect=_concurrent_profile_edit),
+            mock.patch.object(farm_service, "_probe_storage_free_mb", return_value=4096),
+            mock.patch.object(farm_service, "_probe_resolution", return_value="1080x2400"),
+            mock.patch.object(
+                farm_service,
+                "_measure_live_clock_offset",
+                return_value={
+                    "device_time_utc": "2026-12-21T10:00:00Z",
+                    "host_time_utc": "2026-12-21T10:00:00Z",
+                    "clock_offset_ms": 12,
+                    "clock_source": "adb_date",
+                    "clock_measurement_error": "",
+                },
+            ),
+        ):
+            refreshed = farm_service.refresh_device_readiness(did, probe_adb=True)
+        self.assertEqual(refreshed["device"]["profile"]["carrier"], "LabTel")
+        self.assertIn("carrier", refreshed["device"]["profile"]["manual_overrides"])
+        self.assertEqual(refreshed["device"]["details"]["clock_source"], "adb_date")
+        self.assertEqual(refreshed["device"]["battery_pct"], 77)
+
+        # 6. Partial v11 migration idempotency (handset_context_json already present at user_version=10).
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            migrations.apply_migrations(conn)
+            conn.execute("DROP INDEX IF EXISTS handset_check_scope")
+            conn.execute("DROP TRIGGER IF EXISTS handset_check_no_update")
+            conn.execute("DROP TRIGGER IF EXISTS handset_check_no_delete")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 11")
+            conn.execute("PRAGMA user_version = 10")
+            cols_before = {r[1] for r in conn.execute("PRAGMA table_info(step_verifications)").fetchall()}
+            self.assertIn("handset_context_json", cols_before)
+            ver = migrations.apply_migrations(conn)
+            self.assertGreaterEqual(ver, 11)
+        finally:
+            conn.close()
+
+        # 7. Synthetic preview symlink rejection.
+        studio_root = wb.DATA / "synthetic_studio"
+        imp_root = wb.DATA / "synthetic_imports"
+        gen_st, gen_res, _ = synthetic_studio.handle_synthetic_studio_route(
+            "POST",
+            "/api/synthetic-studio/generate",
+            {"config": synthetic_studio.default_studio_config()},
+            output_root=studio_root,
+            imports_root=imp_root,
+        )
+        self.assertEqual(gen_st, 201)
+        bdir = studio_root / gen_res["bundle_id"]
+        ext_html = Path(self._tmpdir.name) / "ext.html"
+        ext_html.write_text("<html>secret</html>", encoding="utf-8")
+        prev_file = bdir / synthetic_studio.PREVIEW_FILENAME
+        prev_file.unlink()
+        try:
+            prev_file.symlink_to(ext_html)
+            ps_st, _, _ = synthetic_studio.handle_synthetic_studio_route(
+                "GET",
+                f"/api/synthetic-studio/preview/{gen_res['bundle_id']}/preview.html",
+                output_root=studio_root,
+                imports_root=imp_root,
+            )
+            self.assertEqual(ps_st, 403)
+        except OSError:
+            pass
+
+        # 8. library_service.update_ui_state atomically preserves unpatched keys.
+        library_service.update_ui_state({"view_mode": "compact", "ready_only": True})
+        st_ui = library_service.update_ui_state({"sort_by": "title_asc"})
+        self.assertEqual(st_ui["view_mode"], "compact")
+        self.assertTrue(st_ui["ready_only"])
+        self.assertEqual(st_ui["sort_by"], "title_asc")
 
 
 if __name__ == "__main__":

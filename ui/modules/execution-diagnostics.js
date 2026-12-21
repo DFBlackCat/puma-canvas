@@ -54,8 +54,11 @@ export function createExecutionDiagnostics({
       containerEl.hidden = true;
       containerEl.innerHTML = "";
       delete containerEl.dataset.activeUrl;
+      delete containerEl.dataset.previewSeq;
       return;
     }
+    const seq = String((Number(containerEl.dataset.previewSeq || 0) || 0) + 1);
+    containerEl.dataset.previewSeq = seq;
     containerEl.dataset.activeUrl = ev.url;
     containerEl.hidden = false;
     const headHtml = `<div class="ic-exec-preview-head"><strong>${esc(ev.label)}</strong>` +
@@ -71,14 +74,17 @@ export function createExecutionDiagnostics({
     containerEl.innerHTML = `${headHtml}<div class="ic-muted">Loading ${esc(ev.label)}…</div>`;
     try {
       const resp = await fetch(ev.url);
+      if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const txt = await resp.text();
+      if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       const pre = document.createElement("pre");
       pre.className = "ic-log-pre ic-exec-preview-pre";
       pre.textContent = txt.length > 40000 ? `${txt.slice(0, 40000)}\n… (truncated; open full tab or download for complete bytes)` : txt;
       containerEl.innerHTML = headHtml;
       containerEl.append(pre);
     } catch (err) {
+      if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       containerEl.innerHTML = `${headHtml}<div class="ic-muted">Unable to load inline preview: ${esc(err.message)}</div>`;
     }
   }
@@ -447,7 +453,7 @@ export function createExecutionDiagnostics({
     }
     menu.hidden = false;
     menu.setAttribute("aria-label", `Actions for ${actionLabel}`);
-    menu.style.cssText = "position:fixed;z-index:9900;min-width:220px;max-width:320px;max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:var(--puma-radius-panel,10px);background:var(--puma-bg-elevated,var(--ic-surface,#1e2127));color:var(--puma-text-primary,var(--ic-ink,#e5e9f0));border:1px solid var(--puma-border-strong,var(--ic-border,#464e5b));box-shadow:var(--puma-shadow-md,0 10px 26px rgba(0,0,0,0.34));font:500 12.5px/1.35 var(--puma-font-sans,system-ui,sans-serif);";
+    menu.style.cssText = "position:fixed;z-index:9900;min-width:min(220px, calc(100vw - 16px));max-width:min(320px, calc(100vw - 16px));max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:var(--puma-radius-panel,10px);background:var(--puma-bg-elevated,var(--ic-surface,#1e2127));color:var(--puma-text-primary,var(--ic-ink,#e5e9f0));border:1px solid var(--puma-border-strong,var(--ic-border,#464e5b));box-shadow:var(--puma-shadow-md,0 10px 26px rgba(0,0,0,0.34));font:500 12.5px/1.35 var(--puma-font-sans,system-ui,sans-serif);";
 
     const actionMap = new Map();
     menu.innerHTML = items.map((item) => {

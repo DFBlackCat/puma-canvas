@@ -469,9 +469,22 @@ class FarmHttpApiTests(FarmTestBase):
             self.assertEqual(status, 501)
             self.assertFalse(body["available"])
 
+        calls: list[tuple[str, tuple, dict]] = []
         fake_mod = types.ModuleType("puma_canvas.avd_manager")
         fake_mod.AvdSafetyError = PermissionError
         fake_mod.AvdError = RuntimeError
+
+        def _fake_resolve_port(name, avd_home, *, port=None):
+            calls.append(("resolve_port", (name, str(avd_home)), {"port": port}))
+            if name.casefold() == "medium_phone_api_35":
+                raise PermissionError("Protected AVD refused.")
+            if name == "not_running":
+                raise RuntimeError("No running disposable instance was found.")
+            if port is not None and int(port) != 5560:
+                raise PermissionError("Port is not owned by this AVD.")
+            return 5560
+
+        fake_mod.resolve_running_disposable_avd_port = _fake_resolve_port
         fake_mod.get_sdk_status = lambda: {
             "sdk": {"found": True, "system_images": [{"id": "system-images;android-35;google_apis;x86_64"}]},
             "host_resources": {},
@@ -480,12 +493,33 @@ class FarmHttpApiTests(FarmTestBase):
         fake_mod.list_all_avds = lambda avd_home=None, include_host=True: {
             "avds": [{"name": "Medium_Phone_API_35", "protected": True, "running": False, "isolated": False}],
         }
-        fake_mod.create_disposable_avd = lambda name, system_image, avd_home, **kw: {"name": name, "system_image": system_image, "created": True}
-        fake_mod.start_avd = lambda name, avd_home, **kw: {"name": name, "started": True}
-        fake_mod.stop_avd = lambda **kw: {"name": kw.get("name"), "stopped": True}
+
+        def _fake_create(name, system_image, avd_home, **kw):
+            calls.append(("create_disposable_avd", (name, system_image), kw))
+            return {"name": name, "system_image": system_image, "created": True}
+
+        def _fake_start(name, avd_home, **kw):
+            calls.append(("start_avd", (name,), kw))
+            return {"name": name, "started": True}
+
+        def _fake_stop(**kw):
+            calls.append(("stop_avd", (), dict(kw)))
+            return {"name": kw.get("name"), "port": kw.get("port"), "stopped": True}
+
+        def _fake_save(snap, **kw):
+            calls.append(("save_snapshot", (snap,), dict(kw)))
+            return {"snapshot": snap, "saved": True, "port": kw.get("port"), "avd_name": kw.get("avd_name")}
+
+        def _fake_load(snap, **kw):
+            calls.append(("load_snapshot", (snap,), dict(kw)))
+            return {"snapshot": snap, "restored": True, "port": kw.get("port"), "avd_name": kw.get("avd_name")}
+
+        fake_mod.create_disposable_avd = _fake_create
+        fake_mod.start_avd = _fake_start
+        fake_mod.stop_avd = _fake_stop
         fake_mod.list_snapshots = lambda **kw: [{"name": "clean"}]
-        fake_mod.save_snapshot = lambda snap, **kw: {"snapshot": snap, "saved": True}
-        fake_mod.load_snapshot = lambda snap, **kw: {"snapshot": snap, "restored": True}
+        fake_mod.save_snapshot = _fake_save
+        fake_mod.load_snapshot = _fake_load
 
         with mock.patch.dict(sys.modules, {"puma_canvas.avd_manager": fake_mod}):
             self.assertEqual(self._request("GET", "/api/farm/avds/sdk")[0], 200)
@@ -501,11 +535,120 @@ class FarmHttpApiTests(FarmTestBase):
             )
             self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/start", {})[0], 200)
             self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/stop", {})[0], 200)
+            stop_call = next(c for c in calls if c[0] == "stop_avd")
+            self.assertEqual(stop_call[2]["name"], "disp_35")
+            self.assertEqual(stop_call[2]["port"], 5560)
+
             self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/snapshot", {"action": "save", "snapshot_name": "s1"})[0], 201)
+            save_call = next(c for c in calls if c[0] == "save_snapshot")
+            self.assertEqual(save_call[2]["avd_name"], "disp_35")
+            self.assertEqual(save_call[2]["port"], 5560)
+
             st_snaps, snaps_body = self._request("GET", "/api/farm/avds/disp_35/snapshots")
             self.assertEqual(st_snaps, 200)
             self.assertEqual(snaps_body["snapshots"][0]["name"], "clean")
+
             self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/snapshot", {"action": "restore", "snapshot_name": "s1"})[0], 200)
+            load_call = next(c for c in calls if c[0] == "load_snapshot")
+            self.assertEqual(load_call[2]["avd_name"], "disp_35")
+            self.assertEqual(load_call[2]["port"], 5560)
+
+            # Invalid snapshot action -> 400 and no mutation call.
+            calls.clear()
+            for bad_action in ("delete", "wipe", "bogus"):
+                st_bad, _ = self._request("POST", "/api/farm/avds/disp_35/snapshot", {"action": bad_action, "snapshot_name": "s1"})
+                self.assertEqual(st_bad, 400, msg=bad_action)
+            self.assertEqual(calls, [])
+
+            # Protected AVD refused with 403 and no mutation call.
+            for path, payload in (
+                ("/api/farm/avds/Medium_Phone_API_35/stop", {}),
+                ("/api/farm/avds/Medium_Phone_API_35/snapshot", {"action": "save", "snapshot_name": "s1"}),
+                ("/api/farm/avds/Medium_Phone_API_35/snapshot", {"action": "restore", "snapshot_name": "s1"}),
+            ):
+                st_prot, _ = self._request("POST", path, payload)
+                self.assertEqual(st_prot, 403, msg=path)
+            self.assertFalse(any(c[0] in {"stop_avd", "save_snapshot", "load_snapshot"} for c in calls))
+
+            # Unrunning / wrong-port AVDs refused without defaulting to 5556.
+            calls.clear()
+            self.assertEqual(self._request("POST", "/api/farm/avds/not_running/stop", {})[0], 400)
+            self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/stop", {"port": 5556})[0], 403)
+            self.assertEqual(self._request("POST", "/api/farm/avds/disp_35/snapshot", {"action": "save", "snapshot_name": "s1", "port": 5556})[0], 403)
+            self.assertFalse(any(c[0] in {"stop_avd", "save_snapshot", "load_snapshot"} for c in calls))
+
+            # Demo / preview mode refuses all mutating AVD routes with 403.
+            calls.clear()
+            prev_preview = self.httpd.preview
+            self.httpd.preview = True
+            try:
+                for path, payload in (
+                    ("/api/farm/avds/create", {"name": "disp_35", "system_image": "system-images;android-35;google_apis;x86_64"}),
+                    ("/api/farm/avds/disp_35/start", {}),
+                    ("/api/farm/avds/disp_35/stop", {}),
+                    ("/api/farm/avds/disp_35/snapshot", {"action": "save", "snapshot_name": "s1"}),
+                ):
+                    st_prev, _ = self._request("POST", path, payload)
+                    self.assertEqual(st_prev, 403, msg=path)
+            finally:
+                self.httpd.preview = prev_preview
+            self.assertEqual(calls, [])
+
+    def test_avd_manager_port_ownership_and_protected_stop(self) -> None:
+        from puma_canvas import avd_manager as am
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host_dir = root / "host_avds"
+            farm_dir = root / "farm_avds"
+            host_dir.mkdir(parents=True)
+            farm_dir.mkdir(parents=True)
+
+            # Protected AVD always refused.
+            with self.assertRaises(am.AvdSafetyError):
+                am.resolve_running_disposable_avd_port("Medium_Phone_API_35", farm_dir, host_avd_home=host_dir)
+            with self.assertRaises(am.AvdSafetyError):
+                am.stop_avd(name="Medium_Phone_API_35", avd_home=farm_dir, host_avd_home=host_dir)
+
+            # Unmanaged AVD missing marker refused.
+            avd_dir = farm_dir / "disp_test.avd"
+            avd_dir.mkdir(parents=True)
+            (farm_dir / "disp_test.ini").write_text("target=android-35\n", encoding="utf-8")
+            with self.assertRaises(am.AvdSafetyError):
+                am.resolve_running_disposable_avd_port("disp_test", farm_dir, host_avd_home=host_dir)
+
+            (avd_dir / am.FARM_MARKER_FILENAME).write_text("{}", encoding="utf-8")
+            # No live PID file -> AvdError.
+            with self.assertRaises(am.AvdError):
+                am.resolve_running_disposable_avd_port("disp_test", farm_dir, host_avd_home=host_dir)
+
+            def _write_pid(port: int, pid: int, name: str = "disp_test") -> None:
+                (avd_dir / f"puma_emulator_{port}.pid.json").write_text(
+                    json.dumps({
+                        "name": name,
+                        "port": port,
+                        "serial": f"emulator-{port}",
+                        "pid": pid,
+                        "avd_home": str(farm_dir.resolve()),
+                    }),
+                    encoding="utf-8",
+                )
+
+            _write_pid(5560, 1234)
+            with mock.patch.object(am, "_pid_is_alive", side_effect=lambda p: p in {1234, 5678}):
+                self.assertEqual(
+                    am.resolve_running_disposable_avd_port("disp_test", farm_dir, host_avd_home=host_dir),
+                    5560,
+                )
+                with self.assertRaises(am.AvdSafetyError):
+                    am.resolve_running_disposable_avd_port("disp_test", farm_dir, port=5556, host_avd_home=host_dir)
+                _write_pid(5562, 5678)
+                with self.assertRaises(am.AvdError):
+                    am.resolve_running_disposable_avd_port("disp_test", farm_dir, host_avd_home=host_dir)
+                self.assertEqual(
+                    am.resolve_running_disposable_avd_port("disp_test", farm_dir, port=5562, host_avd_home=host_dir),
+                    5562,
+                )
 
 
 if __name__ == "__main__":

@@ -698,6 +698,12 @@ function restoreSnapshot(rawJson) {
   void refreshNextCompat();
 }
 
+function isRunActiveOrDispatching() {
+  if (typeof dispatchState !== "undefined" && dispatchState?.pending) return true;
+  const st = String(state.activeRun?.state || "").toLowerCase();
+  return ["running", "cancelling", "paused", "starting", "dispatching", "queued"].includes(st);
+}
+
 function isMatchingRunOverlayActive() {
   return Boolean(state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun));
 }
@@ -2178,13 +2184,13 @@ function autoArrange() {
   renderCanvas();
 }
 
-async function saveCurrentScenario() {
+async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
   const button = $("#save-btn");
   if (button.disabled) return;
   const scenario = state.scenario;
   const srun = state.activeRun;
-  const runInProgress = Boolean(srun && ["running", "cancelling"].includes(String(srun.state || "").toLowerCase()));
-  if (runInProgress && (!srun.scenario_id || srun.scenario_id === scenario.id)) {
+  const activeRunState = isRunActiveOrDispatching();
+  if (!allowDuringDispatch && activeRunState && (!srun?.scenario_id || srun.scenario_id === scenario.id)) {
     toast("Run in progress — changes held locally so the active run is not interrupted.");
     return null;
   }
@@ -2365,69 +2371,79 @@ async function jumpToCanvasStep(payload = {}) {
   }
 
   const targetScenarioId = String(scenarioId || srun?.scenario_id || entry?.scenario_id || "").trim();
-  if (targetScenarioId && targetScenarioId !== state.scenario?.id) {
-    if (isScenarioDirty() && !confirmUnsavedScenarioChanges()) {
-      toast("Save or discard changes before opening another scenario.");
-      return false;
-    }
-    try {
-      const scn = await api("scenarios/" + encodeURIComponent(targetScenarioId));
-      if (scn && scn.id) applyLoadedScenario(scn);
-    } catch (err) {
-      toast(err.message || "Could not open target scenario.", true);
-      return false;
-    }
-  }
-
-  if (srun && (!state.scenario?.id || !srun.scenario_id || srun.scenario_id === state.scenario.id)) {
-    state.activeRun = srun;
-    state.activeRunId = srun.id;
-    state.lastRunId = srun.id;
-    const isActive = ["running", "cancelling"].includes(String(srun.state || "").toLowerCase());
-    if ($("#run-btn")) $("#run-btn").hidden = isActive;
-    if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
-    if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
-    syncJournalChrome();
-    if (isActive) startRunPolling();
-  }
-
-  const nodes = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes : [];
-  let targetNode = null;
-  if (cleanStepId) {
-    const bpPrefix = cleanStepId.includes("::") ? cleanStepId.split("::")[0] : "";
-    targetNode = nodes.find((n) => n.id === cleanStepId)
-      || (bpPrefix ? nodes.find((n) => n.id === bpPrefix) : null)
-      || nodes.find((n) => Array.isArray(n.blueprint?.steps) && n.blueprint.steps.some((st) => st.id === cleanStepId))
-      || null;
-  }
-
-  if (targetNode) {
-    state.selectedNodes = new Set([targetNode.id]);
-    state.selectedEdgeId = "";
-    renderCanvas();
-    requestAnimationFrame(() => {
-      revealEditedNode?.(targetNode.id);
-      if (planProjectionActive?.()) {
-        const card = document.querySelector(
-          `#plan-projection-content [data-timeline-node-id="${CSS.escape(targetNode.id)}"], #plan-projection-content [data-projection-node="${CSS.escape(targetNode.id)}"]`,
-        );
-        card?.scrollIntoView?.({ block: "center", inline: "center", behavior: "smooth" });
+  const finishJump = async () => {
+    if (targetScenarioId && targetScenarioId !== state.scenario?.id) {
+      try {
+        const scn = await api("scenarios/" + encodeURIComponent(targetScenarioId));
+        if (scn && scn.id) applyLoadedScenario(scn);
+      } catch (err) {
+        toast(err.message || "Could not open target scenario.", true);
+        return false;
       }
-      if (srun && state.activeRun?.id === srun.id) {
-        openExecNodePopover?.(targetNode.id);
-      }
+    }
+
+    if (srun && (!state.scenario?.id || !srun.scenario_id || srun.scenario_id === state.scenario.id)) {
+      state.activeRun = srun;
+      state.activeRunId = srun.id;
+      state.lastRunId = srun.id;
+      const isActive = ["running", "cancelling"].includes(String(srun.state || "").toLowerCase());
+      if ($("#run-btn")) $("#run-btn").hidden = isActive;
+      if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
+      if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
+      syncJournalChrome();
+      if (isActive) startRunPolling();
+    }
+
+    const nodes = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes : [];
+    let targetNode = null;
+    if (cleanStepId) {
+      const bpPrefix = cleanStepId.includes("::") ? cleanStepId.split("::")[0] : "";
+      targetNode = nodes.find((n) => n.id === cleanStepId)
+        || (bpPrefix ? nodes.find((n) => n.id === bpPrefix) : null)
+        || nodes.find((n) => Array.isArray(n.blueprint?.steps) && n.blueprint.steps.some((st) => st.id === cleanStepId))
+        || null;
+    }
+
+    if (targetNode) {
+      state.selectedNodes = new Set([targetNode.id]);
+      state.selectedEdgeId = "";
+      renderCanvas();
+      requestAnimationFrame(() => {
+        revealEditedNode?.(targetNode.id);
+        if (planProjectionActive?.()) {
+          const card = document.querySelector(
+            `#plan-projection-content [data-timeline-node-id="${CSS.escape(targetNode.id)}"], #plan-projection-content [data-projection-node="${CSS.escape(targetNode.id)}"]`,
+          );
+          card?.scrollIntoView?.({ block: "center", inline: "center", behavior: "smooth" });
+        }
+        if (srun && state.activeRun?.id === srun.id) {
+          openExecNodePopover?.(targetNode.id);
+        }
+      });
+      return true;
+    }
+    if (srun) {
+      renderCanvas();
+      return true;
+    }
+    if (cleanStepId) {
+      toast("Opened Canvas. Target step was not found in the current scenario.");
+    }
+    return true;
+  };
+
+  if (targetScenarioId && targetScenarioId !== state.scenario?.id && isScenarioDirty()) {
+    return new Promise((resolve) => {
+      confirmUnsavedScenarioChanges(
+        () => { void finishJump().then(resolve); },
+        () => {
+          toast("Save or discard changes before opening another scenario.");
+          resolve(false);
+        },
+      );
     });
-    return true;
   }
-
-  if (srun) {
-    renderCanvas();
-    return true;
-  }
-  if (cleanStepId) {
-    toast("Opened Canvas. Target step was not found in the current scenario.");
-  }
-  return true;
+  return finishJump();
 }
 
 const journalWorkspace = createJournalWorkspace({
@@ -2551,7 +2567,10 @@ async function launchScenarioFromLibrary({ scenarioId, revision, deviceId, targe
     }
     await runScenario();
   };
-  const needsSwitch = scenarioId && state.scenario?.id !== scenarioId;
+  const needsSwitch = scenarioId && (
+    state.scenario?.id !== scenarioId
+    || (Boolean(revision) && Number(state.scenario?.revision) !== Number(revision))
+  );
   if (needsSwitch && isScenarioDirty()) {
     confirmUnsavedScenarioChanges(proceed);
     return;
@@ -2660,10 +2679,14 @@ const syntheticDrawer = createSyntheticDrawer({
       if (Array.isArray(list)) state.savedScenarios = list;
       renderLoadChoices();
     } catch { /* ignore refresh failure */ }
-    if (result?.scenario && (!isScenarioDirty() || confirmUnsavedScenarioChanges())) {
-      applyLoadedScenario(result.scenario);
+    if (result?.scenario) {
+      const openImported = () => {
+        applyLoadedScenario(result.scenario);
+        toast?.(`Opened generated scenario "${result?.scenario?.name || "Generated Scenario"}" in Canvas.`);
+      };
+      if (!isScenarioDirty()) openImported();
+      else confirmUnsavedScenarioChanges(openImported);
     }
-    toast?.(`Opened generated scenario "${result?.scenario?.name || "Generated Scenario"}" in Canvas.`);
   },
 });
 
@@ -3118,14 +3141,17 @@ function buildGlobalPaletteItems(rawQuery) {
     search: `${s.name || ""} ${s.id || ""} scenario`.toLowerCase(),
     run: async () => {
       openWorkspaceMode("build");
-      if (state.scenario?.id !== s.id) {
-        if (isScenarioDirty() && !confirmUnsavedScenarioChanges()) return;
+      const doOpen = async () => {
         try {
           const loaded = await api("scenarios/" + encodeURIComponent(s.id));
           if (loaded?.id) applyLoadedScenario(loaded);
         } catch (err) {
           toast(err.message || "Could not load scenario.", true);
         }
+      };
+      if (state.scenario?.id !== s.id) {
+        if (isScenarioDirty()) confirmUnsavedScenarioChanges(() => void doOpen());
+        else await doOpen();
       }
     },
   }));
@@ -3160,7 +3186,8 @@ function buildGlobalPaletteItems(rawQuery) {
       search: "new blank scenario reset canvas",
       run: () => {
         openWorkspaceMode("build");
-        if (!isScenarioDirty() || confirmUnsavedScenarioChanges()) resetToBlankScenario();
+        if (!isScenarioDirty()) resetToBlankScenario();
+        else confirmUnsavedScenarioChanges(() => resetToBlankScenario());
       },
     },
   ];
@@ -3349,7 +3376,7 @@ function setupEvents() {
 
   // Delegated context menu on executed steps across Canvas, Step stack, and Phone lanes
   $("#canvas-viewport")?.addEventListener("contextmenu", (e) => {
-    if (!state.activeRun || !state.activeRun.nodes || typeof openExecStepContextMenu !== "function") return;
+    if (!isMatchingRunOverlayActive() || !state.activeRun?.nodes || typeof openExecStepContextMenu !== "function") return;
     const card = e.target.closest?.(
       "[data-inspect-exec-node], .ic-node[data-node-id], .ic-projection-card[data-proj-step-id], .ic-projection-card[data-projection-node]",
     );
@@ -3450,6 +3477,10 @@ function setupEvents() {
         return;
       }
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open) return;
+      if (isRunActiveOrDispatching() && (!state.activeRun?.scenario_id || state.activeRun.scenario_id === state.scenario?.id)) {
+        toast("Run in progress — changes held locally so the active run is not interrupted.");
+        return;
+      }
       if (!$("#node-card")?.hidden && isNodeCardDirty()) {
         const form = $("#node-config-form");
         if (form) {

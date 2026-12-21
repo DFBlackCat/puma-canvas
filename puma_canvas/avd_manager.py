@@ -1303,28 +1303,117 @@ def start_avd(
     }
 
 
+_PID_FILE_RE = re.compile(r"^puma_emulator_(\d+)\.pid\.json$")
+
+
+def resolve_running_disposable_avd_port(
+    name: str,
+    avd_home: str | Path,
+    *,
+    port: int | None = None,
+    host_avd_home: str | Path | None = None,
+) -> int:
+    """Resolve and verify the console port owned by a running disposable Farm AVD.
+
+    Refuses protected host AVDs, non-isolated directories, unmanaged AVDs lacking
+    the Farm marker, missing/stale PID records, ambiguous multi-instance targets,
+    and explicitly supplied ports not owned by the named disposable AVD.
+    """
+    safe_name = assert_disposable_avd_target(name, action="emulator port lookup", disposable=True)
+    farm_dir = _ensure_isolated_avd_home(avd_home, host_avd_home=host_avd_home)
+    avd_dir = _resolve_contained_child(farm_dir, f"{safe_name}.avd")
+    if not avd_dir.is_dir() or _is_reparse_point(avd_dir):
+        raise AvdSafetyError(f"Disposable AVD directory for '{safe_name}' is unavailable or unsafe.")
+    if not (avd_dir / FARM_MARKER_FILENAME).is_file():
+        raise AvdSafetyError(
+            f"Refusing operation on AVD '{safe_name}' because '{FARM_MARKER_FILENAME}' is missing."
+        )
+
+    live_ports: dict[int, int] = {}
+    for cand in sorted(avd_dir.glob("puma_emulator_*.pid.json")):
+        match = _PID_FILE_RE.fullmatch(cand.name)
+        if not match or _is_reparse_point(cand) or not cand.is_file():
+            continue
+        file_port = int(match.group(1))
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        rec_name = str(data.get("name") or "").strip()
+        rec_home_raw = str(data.get("avd_home") or "").strip()
+        if rec_name.casefold() != safe_name.casefold() or not rec_home_raw:
+            continue
+        if Path(rec_home_raw).expanduser().resolve(strict=False) != farm_dir:
+            continue
+        try:
+            rec_port = validate_emulator_port(data.get("port"))
+            rec_pid = int(data.get("pid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if rec_port != file_port:
+            continue
+        rec_serial = str(data.get("serial") or "").strip()
+        if rec_serial and rec_serial != f"emulator-{rec_port}":
+            continue
+        if rec_pid > 0 and _pid_is_alive(rec_pid):
+            live_ports[rec_port] = rec_pid
+
+    if port is not None:
+        requested = validate_emulator_port(port)
+        if requested not in live_ports:
+            raise AvdSafetyError(
+                f"Refusing operation on port {requested}: it is not owned by running disposable AVD '{safe_name}'."
+            )
+        return requested
+
+    if not live_ports:
+        raise AvdError(f"No running disposable instance was found for AVD '{safe_name}'.")
+    if len(live_ports) > 1:
+        ports_text = ", ".join(str(p) for p in sorted(live_ports))
+        raise AvdError(
+            f"Multiple running instances were found for AVD '{safe_name}' (ports {ports_text}); "
+            "specify an explicit port."
+        )
+    return next(iter(live_ports))
+
+
 def stop_avd(
-    port: int = DEFAULT_EMULATOR_PORT,
+    port: int | None = None,
     *,
     timeout_s: float = 30.0,
     pid: int | None = None,
     sdk_root: str | Path | None = None,
     avd_home: str | Path | None = None,
     name: str | None = None,
+    host_avd_home: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Stop a running emulator cleanly via ``adb emu kill`` and wait for exit."""
-    valid_port = validate_emulator_port(port)
-    serial = f"emulator-{valid_port}"
-    sdk_path = _resolve_sdk_path(sdk_root)
-    _, adb_path, _ = _tool_paths(sdk_path)
-
+    """Stop a verified running disposable emulator cleanly via ``adb emu kill`` and wait for exit."""
     pid_file: Path | None = None
     tracked_pid = pid
-    if avd_home is not None and name:
-        safe_name = _validate_avd_name(name)
-        farm_dir = Path(avd_home).expanduser().resolve(strict=False)
-        cand = farm_dir / f"{safe_name}.avd" / f"puma_emulator_{valid_port}.pid.json"
-        if cand.is_file():
+    if name:
+        safe_name = assert_disposable_avd_target(name, action="stop", disposable=True)
+        if avd_home is None:
+            raise AvdSafetyError("An isolated avd_home is required to verify ownership before stopping an AVD.")
+        farm_dir = _ensure_isolated_avd_home(avd_home, host_avd_home=host_avd_home)
+        if port is None:
+            valid_port = resolve_running_disposable_avd_port(
+                safe_name,
+                farm_dir,
+                host_avd_home=host_avd_home,
+            )
+        else:
+            valid_port = validate_emulator_port(port)
+        cand = _resolve_contained_child(farm_dir, f"{safe_name}.avd") / f"puma_emulator_{valid_port}.pid.json"
+        if tracked_pid is None:
+            valid_port = resolve_running_disposable_avd_port(
+                safe_name,
+                farm_dir,
+                port=valid_port,
+                host_avd_home=host_avd_home,
+            )
+        if cand.is_file() and not _is_reparse_point(cand):
             pid_file = cand
             if tracked_pid is None:
                 try:
@@ -1333,6 +1422,13 @@ def stop_avd(
                         tracked_pid = int(data["pid"])
                 except (OSError, ValueError, json.JSONDecodeError):
                     pass
+    else:
+        if port is None:
+            raise ValueError("Specify an explicit emulator port or disposable AVD name and avd_home.")
+        valid_port = validate_emulator_port(port)
+    serial = f"emulator-{valid_port}"
+    sdk_path = _resolve_sdk_path(sdk_root)
+    _, adb_path, _ = _tool_paths(sdk_path)
 
     kill_output = ""
     kill_sent = False
@@ -1951,6 +2047,7 @@ __all__ = [
     "parse_snapshot_list",
     "recommended_max_concurrent_avds",
     "resolve_farm_avd_home",
+    "resolve_running_disposable_avd_port",
     "save_snapshot",
     "start_avd",
     "stop_avd",

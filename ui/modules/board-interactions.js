@@ -833,7 +833,7 @@ export function bindBoardInteractions({
     if (e.target.closest("input, textarea, select, [contenteditable='true']")) return;
     const nodeEl = e.target.closest(".ic-node[data-node-id]");
     if (!nodeEl) return;
-    if (state.activeRun?.nodes) {
+    if (isMatchingRunOverlayActive() && state.activeRun?.nodes) {
       const nid = nodeEl.dataset.nodeId || "";
       const hasExecEntry = Boolean(
         nid && (

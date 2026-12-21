@@ -2118,14 +2118,33 @@ def handle_synthetic_studio_route(
             bdir = _resolve_bundle_dir(root, bundle_id)
             if not bdir.is_dir():
                 return 404, {"error": f"Synthetic studio bundle {bundle_id!r} not found."}, "application/json"
+            bdir_res = bdir.resolve()
             if kind == "preview.html":
                 target = bdir / PREVIEW_FILENAME
             else:
-                mf = json.loads((bdir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+                mf_path = bdir / MANIFEST_FILENAME
+                if mf_path.is_symlink():
+                    return 403, {"error": "Manifest path must not be a symlink."}, "application/json"
+                if not mf_path.is_file():
+                    return 404, {"error": "Synthetic studio manifest missing."}, "application/json"
+                mf_res = mf_path.resolve()
+                if not mf_res.is_relative_to(bdir_res):
+                    return 403, {"error": "Manifest path escapes bundle directory."}, "application/json"
+                mf = json.loads(mf_res.read_text(encoding="utf-8"))
                 target = bdir / case_brief_html_relative_path(int(mf["seed"]))
-            if not target.is_file():
+            if target.is_symlink():
+                return 403, {"error": "Preview path must not be a symlink."}, "application/json"
+            cur = target.parent
+            while cur != bdir and cur != cur.parent:
+                if cur.is_symlink():
+                    return 403, {"error": "Preview path must not traverse symlinks."}, "application/json"
+                cur = cur.parent
+            target_res = target.resolve()
+            if not target_res.is_relative_to(bdir_res):
+                return 403, {"error": "Preview path escapes bundle directory."}, "application/json"
+            if not target_res.is_file():
                 return 404, {"error": f"Preview file {kind!r} missing."}, "application/json"
-            return 200, target.read_bytes(), "text/html; charset=utf-8"
+            return 200, target_res.read_bytes(), "text/html; charset=utf-8"
 
         if upper_method == "POST" and clean_route == "/api/synthetic-studio/validate":
             strict = payload.get("strict_safety", True)
