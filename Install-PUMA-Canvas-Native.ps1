@@ -356,6 +356,7 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/ui/journal/inspector.js','canvas/ui/journal/shortcuts.js','canvas/ui/journal/quick-record.js',
         'canvas/ui/modules/app-colors.js','canvas/ui/modules/plan-sequence.js','canvas/ui/help.html',
         'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',
+        'canvas/puma_canvas/library_service.py','canvas/ui/modules/library-workspace.js','canvas/ui/library/library.css',
         'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {

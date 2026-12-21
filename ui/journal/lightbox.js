@@ -401,7 +401,10 @@ async function callApi(api, route, body) {
 function syncThemeFromWorkspace(el) {
   if (!el || typeof document === "undefined") return;
   const ws = document.getElementById("journal-workspace");
-  const theme = ws?.getAttribute("data-journal-theme") || "";
+  const docTheme = document.documentElement?.getAttribute("data-theme") || "";
+  const theme = (docTheme === "dark" || docTheme === "light")
+    ? docTheme
+    : (ws?.getAttribute("data-journal-theme") || "");
   if (theme) el.setAttribute("data-journal-theme", theme);
   else el.removeAttribute("data-journal-theme");
 }

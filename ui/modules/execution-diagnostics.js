@@ -589,9 +589,11 @@ export function createExecutionDiagnostics({
     const isIssueStep = runNode.state === "failed" || runNode.state === "inconclusive";
     const hasExplicitGtlField = Object.prototype.hasOwnProperty.call(runNode, "gtl_log");
     const rawGtlStr = typeof runNode.gtl_log === "string" ? runNode.gtl_log.trim() : "";
+    const execStageRaw = String(diag.execution_stage || legacyDiag.execution_stage || "");
     const showGtlFallbackNote = isIssueStep && (
-      (hasExplicitGtlField && (!rawGtlStr || /stopped before|pre[- ]driver/i.test(rawGtlStr)))
-      || /stopped before (?:the )?(?:driver )?start|pre[- ]driver/i.test(String(diag.headline || runNode.outcome || runNode.error || ""))
+      (hasExplicitGtlField && (!rawGtlStr || /stopped before|pre[_\s-]?driver/i.test(rawGtlStr)))
+      || /pre[_\s-]?driver|pre_activity_not_started/i.test(execStageRaw)
+      || /stopped before (?:the )?(?:driver )?start|pre[_\s-]?driver/i.test(String(diag.headline || runNode.outcome || runNode.error || legacyDiag.reconciliation_reason || ""))
     );
     const gtlFallbackNoteHtml = showGtlFallbackNote
       ? `<div class="ic-exec-gtl-note" role="note" style="margin-top:6px;padding:6px 8px;border-radius:var(--puma-radius-xs,5px);border:1px solid var(--ic-warn-border,var(--puma-warn-border));background:var(--ic-warn-tint,var(--puma-warn-pill-bg));color:var(--ic-warn-ink,var(--puma-warn));font-size:11.5px;line-height:1.35;">GTL log is empty or stopped before the driver started. Select View failure &amp; logs to inspect the saved results.json diagnostic details.</div>`

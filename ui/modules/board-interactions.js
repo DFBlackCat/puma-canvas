@@ -833,6 +833,16 @@ export function bindBoardInteractions({
     if (e.target.closest("input, textarea, select, [contenteditable='true']")) return;
     const nodeEl = e.target.closest(".ic-node[data-node-id]");
     if (!nodeEl) return;
+    if (state.activeRun?.nodes) {
+      const nid = nodeEl.dataset.nodeId || "";
+      const hasExecEntry = Boolean(
+        nid && (
+          Object.prototype.hasOwnProperty.call(state.activeRun.nodes, nid)
+          || Object.keys(state.activeRun.nodes).some((k) => k.startsWith(`${nid}__`))
+        ),
+      );
+      if (hasExecEntry) return;
+    }
     e.preventDefault();
     e.stopPropagation();
     openNodeContextMenu(nodeEl.dataset.nodeId, e.clientX, e.clientY, nodeEl);

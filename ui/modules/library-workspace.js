@@ -775,6 +775,9 @@ export function createLibraryWorkspace({
     ls.confirmDeleteKey = "";
     ls.detailLoading = true;
     ls.detailError = "";
+    const cached = ls.itemMap.get(itemKey);
+    ls.noteDraft = String(cached?.notes || "");
+    ls.tagsDraft = Array.isArray(cached?.tags) ? cached.tags.join(", ") : "";
     if (recordHistory) pushHistory({ tab: ls.tab, collectionId: ls.collectionId, itemKey });
     render();
     try {

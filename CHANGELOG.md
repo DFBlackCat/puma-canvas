@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.8.0-beta.7 — 2026-12-21
+
+Major usability release introducing the Steam-style **Library** and **Datasets & Packs** workspace, **Device Manager** operational states and guided **Reset Readiness**, inline **GTL** log viewing inside **Journal**, and direct failure-to-Journal navigation from **Build**.
+
+### Library & Datasets & Packs
+- **Steam-style Library workspace (`puma_canvas/library_service.py`, `ui/modules/library-workspace.js`, `ui/library/library.css`):** Unified shelf view for saved scenarios, reusable blueprints, and test datasets with inline SVG geometric capsule artwork, smart collections, custom manual collection CRUD, Grid/Compact/List layouts, search, persistent notes and tags, and a device compatibility matrix showing live `Ready`, `Quarantined`, and `Maintenance` states.
+- **Guided Launch scenario modal:** Explicit **Physical phone**, **Virtual phone**, and **Dry-run simulation** target selector, disabling quarantined or maintenance devices with plain-English reasons and supporting optional dataset pack attachment.
+- **Preset-first test-data generation & uploads (`puma_canvas/synthetic_studio.py`):** Added **Datasets & Packs** with **Two-person chat**, **Web & media pack**, and **Quick smoke pack** presets, Small/Medium/Large sizes, collapsed **Reproducibility & advanced** settings, instant inline preview with copyable `Seed #...` badge, `Download .zip` (verified `application/zip` with `synthetic_ground_truth_manifest.json`), `Copy folder path`, and file-upload import clearly labelled **User-supplied** alongside **Generated** packs.
+- **Instant cached notes hydration:** Hydrated item notes and tags immediately from the local cache when opening a Library detail view before background refresh completes.
+
+### Build, Canvas Failure UX & Inline GTL Logs
+- **Clearer halted runs & failure-to-Journal jumps (`ui/modules/run-overlay.js`, `ui/modules/execution-diagnostics.js`):** Halted or review-needed runs display **Stopped · review required** with an amber dot, inline stop reason, and direct **View failure & logs** buttons on the overlay, step popover, and right-click context menu.
+- **Fixed execution step right-click routing (`ui/modules/board-interactions.js`):** Prevented the Canvas authoring `contextmenu` handler from swallowing right-clicks with `stopPropagation()` when an execution overlay covers a step card, allowing `#exec-step-ctx-menu` (`View failure & logs`, `View step status`, `Open in Journal`, `Copy diagnostic summary`) to open reliably above the bottom switcher bar.
+- **Inline GTL viewer & 0-byte fallback (`server.py`, `journal_store.py`, `ui/journal/inspector.js`, `ui/journal/lightbox.js`):** Added `/api/journal/capture-snippet` and `.gtl` preview support so non-empty GTL logs render inline in both Inspector and Lightbox (`GTL log` badge, **Wrap**, **Copy**), while 0-byte pre-driver logs display a plain-English reason and structured `results.json` diagnostics inline.
+
+### Device Manager & Navigation Shell
+- **Renamed workspace & calm Home launchpad (`ui/modules/home-launchpad.js`, `ui/canvas.html`, `ui/modules/farm-workspace.js`):** Completed the transition from Farm to **Device Manager**, added the 4-card **Home** launchpad, standardised the bottom switcher order to **`Home | Library | Build | Journal | Device Manager`**, and moved dataset creation out of Device Manager into **Library → Datasets & Packs**.
+- **Operational states & guided Reset Readiness (`puma_canvas/farm_service.py`):** Added persistent `available`, `quarantined`, and `maintenance` states with audit-diff history and live Library compatibility propagation, plus `/api/farm/devices/<id>/reset-readiness` blocking resets on active leases or running scenarios and warning about recorded accounts (Factory Reset Protection).
+- **Packaging & version alignment:** Updated `VERSION` (`0.8.0-beta.7`), `pyproject.toml` (`0.8.0b7`), and runtime allowlists across `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1` to include `library_service.py`, `library-workspace.js`, and `library.css`.
+
+## 0.8.0-beta.6 — 2026-12-21
+
+Reliability and polish release adding ADB refresh coalescing, faster device bundles, Journal verdict/overlap/inspector/peek/`WHERE` improvements, context-menu bottom-bar clamping, and Windows emulator RAM headroom checks.
+
+## 0.8.0-beta.5 — 2026-12-21
+
+Walkthrough refinement release delivering unified design tokens, the **Home** launchpad, persistent device profiles with field-level audit logs and live operations views, Journal usability improvements, and updated packaging pins.
+
+## 0.8.0-beta.4 — 2026-12-20
+
+Consolidation release bringing together provenance dimensions, environment epochs, `synthetic_core`, disposable provisioning, persistent Appium, the controlled browser harness, isolated live-lab subprocess iterations, MediaStore canonical paths, and synthetic export attribution.
+
 ## 0.8.0-beta.3 — 2026-12-20
 
 Ecosystem integration release merging `0.7.0-beta.4` Journal correctness and 100k-row scalability with **PUMA Farm** compatibility adapters, diagnostics, **Synthetic Studio**, and controlled disposable provisioning.

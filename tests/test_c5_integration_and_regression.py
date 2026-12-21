@@ -264,15 +264,14 @@ class ServerRouteIntegrationTests(Cycle5IntegrationBase):
         )
         self.assertEqual(st_missing, 404)
 
-    def test_primary_workspaces_remain_strictly_three(self) -> None:
+    def test_workspace_switcher_order_and_no_synthetic_tab(self) -> None:
         html_text = (REPO_ROOT / "ui" / "canvas.html").read_text(encoding="utf-8")
-        tabs = re.findall(r'data-workspace-tab="([^"]+)"', html_text)
-        if tabs:
-            self.assertEqual(tabs, ["build", "journal", "farm"])
-        else:
-            for name in ("Build", "Journal", "Farm"):
-                self.assertIn(name, html_text)
-            self.assertNotIn("data-workspace-tab=\"synthetic\"", html_text.lower())
+        modes = re.findall(r'data-workspace-mode="([^"]+)"', html_text)
+        self.assertEqual(modes, ["home", "library", "build", "journal", "farm"])
+        for name in ("Home", "Library", "Build", "Journal", "Device Manager"):
+            self.assertIn(name, html_text)
+        self.assertNotIn('data-workspace-tab="synthetic"', html_text.lower())
+        self.assertNotIn('data-workspace-mode="synthetic"', html_text.lower())
 
 
 class ScenarioEngineIntegrationTests(Cycle5IntegrationBase):
