@@ -164,8 +164,8 @@ export const MIN_COL_WIDTHS = {
   app: 96,
   activity: 196,
   run_step: 112,
-  state: 136,
-  execution: 136,
+  state: 158,
+  execution: 158,
   relations: 80,
   evidence: 72,
   review: 156,
@@ -200,16 +200,16 @@ const DEFAULT_COL_WIDTHS_BY_DENSITY = {
   },
   compact: {
     chk: 32,
-    id: 78,
+    id: 112,
     ts: 112,
     timestamp: 112,
-    phone: 152,
-    device: 152,
-    app: 108,
+    phone: 172,
+    device: 172,
+    app: 136,
     activity: 220,
     run_step: 132,
-    state: 142,
-    execution: 142,
+    state: 178,
+    execution: 178,
     relations: 84,
     evidence: 80,
     review: 176,
@@ -219,16 +219,16 @@ const DEFAULT_COL_WIDTHS_BY_DENSITY = {
   },
   detailed: {
     chk: 32,
-    id: 78,
+    id: 112,
     ts: 112,
     timestamp: 112,
-    phone: 152,
-    device: 152,
-    app: 108,
+    phone: 172,
+    device: 172,
+    app: 136,
     activity: 220,
     run_step: 132,
-    state: 142,
-    execution: 142,
+    state: 178,
+    execution: 178,
     relations: 84,
     evidence: 84,
     review: 176,
@@ -238,16 +238,16 @@ const DEFAULT_COL_WIDTHS_BY_DENSITY = {
   },
   technical: {
     chk: 32,
-    id: 78,
+    id: 112,
     ts: 112,
     timestamp: 112,
-    phone: 152,
-    device: 152,
-    app: 104,
+    phone: 172,
+    device: 172,
+    app: 136,
     activity: 210,
     run_step: 132,
-    state: 142,
-    execution: 142,
+    state: 178,
+    execution: 178,
     relations: 84,
     evidence: 80,
     review: 176,
@@ -808,7 +808,10 @@ export function renderGrid({
     ? columnOrder
     : (Array.isArray(ctx?.columnOrder) ? ctx.columnOrder : undefined);
   const effectiveColumnWidths = columnWidths !== undefined ? columnWidths : ctx?.columnWidths;
-  const visibleCols = applyColumnOrder(rawCols, effectiveColumnOrder);
+  const orderedCols = applyColumnOrder(rawCols, effectiveColumnOrder);
+  const visibleCols = orderedCols.some((c) => c && c.id === "chk")
+    ? orderedCols
+    : [{ id: "chk", label: "" }, ...orderedCols];
   const dataCols = visibleCols.filter((c) => c.id !== "chk");
 
   if (loading && !rows.length) {

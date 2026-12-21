@@ -4608,7 +4608,7 @@ export function createJournalWorkspace({
     menu.hidden = false;
     menu.setAttribute("aria-label", `Actions for ${displayId(entry)}`);
     menu.dataset.journalTheme = resolveEffectiveTheme();
-    menu.style.cssText = "position:fixed;z-index:9900;min-width:236px;max-width:340px;padding:6px;border-radius:10px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-border-strong,#435066);box-shadow:0 16px 40px rgba(0,0,0,0.36);font:500 12.5px/1.35 var(--ov-font-sans,system-ui,sans-serif);";
+    menu.style.cssText = "position:fixed;z-index:9900;min-width:236px;max-width:340px;max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:10px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-border-strong,#435066);box-shadow:0 16px 40px rgba(0,0,0,0.36);font:500 12.5px/1.35 var(--ov-font-sans,system-ui,sans-serif);";
 
     const actionMap = new Map();
     menu.innerHTML = items.map((item) => {
@@ -4668,10 +4668,12 @@ export function createJournalWorkspace({
 
     const vw = globalThis.innerWidth || 1366;
     const vh = globalThis.innerHeight || 768;
+    const bottomClearance = 48; // 38px #workspace-switcher-bar + 10px margin
+    const maxMenuH = Math.max(120, vh - 56);
     const mw = menu.offsetWidth || 260;
-    const mh = menu.offsetHeight || 280;
+    const mh = Math.min(menu.offsetHeight || 280, maxMenuH);
     const left = Math.max(8, Math.min(vw - mw - 8, event.clientX));
-    const top = Math.max(8, Math.min(vh - mh - 8, event.clientY));
+    const top = Math.max(8, Math.min(vh - mh - bottomClearance, event.clientY));
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
 

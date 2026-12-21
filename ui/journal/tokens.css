@@ -2010,7 +2010,7 @@ dialog.ov-modal * {
 .ov-device-cell {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   max-width: 100%;
   min-width: 0;
 }
@@ -4317,6 +4317,16 @@ dialog.ov-modal textarea {
   color: var(--ov-bad);
   white-space: nowrap;
 }
+.ov-grid-table td.is-state .ov-pill,
+.ov-grid-table td.is-execution .ov-pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 18px;
+  vertical-align: middle;
+}
 .ov-grid-table td.is-review,
 .ov-grid-table td.is-verdict {
   padding-inline: 6px;
@@ -4786,6 +4796,8 @@ dialog.ov-modal textarea {
   z-index: 9600;
   min-width: 220px;
   max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: var(--ov-radius-panel);
   border: 1px solid var(--ov-border-strong);
