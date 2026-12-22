@@ -1,0 +1,54 @@
+# PUMA Canvas documentation
+
+This index maps the documentation estate for PUMA Canvas `0.8.0-beta.7` by topic type. Each topic serves as the single source of truth for its subject.
+
+## Getting started and user guides
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [README](../README.md) | Overview | Complete product overview, capability inventory, platform matrix, screenshots, and architecture diagram |
+| [Getting started](../GETTING_STARTED.md) | Task | Windows x64 prerequisites, installation, Demo mode, and first scenario run, review, and export |
+| [User guide](../USER_GUIDE.md) | Task hub | Navigation across Home, Library, Build, Journal, and Device Manager, linking to deep topic guides |
+| [Installation and configuration](installation-and-configuration.md) | Task and reference | Online and offline installation, all PowerShell scripts, `server.py` flags, ports, data directories, and all 25 environment variables |
+| [Native Windows installation](CANVAS_NATIVE_INSTALL.md) | Task | Archive digest checks, `-ReviewOnly` dry run, air-gapped setup, side-by-side upgrades, and receipt-verified rollback |
+| [Scenario authoring](scenario-authoring.md) | Task and concept | Build workspace (`Canvas`, `Step stack`, `Phone lanes`), Magic Variables, edge conditions, phone roles, location picker, file chains, and portable plans |
+| [Execution and recovery](execution-and-recovery.md) | Task and concept | Execution modes, locking, persistent Appium, monitoring, interruption handling, Phase-1 recovery, manual checkpoints, and reading interrupted runs |
+| [Device management](device-management.md) | Task and concept | Device Manager, persistent biographies, operational states, Reset Readiness, identity reconciliation, Appium pool, AVDs, and disposable synthetic provisioning |
+| [PUMA Journal](journal.md) | Task and reference | Clean Sheet, Detailed, and Technical views, `WHERE` query language, Quick Record, Session Recorder, inline GTL viewer, dual clocks, and exports |
+| [Library and Datasets & Packs](library.md) | Task and concept | Shelves, smart and custom collections, notes and tags, guided launch, Synthetic Studio presets, seeds, and user-supplied dataset imports |
+| [Blueprint development](blueprint-development.md) | Task and reference | Strict JSON-subset YAML structure, all 12 built-in blueprints, conditional seeding, portability, `PUMABP1:` sharing, campaign contracts, and version diffs |
+
+## Reference and troubleshooting
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [Feature reference](feature-reference.md) | Reference | Complete capability inventory with status labels, CLI subcommands (`puma-canvas`, `synthetic_core`, `profile_preservation`), keyboard shortcuts, theme matrix, audio cues, and Settings tabs |
+| [Application compatibility](application-compatibility.md) | Reference | Complete 23-application / 252-action register for NFI PUMA `7.1.0`, seven-state honesty matrix, nine diagnostic categories, runtime adapters, Integration Hub, and upstream tracking |
+| [Troubleshooting](../TROUBLESHOOTING.md) | Troubleshooting | Symptom-based error index covering installation, startup, ADB/Appium, execution holds, locale and version drift, Journal, exports, and offline mode |
+| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and documented `0.8.0-beta.7` defects |
+| [Strict bench Windows eligibility](WINDOWS-NORMAL-ELIGIBILITY.md) | Reference | Optional strict reviewed Windows bench profile procedure, observation tools, and authenticated cleanup reconciliation boundary |
+
+## Architecture, development, and governance
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [Technical architecture](technical-architecture.md) | Concept and reference | Component and execution diagrams, Python module map (122 modules), frontend architecture (65 JS files), SQLite `v13` schema, HTTP API surface, ledger, provenance, and security boundaries |
+| [Development and contribution](development-and-contribution.md) | Task | Local development setup, test suites, archive packaging, receipt auditing, documentation checks, and upstream NFI PUMA boundary |
+| [Contributing](../CONTRIBUTING.md) | Policy | Scope rules, asset and privacy hygiene, documentation requirement, and pull-request checks |
+| [Release notes](release-notes.md) | Release | Current `0.8.0-beta.7` summary, tagged release history, release-stage rules, and schema migration notes |
+| [Changelog](../CHANGELOG.md) | Release | Chronological version-by-version change record |
+| [Roadmap](roadmap.md) | Planning | Distinct record of released, experimental, partial or gated, and unimplemented capabilities |
+| [Security policy](../SECURITY.md) | Policy | Loopback trust model, containment safeguards, upstream `pumapy==7.1.0` advisory reachability, and private reporting |
+| [Code of conduct](../CODE_OF_CONDUCT.md) | Policy | Expected behaviour and enforcement |
+| [Third-party notices](../THIRD_PARTY_NOTICES.md) | Legal | `EUPL-1.2` licensing, Leaflet `1.9.4`, 24 `CC0-1.0` audio cues, original icons, 33 locked wheels, and IANA timezone data |
+| [Repository agent guidance](../AGENTS.md) | Policy | Permanent documentation maintenance policy, technical writing rules, and verification commands |
+
+## Preserved research notes and upstream artefacts
+
+The following files remain at fixed paths referenced by the installer and receipt checker:
+
+- [`docs/puma_app_capabilities.json`](puma_app_capabilities.json): Machine-readable capability register generated from pinned NFI PUMA `7.1.0`.
+- [`docs/research_notes/android_brightness_gamma_mapping.md`](research_notes/android_brightness_gamma_mapping.md): Technical note on Android 15 raw `screen_brightness` integers (`0–255`) versus Settings slider percentage gamma mapping.
+- [`docs/upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md`](upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md): Candidate upstream findings against NFI PUMA `7.1.0`.
+- [`docs/upstream_contributions/nfi_puma_android15_settings_search_bar.patch`](upstream_contributions/nfi_puma_android15_settings_search_bar.patch): Minimal patch candidate for Android 15 Settings search bar selector.
+- [`docs/upstream_contributions/nfi_puma_snapchat_send_to_case.patch`](upstream_contributions/nfi_puma_snapchat_send_to_case.patch): Minimal patch candidate for Snapchat `Send To` case sensitivity.

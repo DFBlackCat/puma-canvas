@@ -1,75 +1,162 @@
 # Troubleshooting
 
-Find quick fixes for common installation, startup, connection, and runtime issues in **PUMA Canvas `0.6.0-beta.2`**.
+This guide uses a symptom-first format to diagnose and resolve installation, startup, device connection, execution, compatibility, Journal, and export issues in PUMA Canvas `0.8.0-beta.7`.
 
----
+## Installation errors
 
-## 1. Installation errors
+### Python `3.12` check fails during installation
 
-### `Installer command failed` during Python check (`py -3.12`)
-- **Cause:** 64-bit CPython `3.12` is missing, or the Windows Python Launcher (`py`) cannot find it.
-- **Fix:** Install official 64-bit Python `3.12` from `python.org` with the `py` launcher enabled, then confirm in PowerShell:
+- **Message:** `Cannot start Windows x64 CPython 3.12 with this Python input.` or `Installer command failed with exit code ...`
+- **Explanation:** 64-bit CPython `3.12` is not installed, or the Windows Python Launcher (`py`) cannot locate it.
+- **Response:** Install official 64-bit Python `3.12` with the `py` launcher enabled, or pass `-PythonExe <path>` to `Install-PUMA-Canvas-Native.ps1`. Confirm in PowerShell:
+
   ```powershell
   py -3.12 -c "import platform, struct, sys; assert platform.system()=='Windows' and platform.machine().upper()=='AMD64' and struct.calcsize('P')==8 and sys.version_info[:2]==(3,12)"
   ```
 
-### `The supplied PUMA source ... does not match the verified NFI PUMA 7.1.0 release pin`
-- **Cause:** The `-PumaBundle` file or `-Online` clone does not resolve tag `7.1.0` to commit `2692ddc896c624d12ea8f8c877948992375cb877` and tree `8336f526e5e216a666745e0f697bad457e2009ef`.
-- **Fix:** Rebuild the Git bundle from a clean upstream NFI PUMA clone at tag `7.1.0`, or re-run the installer with `-Online`.
+### NFI PUMA `7.1.0` pin mismatch
 
-### `Choose a new installation directory`
-- **Cause:** `Install-PUMA-Canvas-Native.ps1` always installs into a fresh empty folder so earlier builds and histories stay untouched.
-- **Fix:** Supply a destination path that does not exist yet (for example, `Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta062'`).
+- **Message:** `The supplied PUMA source (...) does not match the verified NFI PUMA 7.1.0 release pin`
+- **Explanation:** The supplied `-PumaBundle` or `-Online` clone does not resolve tag `7.1.0` to commit `2692ddc896c624d12ea8f8c877948992375cb877` and tree `8336f526e5e216a666745e0f697bad457e2009ef`, or the clone uses Git alternates.
+- **Response:** Rebuild a complete, non-shallow Git bundle from upstream `NetherlandsForensicInstitute/puma` at tag `7.1.0`, or re-run `Install-PUMA-Canvas-Native.ps1` with `-Online`.
 
----
+### Destination directory already exists
 
-## 2. Startup and mode errors
+- **Message:** `Choose a new installation directory (already exists: ...)`
+- **Explanation:** `Install-PUMA-Canvas-Native.ps1` installs only into a new empty directory so previous builds and databases remain isolated.
+- **Response:** Provide a destination path that does not exist yet (for example `Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-beta.7'`).
 
-### Live ADB discovery or **Run** returns `HTTP 403`
-- **Cause:** Canvas is running in **Demo mode** (`Start-PUMA-Canvas-Demo.ps1`), which disables device access.
-- **Fix:** Start **Normal mode** with `Start-PUMA-Canvas.ps1 -Port 0` to connect Android handsets.
+### Source manifest or archive digest mismatch
 
-### `Choose an empty data directory` or profile pin mismatch
-- **Cause:** `-DataDir` points to an earlier build's database or a non-empty folder.
-- **Fix:** Point `-DataDir` to a fresh empty folder for the new build. Your older build and its data directory stay intact so you can open them side by side.
+- **Message:** `Canvas archive SHA-256 mismatch` or `Source manifest SHA-256 mismatch`
+- **Explanation:** The archive, `.manifest.json`, or separately retained SHA-256 digest does not match.
+- **Response:** Stop the installation, re-download the archive and paired manifest from a trusted source, verify both digests, and re-run with `-ReviewOnly` before installing.
 
-### Local port already in use (`WinError 10048`)
-- **Cause:** Another process is already listening on that port.
-- **Fix:** Re-run the launcher with `-Port 0` so Windows picks an open loopback port, then open the printed URL.
+## Startup and mode errors
 
----
+### Live ADB discovery, APK install, provisioning, or Run returns `HTTP 403`
 
-## 3. Phone connection and execution issues
+- **Message:** `HTTP 403` on `/api/discover`, `/api/farm/devices/*/install-apk`, `/api/farm/devices/*/populate/*`, or execution routes.
+- **Explanation:** PUMA Canvas is running in **Demo** mode (`Start-PUMA-Canvas-Demo.ps1` or `--preview`), which isolates synthetic fixtures and blocks all live device operations server-side.
+- **Response:** Stop the Demo server and launch **Normal** mode with `Start-PUMA-Canvas.ps1 -Port 0`.
+
+### Local port already in use
+
+- **Message:** `WinError 10048` or occupied fixed-port refusal.
+- **Explanation:** Another process is already bound to port `8642` (Normal) or `8643` (Demo). On Windows, `allow_reuse_address` is disabled to prevent silent port shadowing.
+- **Response:** Pass `-Port 0` to the launcher so Windows assigns an open loopback port, then open the printed `http://127.0.0.1:<port>/` address.
+
+### Profile directory mismatch or non-empty data folder
+
+- **Message:** `Demonstration mode must use an isolated data directory, not native-data` or profile pin refusal.
+- **Explanation:** Demo mode cannot target `native-data`, and Normal mode profiles carry mode-specific markers (`.canvas-native-profile.json`).
+- **Response:** Supply a separate empty directory with `-DataDir` for the target build and mode.
+
+### Normal mode refused on an `offline_v1` build
+
+- **Message:** `Canvas v1 is offline only. Use Start-PUMA-Canvas-Demo.ps1.`
+- **Explanation:** Builds whose `VERSION` contains no `-beta.` or `-rc.` suffix resolve to release stage `offline_v1`, which disables live Android execution.
+- **Response:** Run `Start-PUMA-Canvas-Demo.ps1 -Port 0` or install a `public_beta` (`-beta.N`) release.
+
+## Device connection and execution issues
 
 ### `ADB was not found on PATH`
-- **Cause:** `adb.exe` (Android SDK Platform-Tools) is missing from Windows `PATH`.
-- **Fix:** Install Android SDK Platform-Tools, add the `platform-tools` folder to `PATH`, open a fresh terminal, restart Canvas, and confirm `adb devices` shows `device`.
 
-### `No online Appium session` or ADB device shows `offline` / `unauthorized`
-- **Fix:**
-  1. Accept the USB debugging prompt on the phone and confirm `adb devices` shows `device`.
-  2. Start Appium on loopback:
+- **Explanation:** `adb.exe` from Android SDK Platform-Tools is missing from `PATH`.
+- **Response:** Install Android SDK Platform-Tools, add `platform-tools` to `PATH`, open a new PowerShell window, restart Canvas, and confirm `adb devices` lists the handset as `device`.
+
+### `No online Appium session` or device shows `offline` / `unauthorized`
+
+- **Explanation:** The handset has not authorised USB debugging, or Appium is not listening on loopback `127.0.0.1:4723`.
+- **Response:**
+  1. Unlock the handset, accept the USB debugging prompt, and verify `adb devices` reports `device`.
+  2. Start Appium on loopback (or use **Device Manager** > **Live operations** > **Appium & connections**):
+
      ```powershell
      appium --address 127.0.0.1 --port 4723
      ```
-  3. Click **Run** (Quick Run rescans connected phones automatically) or **Phones → Find connected phones**.
 
-### Teardown notice after an interrupted run
-- **Standard Quick Run:** A normal action failure no longer locks your phone. If Appium ever fails to close cleanly, Canvas shows a plain-English notice pointing straight to the action so you can check the phone is idle and continue.
-- **Strict bench profile (`-ReviewedBenchProfileSha256`):** Strict profiles keep pause-until-reviewed behaviour active; clear after checking the handset via **Phone checked — clear hold** in **Phones**.
+  3. Select **Refresh** in **Device Manager** or **Run** in **Build**.
+
+### Pending identity reconciliation blocks auto-matching
+
+- **Explanation:** Discovery found an endpoint whose serial or properties could match multiple saved device profiles (`device_reconciliations`).
+- **Response:** Open **Phones** in the top bar or **Device Manager**, review the pending reconciliation banner, and explicitly link the endpoint to the existing profile or register it as a new device.
+
+### Device unavailable in the Library launch modal
+
+- **Explanation:** The device is set to **Quarantine** or **Maintenance** in **Device Manager**, or holds an active lease (**Reserved**).
+- **Response:** Open **Device Manager**, inspect the operational state reason or active leases under **Live operations** > **Appium & connections**, and return the device to **Available** once cleared.
+
+### Teardown notice or quarantine hold after an interrupted run
+
+- **Explanation:** Appium did not close cleanly during a prior attempt.
+- **Response:**
+  - **Quick Run:** Verify the handset screen is idle, then open **Settings** > **Runtime & about** > **Strict bench cleanup checks** and select **Mark phone idle & clear check**.
+  - **Strict reviewed bench profile:** Complete the interactive cleanup review documented in [Strict bench Windows eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md). Do not edit or delete quarantine markers manually.
 
 ### `Unknown state, cannot recover` on an app screen
-- **Cause:** The app opened on a screen outside PUMA's modelled `StateGraph` (for example, a profile page).
-- **Fix:** Quick Run automatically performs one logged restart of that app in Phase 1 before the action begins (`app_restarted_pre_activity`). If you are running a strict bench profile, tap Back to the app's main screen before starting the step.
 
-### Google Maps `Bicycling mode` fails on a UK English (`en-GB`) phone
-- **Cause:** Upstream NFI PUMA `7.1.0` looks for `"Bicycling mode"`, while `en-GB` Google Maps labels the tab `"Cycling mode"` (tracked upstream in [PR #362](https://github.com/NetherlandsForensicInstitute/puma/pull/362)).
-- **Fix:** Set the handset language to **English (United States)** or skip the cycling-directions step until NFI merges PR `#362` and Canvas updates its pin.
+- **Explanation:** The app opened on a screen outside NFI PUMA `7.1.0`'s modelled `StateGraph` (for example, a profile page or unexpected onboarding sheet).
+- **Response:** Inspect the attached nine-category `compatibility_diagnostic` inside **Journal** (**View failure & logs**). In Quick Run, Canvas performs one logged pre-activity restart (`app_restarted_pre_activity`). On strict bench profiles, return the app to its modelled home screen manually before running the step.
 
-### App version differs from PUMA's pin
-- **Cause:** The installed app version on your phone differs from NFI PUMA `7.1.0`'s pin.
-- **Fix:** Tick the one-time confirmation in **Review run** to continue with the installed version (Canvas records the actual version in **Journal** and exports). When you update an app or OS while connected, confirm the update date when prompted in **Phones**.
+## Application version and locale quirks
 
-### Export fails with `HTTP 400`
-- **Cause:** No runs or phones were selected before clicking export.
-- **Fix:** Select at least one entry, phone, or run inside **Journal → Export**.
+### Google Maps `Bicycling mode` fails on UK English (`en-GB`) handsets
+
+- **Explanation:** Pinned NFI PUMA `7.1.0` matches `"Bicycling mode"`, whereas `en-GB` Google Maps labels the tab `"Cycling mode"` (tracked upstream at [NetherlandsForensicInstitute/puma#362](https://github.com/NetherlandsForensicInstitute/puma/pull/362)).
+- **Response:** Switch the handset language to **English (United States)** or omit cycling-direction steps until Canvas updates to a PUMA release containing the upstream fix.
+
+### Google Maps `home_state` fails on `26.49.00`
+
+- **Explanation:** Pinned NFI PUMA `7.1.0` expects `google_maps` `26.47.00`; version `26.49.00` replaces `@content-desc="Search here"` with rotating prompts.
+- **Response:** Install the pinned version if reproducible automation is required, or record the version drift in **Device Manager** and review failed steps in **Journal**.
+
+### App-version drift prompt appears in Review run
+
+- **Explanation:** The installed app version differs from NFI PUMA `7.1.0`'s pin.
+- **Response:** Acknowledge the one-time prompt in **Review run** to proceed with the installed version. Canvas records the actual installed version in **Journal** and exports.
+
+### `Reset Readiness` blocks advancing a device generation
+
+- **Explanation:** One or more active leases or running scenarios reference the device.
+- **Response:** Stop active runs, release leases in **Device Manager** > **Live operations** > **Appium & connections**, review any Factory Reset Protection warnings for recorded accounts, and re-run **Start fresh generation…**.
+
+## Journal, maps, and export errors
+
+### Empty `.gtl` log displays diagnostic text instead of log lines
+
+- **Explanation:** Execution stopped before the PUMA driver initialised, so the `.gtl` file is 0 bytes.
+- **Response:** Read the inline `results.json` diagnostic rendered directly beneath the notice in the **Journal** Inspector or Lightbox, and check ADB/Appium connectivity.
+
+### `WHERE` filter reports a syntax error
+
+- **Explanation:** `journal_query.py` rejected malformed filter syntax before querying SQLite.
+- **Response:** Select **Restore last valid filter**, verify field names and quoted values, or choose one of the eight built-in presets.
+
+### Map tiles show an offline grid in the location picker
+
+- **Explanation:** `PUMA_MAP_OFFLINE=1` is active (the default set by all PowerShell launchers), or no `PUMA_MAP_TILE_URL` is configured.
+- **Response:** Enter coordinates directly or use the offline grid. Configure `PUMA_MAP_OFFLINE=0`, `PUMA_MAP_TILE_URL`, and `PUMA_GEOCODER_URL` only on a workstation permitted to contact external map providers.
+
+### Export returns `HTTP 400` or Excel truncates a long cell
+
+- **Explanation:** `HTTP 400` occurs when no rows, runs, or phones are selected for export (`run_ids: []`). Excel cells exceeding 32,767 characters are truncated by `.xlsx` format limits.
+- **Response:** Select at least one entry, phone, or run before exporting. Read the `Overview` sheet truncation disclosure and consult `activities.csv` or `activities.jsonl` for full untruncated text.
+
+### `check_package.py` returns exit code `2` or `3`
+
+- **Explanation:** Exit `2` indicates a hash mismatch, duplicate JSON key, unsafe path, or unreadable archive; exit `3` indicates one or more required bundle members (`manifest.json`, `activities.jsonl`, `activities.csv`, `execution-report.xlsx`, `OPEN-FIRST.html`, `SHA256SUMS.txt`) are missing.
+- **Response:** Re-export the bundle cleanly without modifying archive contents and confirm no disk-full or antivirus interruption occurred.
+
+## Virtual device (AVD) issues
+
+### AVD launch blocked on Windows memory headroom
+
+- **Explanation:** `avd_manager.py` checks available host RAM (`_MemoryStatusEx`) before booting an emulator.
+- **Response:** Close unused applications or other running emulators and retry from **Device Manager** > **Virtual phones**.
+
+### Destructive action refused on `Medium_Phone_API_35`
+
+- **Explanation:** `Medium_Phone_API_35` is listed in `PROTECTED_AVD_NAMES` inside `puma_canvas/avd_manager.py`.
+- **Response:** Create a new disposable AVD from **Device Manager** > **Virtual phones** rather than modifying or deleting the protected AVD.

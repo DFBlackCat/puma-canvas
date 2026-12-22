@@ -1,22 +1,27 @@
 name: Bug report
-description: Report a problem in PUMA Canvas (Build or Journal).
+description: Report a defect in PUMA Canvas (Home, Library, Build, Journal, or Device Manager).
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve PUMA Canvas! Please omit handset serials, private LAN IPs, real credentials, and personal data.
+        Omit handset serials, IMEIs, private LAN IP addresses, credentials, personal paths, and real case data.
   - type: dropdown
     id: area
     attributes:
       label: Area
       options:
+        - Home launchpad
+        - Library / Collections / Operations
+        - Library — Datasets & Packs (Synthetic Studio)
         - Build — Canvas
         - Build — Phone Lanes / Step Stack
-        - Build — Phones, accounts, or Quick Run
+        - Build — Phones, roles, or Quick Run
         - PUMA Journal / Evidence viewer
-        - Exports (CSV, XLSX, HTML, JSON-LD, ZIP)
+        - Device Manager / Virtual phones (AVDs)
+        - Exports (CSV, XLSX, JSONL, JSON, HTML, JSON-LD, ZIP, .pumax)
         - Installer or startup
+        - Documentation / Help
         - Other
     validations:
       required: true
@@ -24,7 +29,7 @@ body:
     id: version
     attributes:
       label: Canvas version
-      placeholder: e.g. 0.6.0-beta.2
+      placeholder: e.g. 0.8.0-beta.7
     validations:
       required: true
   - type: dropdown
@@ -32,29 +37,29 @@ body:
     attributes:
       label: Mode
       options:
-        - Normal (physical Android)
-        - Demo (no phone)
+        - Normal (physical or virtual Android)
+        - Demo (isolated synthetic fixtures)
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: OS, Python, and handset (if applicable)
-      placeholder: e.g. Windows 11, Python 3.12, Moto G32 Android 13 (en-GB), App vX.Y.Z
+      placeholder: e.g. Windows 11 x64, Python 3.12, Pixel 9 Android 15 (en-GB), App vX.Y.Z
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
       placeholder: |
         1. Open ...
-        2. Click ...
+        2. Select ...
         3. Observe ...
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected vs actual behaviour
+      label: Expected versus actual behaviour
     validations:
       required: true
   - type: textarea
