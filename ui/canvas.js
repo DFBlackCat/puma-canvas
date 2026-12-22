@@ -1292,21 +1292,22 @@ function setWorkspaceMode(mode) {
     farmMount.hidden = !isFarm;
   }
   const brandMark = $("#masthead-brand-mark");
-  const farmMark = $("#masthead-farm-mark");
-  const homeMark = $("#masthead-home-mark");
-  const libraryMark = $("#masthead-library-mark");
   const brandName = $("#masthead-brand-name");
   if (brandMark) {
-    brandMark.hidden = isFarm || isHome || isLibrary;
-    if (!isFarm && !isHome && !isLibrary) {
-      brandMark.setAttribute("src", isJournal ? "/assets/journal-mark.png" : "/assets/canvas-mark.png");
-      brandMark.setAttribute("width", isJournal ? "1590" : "745");
-      brandMark.setAttribute("height", isJournal ? "666" : "401");
-    }
+    const markMeta = isHome
+      ? { src: "/assets/home-mark.png", w: "1590", h: "665" }
+      : isLibrary
+        ? { src: "/assets/library-mark.png", w: "1590", h: "663" }
+        : isJournal
+          ? { src: "/assets/journal-mark.png", w: "1590", h: "666" }
+          : isFarm
+            ? { src: "/assets/device-manager-mark.png", w: "1590", h: "660" }
+            : { src: "/assets/canvas-mark.png", w: "745", h: "401" };
+    brandMark.hidden = false;
+    brandMark.setAttribute("src", markMeta.src);
+    brandMark.setAttribute("width", markMeta.w);
+    brandMark.setAttribute("height", markMeta.h);
   }
-  if (farmMark) farmMark.toggleAttribute("hidden", !isFarm);
-  if (homeMark) homeMark.toggleAttribute("hidden", !isHome);
-  if (libraryMark) libraryMark.toggleAttribute("hidden", !isLibrary);
   if (brandName) {
     brandName.textContent = isHome
       ? "PUMA Home"

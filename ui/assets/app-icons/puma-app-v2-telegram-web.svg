@@ -1,13 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<circle cx="10.8" cy="10.7" r="9.3" fill="#26A5E4"/>
-<path d="M 15.09 5.77 L 4.51 9.84 Q 3.88 10.1 4.51 10.35 L 7.7 11.36 L 8.79 14.72 Q 8.96 15.14 9.3 14.8 L 10.72 13.41 L 13.16 15.22 Q 13.58 15.51 13.75 14.93 L 15.55 6.27 Q 15.68 5.6 15.09 5.77 Z" fill="#FFFFFF"/>
-<path d="M 7.7 11.36 L 13.87 7.45 L 9.38 12.32 L 8.92 14.59 Z" fill="#C8DAEA"/>
-<path d="M 8.92 14.59 L 9.38 12.32 L 10.72 13.41 L 9.3 14.8 Z" fill="#A9C9DD"/>
-<circle cx="17.8" cy="17.8" r="5.0" fill="#FFFFFF"/>
-<circle cx="17.8" cy="17.8" r="4.05" fill="#0F4C81"/>
-<circle cx="17.8" cy="17.8" r="3.55" stroke="#E0F2FE" stroke-width="0.68"/>
-<ellipse cx="17.8" cy="17.8" rx="1.6" ry="3.55" stroke="#FFFFFF" stroke-width="0.72"/>
-<line x1="14.25" y1="17.8" x2="21.35" y2="17.8" stroke="#FFFFFF" stroke-width="0.72"/>
-<line x1="15.05" y1="15.8" x2="20.55" y2="15.8" stroke="#BAE6FD" stroke-width="0.52"/>
-<line x1="15.05" y1="19.8" x2="20.55" y2="19.8" stroke="#BAE6FD" stroke-width="0.52"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" stroke-linecap="round" stroke-linejoin="round"><clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath><g clip-path="url(#tile)"><rect x="0" y="0" width="32" height="32" rx="0" fill="#1062a6"/><rect x="3" y="5" width="26" height="22" rx="4" fill="#229fe1"/><rect x="3" y="5" width="26" height="5" rx="2" fill="#fff"/><circle cx="7" cy="7.5" r="1" fill="#173054"/><circle cx="11" cy="7.5" r="1" fill="#173054"/><g transform="translate(6 8) scale(.65)"><path d="M5 15L27 5 21 26 15 20 10 24 11 18Z" fill="#fff" stroke="none" stroke-width="2"/><path d="M11 18L21 11 15 20" fill="none" stroke="#89d9fa" stroke-width="1.8"/></g><rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7" fill="none" stroke="#142139" stroke-opacity=".13" stroke-width=".8"/></g></svg>

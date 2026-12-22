@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "size_px": 24,
-  "built_by": "Canvas v2 original familiarity symbols",
-  "notice": "Independent symbols. Exact labels identify actual integrations. No official artwork.",
+  "built_by": "PUMA-App-Icons pack + preserved WhatsApp Business SVG",
+  "notice": "Original unofficial artwork. No vendor artwork or fonts embedded. Third-party names identify corresponding applications. No endorsement implied.",
   "packages": {
     "com.google.android.GoogleCamera": {
       "key": "google_camera",
@@ -10,7 +10,7 @@
       "status": "generic",
       "name": "Google Camera",
       "platform": "android",
-      "sha256_svg": "51186e27e22a6b79ec580ea1223f8f137633afc63a50d2f4f8163c3d09f84b92"
+      "sha256_svg": "519ae8b4e2bbc7cef8f9e575c0d548641c4b42625e57cc6fb85fef1555ea3059"
     },
     "com.android.chrome": {
       "key": "google_chrome",
@@ -18,7 +18,7 @@
       "status": "generic",
       "name": "Google Chrome",
       "platform": "android",
-      "sha256_svg": "7f962eff4c88366d0bbf0555dbd4fa6e6db0c344019d0d67fc6df3f5fceba841"
+      "sha256_svg": "19611a5770c593bc53bc81d9954db06f49c1ba0862defb4ea98b446351c32cbf"
     },
     "com.google.android.apps.maps": {
       "key": "google_maps",
@@ -26,7 +26,7 @@
       "status": "generic",
       "name": "Google Maps",
       "platform": "android",
-      "sha256_svg": "933b5ac3c05aeea6e94bffc6d49560bec20858a9995ff59d420202782fb53367"
+      "sha256_svg": "777b996833a4e5d7915268868e56b8a092b11f1a36d5d65625c41f626a9b2814"
     },
     "com.android.vending": {
       "key": "google_play_store",
@@ -34,7 +34,7 @@
       "status": "generic",
       "name": "Google Play Store",
       "platform": "android",
-      "sha256_svg": "13983e78d7246e46d6530e501897cba0304643eb88ee99fcb8091b4baed4e01d"
+      "sha256_svg": "726b6d1592c8cbd9f22a34fc712459e46e691fc081e594c6d5ea3bb677562c73"
     },
     "net.sourceforge.opencamera": {
       "key": "open_camera",
@@ -42,7 +42,7 @@
       "status": "generic",
       "name": "Open Camera",
       "platform": "android",
-      "sha256_svg": "f8ed23d07362f8b19fdd76b7a9917f9536f06625e5234d8f763f5c84cbe859da"
+      "sha256_svg": "5bee621ea172932697c4aacc459272bd1dc373f9282acfe1c985d59e00952482"
     },
     "com.android.settings": {
       "key": "settings",
@@ -50,7 +50,7 @@
       "status": "generic",
       "name": "Android Settings",
       "platform": "android",
-      "sha256_svg": "4787243358ef49587f7ef7b8228860bdb18848408e8806d94a38906647f7aa7a"
+      "sha256_svg": "21ced5ec7071cc37e83a00e66cb6ca13c28640299384af97764dd43abb8b47a6"
     },
     "com.Slack": {
       "key": "slack",
@@ -58,7 +58,7 @@
       "status": "generic",
       "name": "Slack",
       "platform": "android",
-      "sha256_svg": "10284281b48ec596ff4bfd4893cee3e25ad68a01d76dfae517e40c493e98662c"
+      "sha256_svg": "7f565dd5aa0b2241131795201f31ce4a71395af470b5788e3ca763dd306011c8"
     },
     "com.snapchat.android": {
       "key": "snapchat",
@@ -66,7 +66,7 @@
       "status": "generic",
       "name": "Snapchat",
       "platform": "android",
-      "sha256_svg": "b41daa290dacc73460db88cece876cf6b0be2c5dc030d411d520fc268a59b014"
+      "sha256_svg": "faa87afdd0a3e98d92ff32e392c412487abc71c12f24e633e3d07827041c4fec"
     },
     "org.telegram.messenger": {
       "key": "telegram",
@@ -74,7 +74,7 @@
       "status": "generic",
       "name": "Telegram",
       "platform": "android",
-      "sha256_svg": "88f148b488bc3f73e42db5f7c707a0439d7f0ba4ac32885cdc7a22d95e84a6f2"
+      "sha256_svg": "5fc635fd22627a9fdece20fd48ef082fda68ed57beff5a5d358389da950adaf8"
     },
     "org.telegram.messenger.web": {
       "key": "telegram_web",
@@ -82,7 +82,7 @@
       "status": "generic",
       "name": "Telegram Web",
       "platform": "android",
-      "sha256_svg": "774e6e8651f6f440f2c0d2c89ea005b541050b605d97704158ffd039493fbf21"
+      "sha256_svg": "fd9f31bd7f3bf9b38e20dd61dc47e79062d5ca4f9ae6f90635827cc7cd410f98"
     },
     "ch.swisscows.messenger.teleguardapp": {
       "key": "teleguard",
@@ -90,7 +90,7 @@
       "status": "generic",
       "name": "TeleGuard",
       "platform": "android",
-      "sha256_svg": "2b14fbc280a4d62b5b140b6c9ee38bc7e27fd9c9f39f00e0df2d667f8a7b4acd"
+      "sha256_svg": "26b5edc4884faa42fb4c38c6d781b55df874fe3244a1cdaff06ebe0286ff9179"
     },
     "com.whatsapp": {
       "key": "whatsapp",
@@ -98,7 +98,7 @@
       "status": "generic",
       "name": "WhatsApp",
       "platform": "android",
-      "sha256_svg": "45e1ee49f89838c3003bbb95e820ac2d331b4abf96e588a5f60090e361913645"
+      "sha256_svg": "b01b209eebe5a1f3fdaebfa72431cf440fd4f2db2c0efdd359a2491e565eced4"
     },
     "com.whatsapp.w4b": {
       "key": "whatsapp_business",
@@ -114,7 +114,7 @@
       "status": "generic",
       "name": "App Store",
       "platform": "ios",
-      "sha256_svg": "ef2905d15ce3be9a82d70feb3bdea846f9f01ea0f873c6c9865db66cb7ce2425"
+      "sha256_svg": "bed8ca859499649e5df4828cdc680b5059dda2f0e1db784638f376e82b0e1fa5"
     },
     "com.apple.Maps": {
       "key": "ios_apple_maps",
@@ -122,7 +122,7 @@
       "status": "generic",
       "name": "Apple Maps",
       "platform": "ios",
-      "sha256_svg": "26e479261e897e1dbf5e4f84dce64ec8aafa58bd4bfe55d51bbdd2432eb3bf38"
+      "sha256_svg": "00cdd9353847760a7acb080762f01dd02bfb2a09e94e42b7edc0432c75ab35c1"
     },
     "com.apple.mobilecal": {
       "key": "ios_calendar",
@@ -130,7 +130,7 @@
       "status": "generic",
       "name": "Calendar",
       "platform": "ios",
-      "sha256_svg": "c024a5d4076c79da6e676cc1a91c236de8bb14c70ea3a41c18f62ee1131f11f6"
+      "sha256_svg": "de26f445657a0e7da3fc6e8d131194e83e34506c559094488bc7e341cf5d15d4"
     },
     "com.apple.MobileAddressBook": {
       "key": "ios_contacts",
@@ -138,7 +138,7 @@
       "status": "generic",
       "name": "Contacts",
       "platform": "ios",
-      "sha256_svg": "e9a07cf68d0cfa4eca4fea0697987655112dc770c75390312fa39bfbea0226af"
+      "sha256_svg": "e2e0a0fbb7abcac4a66594debd6e8955bb9bf74d97a85b4d628d296dd37f33de"
     },
     "com.apple.MobileSMS": {
       "key": "ios_messages",
@@ -146,7 +146,7 @@
       "status": "generic",
       "name": "Messages",
       "platform": "ios",
-      "sha256_svg": "07923fe736ebc06fc89b016acfb7706d88d2bdbbeb6f3b5c3d8b2581d1680ca4"
+      "sha256_svg": "9300e60edacb4c56a38548f5895c62d8260063b9df0b7662ef3a6c5bd9c100b9"
     },
     "com.apple.reminders": {
       "key": "ios_reminders",
@@ -154,7 +154,7 @@
       "status": "generic",
       "name": "Reminders",
       "platform": "ios",
-      "sha256_svg": "66a932d6aa4b9eea0a76b23c0b0328c458cbd67066cfcb73b1098c4b547cbdb5"
+      "sha256_svg": "cd6293ef38d64652cf1a0c1340818d936d6428ffaabeb14966be83678b8a5498"
     },
     "com.apple.mobilesafari": {
       "key": "ios_safari",
@@ -162,7 +162,7 @@
       "status": "generic",
       "name": "Safari",
       "platform": "ios",
-      "sha256_svg": "7114732d61207bda16939025d8381daf7b4d732b64777e854f4befa4226db44b"
+      "sha256_svg": "0e8b069ae5cf4b0eb257fd350dd6991d6c7e8276de80b344039f785e534582dd"
     },
     "com.apple.Preferences": {
       "key": "ios_settings",
@@ -170,7 +170,7 @@
       "status": "generic",
       "name": "Settings",
       "platform": "ios",
-      "sha256_svg": "ac909e53421ac015a6c83eedad0b0cc0b41fbbba6b4800d45fa90e8adfa237a2"
+      "sha256_svg": "80a619ef1a7ef13b2a2ae6d49fa15d30283a4aaddc14505a6b4de49086fae4b5"
     },
     "ph.telegra.Telegraph": {
       "key": "ios_telegram",
@@ -178,7 +178,7 @@
       "status": "generic",
       "name": "Telegram",
       "platform": "ios",
-      "sha256_svg": "6af8b602ad4e664cfbbcd9399a1ad56c24a19331bb653a19cdaa372b2eed2fab"
+      "sha256_svg": "5fc635fd22627a9fdece20fd48ef082fda68ed57beff5a5d358389da950adaf8"
     },
     "net.whatsapp.WhatsApp": {
       "key": "ios_whatsapp",
@@ -186,7 +186,7 @@
       "status": "generic",
       "name": "WhatsApp",
       "platform": "ios",
-      "sha256_svg": "45e1ee49f89838c3003bbb95e820ac2d331b4abf96e588a5f60090e361913645"
+      "sha256_svg": "b01b209eebe5a1f3fdaebfa72431cf440fd4f2db2c0efdd359a2491e565eced4"
     }
   }
 }

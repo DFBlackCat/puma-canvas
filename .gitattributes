@@ -1,0 +1,3 @@
+# Preserve exact LF bytes for SHA-256-pinned app icon assets across Windows/POSIX checkouts
+ui/assets/app-icons/*.svg text eol=lf
+ui/assets/app-icons/registry.json text eol=lf

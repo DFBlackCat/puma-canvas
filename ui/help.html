@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PUMA Canvas Help Guide</title>
+  <link rel="icon" type="image/png" href="/assets/mascot.png">
   <style>
     :root {
       color-scheme: light dark;
@@ -182,18 +183,14 @@
       white-space: nowrap;
     }
 
-    .brand-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 26px;
-      height: 26px;
-      border-radius: 7px;
-      background: var(--accent);
-      color: #ffffff;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
+    .brand-logo {
+      display: block;
+      height: 30px;
+      width: auto;
+      max-width: 84px;
+      object-fit: contain;
+      flex: none;
+      image-rendering: auto;
     }
 
     .offline-pill {
@@ -828,7 +825,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand">
-        <span class="brand-badge" aria-hidden="true">PC</span>
+        <img class="brand-logo" src="/assets/canvas-mark.png" alt="" width="745" height="401">
         <span>PUMA Canvas Help Guide</span>
       </div>
       <span class="offline-pill">100% offline · local reference</span>

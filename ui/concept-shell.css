@@ -83,14 +83,16 @@
 }
 .ic-suite-grid-ico { flex:none; color:var(--ic-text-secondary); }
 .ic-masthead .ic-brand-mark { height:36px; width:auto; max-width:112px; object-fit:contain; flex:none; image-rendering:auto; }
-.ic-suite-item-brand { flex-direction:row !important; align-items:center !important; gap:10px !important; }
+.ic-suite-item-brand { flex-direction:row !important; align-items:center !important; justify-content:flex-start !important; gap:10px !important; }
 .ic-suite-item-thumb { height:28px; width:auto; max-width:76px; object-fit:contain; flex:none; image-rendering:auto; }
+.ic-suite-item-brand .ic-suite-item-thumb { width:68px; }
 .ic-suite-item-copy { display:flex; flex-direction:column; align-items:flex-start; gap:1px; min-width:0; }
 .ic-brand-name { font-weight:700; font-size:14px; letter-spacing:-.01em; }
 .ic-suite-caret { font-size:11px; color:var(--ic-text-secondary); margin-inline-start:1px; }
 .ic-masthead .ic-build-label { margin:0; width:auto; font-size:11px; white-space:nowrap; }
 .ic-suite-switcher-pop {
-  top:calc(100% + 6px); bottom:auto; left:0; right:auto; width:min(296px, calc(100vw - 24px));
+  top:calc(100% + 6px); bottom:auto; left:0; right:auto; width:min(336px, calc(100vw - 24px));
+  max-height:calc(100dvh - 72px); overflow-y:auto;
   z-index:70;
 }
 .ic-suite-item {

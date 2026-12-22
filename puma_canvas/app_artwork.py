@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 # Fingerprint of the reviewed private original-symbol pack. Never infer permission from filenames.
-REGISTRY_SHA256 = "9d607614a92fe13ea53a1d03acb5bf62aff496369467721de286c79d10c1bac6"
+REGISTRY_SHA256 = "9cd2f2a17ddd95c050d1515aa23f765a051e1d943cce97f40835f8f8153133ac"
 GEAR_SHA256 = "962556b28ad841768be3a61809fa17d1b29da360077d5d114d963a7f66b20897"
 
 

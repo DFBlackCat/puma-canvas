@@ -7709,8 +7709,12 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
 /* The delayed, offline catalogue must not leave apparently usable, unbound controls. */
 .ic-startup-status {
   position: fixed; z-index: 50; bottom: 16px; left: 16px; max-width: min(32rem, calc(100vw - 48px));
+  display: inline-flex; align-items: center; gap: 10px;
   color: var(--ic-text); background: var(--ic-bg); border: 1px solid var(--ic-border-strong);
   padding: .6rem .85rem; border-radius: .55rem; font: 500 .875rem/1.4 var(--ic-font-sans);
+}
+.ic-startup-logo {
+  height: 28px; width: auto; max-width: 68px; object-fit: contain; flex: none; image-rendering: auto;
 }
 .ic-startup-status a { color: inherit; margin-inline-start: .25rem; text-decoration: underline; }
 

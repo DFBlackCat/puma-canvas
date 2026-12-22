@@ -118,17 +118,7 @@
   padding: 6px 16px;
 }
 
-#masthead-home-mark {
-  width: 28px;
-  height: 28px;
-  color: var(--hm-accent);
-}
-
-.ic-suite-item-home-thumb {
-  width: 34px;
-  height: 26px;
-  color: var(--hm-accent);
-}
+/* ---- Home Launchpad Masthead Marks ---- */
 
 /* ---- OpenVAL-Style 38px Bottom Workspace Switcher ---- */
 #workspace-switcher-bar {
@@ -403,22 +393,31 @@
 
 .hm-card-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
 }
 
-.hm-card-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-  background: var(--hm-surface-subtle);
-  border: 1px solid var(--hm-border);
-  color: var(--hm-accent);
+.hm-card-logo {
+  display: block;
+  height: 46px;
+  width: auto;
+  max-width: 140px;
+  object-fit: contain;
   flex: 0 0 auto;
+  image-rendering: auto;
+}
+
+.hm-header-logo {
+  display: block;
+  height: 52px;
+  width: auto;
+  max-width: 150px;
+  object-fit: contain;
+  flex: 0 0 auto;
+  image-rendering: auto;
+  margin-bottom: 6px;
 }
 
 .hm-pill {
@@ -728,9 +727,8 @@
     padding: 16px 18px;
     gap: 10px;
   }
-  .hm-card-icon {
-    width: 34px;
-    height: 34px;
+  .hm-card-logo {
+    height: 40px;
   }
   .hm-title {
     font-size: 22px;

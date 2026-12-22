@@ -1,7 +1,13 @@
 <p align="center">
-  <img src="ui/assets/canvas-mark.png" alt="PUMA Canvas mark" width="240" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="ui/assets/journal-mark.png" alt="PUMA Journal mark" width="260" />
+  <img src="ui/assets/home-mark.png" alt="PUMA Home mark" width="165" />
+  &nbsp;&nbsp;
+  <img src="ui/assets/library-mark.png" alt="PUMA Library mark" width="165" />
+  &nbsp;&nbsp;
+  <img src="ui/assets/canvas-mark.png" alt="PUMA Canvas mark" width="150" />
+  &nbsp;&nbsp;
+  <img src="ui/assets/journal-mark.png" alt="PUMA Journal mark" width="165" />
+  &nbsp;&nbsp;
+  <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
 # PUMA Canvas `0.8.0-beta.7`

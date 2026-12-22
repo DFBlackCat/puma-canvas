@@ -141,8 +141,11 @@ SERVE = {
     "/styles.css": ("puma-classic.css", "text/css"),
     "/classic.css": ("puma-classic.css", "text/css"),
     "/assets/mascot.png": ("assets/mascot.png", "image/png"),
+    "/assets/home-mark.png": ("assets/home-mark.png", "image/png"),
+    "/assets/library-mark.png": ("assets/library-mark.png", "image/png"),
     "/assets/canvas-mark.png": ("assets/canvas-mark.png", "image/png"),
     "/assets/journal-mark.png": ("assets/journal-mark.png", "image/png"),
+    "/assets/device-manager-mark.png": ("assets/device-manager-mark.png", "image/png"),
     "/favicon.ico": ("assets/mascot.png", "image/png"),
     "/assets/puma-classic.tokens.json": ("assets/puma-classic.tokens.json", "application/json"),
 }

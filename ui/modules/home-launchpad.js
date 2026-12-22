@@ -38,39 +38,6 @@ function formatCount(value, { loading = false, unavailable = false } = {}) {
   return Number.isFinite(num) ? String(Math.max(0, Math.trunc(num))) : "0";
 }
 
-function iconFarmSvg() {
-  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <rect x="3" y="3.5" width="9" height="17" rx="2"></rect>
-    <circle cx="7.5" cy="17.5" r="0.8" fill="currentColor" stroke="none"></circle>
-    <rect x="14.5" y="6.5" width="6.5" height="14" rx="1.6" stroke-dasharray="2 1.8"></rect>
-    <circle cx="17.75" cy="17.7" r="0.7" fill="currentColor" stroke="none"></circle>
-  </svg>`;
-}
-
-function iconCanvasSvg() {
-  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <rect x="3" y="4.5" width="6.5" height="5.5" rx="1.5"></rect>
-    <rect x="14.5" y="4.5" width="6.5" height="5.5" rx="1.5"></rect>
-    <rect x="8.75" y="14.5" width="6.5" height="5.5" rx="1.5"></rect>
-    <path d="M9.5 7.25h5M6.25 10v2.25A2.25 2.25 0 0 0 8.5 14.5h1.5M17.75 10v2.25a2.25 2.25 0 0 1-2.25 2.25h-.25"></path>
-  </svg>`;
-}
-
-function iconLibrarySvg() {
-  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <rect x="4" y="4.5" width="5" height="15" rx="1.2"></rect>
-    <rect x="10" y="6.5" width="4.5" height="13" rx="1.2"></rect>
-    <path d="M15.8 5.8 20.5 18.8l-3.8 1.2L12 7z"></path>
-  </svg>`;
-}
-
-function iconJournalSvg() {
-  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <rect x="4" y="3.5" width="16" height="17" rx="2"></rect>
-    <path d="M8 8.5h8M8 12.25h8M8 16h5"></path>
-  </svg>`;
-}
-
 export function createHomeLaunchpad(deps = {}) {
   const $ = deps.$ || ((sel, root = document) => root.querySelector(sel));
   const state = deps.state || {};
@@ -264,6 +231,7 @@ export function createHomeLaunchpad(deps = {}) {
       <div class="hm-shell">
         <div class="hm-header">
           <div class="hm-heading-block">
+            <img class="hm-header-logo" src="/assets/home-mark.png" alt="PUMA Home" width="1590" height="665">
             <p class="hm-eyebrow">PUMA Workbench</p>
             <h1 class="hm-title">Where would you like to start?</h1>
             <p class="hm-subtitle">Prepare phones, build visual plans, and review run records in one local workspace.</p>
@@ -281,7 +249,7 @@ export function createHomeLaunchpad(deps = {}) {
         <div class="hm-grid" role="group" aria-label="PUMA tools" style="grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));">
           <article class="hm-card is-recommended">
             <div class="hm-card-top">
-              <span class="hm-card-icon">${iconFarmSvg()}</span>
+              <img class="hm-card-logo" src="/assets/device-manager-mark.png" alt="" width="1590" height="660">
               <span class="hm-pill is-accent">Recommended first step</span>
             </div>
             <div class="hm-card-body">
@@ -311,7 +279,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <span class="hm-card-icon">${iconLibrarySvg()}</span>
+              <img class="hm-card-logo" src="/assets/library-mark.png" alt="" width="1590" height="663">
               <span class="hm-pill">Scenarios &amp; data</span>
             </div>
             <div class="hm-card-body">
@@ -341,7 +309,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <span class="hm-card-icon">${iconCanvasSvg()}</span>
+              <img class="hm-card-logo" src="/assets/canvas-mark.png" alt="" width="745" height="401">
               <span class="hm-pill">Plan builder</span>
             </div>
             <div class="hm-card-body">
@@ -371,7 +339,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <span class="hm-card-icon">${iconJournalSvg()}</span>
+              <img class="hm-card-logo" src="/assets/journal-mark.png" alt="" width="1590" height="666">
               <span class="hm-pill">Review &amp; exports</span>
             </div>
             <div class="hm-card-body">

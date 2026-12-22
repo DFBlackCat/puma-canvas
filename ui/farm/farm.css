@@ -206,12 +206,6 @@
   display: none !important;
 }
 
-svg#masthead-farm-mark {
-  width: 32px;
-  height: 26px;
-  flex: 0 0 auto;
-}
-
 /* ---- Focus Rings ---- */
 #farm-workspace button:focus-visible,
 #farm-workspace input:focus-visible,

@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<circle cx="12" cy="12" r="10.6" fill="#26A5E4"/>
-<path d="M 17.55 6.75 L 4.95 11.6 Q 4.2 11.9 4.95 12.2 L 8.75 13.4 L 10.05 17.4 Q 10.25 17.9 10.65 17.5 L 12.35 15.85 L 15.25 18 Q 15.75 18.35 15.95 17.65 L 18.1 7.35 Q 18.25 6.55 17.55 6.75 Z" fill="#FFFFFF"/>
-<path d="M 8.75 13.4 L 16.1 8.75 L 10.75 14.55 L 10.2 17.25 Z" fill="#C8DAEA"/>
-<path d="M 10.2 17.25 L 10.75 14.55 L 12.35 15.85 L 10.65 17.5 Z" fill="#A9C9DD"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" stroke-linecap="round" stroke-linejoin="round"><clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath><g clip-path="url(#tile)"><rect x="0" y="0" width="32" height="32" rx="0" fill="#108acb"/><path d="M5 15L27 5 21 26 15 20 10 24 11 18Z" fill="#fff" stroke="none" stroke-width="2"/><path d="M11 18L21 11 15 20" fill="none" stroke="#89d9fa" stroke-width="1.8"/><rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7" fill="none" stroke="#142139" stroke-opacity=".13" stroke-width=".8"/></g></svg>

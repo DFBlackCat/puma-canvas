@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<path d="M 12 2.2 L 19.6 5.15 Q 20.4 5.45 20.4 6.3 V 11.4 C 20.4 16.55 16.9 19.85 12.45 21.65 Q 12 21.85 11.55 21.65 C 7.1 19.85 3.6 16.55 3.6 11.4 V 6.3 Q 3.6 5.45 4.4 5.15 Z" fill="#0F766E" stroke="#14B8A6" stroke-width="0.65" stroke-linejoin="round"/>
-<path d="M 12 2.2 L 19.6 5.15 Q 20.4 5.45 20.4 6.3 V 11.4 C 20.4 16.55 16.9 19.85 12.45 21.65 Q 12 21.85 12 21.8 Z" fill="#0B5E58"/>
-<path d="M 12 6.8 C 8.85 6.8 6.45 8.85 6.45 11.35 C 6.45 12.65 7.1 13.8 8.1 14.6 L 7.35 16.85 L 9.85 15.65 C 10.52 15.82 11.25 15.9 12 15.9 C 15.15 15.9 17.55 13.85 17.55 11.35 C 17.55 8.85 15.15 6.8 12 6.8 Z" fill="#FFFFFF"/>
-<path d="M 10.25 11.15 V 10.25 A 1.75 1.75 0 0 1 13.75 10.25 V 11.15" stroke="#0F766E" stroke-width="1.25" stroke-linecap="round"/>
-<rect x="9.35" y="10.9" width="5.3" height="3.65" rx="0.9" fill="#0F766E"/>
-<circle cx="12" cy="12.7" r="0.68" fill="#FFFFFF"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" stroke-linecap="round" stroke-linejoin="round"><clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath><g clip-path="url(#tile)"><rect x="0" y="0" width="32" height="32" rx="0" fill="#195cb1"/><path d="M16 4L26 8V15Q26 23 16 28Q6 23 6 15V8Z" fill="#fff" stroke="none" stroke-width="2"/><path d="M12 15V12a4 4 0 0 1 8 0v3" fill="none" stroke="#13588c" stroke-width="2"/><rect x="10" y="14" width="12" height="8" rx="2" fill="#139a9d"/><circle cx="16" cy="18" r="1.5" fill="#fff"/><rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7" fill="none" stroke="#142139" stroke-opacity=".13" stroke-width=".8"/></g></svg>

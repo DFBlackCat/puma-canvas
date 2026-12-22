@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-<path d="M 6.15 12.76 A 6.9 6.9 0 1 1 17.85 12.76 L 12.55 21.55 Q 12 22.35 11.45 21.55 Z" fill="#34A853"/>
-<path d="M 18.75 10.53 A 6.9 6.9 0 0 1 17.85 12.76 L 14.56 18.21 L 12 9.1 Z" fill="#FBBC05"/>
-<path d="M 15.96 3.45 A 6.9 6.9 0 0 1 18.75 10.53 L 12 9.1 Z" fill="#4285F4"/>
-<path d="M 5.91 12.34 A 6.9 6.9 0 0 1 6.71 4.66 L 12 9.1 Z" fill="#1A73E8"/>
-<path d="M 6.71 4.66 A 6.9 6.9 0 0 1 15.96 3.45 L 12 9.1 Z" fill="#EA4335"/>
-<circle cx="12" cy="9.1" r="2.85" fill="#FFFFFF"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" stroke-linecap="round" stroke-linejoin="round"><clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath><g clip-path="url(#tile)"><rect x="0" y="0" width="32" height="32" rx="0" fill="#11976e"/><path d="M4 9L12 6 20 9 28 6V24L20 27 12 24 4 27Z" fill="#fff" stroke="none" stroke-width="2"/><path d="M12 6L20 9V27L12 24Z" fill="#b5e6f5" stroke="none" stroke-width="2"/><path d="M5 21L14 13 24 17" fill="none" stroke="#f7ba20" stroke-width="3"/><g transform="translate(19 12)"><path d="M0 10Q-7 2 -7 -1A7 7 0 1 1 7 -1Q7 2 0 10" fill="#e94248" stroke="none" stroke-width="2"/><circle cx="0" cy="-1" r="3" fill="#fff"/></g><rect x="0.4" y="0.4" width="31.2" height="31.2" rx="7" fill="none" stroke="#142139" stroke-opacity=".13" stroke-width=".8"/></g></svg>
