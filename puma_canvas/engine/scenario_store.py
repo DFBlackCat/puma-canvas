@@ -15,9 +15,45 @@ def save_scenario(raw: dict) -> dict:
     )
     farm_domain.reject_secrets(raw)
     scn = normalize_scenario(raw)
+    check_name_collision = bool(raw.get("check_name_collision", False))
+    confirm_overwrite = bool(raw.get("confirm_overwrite", False))
+    overwrite_existing_id = str(raw.get("overwrite_existing_id") or "").strip()
     ts = wb.now()
     with wb.transaction() as db:
         db.execute("BEGIN IMMEDIATE")
+        if confirm_overwrite and overwrite_existing_id:
+            overwrite_row = db.execute(
+                "SELECT id FROM scenarios WHERE id = ?",
+                (overwrite_existing_id,),
+            ).fetchone()
+            if overwrite_row is None:
+                raise wb.ConflictError(
+                    "The existing scenario was removed before overwrite. Save again to create it."
+                )
+            scn["id"] = overwrite_existing_id
+        elif check_name_collision and not confirm_overwrite:
+            dup = db.execute(
+                """SELECT id, name, revision, updated_at
+                   FROM scenarios
+                   WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ?
+                   ORDER BY updated_at DESC
+                   LIMIT 1""",
+                (scn["name"], scn["id"]),
+            ).fetchone()
+            if dup is not None:
+                raise wb.ConflictError(
+                    f"A scenario named '{dup['name']}' already exists in Library. Are you sure you want to overwrite it?",
+                    current={
+                        "conflict_type": "name_collision",
+                        "kind": "scenario",
+                        "existing": {
+                            "id": dup["id"],
+                            "name": dup["name"],
+                            "revision": int(dup["revision"]),
+                            "updated_at": dup["updated_at"],
+                        },
+                    },
+                )
         existing = db.execute("SELECT revision, body, created_at FROM scenarios WHERE id = ?", (scn["id"],)).fetchone()
         max_rev_row = db.execute(
             "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM scenario_revisions WHERE scenario_id = ?",

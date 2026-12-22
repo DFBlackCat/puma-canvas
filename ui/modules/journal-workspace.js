@@ -614,6 +614,9 @@ export function createJournalWorkspace({
     summary: { total: 0, returned: 0, partial: 0, failed: 0, confirmed: 0, unable: 0, unreviewed: 0, manual: 0, amendments: 0, retracted: 0 },
     clockDiscrepancies: [],
     knownDevices: [],
+    farmDevices: [],
+    farmDevicesLoaded: false,
+    farmDevicesLoading: false,
     knownSessions: [],
     knownApps: [],
     runs: [],
@@ -1169,6 +1172,36 @@ export function createJournalWorkspace({
           os_version: d.os_version || d.details?.os_version || d.details?.android_version || "",
           serial: d.serial || "",
           transport: d.transport || d.details?.transport || "",
+        });
+      }
+    }
+    for (const d of (jState.farmDevices || [])) {
+      if (!d?.id) continue;
+      const name = d.friendly_name || d.alias || d.label || d.model || d.id;
+      const existing = map.get(d.id);
+      if (existing) {
+        map.set(d.id, {
+          ...d,
+          ...existing,
+          alias: existing.alias || name,
+          label: existing.label || name,
+          display_label: existing.display_label || name,
+          model: existing.model || d.model || "",
+          os_version: existing.os_version || d.android_version || "",
+          serial: existing.serial || d.serial || "",
+          transport: existing.transport || d.connection_type || "",
+        });
+      } else {
+        map.set(d.id, {
+          ...d,
+          id: d.id,
+          alias: name,
+          label: name,
+          display_label: name,
+          model: d.model || "",
+          os_version: d.android_version || "",
+          serial: d.serial || "",
+          transport: d.connection_type || "",
         });
       }
     }
@@ -2166,25 +2199,48 @@ export function createJournalWorkspace({
       payload.from_iso = datetimeLocalToIso(ec.from);
       payload.to_iso = datetimeLocalToIso(ec.to);
     }
+    if (ec.device_ids?.size > 0) {
+      const selectedDeviceIds = Array.from(ec.device_ids);
+      payload.device_ids = selectedDeviceIds;
+      if (selectedDeviceIds.length === 1) payload.device_id = selectedDeviceIds[0];
+      else delete payload.device_id;
+    }
     return payload;
   }
 
   async function refreshExportCount() {
     const ec = jState.exportConfig;
     const mySeq = ++exportCountReqSeq;
+    const expDevIds = ec.device_ids?.size > 0 ? Array.from(ec.device_ids) : (ec.device_id ? [ec.device_id] : []);
+    const matchesExpDevs = (entry) => (
+      !expDevIds.length
+      || ec.device_ids.has(entry?.device_id)
+      || ec.device_ids.has(entry?.counterparty_device_id)
+      || (ec.device_id && (entry?.device_id === ec.device_id || entry?.counterparty_device_id === ec.device_id))
+    );
     if (ec.scope === "selected") {
-      ec.matchingCount = jState.selectedIds.size;
+      if (!expDevIds.length) {
+        ec.matchingCount = jState.selectedIds.size;
+      } else {
+        const known = new Map(jState.entries.map((e) => [e.id, e]));
+        let n = 0;
+        for (const sid of jState.selectedIds) {
+          const row = known.get(sid);
+          if (!row || matchesExpDevs(row)) n += 1;
+        }
+        ec.matchingCount = n;
+      }
       ec.counting = false;
       updateExportBadge();
       return;
     }
     if (ec.scope === "page") {
-      ec.matchingCount = jState.entries.length;
+      ec.matchingCount = expDevIds.length ? jState.entries.filter(matchesExpDevs).length : jState.entries.length;
       ec.counting = false;
       updateExportBadge();
       return;
     }
-    if (ec.scope === "filtered") {
+    if (ec.scope === "filtered" && !ec.device_ids?.size) {
       ec.matchingCount = Number(jState.filteredTotal ?? jState.summary.total ?? 0);
       ec.counting = false;
       updateExportBadge();
@@ -2204,11 +2260,36 @@ export function createJournalWorkspace({
     updateExportBadge();
     try {
       const qs = new URLSearchParams();
-      if (ec.scope === "phone") {
-        const ids = Array.from(ec.device_ids || []);
-        if (ids.length === 1) qs.set("device_id", ids[0]);
-        else if (ids.length > 1) qs.set("device_ids", ids.join(","));
-        else if (ec.device_id) qs.set("device_id", ec.device_id);
+      if (ec.scope === "filtered") {
+        const f = jState.filters;
+        qs.set("record_scope", jState.prefs.record_scope || "effective_only");
+        qs.set("sort_mode", jState.prefs.sort_mode || "physical");
+        qs.set("include_system_audit", jState.prefs.show_system_audit ? "1" : "0");
+        qs.set("include_retracted", (jState.prefs.show_retracted || jState.prefs.record_scope === "all_including_tombstones") ? "1" : "0");
+        qs.set("include_archived_epochs", jState.prefs.hide_archived_epochs ? "0" : "1");
+        if (String(f.search || "").trim()) qs.set("search", String(f.search).trim());
+        if (String(jState.whereApplied || "").trim() && jState.whereApplied !== "__clock_skew__") {
+          qs.set("where", String(jState.whereApplied).trim());
+        }
+        const appIds = f.app_ids.size ? Array.from(f.app_ids) : (f.app_id ? [f.app_id] : []);
+        if (appIds.length) qs.set("app_ids", appIds.join(","));
+        if (f.session_id) qs.set("session_id", f.session_id);
+        if (f.scenario_run_id) qs.set("scenario_run_id", f.scenario_run_id);
+        const outs = f.outcomes?.size ? Array.from(f.outcomes) : (f.outcome ? [f.outcome] : []);
+        if (outs.length) qs.set("outcomes", outs.join(","));
+        if (f.triage) qs.set("triage", f.triage);
+        if (f.ts_from) qs.set("from", f.ts_from);
+        if (f.ts_to) qs.set("to", f.ts_to);
+        qs.set("col_filters", JSON.stringify({
+          id: String(f.col_text?.id || "").trim(),
+          activity: String(f.col_text?.activity || "").trim(),
+          notes: String(f.col_text?.notes || "").trim(),
+          exec_states: Array.from(f.exec_states || []),
+          verdicts: Array.from(f.verdicts || []),
+          evidence_mode: f.evidence_mode || "",
+          clock_skew_only: Boolean(f.clockSkewOnly),
+          hide_skipped: Boolean(jState.prefs.hide_skipped),
+        }));
       }
       if (ec.scope === "run") {
         const rids = Array.from(ec.scenario_run_ids || []);
@@ -2223,6 +2304,8 @@ export function createJournalWorkspace({
         if (fi) qs.set("from", fi);
         if (ti) qs.set("to", ti);
       }
+      if (expDevIds.length === 1) qs.set("device_id", expDevIds[0]);
+      else if (expDevIds.length > 1) qs.set("device_ids", expDevIds.join(","));
       qs.set("limit", "1");
       const data = await api(`journal?${qs.toString()}`);
       if (mySeq !== exportCountReqSeq) return;
@@ -3179,12 +3262,31 @@ export function createJournalWorkspace({
     }
   }
 
+  async function ensureFarmDevicesLoaded() {
+    if (jState.farmDevicesLoaded || jState.farmDevicesLoading) return;
+    jState.farmDevicesLoading = true;
+    try {
+      const data = await api("farm/devices?include_archived=true");
+      jState.farmDevices = Array.isArray(data?.devices) ? data.devices : (Array.isArray(data) ? data : []);
+    } catch {
+      jState.farmDevices = [];
+    } finally {
+      jState.farmDevicesLoading = false;
+      jState.farmDevicesLoaded = true;
+      if (jState.exportOpen) renderExportHub();
+    }
+  }
+
   function renderExportHub() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-export-hub", mount) : null;
     if (!el) return;
     el.hidden = !jState.exportOpen;
-    if (!jState.exportOpen) return;
+    if (!jState.exportOpen) {
+      jState.farmDevicesLoaded = false;
+      return;
+    }
+    void ensureFarmDevicesLoaded();
     const ec = jState.exportConfig;
     const devices = mergeDeviceOptions();
     const sessions = mergeSessionOptions();
@@ -3211,18 +3313,18 @@ export function createJournalWorkspace({
             `).join("")}
           </div>
         </div>
-        ${ec.scope === "phone" ? `
-          <div class="ov-form-field">
-            <div class="ov-filters-group-head">
-              <label>Phones (select one or more)</label>
-              <span class="ov-filters-group-count">${ec.device_ids.size} / ${devices.length}</span>
-            </div>
-            <div class="ov-filters-checklist" id="ov-exp-phones">
-              <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-dev-all="1"${devices.length && ec.device_ids.size === devices.length ? " checked" : ""}><span class="ov-filters-opt-label">All phones</span></label>
-              ${devices.map((d) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-dev="${esc(d.id)}"${ec.device_ids.has(d.id) ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(d.id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(d.label)}</span></label>`).join("") || `<div class="ov-tree-empty">No phones recorded yet.</div>`}
-            </div>
+        <div class="ov-form-field">
+          <div class="ov-filters-group-head">
+            <label>Phones (select one or more)</label>
+            <span class="ov-filters-group-count">${ec.device_ids.size} / ${devices.length}</span>
           </div>
-        ` : ec.scope === "run" ? `
+          <div class="ov-filters-checklist" id="ov-exp-phones">
+            <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-dev-all="1"${devices.length && ec.device_ids.size === devices.length ? " checked" : ""}><span class="ov-filters-opt-label">All phones</span></label>
+            ${devices.map((d) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-dev="${esc(d.id)}"${ec.device_ids.has(d.id) ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(d.id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(d.label)}</span></label>`).join("") || `<div class="ov-tree-empty">No phones recorded yet.</div>`}
+          </div>
+          <div class="ov-muted-cell" style="font-size:0.7rem;margin-top:4px;">Selected phones always include phone details, OS, primary account, installed apps, state records, and audit logs.</div>
+        </div>
+        ${ec.scope === "run" ? `
           <div class="ov-form-field">
             <div class="ov-filters-group-head">
               <label>Scenario runs (select one or more)</label>

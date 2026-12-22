@@ -7,8 +7,7 @@
 /* ---- Shell Theme Aliases (Light default, Dark via media or data-theme) ---- */
 :root,
 #home-workspace,
-#home-workspace[data-home-theme="light"],
-#workspace-switcher-bar {
+#home-workspace[data-home-theme="light"] {
   --hm-bg: var(--puma-bg-canvas, var(--studio-board, #f4f3ef));
   --hm-surface: var(--puma-surface, var(--studio-shell, #fcfcfa));
   --hm-surface-subtle: var(--puma-surface-subtle, var(--studio-raise, #ebeae4));
@@ -42,8 +41,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]),
-  :root:not([data-theme="light"]) #home-workspace:not([data-home-theme="light"]),
-  :root:not([data-theme="light"]) #workspace-switcher-bar {
+  :root:not([data-theme="light"]) #home-workspace:not([data-home-theme="light"]) {
     --hm-bg: var(--puma-bg-canvas, var(--studio-board, #14171c));
     --hm-surface: var(--puma-surface, var(--studio-shell, #1b1f26));
     --hm-surface-subtle: var(--puma-surface-subtle, var(--studio-raise, #232832));
@@ -73,8 +71,7 @@
 
 [data-theme="dark"],
 [data-theme="dark"] #home-workspace,
-#home-workspace[data-home-theme="dark"],
-[data-theme="dark"] #workspace-switcher-bar {
+#home-workspace[data-home-theme="dark"] {
   --hm-bg: var(--puma-bg-canvas, var(--studio-board, #14171c));
   --hm-surface: var(--puma-surface, var(--studio-shell, #1b1f26));
   --hm-surface-subtle: var(--puma-surface-subtle, var(--studio-raise, #232832));
@@ -109,112 +106,6 @@
   height: 100dvh;
   width: 100%;
   overflow: hidden;
-}
-
-/* Calm simplified top masthead after moving switcher to bottom bar */
-.ic-masthead {
-  grid-template-columns: minmax(0, 1fr) auto;
-  min-height: 52px;
-  padding: 6px 16px;
-}
-
-/* ---- Home Launchpad Masthead Marks ---- */
-
-/* ---- OpenVAL-Style 38px Bottom Workspace Switcher ---- */
-#workspace-switcher-bar {
-  flex: 0 0 var(--hm-switcher-h);
-  height: var(--hm-switcher-h);
-  min-height: var(--hm-switcher-h);
-  max-height: var(--hm-switcher-h);
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  padding: 0 14px;
-  background: var(--hm-surface-bar);
-  border-top: 1px solid var(--hm-border);
-  position: relative;
-  z-index: 46;
-  box-sizing: border-box;
-  font-family: var(--hm-font-sans);
-}
-
-#workspace-switcher-bar .ic-workspace-switch {
-  display: inline-flex;
-  align-items: stretch;
-  justify-self: auto;
-  grid-row: auto;
-  grid-column: auto;
-  gap: 2px;
-  padding: 0;
-  height: 100%;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-}
-
-#workspace-switcher-bar .ic-workspace-switch button {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 100%;
-  min-height: 0;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--hm-text-secondary);
-  font: 600 12.5px/1 var(--hm-font-sans);
-  letter-spacing: 0.005em;
-  cursor: pointer;
-  white-space: nowrap;
-  position: relative;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-#workspace-switcher-bar .ic-workspace-switch button:hover:not([aria-pressed="true"]) {
-  background: var(--hm-surface-hover);
-  color: var(--hm-text);
-}
-
-#workspace-switcher-bar .ic-workspace-switch button[aria-pressed="true"],
-#workspace-switcher-bar .ic-workspace-switch button.is-active {
-  background: var(--hm-accent-soft);
-  color: var(--hm-accent);
-  border: 0;
-  box-shadow: inset 0 2px 0 var(--hm-accent);
-}
-
-#workspace-switcher-bar .ic-workspace-switch button:focus-visible {
-  outline: 2px solid var(--hm-focus);
-  outline-offset: -3px;
-}
-
-#workspace-switcher-bar .ic-runs-badge {
-  margin-inline-start: 1px;
-  font-size: 11px;
-  line-height: 1;
-  padding: 2px 6px;
-  border-radius: var(--hm-radius-pill);
-}
-
-#workspace-switcher-bar .ic-journal-dot {
-  margin-inline-start: 1px;
-}
-
-@media (max-width: 640px) {
-  #workspace-switcher-bar {
-    padding: 0 6px;
-  }
-  #workspace-switcher-bar .ic-workspace-switch button {
-    padding: 0 12px;
-    font-size: 12px;
-  }
-  .ic-masthead {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-  }
 }
 
 /* ---- Home Launchpad Workspace Container ---- */
@@ -860,7 +751,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #workspace-switcher-bar .ic-workspace-switch button,
   .hm-card,
   .hm-card-btn,
   .hm-info-btn,

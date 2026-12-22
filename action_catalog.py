@@ -512,11 +512,28 @@ def definitions(research: Path) -> dict[str, dict]:
             )
             if module and actions and entry.get("supported_version"):
                 fixed_session = row.get("native_session_defaults", {}) if native else {}
+                has_upstream = bool(row.get("upstream_support"))
+                upstream_action_names = {
+                    str(a.get("name"))
+                    for ue in ((row.get("upstream_support") or {}).get("entrypoints") or {}).values()
+                    for a in (ue.get("actions") or [])
+                    if isinstance(a, dict) and a.get("name")
+                } if has_upstream else set()
+                if not native and row.get("local_implementation") and upstream_action_names:
+                    app_origin = "Native"
+                    for act in actions:
+                        act["integration_class"] = "Native" if str(act.get("id") or "") in upstream_action_names else "Custom"
+                elif not native and row.get("local_implementation"):
+                    app_origin = "Custom"
+                    for act in actions:
+                        act["integration_class"] = "Custom"
+                else:
+                    app_origin = "Native"
                 apps[row["id"]] = {
                     "id": row["id"], "name": row["name"], "package": row["android_package"],
                     "platform": "android", "version": entry["supported_version"], "module": module, "class_name": class_name,
                     "ref": ref, "commit": commit, "actions": actions,
-                    "integration_class": "Custom" if not native and row.get("local_implementation") else "Native",
+                    "integration_class": app_origin,
                     "session_fields": [field for field in session_fields if field["name"] not in fixed_session], "needs_journal": needs_journal,
                     "requires_account": bool(session_fields) or row["id"] in {
                         "discord", "instagram", "facebook", "messenger", "gmail", "whatsapp",

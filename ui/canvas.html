@@ -40,6 +40,13 @@
                   <span class="ic-muted">Launchpad and optional setup</span>
                 </span>
               </button>
+              <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="farm" aria-current="false">
+                <img class="ic-suite-item-thumb" src="/assets/device-manager-mark.png" alt="" width="231" height="96">
+                <span class="ic-suite-item-copy">
+                  <strong>PUMA Device Manager</strong>
+                  <span class="ic-muted">Devices, status, setup, and virtual phones</span>
+                </span>
+              </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="library" aria-current="false">
                 <img class="ic-suite-item-thumb" src="/assets/library-mark.png" alt="" width="230" height="96">
                 <span class="ic-suite-item-copy">
@@ -59,13 +66,6 @@
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Journal</strong>
                   <span class="ic-muted">Run history, inspection, outcomes &amp; exports</span>
-                </span>
-              </button>
-              <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="farm" aria-current="false">
-                <img class="ic-suite-item-thumb" src="/assets/device-manager-mark.png" alt="" width="231" height="96">
-                <span class="ic-suite-item-copy">
-                  <strong>PUMA Device Manager</strong>
-                  <span class="ic-muted">Devices, status, setup, and virtual phones</span>
                 </span>
               </button>
               <div class="ic-menu-sep" role="separator"></div>
@@ -546,10 +546,10 @@
     <nav id="workspace-switcher-bar" class="ic-workspace-switcher-bar" aria-label="Workspace navigation">
       <div id="workspace-mode-switch" class="ic-workspace-switch" role="group" aria-label="Workspace">
         <button type="button" data-workspace-mode="home" aria-pressed="false">Home</button>
+        <button type="button" data-workspace-mode="farm" aria-pressed="false">Device Manager <span id="farm-count-badge" class="ic-runs-badge" hidden>0</span></button>
         <button type="button" data-workspace-mode="library" aria-pressed="false">Library</button>
         <button type="button" data-workspace-mode="build" aria-pressed="true">Build</button>
         <button type="button" data-workspace-mode="journal" aria-pressed="false">Journal <span id="journal-live-dot" class="ic-journal-dot" hidden aria-hidden="true"></span><span id="journal-review-badge" class="ic-runs-badge" hidden>0</span></button>
-        <button type="button" data-workspace-mode="farm" aria-pressed="false">Device Manager <span id="farm-count-badge" class="ic-runs-badge" hidden>0</span></button>
       </div>
     </nav>
   </div>

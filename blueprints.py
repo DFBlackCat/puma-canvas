@@ -1096,7 +1096,43 @@ def get_blueprint(bp_id: str, revision: int = 0) -> dict[str, Any]:
     return bp
 
 
-def save_blueprint(raw: dict[str, Any], *, bump: str = "minor", change_note: str = "", _transaction=None) -> dict[str, Any]:
+def find_blueprint_name_collision(name: str, *, exclude_id: str = "", db=None) -> dict[str, Any] | None:
+    """Return the most recently updated blueprint whose trimmed name matches case-insensitively."""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return None
+    query = """SELECT id, name, version, revision, book_id, updated_at
+               FROM blueprints
+               WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ?
+               ORDER BY updated_at DESC
+               LIMIT 1"""
+    if db is not None:
+        row = db.execute(query, (clean_name, str(exclude_id or ""))).fetchone()
+    else:
+        with wb.transaction() as txn:
+            row = txn.execute(query, (clean_name, str(exclude_id or ""))).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "version": row["version"],
+        "revision": int(row["revision"]),
+        "book_id": row["book_id"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def save_blueprint(
+    raw: dict[str, Any],
+    *,
+    bump: str = "minor",
+    change_note: str = "",
+    _transaction=None,
+    check_name_collision: bool = False,
+    confirm_overwrite: bool = False,
+    overwrite_existing_id: str = "",
+) -> dict[str, Any]:
     """Create or save a new immutable revision of a library blueprint."""
     if _transaction is None:
         ensure_builtin_books_and_blueprints()
@@ -1104,10 +1140,29 @@ def save_blueprint(raw: dict[str, Any], *, bump: str = "minor", change_note: str
     if not val["valid"]:
         raise ValueError("; ".join(val["errors"]))
     bp = val["blueprint"]
+    overwrite_id = str(overwrite_existing_id or "").strip()
     ts = wb.now()
     with (wb.transaction() if _transaction is None else nullcontext(_transaction)) as db:
         if _transaction is None:
             db.execute("BEGIN IMMEDIATE")
+        if confirm_overwrite and overwrite_id:
+            overwrite_row = db.execute("SELECT id FROM blueprints WHERE id = ?", (overwrite_id,)).fetchone()
+            if overwrite_row is None:
+                raise wb.ConflictError(
+                    "The existing blueprint was removed before overwrite. Save again to create it."
+                )
+            bp["id"] = overwrite_id
+        elif check_name_collision and not confirm_overwrite:
+            dup = find_blueprint_name_collision(bp["name"], exclude_id=bp["id"], db=db)
+            if dup is not None:
+                raise wb.ConflictError(
+                    f"A blueprint named '{dup['name']}' already exists in Library. Are you sure you want to overwrite it?",
+                    current={
+                        "conflict_type": "name_collision",
+                        "kind": "blueprint",
+                        "existing": dup,
+                    },
+                )
         book_row = db.execute("SELECT id, category FROM blueprint_books WHERE id = ?", (bp["book_id"],)).fetchone()
         if not book_row and raw.get("new_book_name"):
             bname = str(raw["new_book_name"]).strip()[:60]

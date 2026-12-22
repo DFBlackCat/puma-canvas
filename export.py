@@ -851,21 +851,36 @@ _SENSITIVE_KEY_RE = re.compile(
 )
 
 
-def _scrub_json_value(value: object) -> object:
+def _is_sensitive_field_name(name: object) -> bool:
+    norm = re.sub(r"\s+", "_", str(name or "").strip().lower())
+    return bool(norm and _SENSITIVE_KEY_RE.search(norm))
+
+
+def _scrub_json_value(value: object, *, _redact_scalars: bool = False) -> object:
     """Recursively scrub host paths and secrets out of arbitrary JSON-serializable payloads."""
     if isinstance(value, str):
-        return _scrub_text(value)
+        return "[REDACTED]" if (_redact_scalars and value) else _scrub_text(value)
     if isinstance(value, list):
-        return [_scrub_json_value(item) for item in value]
+        return [_scrub_json_value(item, _redact_scalars=_redact_scalars) for item in value]
     if isinstance(value, dict):
+        diff_label = value.get("field") or value.get("label")
+        redact_diff_vals = False
+        _diff_val_keys = ("old", "old_value", "before", "from", "new", "new_value", "after", "to")
+        if isinstance(diff_label, str) and any(k in value for k in _diff_val_keys):
+            dl_norm = re.sub(r"\s+", "_", diff_label.strip().lower())
+            if _is_sensitive_field_name(diff_label) or dl_norm in {
+                "path", "file_path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "serial",
+            }:
+                redact_diff_vals = True
         scrubbed: dict = {}
         for k, v in value.items():
             kl = str(k).lower()
             if kl in {"path", "file_path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "serial"}:
                 continue
-            if _SENSITIVE_KEY_RE.search(kl):
+            redact_child = _redact_scalars or (redact_diff_vals and kl in _diff_val_keys) or _is_sensitive_field_name(kl)
+            if redact_child:
                 if isinstance(v, (dict, list)):
-                    scrubbed[str(k)] = _scrub_json_value(v)
+                    scrubbed[str(k)] = _scrub_json_value(v, _redact_scalars=True)
                 elif v not in (None, ""):
                     scrubbed[str(k)] = "[REDACTED]"
                 else:
@@ -873,7 +888,7 @@ def _scrub_json_value(value: object) -> object:
                 continue
             scrubbed[str(k)] = _scrub_json_value(v)
         return scrubbed
-    return value
+    return "[REDACTED]" if (_redact_scalars and value is not None) else value
 
 
 def _practitioner_review_label(review_obj: dict | None, *, state: str) -> tuple[str, str, str, str]:
@@ -2947,6 +2962,367 @@ def _entry_matches_export_filters(
     return True
 
 
+def _scrub_diff_value(field_label: str, raw_val: object) -> str:
+    """Scrub a single audit-diff value, redacting sensitive field names even without key=value syntax."""
+    kl = re.sub(r"\s+", "_", str(field_label or "").strip().lower())
+    if kl in {"path", "file_path", "absolute_path", "screenshot_path", "ui_hierarchy_path", "serial"}:
+        return "[REDACTED]" if raw_val not in (None, "") else ""
+    if _SENSITIVE_KEY_RE.search(kl):
+        if isinstance(raw_val, (dict, list)):
+            return json.dumps(_scrub_json_value(raw_val, _redact_scalars=True), ensure_ascii=False, sort_keys=True, default=str)
+        return "[REDACTED]" if raw_val not in (None, "") else ""
+    if isinstance(raw_val, (dict, list)):
+        return json.dumps(_scrub_json_value(raw_val), ensure_ascii=False, sort_keys=True, default=str)
+    return _scrub_text(raw_val)
+
+
+def _extract_diff_pair(entry: dict) -> tuple[object, object]:
+    for ok in ("old", "old_value", "before", "from"):
+        if ok in entry:
+            old_raw = entry.get(ok)
+            break
+    else:
+        old_raw = ""
+    for nk in ("new", "new_value", "after", "to"):
+        if nk in entry:
+            new_raw = entry.get(nk)
+            break
+    else:
+        new_raw = ""
+    return old_raw, new_raw
+
+
+def _format_audit_diff_summary(record: dict) -> str:
+    """Format a compact, scrubbed human-readable summary and field diff for an audit event."""
+    parts: list[str] = []
+    summary = _scrub_text(record.get("summary") or "")
+    if summary:
+        parts.append(summary)
+    details = record.get("details")
+    if isinstance(details, dict):
+        changes = details.get("changes") or details.get("diff") or details.get("field_diffs")
+        if isinstance(changes, list) and changes:
+            diff_bits: list[str] = []
+            for ch in changes:
+                if not isinstance(ch, dict):
+                    continue
+                raw_lbl = str(ch.get("label") or ch.get("field") or "")
+                lbl = _scrub_text(raw_lbl)
+                old_raw, new_raw = _extract_diff_pair(ch)
+                old_v = _scrub_diff_value(raw_lbl, old_raw)
+                new_v = _scrub_diff_value(raw_lbl, new_raw)
+                if lbl:
+                    diff_bits.append(f"{lbl}: {old_v!r} -> {new_v!r}")
+            if diff_bits:
+                parts.append("; ".join(diff_bits))
+        elif isinstance(changes, dict) and changes:
+            diff_bits = []
+            for k, v in changes.items():
+                if isinstance(v, dict) and any(ak in v for ak in ("old", "old_value", "before", "from", "new", "new_value", "after", "to")):
+                    old_raw, new_raw = _extract_diff_pair(v)
+                    old_v = _scrub_diff_value(k, old_raw)
+                    new_v = _scrub_diff_value(k, new_raw)
+                    diff_bits.append(f"{_scrub_text(k)}: {old_v!r} -> {new_v!r}")
+                else:
+                    diff_bits.append(f"{_scrub_text(k)}: {_scrub_diff_value(k, v)}")
+            if diff_bits:
+                parts.append("; ".join(diff_bits))
+        if not parts:
+            scrubbed_det = _scrub_json_value(details)
+            if scrubbed_det:
+                parts.append(json.dumps(scrubbed_det, ensure_ascii=False, sort_keys=True, default=str))
+    return " | ".join(p for p in parts if p)
+
+
+def _combined_phone_audit_rows(pp: dict) -> list[dict]:
+    """Merge and sort scrubbed audit events and environment transitions for a phone profile."""
+    rows: list[dict] = []
+    for ev in pp.get("audit_logs") or []:
+        if not isinstance(ev, dict):
+            continue
+        ts_raw = str(ev.get("occurred_at") or "")
+        rows.append({
+            "id": _scrub_text(ev.get("id") or ""),
+            "occurred_at": ts_raw,
+            "event_type": _scrub_text(ev.get("event_type") or ""),
+            "actor": _scrub_text(ev.get("actor") or ""),
+            "summary": _format_audit_diff_summary(ev),
+        })
+    for tr in pp.get("environment_transitions") or []:
+        if not isinstance(tr, dict):
+            continue
+        ts_raw = str(tr.get("transition_at") or "")
+        tr_bits = [f"Epoch {tr.get('previous_epoch_id') or 'none'} -> {tr.get('environment_epoch_id') or ''}"]
+        if tr.get("snapshot_name"):
+            tr_bits.append(f"snapshot={tr.get('snapshot_name')}")
+        if tr.get("clock_offset_ms") is not None:
+            tr_bits.append(f"clock_offset_ms={tr.get('clock_offset_ms')}")
+        rows.append({
+            "id": _scrub_text(tr.get("id") or ""),
+            "occurred_at": ts_raw,
+            "event_type": _scrub_text(f"transition:{tr.get('event_type') or ''}"),
+            "actor": _scrub_text(tr.get("actor") or ""),
+            "summary": _scrub_text(" | ".join(tr_bits)),
+        })
+    rows.sort(key=lambda item: item["occurred_at"], reverse=True)
+    return rows
+
+
+def _extract_primary_account_label(rec: dict) -> str:
+    """Format a compact display string for a phone profile's primary account."""
+    pa = rec.get("primary_account")
+    if isinstance(pa, dict):
+        bits = [
+            _scrub_text(pa.get("display_name") or ""),
+            _scrub_text(pa.get("email") or ""),
+        ]
+        acct_type = _scrub_text(pa.get("type") or "")
+        main = " / ".join(b for b in bits if b)
+        if main and acct_type:
+            return f"{main} ({acct_type})"
+        if main:
+            return main
+        if acct_type:
+            return acct_type
+    return ""
+
+
+def _collect_journal_phone_profiles(
+    selected_devices: list[str] | None,
+    entries: list[dict] | None,
+    phones_out: list[dict] | None,
+) -> list[dict]:
+    """Collect scrubbed Device Manager metadata, apps, accounts, snapshots, and audit logs for Journal phones."""
+    try:
+        from puma_canvas import farm_service
+    except Exception:
+        farm_service = None  # type: ignore[assignment]
+
+    farm_devices: list[dict] = []
+    if farm_service is not None:
+        try:
+            farm_devices = list(farm_service.list_devices(include_archived=True) or [])
+        except Exception:
+            farm_devices = []
+
+    label_by_id: dict[str, str] = {}
+    for p in phones_out or []:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("device_id") or "").strip()
+        plbl = str(p.get("device_label") or "").strip()
+        if pid and plbl and pid not in label_by_id:
+            label_by_id[pid] = plbl
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        did = str(e.get("device_id") or "").strip()
+        dlbl = str(e.get("device_label") or "").strip()
+        if did and dlbl and did not in label_by_id:
+            label_by_id[did] = dlbl
+        cid = str(e.get("counterparty_device_id") or "").strip()
+        clbl = str(e.get("counterparty_device_label") or "").strip()
+        if cid and clbl and cid not in label_by_id:
+            label_by_id[cid] = clbl
+
+    target_ids: list[str] = []
+    seen_targets: set[str] = set()
+
+    def _add_target(raw_id: object) -> None:
+        tid = str(raw_id or "").strip()
+        if tid and tid not in seen_targets:
+            seen_targets.add(tid)
+            target_ids.append(tid)
+
+    clean_selected = [str(x or "").strip() for x in (selected_devices or []) if str(x or "").strip()]
+    if clean_selected:
+        for sid in clean_selected:
+            _add_target(sid)
+    else:
+        for e in entries or []:
+            if not isinstance(e, dict):
+                continue
+            _add_target(e.get("device_id"))
+            _add_target(e.get("counterparty_device_id"))
+        for p in phones_out or []:
+            if not isinstance(p, dict):
+                continue
+            _add_target(p.get("device_id"))
+
+    if not target_ids:
+        return []
+
+    by_id: dict[str, dict] = {}
+    by_canvas_id: dict[str, dict] = {}
+    by_serial: dict[str, dict] = {}
+    by_hw_serial: dict[str, dict] = {}
+    for d in farm_devices:
+        if not isinstance(d, dict):
+            continue
+        prof = d.get("profile") if isinstance(d.get("profile"), dict) else {}
+        det = d.get("details") if isinstance(d.get("details"), dict) else {}
+        did = str(d.get("id") or "").strip()
+        cid = str(d.get("canvas_device_id") or det.get("canvas_device_id") or "").strip()
+        ser = str(d.get("serial") or "").strip()
+        hw = str(prof.get("hardware_serial") or "").strip()
+        if did and did not in by_id:
+            by_id[did] = d
+        if cid and cid not in by_canvas_id:
+            by_canvas_id[cid] = d
+        if ser and ser not in by_serial:
+            by_serial[ser] = d
+        if hw and hw not in by_hw_serial:
+            by_hw_serial[hw] = d
+
+    results: list[dict] = []
+    for tid in target_ids:
+        dev = by_id.get(tid) or by_canvas_id.get(tid) or by_serial.get(tid) or by_hw_serial.get(tid)
+        if not dev:
+            results.append({
+                "device_id": _scrub_text(tid),
+                "matched_in_device_manager": False,
+                "label": _scrub_text(label_by_id.get(tid) or tid),
+                "accounts": [],
+                "installed_apps": [],
+                "state_records": [],
+                "audit_logs": [],
+                "environment_transitions": [],
+            })
+            continue
+
+        farm_id = str(dev.get("id") or "").strip()
+        raw_profile = dev.get("profile") if isinstance(dev.get("profile"), dict) else {}
+        raw_details = dev.get("details") if isinstance(dev.get("details"), dict) else {}
+        raw_serial = str(dev.get("serial") or "")
+        adb_endpoint = raw_serial if ":" in raw_serial else ""
+        canvas_dev_id = str(dev.get("canvas_device_id") or raw_details.get("canvas_device_id") or "")
+        hardware_serial = str(raw_profile.get("hardware_serial") or "")
+        friendly_name = str(dev.get("friendly_name") or "")
+        label = friendly_name or label_by_id.get(tid) or tid
+        make = str(raw_profile.get("make") or dev.get("manufacturer") or "")
+        manufacturer = str(dev.get("manufacturer") or raw_profile.get("make") or "")
+        model = str(dev.get("model") or "")
+        os_version = str(raw_profile.get("os_version") or dev.get("android_version") or "")
+        os_build = str(raw_profile.get("os_build") or dev.get("build_fingerprint") or "")
+        primary_account = _scrub_json_value({
+            "type": raw_profile.get("primary_account_type") or "",
+            "email": raw_profile.get("primary_account_email") or "",
+            "display_name": raw_profile.get("primary_account_display_name") or "",
+            "added_at": raw_profile.get("primary_account_added_at") or "",
+        })
+
+        accounts: list[dict] = []
+        state_records: list[dict] = []
+        audit_logs: list[dict] = []
+        environment_transitions: list[dict] = []
+        if farm_service is not None and farm_id:
+            try:
+                raw_accounts = farm_service.list_account_aliases(farm_id) or []
+                accounts = _scrub_json_value(raw_accounts)
+            except Exception:
+                accounts = []
+            try:
+                raw_snaps = farm_service.list_snapshots(farm_id, limit=100) or []
+                state_records = _scrub_json_value(raw_snaps)
+            except Exception:
+                state_records = []
+            try:
+                raw_events = farm_service.list_device_events(farm_id, limit=200) or []
+                audit_logs = _scrub_json_value(raw_events)
+            except Exception:
+                audit_logs = []
+            try:
+                raw_trans = farm_service.list_environment_transitions(farm_id, limit=100) or []
+                environment_transitions = _scrub_json_value(raw_trans)
+            except Exception:
+                environment_transitions = []
+
+        raw_apps: list = []
+        for candidate in (
+            raw_profile.get("installed_apps"),
+            dev.get("installed_apps"),
+            dev.get("packages"),
+        ):
+            if isinstance(candidate, list) and candidate:
+                raw_apps = candidate
+                break
+        if not raw_apps and state_records and isinstance(state_records[0], dict):
+            snap_payload = state_records[0].get("snapshot") if isinstance(state_records[0].get("snapshot"), dict) else state_records[0]
+            for skey in ("installed_apps", "apps", "packages"):
+                scand = snap_payload.get(skey)
+                if isinstance(scand, list) and scand:
+                    raw_apps = scand
+                    break
+        installed_apps = _scrub_json_value(raw_apps)
+
+        profile_scrubbed = _scrub_json_value(raw_profile)
+        identity = _scrub_json_value({
+            "device_id": tid,
+            "farm_device_id": farm_id,
+            "canvas_device_id": canvas_dev_id,
+            "friendly_name": friendly_name,
+            "label": label,
+            "manufacturer": manufacturer,
+            "make": make,
+            "model": model,
+            "model_variant": raw_profile.get("model_variant") or "",
+            "platform": raw_profile.get("platform") or "",
+            "os_version": os_version,
+            "os_build": os_build,
+            "security_patch": raw_profile.get("security_patch") or "",
+            "hardware_serial": hardware_serial,
+            "adb_endpoint": adb_endpoint,
+            "environment_kind": dev.get("environment_kind") or "",
+            "phone_number": raw_profile.get("phone_number") or "",
+            "phone_number_2": raw_profile.get("phone_number_2") or "",
+            "imei": raw_profile.get("imei") or "",
+            "imei_2": raw_profile.get("imei_2") or "",
+            "carrier": raw_profile.get("carrier") or "",
+            "carrier_2": raw_profile.get("carrier_2") or "",
+            "timezone": dev.get("timezone") or "",
+            "locale": dev.get("locale") or "",
+            "availability": dev.get("availability") or "",
+            "operational_state": dev.get("operational_state") or "",
+            "primary_account": primary_account,
+            "last_seen_at": dev.get("last_seen_at") or "",
+            "archived": bool(dev.get("archived")),
+        })
+
+        results.append({
+            "device_id": _scrub_text(tid),
+            "farm_device_id": _scrub_text(farm_id),
+            "canvas_device_id": _scrub_text(canvas_dev_id),
+            "matched_in_device_manager": True,
+            "label": _scrub_text(label),
+            "friendly_name": _scrub_text(friendly_name),
+            "manufacturer": _scrub_text(manufacturer),
+            "make": _scrub_text(make),
+            "model": _scrub_text(model),
+            "os_version": _scrub_text(os_version),
+            "os_build": _scrub_text(os_build),
+            "hardware_serial": _scrub_text(hardware_serial),
+            "adb_endpoint": _scrub_text(adb_endpoint),
+            "environment_kind": _scrub_text(dev.get("environment_kind") or ""),
+            "phone_number": _scrub_text(raw_profile.get("phone_number") or ""),
+            "phone_number_2": _scrub_text(raw_profile.get("phone_number_2") or ""),
+            "imei": _scrub_text(raw_profile.get("imei") or ""),
+            "imei_2": _scrub_text(raw_profile.get("imei_2") or ""),
+            "timezone": _scrub_text(dev.get("timezone") or ""),
+            "locale": _scrub_text(dev.get("locale") or ""),
+            "availability": _scrub_text(dev.get("availability") or ""),
+            "operational_state": _scrub_text(dev.get("operational_state") or ""),
+            "primary_account": primary_account,
+            "identity": identity,
+            "profile": profile_scrubbed,
+            "accounts": accounts if isinstance(accounts, list) else [],
+            "installed_apps": installed_apps if isinstance(installed_apps, list) else [],
+            "state_records": state_records if isinstance(state_records, list) else [],
+            "audit_logs": audit_logs if isinstance(audit_logs, list) else [],
+            "environment_transitions": environment_transitions if isinstance(environment_transitions, list) else [],
+        })
+    return results
+
+
 def _collect_journal_export_context(
     *,
     scope: str,
@@ -3133,9 +3509,9 @@ def _collect_journal_export_context(
         scope_params = {}
         query_kwargs = {}
 
-    if clean_dev_ids and "device_ids" not in query_kwargs and "device_id" not in query_kwargs:
-        query_kwargs["device_ids"] = clean_dev_ids
-        scope_params["device_ids"] = clean_dev_ids
+    if selected_devices and "device_ids" not in query_kwargs and "device_id" not in query_kwargs:
+        query_kwargs["device_ids"] = selected_devices
+        scope_params["device_ids"] = selected_devices
     if clean_srun_ids and "scenario_run_ids" not in query_kwargs and "scenario_run_id" not in query_kwargs:
         query_kwargs["scenario_run_ids"] = clean_srun_ids
         scope_params["scenario_run_ids"] = clean_srun_ids
@@ -3317,6 +3693,8 @@ def _collect_journal_export_context(
         except Exception:
             expected_outcomes_summary = None
 
+    phone_profiles = _collect_journal_phone_profiles(selected_devices, raw_entries, phones_out)
+
     return {
         "scope": scope_key,
         "scope_label": scope_label,
@@ -3338,6 +3716,7 @@ def _collect_journal_export_context(
         "summary": summary_out,
         "phones": phones_out,
         "directions": directions_out,
+        "phone_profiles": phone_profiles,
         **({"environment_lifecycle_events": lifecycle_events} if lifecycle_events else {}),
         **({"expected_outcomes_summary": expected_outcomes_summary} if expected_outcomes_summary else {}),
     }
@@ -3462,6 +3841,7 @@ def _journal_manifest_dict_from_ctx(
         "summary": ctx["summary"],
         "phones": _scrub_json_value(ctx["phones"]),
         "directions": _scrub_json_value(ctx["directions"]),
+        "phone_profiles": _scrub_json_value(ctx.get("phone_profiles") or []),
         **({"expected_outcomes_summary": _scrub_json_value(eo_summary)} if eo_summary else {}),
         **({"environment_lifecycle_events": _scrub_json_value(lifecycle_events)} if lifecycle_events else {}),
         "entries": [_scrub_journal_entry(e) for e in ctx["entries"]],
@@ -3951,6 +4331,300 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         if amendment_rows:
             ws_am.autofilter(3, 0, 3 + len(amendment_rows), len(am_cols) - 1)
         configure_print(ws_am)
+
+        phone_profiles = list(ctx.get("phone_profiles") or [])
+
+        # --- Sheet 5: Phone Profiles ---
+        ws_pp = book.add_worksheet("Phone Profiles")
+        ws_pp.set_tab_color("#1D4ED8")
+        pp_cols = [
+            "Device ID", "Friendly Name", "Make", "Model", "OS Version", "Build",
+            "Hardware Serial", "ADB Endpoint", "Primary Account", "Phone Number(s)",
+            "IMEI(s)", "Timezone", "Locale", "Environment", "Status", "Matched in Device Manager",
+        ]
+        pp_widths = [20.0, 22.0, 16.0, 20.0, 14.0, 28.0, 22.0, 24.0, 30.0, 24.0, 26.0, 18.0, 12.0, 14.0, 14.0, 22.0]
+        for c_idx, w in enumerate(pp_widths):
+            ws_pp.set_column(c_idx, c_idx, w)
+        apply_banner(
+            ws_pp,
+            len(pp_cols),
+            "PUMA Canvas · Phone Profiles",
+            f"{len(phone_profiles)} participating/selected phone profile(s) · {tz_caption}",
+        )
+        ws_pp.set_row(3, 28)
+        ws_pp.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(pp_cols):
+            ws_pp.write_string(3, c_idx, hdr, fmt_hdr)
+        if phone_profiles:
+            for r_off, pp in enumerate(phone_profiles):
+                r_no = 4 + r_off
+                z = r_off % 2
+                prof = pp.get("profile") if isinstance(pp.get("profile"), dict) else {}
+                matched = bool(pp.get("matched_in_device_manager"))
+                nums = " / ".join(x for x in (str(pp.get("phone_number") or prof.get("phone_number") or "").strip(), str(pp.get("phone_number_2") or prof.get("phone_number_2") or "").strip()) if x)
+                imeis = " / ".join(x for x in (str(pp.get("imei") or prof.get("imei") or "").strip(), str(pp.get("imei_2") or prof.get("imei_2") or "").strip()) if x)
+                vals = [
+                    pp.get("device_id") or "",
+                    pp.get("friendly_name") or pp.get("label") or "",
+                    pp.get("make") or pp.get("manufacturer") or "",
+                    pp.get("model") or "",
+                    pp.get("os_version") or "",
+                    pp.get("os_build") or "",
+                    pp.get("hardware_serial") or "",
+                    pp.get("adb_endpoint") or "",
+                    _extract_primary_account_label(pp),
+                    nums,
+                    imeis,
+                    pp.get("timezone") or "",
+                    pp.get("locale") or "",
+                    pp.get("environment_kind") or "",
+                    pp.get("operational_state") or pp.get("availability") or "",
+                    "Yes" if matched else "No",
+                ]
+                ws_pp.set_row(r_no, est_row_height([str(v) for v in vals], pp_widths))
+                for c_idx, val in enumerate(vals):
+                    ws_pp.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+            ws_pp.autofilter(3, 0, 3 + len(phone_profiles), len(pp_cols) - 1)
+        else:
+            ws_pp.set_row(4, 24)
+            ws_pp.merge_range(4, 0, 4, len(pp_cols) - 1, "No participating phone profiles in this scope.", fmt_text[0])
+        configure_print(ws_pp)
+
+        # --- Sheet 6: Installed Apps ---
+        ws_ia = book.add_worksheet("Installed Apps")
+        ws_ia.set_tab_color("#0369A1")
+        ia_cols = [
+            "Device ID", "Friendly Name", "App Name", "Package", "Version",
+            "Install Date/Time", "Username / Display Name",
+        ]
+        ia_widths = [20.0, 22.0, 24.0, 34.0, 16.0, 26.0, 30.0]
+        for c_idx, w in enumerate(ia_widths):
+            ws_ia.set_column(c_idx, c_idx, w)
+        ia_rows: list[list[str]] = []
+        for pp in phone_profiles:
+            did = str(pp.get("device_id") or "")
+            fname = str(pp.get("friendly_name") or pp.get("label") or did)
+            for app in pp.get("installed_apps") or []:
+                if not isinstance(app, dict):
+                    continue
+                app_name = str(app.get("name") or app.get("app_name") or app.get("label") or app.get("package") or "")
+                pkg = str(app.get("package") or app.get("package_name") or app.get("app_id") or "")
+                ver = str(app.get("app_version") or app.get("version") or app.get("version_name") or "")
+                inst = str(app.get("manual_install_at") or app.get("install_date") or app.get("install_time") or app.get("first_install_at") or app.get("installed_at") or "")
+                u_parts: list[str] = []
+                for uk in ("account_username", "username", "account_display_name", "display_name"):
+                    uv = str(app.get(uk) or "").strip()
+                    if uv and uv not in u_parts:
+                        u_parts.append(uv)
+                ia_rows.append([did, fname, app_name, pkg, ver, inst, " / ".join(u_parts)])
+        apply_banner(
+            ws_ia,
+            len(ia_cols),
+            "PUMA Canvas · Installed Apps",
+            f"{len(ia_rows)} installed app record(s) across {len(phone_profiles)} phone(s) · {tz_caption}",
+        )
+        ws_ia.set_row(3, 28)
+        ws_ia.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(ia_cols):
+            ws_ia.write_string(3, c_idx, hdr, fmt_hdr)
+        if ia_rows:
+            for r_off, rv in enumerate(ia_rows):
+                r_no = 4 + r_off
+                z = r_off % 2
+                ws_ia.set_row(r_no, est_row_height(rv, ia_widths))
+                for c_idx, val in enumerate(rv):
+                    ws_ia.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+            ws_ia.autofilter(3, 0, 3 + len(ia_rows), len(ia_cols) - 1)
+        else:
+            ws_ia.set_row(4, 24)
+            ws_ia.merge_range(4, 0, 4, len(ia_cols) - 1, "No installed app records found for participating phones.", fmt_text[0])
+        configure_print(ws_ia)
+
+        # --- Sheet 7: Accounts ---
+        ws_ac = book.add_worksheet("Accounts")
+        ws_ac.set_tab_color("#7C3AED")
+        ac_cols = [
+            "Device ID", "Friendly Name", "App ID / Name", "Display Name",
+            "Username / Handle", "Is Primary", "Status", "Notes",
+        ]
+        ac_widths = [20.0, 22.0, 26.0, 24.0, 28.0, 12.0, 14.0, 34.0]
+        for c_idx, w in enumerate(ac_widths):
+            ws_ac.set_column(c_idx, c_idx, w)
+        ac_rows: list[list[str]] = []
+        for pp in phone_profiles:
+            did = str(pp.get("device_id") or "")
+            fname = str(pp.get("friendly_name") or pp.get("label") or did)
+            pa = pp.get("primary_account") if isinstance(pp.get("primary_account"), dict) else {}
+            if any(str(pa.get(k) or "").strip() for k in ("type", "email", "display_name")):
+                ac_rows.append([
+                    did,
+                    fname,
+                    str(pa.get("type") or "Primary Device Account"),
+                    str(pa.get("display_name") or ""),
+                    str(pa.get("email") or ""),
+                    "Yes",
+                    "primary",
+                    f"Added: {pa.get('added_at')}" if pa.get("added_at") else "",
+                ])
+            for acc in pp.get("accounts") or []:
+                if not isinstance(acc, dict):
+                    continue
+                app_ref = " / ".join(x for x in (str(acc.get("app_id") or "").strip(), str(acc.get("app_name") or "").strip()) if x)
+                handle = str(acc.get("username") or acc.get("account_alias") or acc.get("handle") or acc.get("email") or "")
+                is_prim = "Yes" if bool(acc.get("is_primary")) or str(acc.get("role") or "").strip().lower() == "primary" else "No"
+                status = str(acc.get("preparation_status") or acc.get("status") or "")
+                ac_rows.append([
+                    did,
+                    fname,
+                    app_ref,
+                    str(acc.get("display_name") or ""),
+                    handle,
+                    is_prim,
+                    status,
+                    str(acc.get("notes") or ""),
+                ])
+        apply_banner(
+            ws_ac,
+            len(ac_cols),
+            "PUMA Canvas · Accounts & Aliases",
+            f"{len(ac_rows)} scrubbed account record(s) across {len(phone_profiles)} phone(s) · Credentials and secrets excluded",
+        )
+        ws_ac.set_row(3, 28)
+        ws_ac.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(ac_cols):
+            ws_ac.write_string(3, c_idx, hdr, fmt_hdr)
+        if ac_rows:
+            for r_off, rv in enumerate(ac_rows):
+                r_no = 4 + r_off
+                z = r_off % 2
+                ws_ac.set_row(r_no, est_row_height(rv, ac_widths))
+                for c_idx, val in enumerate(rv):
+                    ws_ac.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+            ws_ac.autofilter(3, 0, 3 + len(ac_rows), len(ac_cols) - 1)
+        else:
+            ws_ac.set_row(4, 24)
+            ws_ac.merge_range(4, 0, 4, len(ac_cols) - 1, "No account records found for participating phones.", fmt_text[0])
+        configure_print(ws_ac)
+
+        # --- Sheet 8: State Records ---
+        ws_sr = book.add_worksheet("State Records")
+        ws_sr.set_tab_color("#0F766E")
+        sr_cols = [
+            "Device ID", "Friendly Name", "Snapshot ID", "Recorded At", "SHA-256",
+            "OS Version", "Build", "Timezone", "Locale", "Summary JSON",
+        ]
+        sr_widths = [20.0, 22.0, 22.0, 28.0, 44.0, 14.0, 26.0, 18.0, 12.0, 48.0]
+        for c_idx, w in enumerate(sr_widths):
+            ws_sr.set_column(c_idx, c_idx, w)
+        sr_rows: list[list] = []
+        for pp in phone_profiles:
+            did = str(pp.get("device_id") or "")
+            fname = str(pp.get("friendly_name") or pp.get("label") or did)
+            for snap in pp.get("state_records") or []:
+                if not isinstance(snap, dict):
+                    continue
+                payload = snap.get("snapshot") if isinstance(snap.get("snapshot"), dict) else {}
+                sprof = payload.get("profile") if isinstance(payload.get("profile"), dict) else {}
+                os_v = str(sprof.get("os_version") or payload.get("android_version") or "")
+                os_b = str(sprof.get("os_build") or payload.get("build_fingerprint") or "")
+                sum_obj = {
+                    "reason": snap.get("reason") or payload.get("reason") or "",
+                    "environment_kind": payload.get("environment_kind") or "",
+                    "availability": payload.get("availability") or "",
+                    "model": payload.get("model") or "",
+                    "package_count": len(payload.get("packages") or payload.get("installed_apps") or payload.get("apps") or []),
+                }
+                sr_rows.append([
+                    did,
+                    fname,
+                    str(snap.get("id") or ""),
+                    snap.get("captured_at") or "",
+                    str(snap.get("sha256") or ""),
+                    os_v,
+                    os_b,
+                    str(payload.get("timezone") or ""),
+                    str(payload.get("locale") or ""),
+                    json.dumps(_scrub_json_value(sum_obj), ensure_ascii=False, sort_keys=True, default=str),
+                ])
+        apply_banner(
+            ws_sr,
+            len(sr_cols),
+            "PUMA Canvas · State Records (Snapshots)",
+            f"{len(sr_rows)} immutable SHA-256 environment snapshot(s) · {tz_caption}",
+        )
+        ws_sr.set_row(3, 28)
+        ws_sr.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(sr_cols):
+            ws_sr.write_string(3, c_idx, hdr, fmt_hdr)
+        if sr_rows:
+            for r_off, rv in enumerate(sr_rows):
+                r_no = 4 + r_off
+                z = r_off % 2
+                ws_sr.set_row(r_no, est_row_height([str(v) for v in rv], sr_widths))
+                for c_idx, val in enumerate(rv):
+                    if c_idx == 3:
+                        write_date_cell(ws_sr, r_no, c_idx, val, z)
+                    else:
+                        ws_sr.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+            ws_sr.autofilter(3, 0, 3 + len(sr_rows), len(sr_cols) - 1)
+        else:
+            ws_sr.set_row(4, 24)
+            ws_sr.merge_range(4, 0, 4, len(sr_cols) - 1, "No state record snapshots found for participating phones.", fmt_text[0])
+        configure_print(ws_sr)
+
+        # --- Sheet 9: Phone Audit Logs ---
+        ws_al = book.add_worksheet("Phone Audit Logs")
+        ws_al.set_tab_color("#475569")
+        al_cols = [
+            "Device ID", "Friendly Name", "Event ID", "Timestamp", "Event Type",
+            "Actor", "Summary / Field Diff",
+        ]
+        al_widths = [20.0, 22.0, 22.0, 28.0, 24.0, 18.0, 56.0]
+        for c_idx, w in enumerate(al_widths):
+            ws_al.set_column(c_idx, c_idx, w)
+        al_rows: list[list] = []
+        for pp in phone_profiles:
+            did = str(pp.get("device_id") or "")
+            fname = str(pp.get("friendly_name") or pp.get("label") or did)
+            for row in _combined_phone_audit_rows(pp):
+                al_rows.append([
+                    did,
+                    fname,
+                    row["id"],
+                    row["occurred_at"],
+                    row["event_type"],
+                    row["actor"],
+                    row["summary"],
+                ])
+        apply_banner(
+            ws_al,
+            len(al_cols),
+            "PUMA Canvas · Phone Audit Logs & Transitions",
+            f"{len(al_rows)} scrubbed audit event / environment transition row(s) · {tz_caption}",
+        )
+        ws_al.set_row(3, 28)
+        ws_al.freeze_panes(4, 0)
+        for c_idx, hdr in enumerate(al_cols):
+            ws_al.write_string(3, c_idx, hdr, fmt_hdr)
+        if al_rows:
+            for r_off, rv in enumerate(al_rows):
+                r_no = 4 + r_off
+                z = r_off % 2
+                ws_al.set_row(r_no, est_row_height([str(v) for v in rv], al_widths))
+                for c_idx, val in enumerate(rv):
+                    if c_idx == 3:
+                        write_date_cell(ws_al, r_no, c_idx, val, z)
+                    elif c_idx == 6:
+                        # Summary/diff cells are already scrubbed per-field by _combined_phone_audit_rows;
+                        # re-running _scrub_text would collapse safe diffs alongside redacted labels.
+                        ws_al.write_string(r_no, c_idx, safe_text(val, trunc_actual), fmt_text[z])
+                    else:
+                        ws_al.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+            ws_al.autofilter(3, 0, 3 + len(al_rows), len(al_cols) - 1)
+        else:
+            ws_al.set_row(4, 24)
+            ws_al.merge_range(4, 0, 4, len(al_cols) - 1, "No audit events or environment transitions found for participating phones.", fmt_text[0])
+        configure_print(ws_al)
 
         book.close()
         return tmp_path.read_bytes()
@@ -4623,6 +5297,114 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         for it in sorted(ev_list, key=lambda x: str(x.get("archive_path") or x.get("filename") or ""))
     ) or '<tr><td colspan="6" class="muted">No local evidence files were packaged with this dossier.</td></tr>'
 
+    # --- Section 9: Phone Profiles, Apps, State Records & Audit Logs ---
+    phone_profiles = list(ctx.get("phone_profiles") or [])
+    pp_blocks_html: list[str] = []
+    for pp in phone_profiles:
+        if not isinstance(pp, dict):
+            continue
+        pp_did = _scrub_text(pp.get("device_id") or "")
+        pp_label = _scrub_text(pp.get("friendly_name") or pp.get("label") or pp_did)
+        matched = bool(pp.get("matched_in_device_manager"))
+        prof = pp.get("profile") if isinstance(pp.get("profile"), dict) else {}
+        nums = " / ".join(x for x in (_scrub_text(pp.get("phone_number") or prof.get("phone_number") or ""), _scrub_text(pp.get("phone_number_2") or prof.get("phone_number_2") or "")) if x) or "—"
+        imeis = " / ".join(x for x in (_scrub_text(pp.get("imei") or prof.get("imei") or ""), _scrub_text(pp.get("imei_2") or prof.get("imei_2") or "")) if x) or "—"
+        prim_acct = _extract_primary_account_label(pp) or "—"
+        mk_mod = " ".join(x for x in (_scrub_text(pp.get("make") or pp.get("manufacturer") or ""), _scrub_text(pp.get("model") or "")) if x) or "—"
+        os_str = " / ".join(x for x in (_scrub_text(pp.get("os_version") or ""), _scrub_text(pp.get("os_build") or "")) if x) or "—"
+        pp_apps = [a for a in (pp.get("installed_apps") or []) if isinstance(a, dict)]
+        pp_accts = [a for a in (pp.get("accounts") or []) if isinstance(a, dict)]
+        pp_snaps = [s for s in (pp.get("state_records") or []) if isinstance(s, dict)]
+        pp_events = [ev for ev in (pp.get("audit_logs") or []) if isinstance(ev, dict)]
+        pp_trans = [tr for tr in (pp.get("environment_transitions") or []) if isinstance(tr, dict)]
+
+        acct_rows = "".join(
+            "<tr>"
+            f"<td>{esc(' / '.join(x for x in (_scrub_text(a.get('app_id') or ''), _scrub_text(a.get('app_name') or '')) if x) or '—')}</td>"
+            f"<td>{esc(_scrub_text(a.get('display_name') or '—'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('username') or a.get('account_alias') or a.get('handle') or a.get('email') or '—'))}</td>"
+            f"<td>{esc('Yes' if bool(a.get('is_primary')) or str(a.get('role') or '').strip().lower() == 'primary' else 'No')}</td>"
+            f"<td>{esc(_scrub_text(a.get('preparation_status') or a.get('status') or '—'))}</td>"
+            "</tr>"
+            for a in pp_accts
+        ) or '<tr><td colspan="5" class="muted">No linked account aliases recorded.</td></tr>'
+
+        app_rows = "".join(
+            "<tr>"
+            f"<td>{esc(_scrub_text(a.get('name') or a.get('app_name') or a.get('label') or a.get('package') or '—'))}</td>"
+            f"<td><code>{esc(_scrub_text(a.get('package') or a.get('package_name') or a.get('app_id') or '—'))}</code></td>"
+            f"<td>{esc(_scrub_text(a.get('app_version') or a.get('version') or a.get('version_name') or '—'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('manual_install_at') or a.get('install_date') or a.get('install_time') or a.get('first_install_at') or a.get('installed_at') or '—'))}</td>"
+            f"<td>{esc(_scrub_text(' / '.join(dict.fromkeys(str(a.get(uk) or '').strip() for uk in ('account_username', 'username', 'account_display_name', 'display_name') if str(a.get(uk) or '').strip())) or '—'))}</td>"
+            "</tr>"
+            for a in pp_apps
+        ) or '<tr><td colspan="5" class="muted">No installed app records found.</td></tr>'
+
+        snap_rows_list: list[str] = []
+        for s in pp_snaps:
+            snap_obj = s.get("snapshot") if isinstance(s.get("snapshot"), dict) else {}
+            s_prof = snap_obj.get("profile") if isinstance(snap_obj.get("profile"), dict) else {}
+            s_os = _scrub_text(s_prof.get("os_version") or snap_obj.get("android_version") or "—")
+            s_reason = _scrub_text(s.get("reason") or snap_obj.get("reason") or "—")
+            snap_rows_list.append(
+                "<tr>"
+                f"<td><code>{esc(_scrub_text(s.get('id') or '—'))}</code></td>"
+                f"<td class=\"nowrap\">{fmt_ts(s.get('captured_at'))}{fmt_utc_sub(s.get('captured_at'))}</td>"
+                f"<td><code class=\"hash\">{esc(_scrub_text(s.get('sha256') or '—'))}</code></td>"
+                f"<td>{esc(s_os)}</td>"
+                f"<td>{esc(s_reason)}</td>"
+                "</tr>"
+            )
+        snap_rows = "".join(snap_rows_list) or '<tr><td colspan="5" class="muted">No state record snapshots found.</td></tr>'
+
+        combined_audit = _combined_phone_audit_rows(pp)
+        audit_rows = "".join(
+            "<tr>"
+            f"<td><code>{esc(row['id'] or '—')}</code></td>"
+            f"<td class=\"nowrap\">{fmt_ts(row['occurred_at'])}{fmt_utc_sub(row['occurred_at'])}</td>"
+            f"<td>{esc(row['event_type'] or '—')}</td>"
+            f"<td>{esc(row['actor'] or '—')}</td>"
+            f"<td>{esc(row['summary'] or '—')}</td>"
+            "</tr>"
+            for row in combined_audit
+        ) or '<tr><td colspan="5" class="muted">No audit events or environment transitions recorded.</td></tr>'
+
+        match_badge = (
+            '<span class="badge badge-ok">Matched in Device Manager</span>'
+            if matched
+            else '<span class="badge badge-warn">Not matched in Device Manager</span>'
+        )
+        pp_blocks_html.append(
+            '<div class="app-block">'
+            f'<h3>{esc(pp_label)} <span class="app-meta">(<code>{esc(pp_did)}</code>)</span> {match_badge}</h3>'
+            '<dl class="meta-grid">'
+            f'<div><dt>Make / Model</dt><dd>{esc(mk_mod)}</dd></div>'
+            f'<div><dt>OS Version / Build</dt><dd>{esc(os_str)}</dd></div>'
+            f'<div><dt>Hardware Serial</dt><dd><code>{esc(_scrub_text(pp.get("hardware_serial") or "—"))}</code></dd></div>'
+            f'<div><dt>Wireless ADB Endpoint</dt><dd><code>{esc(_scrub_text(pp.get("adb_endpoint") or "—"))}</code></dd></div>'
+            f'<div><dt>Environment / Status</dt><dd>{esc(_scrub_text(pp.get("environment_kind") or "—"))} &middot; {esc(_scrub_text(pp.get("operational_state") or pp.get("availability") or "—"))}</dd></div>'
+            f'<div><dt>Phone Number(s)</dt><dd>{esc(nums)}</dd></div>'
+            f'<div><dt>IMEI(s)</dt><dd>{esc(imeis)}</dd></div>'
+            f'<div><dt>Timezone / Locale</dt><dd>{esc(_scrub_text(pp.get("timezone") or "—"))} &middot; {esc(_scrub_text(pp.get("locale") or "—"))}</dd></div>'
+            f'<div><dt>Primary Account</dt><dd>{esc(prim_acct)}</dd></div>'
+            f'<div><dt>Canvas Device ID</dt><dd><code>{esc(_scrub_text(pp.get("canvas_device_id") or "—"))}</code></dd></div>'
+            '</dl>'
+            f'<h3>Linked Accounts ({len(pp_accts)})</h3>'
+            '<table><thead><tr><th>App ID / Name</th><th>Display Name</th><th>Username / Handle</th><th>Primary</th><th>Status</th></tr></thead>'
+            f'<tbody>{acct_rows}</tbody></table>'
+            f'<h3>Installed Apps ({len(pp_apps)})</h3>'
+            '<table><thead><tr><th>App Name</th><th>Package</th><th>Version</th><th>Install Date/Time</th><th>Username / Display Name</th></tr></thead>'
+            f'<tbody>{app_rows}</tbody></table>'
+            f'<h3>State Records / SHA-256 Snapshots ({len(pp_snaps)})</h3>'
+            '<table><thead><tr><th>Snapshot ID</th><th>Recorded At</th><th>SHA-256</th><th>OS Version</th><th>Reason</th></tr></thead>'
+            f'<tbody>{snap_rows}</tbody></table>'
+            f'<h3>Audit Logs &amp; Environment Transitions ({len(combined_audit)})</h3>'
+            '<table><thead><tr><th>Event ID</th><th>Timestamp</th><th>Event Type</th><th>Actor</th><th>Summary / Field Diff</th></tr></thead>'
+            f'<tbody>{audit_rows}</tbody></table>'
+            '</div>'
+        )
+    phone_profiles_html = "".join(pp_blocks_html) or '<p class="muted">No participating phone profiles were recorded for this export scope.</p>'
+
     doc = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -4961,6 +5743,12 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
       <tbody>{ev_rows_html}</tbody>
     </table>
     <p class="meta-sub" style="margin-top:8px;">When delivered inside a ZIP export package, all files including this dossier and any packaged evidence are checksummed in <code>SHA256SUMS.txt</code>.</p>
+  </section>
+
+  <section id="phone-profiles" class="page-break">
+    <h2>9. Phone Profiles, Apps, State Records &amp; Audit Logs</h2>
+    <p class="meta-sub" style="margin-bottom:8px;">Device Manager identity metadata, installed apps, scrubbed account aliases, immutable SHA-256 state snapshots, and audit/transition history for selected and participating phones. Credentials and secrets are excluded.</p>
+    {phone_profiles_html}
   </section>
 </main>
 <footer>PUMA Canvas Ground Truth Dataset Dossier &middot; Self-contained offline document (no external network resources)</footer>
@@ -5588,6 +6376,15 @@ def export_journal_bundle(
                 _stream_bytes("gtd-dossier.html", _render_journal_gtd_dossier_html(ctx, evidence_items))
             if include_jsonld:
                 _stream_bytes("gtd-provenance.jsonld", _journal_case_uco_jsonld_bytes_from_ctx(ctx, evidence_items))
+            if has_pkg:
+                pp_bytes = json.dumps(
+                    _scrub_json_value(ctx.get("phone_profiles") or []),
+                    indent=2,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                    default=str,
+                ).encode("utf-8")
+                _stream_bytes("phone-profiles.json", pp_bytes)
             if has_pkg and not single_run_parity:
                 included_names = sorted(used_arc_names | {"OPEN-FIRST.html"})
                 _stream_bytes("OPEN-FIRST.html", _render_journal_open_first_html(ctx, included_names, evidence_items))

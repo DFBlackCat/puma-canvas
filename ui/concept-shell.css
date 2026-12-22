@@ -59,7 +59,7 @@
   --studio-focus:var(--puma-focus-ring, #4f8fe6);
   --studio-shadow:var(--puma-shadow-lg, 0 18px 46px rgba(0, 0, 0, 0.58));
 }
-.ic-app { display:flex; flex-direction:column; height:100dvh; width:100%; }
+.ic-app { display:flex; flex-direction:column; height:100vh; height:100dvh; width:100%; overflow:hidden; }
 .ic-workbench-header { position:relative; z-index:50; flex:0 0 auto; }
 .ic-masthead {
   min-height:44px; padding:3px 16px; display:grid;
@@ -146,7 +146,7 @@
 }
 
 .ic-view-switch {
-  display:flex; align-items:center; justify-self:center; min-width:0; gap:3px; padding:3px;
+  display:flex; align-items:center; grid-column:2; justify-self:center; min-width:0; gap:3px; padding:3px;
   background:var(--studio-board); border:1px solid var(--studio-line); border-radius:9px;
 }
 .ic-view-switch button {
@@ -157,7 +157,7 @@
 .ic-view-switch button[aria-pressed="true"] { border-color:var(--studio-line); background:var(--studio-shell); color:var(--ic-text); box-shadow:0 1px 2px #0f172a12; }
 .ic-view-switch button:hover:not([aria-disabled="true"]) { background:var(--studio-raise); color:var(--ic-text); }
 .ic-view-switch button[aria-disabled="true"] { color:var(--ic-text-muted); cursor:not-allowed; }
-.ic-mast-utilities { justify-self:end; display:flex; flex-wrap:nowrap; align-items:center; justify-content:end; gap:6px; min-width:0; }
+.ic-mast-utilities { grid-column:2; justify-self:center; display:flex; flex-wrap:nowrap; align-items:center; justify-content:center; gap:6px; min-width:0; }
 .ic-mast-utilities .ic-pill { min-height:32px; border-radius:7px; font-size:12.5px; padding:4px 9px; font-weight:600; white-space:nowrap; }
 .ic-mast-utilities #device-pill { background:var(--studio-shell); border-color:var(--studio-line); }
 .ic-mast-utilities #device-pill:hover,
@@ -171,7 +171,7 @@
 .ic-workbench-header .ic-top-controls {
   position:static; z-index:auto; inset:auto; margin:0; width:100%; max-width:none;
   min-height:36px; padding:2px 16px; display:grid; gap:6px 10px;
-  grid-template-columns:minmax(0,1.25fr) auto minmax(0,1fr); align-items:center;
+  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center;
   background:var(--studio-shell); border:0; border-bottom:1px solid var(--studio-line);
   border-radius:0; box-shadow:none; overflow:visible;
 }
@@ -183,8 +183,8 @@
   min-width:0; display:flex; align-items:center; gap:4px; flex-wrap:nowrap;
 }
 .ic-work-utilities { justify-content:flex-start; flex:0 1 auto; }
-.ic-work-run { justify-content:flex-end; justify-self:end; }
-.ic-plan-name { display:grid; gap:0; min-width:96px; flex:1 1 130px; max-width:210px; }
+.ic-work-run { justify-content:flex-end; grid-column:3; justify-self:end; }
+.ic-plan-name { display:grid; gap:0; min-width:64px; flex:0 1 180px; max-width:210px; overflow:hidden; }
 .ic-workbench-header .ic-plan-name > .ic-title-input {
   width:100%; min-width:0; display:block; max-width:100%; padding:2px 4px; margin-left:-4px;
   font-size:14px; font-weight:700; letter-spacing:-.015em; line-height:1.2; text-overflow:ellipsis;
@@ -364,7 +364,8 @@
 #run-mode-popover .ic-run-mode-choice:has(input:focus-visible) { outline:2px solid var(--studio-focus); outline-offset:-2px; }
 .ic-popover .ic-muted { color:var(--ic-text-secondary); }
 .ic-menu-item :is(strong,span) { overflow-wrap:anywhere; }
-.ic-workbench-header #plan-export-popover,.ic-workbench-header .ic-rec-start { left:auto; right:0; }
+.ic-workbench-header #load-popover,.ic-workbench-header #plan-export-popover { left:0; right:auto; }
+.ic-workbench-header .ic-rec-start { left:auto; right:0; }
 /* Keep the picker distinct from generic commands and give device identities room. */
 .ic-workbench-header #device-popover { width:min(498px,calc(100vw - 24px)); }
 .ic-workbench-header #device-popover .ic-dev-row-name { overflow-wrap:anywhere; }
@@ -422,6 +423,7 @@
   .ic-workbench-header .ic-top-controls { grid-template-columns:minmax(0,1fr) auto; }
   .ic-view-switch { order:3; grid-column:1/-1; justify-self:center; }
   .ic-work-utilities,.ic-work-run { gap:4px; }
+  .ic-work-run { grid-column:auto; }
   .ic-workbench-header #active-device-label { max-width:68px; }
   .ic-inspector-dock .ic-sc-head,.ic-inspector-dock .ic-sc-body { padding-inline:14px; }
 }
@@ -429,10 +431,11 @@
   :root { --studio-rail:190px; --studio-dock:288px; }
   .ic-masthead { grid-template-columns:minmax(0,1fr) auto; }
   .ic-workspace-switch { grid-row:2; grid-column:1/-1; justify-self:center; }
-  .ic-mast-utilities { flex-wrap:wrap; }
+  .ic-mast-utilities { grid-column:auto; justify-self:end; flex-wrap:wrap; }
   .ic-workbench-header .ic-top-controls { grid-template-columns:minmax(0,1fr); }
+  .ic-view-switch { grid-column:auto; justify-self:center; }
   .ic-scenario-left { flex-wrap:wrap; }
-  .ic-work-run { justify-self:start; flex-wrap:wrap; }
+  .ic-work-run { grid-column:auto; justify-self:start; flex-wrap:wrap; }
   .ic-masthead .ic-brand-name { font-size:13px; }
   .ic-masthead .ic-preview-badge { max-width:14ch; overflow:hidden; text-overflow:ellipsis; }
   .ic-masthead .ic-build-label { display:none; }
@@ -446,7 +449,7 @@
 }
 @media (max-width:640px) {
   .ic-masthead { grid-template-columns:minmax(0,1fr); gap:6px; }
-  .ic-mast-utilities { justify-self:start; }
+  .ic-mast-utilities { grid-column:auto; justify-self:start; }
   .ic-work-utilities,.ic-work-run { justify-content:flex-start; flex-wrap:wrap; }
   .ic-workspace .ic-inventory,.ic-workspace .ic-inspector-dock { position:absolute; inset:0 auto 0 0; height:100%; }
   .ic-workspace .ic-inspector-dock { inset:0 0 0 auto; z-index:21; width:min(90%,var(--studio-dock)); }
@@ -2867,4 +2870,142 @@ select {
   color: var(--ic-text-secondary, var(--ic-text));
   border: 1px dashed var(--ic-border, #cbd5e1);
   white-space: nowrap;
+}
+
+/* ---- 38px Bottom Workspace Switcher (shell-owned, loaded on every workspace) ---- */
+#workspace-switcher-bar {
+  --hm-surface-bar: var(--puma-surface-bar, var(--studio-board, #efeee9));
+  --hm-surface-hover: var(--puma-surface-hover, #e6e4dc);
+  --hm-border: var(--puma-border, var(--studio-line, #d6d4cc));
+  --hm-text: var(--puma-text-primary, var(--ic-text, #1e242b));
+  --hm-text-secondary: var(--puma-text-secondary, var(--ic-text-secondary, #434c56));
+  --hm-accent: var(--puma-accent, var(--studio-primary, #2c4c7e));
+  --hm-accent-soft: var(--puma-accent-soft, #e9eff7);
+  --hm-focus: var(--puma-focus, var(--studio-focus, #2c4c7e));
+  --hm-font-sans: var(--puma-font-sans, var(--ic-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif));
+  --hm-radius-pill: var(--puma-radius-pill, 999px);
+  --hm-switcher-h: 38px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #workspace-switcher-bar {
+    --hm-surface-bar: var(--puma-surface-bar, #181c22);
+    --hm-surface-hover: var(--puma-surface-hover, #282e39);
+    --hm-border: var(--puma-border, var(--studio-line, #2e3540));
+    --hm-text: var(--puma-text-primary, var(--ic-text, #eaedf2));
+    --hm-text-secondary: var(--puma-text-secondary, var(--ic-text-secondary, #b8c1cd));
+    --hm-accent: var(--puma-accent, var(--studio-primary, #8fb1e6));
+    --hm-accent-soft: var(--puma-accent-soft, rgba(143, 177, 230, 0.14));
+    --hm-focus: var(--puma-focus, var(--studio-focus, #a9c4ee));
+  }
+}
+
+[data-theme="dark"] #workspace-switcher-bar {
+  --hm-surface-bar: var(--puma-surface-bar, #181c22);
+  --hm-surface-hover: var(--puma-surface-hover, #282e39);
+  --hm-border: var(--puma-border, var(--studio-line, #2e3540));
+  --hm-text: var(--puma-text-primary, var(--ic-text, #eaedf2));
+  --hm-text-secondary: var(--puma-text-secondary, var(--ic-text-secondary, #b8c1cd));
+  --hm-accent: var(--puma-accent, var(--studio-primary, #8fb1e6));
+  --hm-accent-soft: var(--puma-accent-soft, rgba(143, 177, 230, 0.14));
+  --hm-focus: var(--puma-focus, var(--studio-focus, #a9c4ee));
+}
+
+#workspace-switcher-bar {
+  flex: 0 0 38px;
+  height: 38px;
+  min-height: 38px;
+  max-height: 38px;
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0 14px;
+  background: var(--hm-surface-bar);
+  border-top: 1px solid var(--hm-border);
+  position: relative;
+  z-index: 46;
+  box-sizing: border-box;
+  font-family: var(--hm-font-sans);
+}
+
+#workspace-switcher-bar .ic-workspace-switch {
+  display: inline-flex;
+  align-items: stretch;
+  justify-self: auto;
+  grid-row: auto;
+  grid-column: auto;
+  gap: 2px;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+#workspace-switcher-bar .ic-workspace-switch button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--hm-text-secondary);
+  font: 600 12.5px/1 var(--hm-font-sans);
+  letter-spacing: 0.005em;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+#workspace-switcher-bar .ic-workspace-switch button:hover:not([aria-pressed="true"]) {
+  background: var(--hm-surface-hover);
+  color: var(--hm-text);
+}
+
+#workspace-switcher-bar .ic-workspace-switch button[aria-pressed="true"],
+#workspace-switcher-bar .ic-workspace-switch button.is-active {
+  background: var(--hm-accent-soft);
+  color: var(--hm-accent);
+  border: 0;
+  box-shadow: inset 0 2px 0 var(--hm-accent);
+}
+
+#workspace-switcher-bar .ic-workspace-switch button:focus-visible {
+  outline: 2px solid var(--hm-focus);
+  outline-offset: -3px;
+}
+
+#workspace-switcher-bar .ic-runs-badge {
+  margin-inline-start: 1px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: var(--hm-radius-pill);
+}
+
+#workspace-switcher-bar .ic-journal-dot {
+  margin-inline-start: 1px;
+}
+
+@media (max-width: 640px) {
+  #workspace-switcher-bar {
+    padding: 0 6px;
+  }
+  #workspace-switcher-bar .ic-workspace-switch button {
+    padding: 0 12px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #workspace-switcher-bar .ic-workspace-switch button {
+    transition: none;
+  }
 }

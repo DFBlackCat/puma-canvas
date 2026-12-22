@@ -267,7 +267,7 @@ class ServerRouteIntegrationTests(Cycle5IntegrationBase):
     def test_workspace_switcher_order_and_no_synthetic_tab(self) -> None:
         html_text = (REPO_ROOT / "ui" / "canvas.html").read_text(encoding="utf-8")
         modes = re.findall(r'data-workspace-mode="([^"]+)"', html_text)
-        self.assertEqual(modes, ["home", "library", "build", "journal", "farm"])
+        self.assertEqual(modes, ["home", "farm", "library", "build", "journal"])
         for name in ("Home", "Library", "Build", "Journal", "Device Manager"):
             self.assertIn(name, html_text)
         self.assertNotIn('data-workspace-tab="synthetic"', html_text.lower())

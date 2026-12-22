@@ -1163,7 +1163,8 @@ def _render_android_case_brief_html(
     primary_image_meta: dict[str, Any],
     content_digest_sha256: str,
 ) -> bytes:
-    esc = html.escape
+    def esc(value: object) -> str:
+        return html.escape("" if value is None else str(value), quote=True)
     seed = cfg["seed"]
     personas = cfg["participants"]
     edges = cfg["relationships"]
@@ -1256,7 +1257,8 @@ def _render_local_preview_html(
     canvas_scenario: dict[str, Any],
     content_digest_sha256: str,
 ) -> bytes:
-    esc = html.escape
+    def esc(value: object) -> str:
+        return html.escape("" if value is None else str(value), quote=True)
     seed = cfg["seed"]
     personas = cfg["participants"]
     edges = cfg["relationships"]
@@ -1320,6 +1322,51 @@ def _render_local_preview_html(
     }
     embedded = _safe_json_for_script(payload)
 
+    # Render all sections directly as escaped HTML so preview.html works both
+    # offline and under server.py's strict Content-Security-Policy (script-src 'self').
+    layers_html = "".join(
+        f'<div class="card"><strong>{esc(layer["label"])} ({esc(layer_key)})</strong>'
+        f'<div class="muted">{esc(layer["description"])}</div></div>'
+        for layer_key, layer in ATTRIBUTION_LAYERS.items()
+    )
+    personas_html = "".join(
+        f'<div class="card"><strong>{esc(p["display_name"])} ({esc(p["persona_id"])})</strong>'
+        f'<div class="muted">{esc(p["handle"])} &middot; {esc(p["role_label"])}</div>'
+        f'<div class="muted">{esc(p["phone_number"])} &middot; {esc(p["email"])}</div></div>'
+        for p in personas
+    )
+    threads_html = "".join(
+        '<div class="card">'
+        f'<strong>{esc(t["thread_id"])} &mdash; {esc(t["topic"])} ({len(t.get("messages", []))} messages)</strong>'
+        + "".join(
+            f'<div class="muted">{esc(m["timestamp_utc"])} &middot; {esc(m["sender_id"])} &rarr; {esc(m["recipient_id"])}: {esc(m["body"])}</div>'
+            for m in t.get("messages", [])
+        )
+        + "</div>"
+        for t in threads
+    )
+    media_html = "".join(
+        f'<div class="card"><img src="{esc(_png_data_uri(img["bytes"]))}" alt="{esc(img["metadata"]["filename"])}" width="160" height="120">'
+        f'<div class="muted">{esc(img["metadata"]["filename"])} &middot; {esc(img["metadata"]["sha256"][:16])}...</div></div>'
+        for img in images
+    ) + "".join(
+        f'<div class="card"><strong>{esc(v["metadata"]["filename"])} (AVI fixture)</strong>'
+        f'<div class="muted">{esc(v["metadata"]["width"])}x{esc(v["metadata"]["height"])} &middot; '
+        f'{esc(v["metadata"]["frame_count"])} frames &middot; {esc(v["metadata"]["sha256"][:16])}...</div></div>'
+        for v in videos
+    )
+    docs_html = "".join(
+        f'<div class="card"><strong>{esc(item["metadata"]["relative_path"])}</strong>'
+        f'<pre>{esc(item["bytes"].decode("utf-8"))}</pre></div>'
+        for item in (*notes, *documents)
+    )
+    actions_html = "".join(
+        f'<div class="card"><strong>{esc(n["id"])}: {esc(n["label"])}</strong>'
+        f'<div class="muted">{esc(n["app_id"])}.{esc(n["action_id"])}</div>'
+        f'<pre>{esc(json.dumps(n["inputs"], indent=2))}</pre></div>'
+        for n in canvas_scenario["nodes"]
+    )
+
     doc = f"""<!DOCTYPE html>
 <html lang="en-GB">
 <head>
@@ -1348,83 +1395,19 @@ def _render_local_preview_html(
     <section class="card">
       <h2>Summary &amp; Dual Attribution</h2>
       <p class="muted">Content Digest: <code>{esc(content_digest_sha256)}</code><br>Android Case Brief: <a href="{esc(case_brief_html_relative_path(seed))}">{esc(case_brief_html_relative_path(seed))}</a> (<code>{esc(cfg['case_brief_url'])}</code>)</p>
-      <div class="grid" id="layers"></div>
+      <div class="grid" id="layers">{layers_html}</div>
     </section>
     <section class="card">
       <h2>Relationship Graph ({len(edges)} edges)</h2>
       <svg viewBox="0 0 640 340" width="640" height="340" style="max-width:100%;height:auto;background:#f8fafc;border-radius:6px">{''.join(svg_edges)}{''.join(svg_nodes)}</svg>
     </section>
-    <section class="card"><h2>Participants ({len(personas)})</h2><div class="grid" id="personas"></div></section>
-    <section class="card"><h2>Conversations ({len(threads)} threads)</h2><div id="threads"></div></section>
-    <section class="card"><h2>Media &amp; Videos</h2><div class="grid" id="media"></div></section>
-    <section class="card"><h2>Documents &amp; Notes</h2><div id="docs"></div></section>
-    <section class="card"><h2>Canvas Scenario Actions (PUMA {PINNED_PUMA_VERSION})</h2><div class="grid" id="actions"></div></section>
+    <section class="card"><h2>Participants ({len(personas)})</h2><div class="grid" id="personas">{personas_html}</div></section>
+    <section class="card"><h2>Conversations ({len(threads)} threads)</h2><div id="threads">{threads_html}</div></section>
+    <section class="card"><h2>Media &amp; Videos</h2><div class="grid" id="media">{media_html}</div></section>
+    <section class="card"><h2>Documents &amp; Notes</h2><div id="docs">{docs_html}</div></section>
+    <section class="card"><h2>Canvas Scenario Actions (PUMA {PINNED_PUMA_VERSION})</h2><div class="grid" id="actions">{actions_html}</div></section>
   </main>
   <script id="studio-data" type="application/json">{embedded}</script>
-  <script>
-  (function () {{
-    var data = JSON.parse(document.getElementById("studio-data").textContent);
-    function el(tag, attrs, text) {{
-      var n = document.createElement(tag);
-      if (attrs) Object.keys(attrs).forEach(function (k) {{ n.setAttribute(k, attrs[k]); }});
-      if (text !== undefined && text !== null) n.textContent = String(text);
-      return n;
-    }}
-    var layers = document.getElementById("layers");
-    Object.keys(data.attribution_layers).forEach(function (k) {{
-      var l = data.attribution_layers[k];
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, l.label + " (" + k + ")"));
-      c.appendChild(el("div", {{class: "muted"}}, l.description));
-      layers.appendChild(c);
-    }});
-    var pGrid = document.getElementById("personas");
-    data.participants.forEach(function (p) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, p.display_name + " (" + p.persona_id + ")"));
-      c.appendChild(el("div", {{class: "muted"}}, p.handle + " · " + p.role_label));
-      c.appendChild(el("div", {{class: "muted"}}, p.phone_number + " · " + p.email));
-      pGrid.appendChild(c);
-    }});
-    var tDiv = document.getElementById("threads");
-    data.threads.forEach(function (t) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, t.thread_id + " — " + t.topic));
-      t.messages.forEach(function (m) {{
-        c.appendChild(el("div", {{class: "muted"}}, m.timestamp_utc + " · " + m.sender_id + " → " + m.recipient_id + ": " + m.body));
-      }});
-      tDiv.appendChild(c);
-    }});
-    var mGrid = document.getElementById("media");
-    data.images.forEach(function (img) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("img", {{src: img.data_uri, alt: img.filename, width: "160", height: "120"}}));
-      c.appendChild(el("div", {{class: "muted"}}, img.filename + " · " + img.sha256.slice(0, 16) + "..."));
-      mGrid.appendChild(c);
-    }});
-    data.videos.forEach(function (v) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, v.filename + " (AVI fixture)"));
-      c.appendChild(el("div", {{class: "muted"}}, v.width + "x" + v.height + " · " + v.frame_count + " frames · " + v.sha256.slice(0, 16) + "..."));
-      mGrid.appendChild(c);
-    }});
-    var dDiv = document.getElementById("docs");
-    data.documents.forEach(function (d) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, d.relative_path));
-      c.appendChild(el("pre", null, d.content));
-      dDiv.appendChild(c);
-    }});
-    var aGrid = document.getElementById("actions");
-    data.scenario_nodes.forEach(function (n) {{
-      var c = el("div", {{class: "card"}});
-      c.appendChild(el("strong", null, n.id + ": " + n.label));
-      c.appendChild(el("div", {{class: "muted"}}, n.app_id + "." + n.action_id));
-      c.appendChild(el("pre", null, JSON.stringify(n.inputs, null, 2)));
-      aGrid.appendChild(c);
-    }});
-  }})();
-  </script>
 </body>
 </html>
 """

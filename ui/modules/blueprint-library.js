@@ -3,7 +3,7 @@ import { esc, phoneDisplayName } from "/modules/text.js";
 import { appLogo, inferUniqueAppIcons, libraryIconOptions } from "/icons.js";
 
 export function createBlueprintLibrary({
-  $, $$, state, api, closeNodeCard, deviceById, guardMatchingRunOverlayEdit, playSound,
+  $, $$, state, api, closeNodeCard, confirmOverwriteCollision, deviceById, guardMatchingRunOverlayEdit, playSound,
   renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
   snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast
 }) {
@@ -215,25 +215,56 @@ export function createBlueprintLibrary({
         toast("Enter a name for the new blueprint book.", true);
         return;
       }
+      const payload = {
+        scenario: state.scenario,
+        selected_node_ids: selIds,
+        name,
+        description: String($("#savebp-desc").value || "").trim(),
+        book_id: creatingNewBook ? "" : String($("#savebp-book").value || ""),
+        new_book: creatingNewBook ? {
+          name: newBookName,
+          icons: newBookIconState.getIcons(),
+          parent_book_id: state.currentBookId || "",
+        } : null,
+        icons: bpIconState.getIcons(),
+        version: String($("#savebp-ver").value || "1.0").trim() || "1.0",
+        exposed_param_keys: exposedParamKeys,
+        exposed_output_node_ids: exposedOutputNodeIds,
+        role_labels: roleLabels,
+        save: true,
+        check_name_collision: true,
+      };
       try {
-        const saved = await api("blueprints/from-scenario", {
-          scenario: state.scenario,
-          selected_node_ids: selIds,
-          name,
-          description: String($("#savebp-desc").value || "").trim(),
-          book_id: creatingNewBook ? "" : String($("#savebp-book").value || ""),
-          new_book: creatingNewBook ? {
-            name: newBookName,
-            icons: newBookIconState.getIcons(),
-            parent_book_id: state.currentBookId || "",
-          } : null,
-          icons: bpIconState.getIcons(),
-          version: String($("#savebp-ver").value || "1.0").trim() || "1.0",
-          exposed_param_keys: exposedParamKeys,
-          exposed_output_node_ids: exposedOutputNodeIds,
-          role_labels: roleLabels,
-          save: true,
-        });
+        let saved;
+        let overwrote = false;
+        try {
+          saved = await api("blueprints/from-scenario", payload);
+        } catch (err) {
+          const conflict = err?.current;
+          if (err?.status === 409 && conflict?.conflict_type === "name_collision" && conflict?.existing?.id
+              && typeof confirmOverwriteCollision === "function") {
+            const confirmed = await confirmOverwriteCollision({
+              kind: "blueprint",
+              name,
+              existing: conflict.existing,
+            });
+            if (!confirmed) {
+              const nameInput = $("#savebp-name");
+              nameInput?.focus();
+              nameInput?.select?.();
+              toast("Save cancelled. Rename this blueprint to save it separately.");
+              return;
+            }
+            saved = await api("blueprints/from-scenario", {
+              ...payload,
+              confirm_overwrite: true,
+              overwrite_existing_id: conflict.existing.id,
+            });
+            overwrote = true;
+          } else {
+            throw err;
+          }
+        }
         state.currentBookId = saved.book_id || "";
         state.bpSearch = "";
         await refreshBlueprintLibrary();
@@ -241,7 +272,7 @@ export function createBlueprintLibrary({
         switchInventoryTab("blueprints");
         $(`[data-inspect-bp="${CSS.escape(saved.id)}"]`)?.focus();
         playSound("interface", "save");
-        toast(`Saved blueprint '${saved.name}' v${saved.version}.`);
+        toast(`${overwrote ? "Overwrote" : "Saved"} blueprint '${saved.name}' v${saved.version}.`);
       } catch (err) {
         toast(err.message, true);
       }

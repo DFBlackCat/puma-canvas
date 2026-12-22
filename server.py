@@ -2548,8 +2548,27 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("blueprint") or body,
                 bump=str(body.get("bump") or "minor"),
                 change_note=str(body.get("change_note") or ""),
+                check_name_collision=bool(body.get("check_name_collision", False)),
+                confirm_overwrite=bool(body.get("confirm_overwrite", False)),
+                overwrite_existing_id=str(body.get("overwrite_existing_id") or "").strip(),
             ), 201)
         elif route == "/api/blueprints/from-scenario":
+            save_bp = bool(body.get("save", True))
+            check_name_collision = bool(body.get("check_name_collision", False))
+            confirm_overwrite = bool(body.get("confirm_overwrite", False))
+            overwrite_existing_id = str(body.get("overwrite_existing_id") or "").strip()
+            if save_bp and check_name_collision and not confirm_overwrite:
+                blueprints.ensure_builtin_books_and_blueprints()
+                dup_bp = blueprints.find_blueprint_name_collision(str(body.get("name") or ""))
+                if dup_bp is not None:
+                    raise wb.ConflictError(
+                        f"A blueprint named '{dup_bp['name']}' already exists in Library. Are you sure you want to overwrite it?",
+                        current={
+                            "conflict_type": "name_collision",
+                            "kind": "blueprint",
+                            "existing": dup_bp,
+                        },
+                    )
             book_id = str(body.get("book_id") or "").strip()
             new_book = body.get("new_book")
             if isinstance(new_book, dict) and str(new_book.get("name") or "").strip():
@@ -2568,8 +2587,15 @@ class Handler(BaseHTTPRequestHandler):
                 role_names=(body.get("role_names") or body.get("role_labels")) if isinstance(body.get("role_names") or body.get("role_labels"), dict) else None,
             )
             result = (
-                blueprints.save_blueprint(extracted, bump="minor", change_note="Extracted from canvas")
-                if body.get("save", True) else extracted
+                blueprints.save_blueprint(
+                    extracted,
+                    bump="minor",
+                    change_note="Extracted from canvas",
+                    check_name_collision=check_name_collision,
+                    confirm_overwrite=confirm_overwrite,
+                    overwrite_existing_id=overwrite_existing_id,
+                )
+                if save_bp else extracted
             )
             self._json(result, 201)
         elif route == "/api/blueprint-books/import":

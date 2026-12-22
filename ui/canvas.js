@@ -2170,7 +2170,7 @@ const { isNodeCardDirty, syncNodeCardDirtyIndicator, captureNodeCardCleanSnapsho
 
 const { refreshBlueprintLibrary, openSaveBlueprintModal, openBookModal, openInspectBlueprintModal,
     openTrialQueues, openExportBlueprintModal, openImportBlueprintModal, openBlueprintDiffModal } = createBlueprintLibrary({
-  $, $$, state, api, closeNodeCard, deviceById, guardMatchingRunOverlayEdit, playSound,
+  $, $$, state, api, closeNodeCard, confirmOverwriteCollision, deviceById, guardMatchingRunOverlayEdit, playSound,
   renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
   snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast,
 });
@@ -2278,6 +2278,68 @@ function autoArrange() {
   renderCanvas();
 }
 
+function confirmOverwriteCollision({ kind = "scenario", name = "", existing = null } = {}) {
+  let dlg = $("#overwrite-confirm-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "overwrite-confirm-dialog";
+    dlg.className = "ic-dialog";
+    dlg.setAttribute("aria-labelledby", "overwrite-confirm-title");
+    dlg.innerHTML = `
+      <div class="ic-dialog-head">
+        <h2 id="overwrite-confirm-title">Overwrite existing item?</h2>
+        <button id="overwrite-confirm-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
+      </div>
+      <div id="overwrite-confirm-body" class="ic-dialog-body"></div>
+    `;
+    document.body.appendChild(dlg);
+  }
+  const label = kind === "blueprint" ? "blueprint" : "scenario";
+  const displayName = existing?.name || name || `Untitled ${label}`;
+  const versionSuffix = kind === "blueprint"
+    ? (existing?.version ? ` (v${esc(existing.version)})` : "")
+    : (existing?.revision ? ` (r${esc(existing.revision)})` : "");
+  const titleEl = $("#overwrite-confirm-title", dlg);
+  const bodyEl = $("#overwrite-confirm-body", dlg);
+  if (titleEl) titleEl.textContent = `Overwrite existing ${label}?`;
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <p>A ${label} named <strong>${esc(displayName)}</strong>${versionSuffix} already exists in Library. Are you sure you want to overwrite it?</p>
+      <p class="ic-muted">Previous revisions remain in history.</p>
+      <div class="ic-dialog-actions">
+        <button type="button" id="overwrite-cancel-btn" class="ic-pill ic-pill-danger">Cancel</button>
+        <button type="button" id="overwrite-yes-btn" class="ic-pill ic-pill-run">Yes</button>
+      </div>
+    `;
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      dlg.removeEventListener("cancel", onCancelEvent);
+      dlg.removeEventListener("close", onCloseEvent);
+      if (dlg.open) dlg.close();
+      resolve(Boolean(confirmed));
+    };
+    const onCancelEvent = (ev) => {
+      ev.preventDefault();
+      finish(false);
+    };
+    const onCloseEvent = () => finish(false);
+    dlg.addEventListener("cancel", onCancelEvent);
+    dlg.addEventListener("close", onCloseEvent);
+    const closeBtn = $("#overwrite-confirm-close", dlg);
+    const cancelBtn = $("#overwrite-cancel-btn", dlg);
+    const yesBtn = $("#overwrite-yes-btn", dlg);
+    if (closeBtn) closeBtn.onclick = () => finish(false);
+    if (cancelBtn) cancelBtn.onclick = () => finish(false);
+    if (yesBtn) yesBtn.onclick = () => finish(true);
+    if (!dlg.open) dlg.showModal();
+    cancelBtn?.focus();
+  });
+}
+
 async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
   const button = $("#save-btn");
   if (button.disabled) return;
@@ -2291,12 +2353,7 @@ async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
   scenario.name = $("#scenario-name").value.trim() || "Untitled scenario";
   const snapshot = JSON.stringify(scenario);
   const submitted = scenarioDirtyFingerprint(scenario);
-  button.disabled = true;
-  try {
-    const payload = (scenario.id && Number(scenario.revision) > 0)
-      ? { ...scenario, expected_revision: Number(scenario.revision) }
-      : scenario;
-    const saved = await api("scenarios", payload);
+  const applySavedScenario = (saved, { overwrote = false } = {}) => {
     if (state.scenario === scenario) {
       if (JSON.stringify(scenario) === snapshot) {
         state.scenario = saved;
@@ -2317,12 +2374,52 @@ async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
       renderCanvas();
       scheduleValidation(0);
       playSound("interface", "save");
-      toast(isScenarioDirty() ? `Saved r${saved.revision}. Newer changes still need saving.`
-        : `Saved "${saved.name}" (r${saved.revision}).`);
+      const verb = overwrote ? "Overwrote" : "Saved";
+      toast(isScenarioDirty() ? `${verb} r${saved.revision}. Newer changes still need saving.`
+        : `${verb} "${saved.name}" (r${saved.revision}).`);
     }
     return saved;
+  };
+  button.disabled = true;
+  try {
+    const basePayload = (scenario.id && Number(scenario.revision) > 0)
+      ? { ...scenario, expected_revision: Number(scenario.revision) }
+      : { ...scenario };
+    const saved = await api("scenarios", { ...basePayload, check_name_collision: true });
+    return applySavedScenario(saved);
   } catch (err) {
     if (err && err.status === 409) {
+      const conflict = err.current;
+      if (conflict && conflict.conflict_type === "name_collision" && conflict.existing?.id) {
+        const confirmed = await confirmOverwriteCollision({
+          kind: "scenario",
+          name: scenario.name,
+          existing: conflict.existing,
+        });
+        if (!confirmed) {
+          const nameInput = $("#scenario-name");
+          nameInput?.focus();
+          nameInput?.select?.();
+          toast("Save cancelled. Rename this build to save it separately.");
+          return null;
+        }
+        try {
+          const saved = await api("scenarios", {
+            ...scenario,
+            id: conflict.existing.id,
+            expected_revision: Number(conflict.existing.revision),
+            confirm_overwrite: true,
+            overwrite_existing_id: conflict.existing.id,
+          });
+          return applySavedScenario(saved, { overwrote: true });
+        } catch (overwriteErr) {
+          if (overwriteErr && overwriteErr.status === 409) {
+            toast(overwriteErr.message || "Scenario conflict (409): reload the latest revision before saving.", true);
+            return null;
+          }
+          throw overwriteErr;
+        }
+      }
       toast(err.message || "Scenario conflict (409): reload the latest revision before saving.", true);
       return null;
     }
