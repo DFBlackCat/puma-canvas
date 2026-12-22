@@ -913,7 +913,7 @@ export function renderGrid({
       const iconHtml = safeAppIcon(sample?.app_id, name);
       const titlesHtml = `<div class="ov-app-section-titles"><span class="ov-app-section-name">${safeEsc(name)}</span>${pkgId ? ` <span class="ov-app-section-pkg">${safeEsc(pkgId)}</span>` : ""}</div>`;
 
-      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped is-density-${normDensity}${isClean ? " is-clean" : ""}${appHasResized ? " has-col-widths" : ""}" style="table-layout:fixed;border-collapse:separate;border-spacing:0;width:100%;min-width:${appTotalW}px;" role="grid" aria-label="${safeEsc(name)} activities" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${appColgroupHtml}${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
+      return `<details class="ov-app-section" open data-ov-app-section="${safeEsc(name)}"><summary class="ov-app-section-head"><div class="ov-app-section-id">${iconHtml ? `${iconHtml} ` : ""}${titlesHtml}</div> <div class="ov-app-section-meta">${metaHtml}</div></summary><div class="ov-app-section-body"><table class="ov-grid-table is-app-scoped is-density-${normDensity}${isClean ? " is-clean" : ""}${appHasResized ? " has-col-widths" : ""}" style="table-layout:fixed;border-collapse:separate;border-spacing:0;width:100%;min-width:${appTotalW}px;" role="grid" aria-label="${safeEsc(name)} activities" aria-colcount="${appCols.length + 1}" aria-rowcount="${ordered.length + 1}" aria-multiselectable="true">${appColgroupHtml}${headHtml}<tbody role="rowgroup">${bodyRows}</tbody></table></div></details>`;
     }).join("");
 
     el.innerHTML = `<div class="ov-app-doc">${sectionsHtml}</div>`;
@@ -998,7 +998,7 @@ export function renderGrid({
     pinnedMeta: tablePinned,
   });
   const totalRowCount = rowIdx - 1;
-  el.innerHTML = `<table class="ov-grid-table is-density-${normDensity}${isClean ? " is-clean" : ""}${hasResized ? " has-col-widths" : ""}" style="table-layout:fixed;border-collapse:separate;border-spacing:0;width:100%;min-width:${tableTotalW}px;" role="grid" aria-label="Activity journal" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${colgroupHtml}${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
+  el.innerHTML = `<table class="ov-grid-table is-density-${normDensity}${isClean ? " is-clean" : ""}${hasResized ? " has-col-widths" : ""}" style="table-layout:fixed;border-collapse:separate;border-spacing:0;width:100%;min-width:${tableTotalW}px;" role="grid" aria-label="Activity journal" aria-colcount="${visibleCols.length + 1}" aria-rowcount="${totalRowCount}" aria-multiselectable="true">${colgroupHtml}${headHtml}<tbody role="rowgroup">${bodyHtml}</tbody></table>`;
   bindColResizerGuards(el);
   recalculateStickyOffsets(el);
 }

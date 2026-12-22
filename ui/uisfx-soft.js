@@ -71,6 +71,14 @@
     `${MP3_BASE}/warning.mp3`,
   ]);
 
+  const CORE_PRELOAD_URLS = Object.freeze([
+    `${MP3_BASE}/select.mp3`,
+    `${MP3_BASE}/success.mp3`,
+    `${MP3_BASE}/undo.mp3`,
+    `${MP3_BASE}/error.mp3`,
+    `${MP3_BASE}/complete.mp3`,
+  ]);
+
   // Mapped verbatim to uisfx.com Soft CC0 cues by valence:
   // positive -> bright/affirming, negative/low -> dampened/descending, neutral -> crisp/even.
   const CUES = Object.freeze({
@@ -376,7 +384,7 @@
   function preloadAllBuffers(ctx) {
     if (preloadStarted || !ctx) return;
     preloadStarted = true;
-    for (const url of ALL_MP3_URLS) {
+    for (const url of CORE_PRELOAD_URLS) {
       loadCueBuffer(ctx, url).catch(() => undefined);
     }
   }

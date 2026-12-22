@@ -62,7 +62,7 @@
 .ic-app { display:flex; flex-direction:column; height:100dvh; width:100%; }
 .ic-workbench-header { position:relative; z-index:50; flex:0 0 auto; }
 .ic-masthead {
-  min-height:52px; padding:6px 16px; display:grid;
+  min-height:44px; padding:3px 16px; display:grid;
   grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:10px;
   align-items:center; background:var(--studio-board); border-bottom:1px solid var(--studio-line);
 }
@@ -72,7 +72,7 @@
 }
 .ic-suite-switcher-wrap { position:relative; display:inline-flex; align-items:center; min-width:0; }
 .ic-suite-switcher-btn {
-  appearance:none; display:inline-flex; align-items:center; gap:7px; min-height:36px;
+  appearance:none; display:inline-flex; align-items:center; gap:7px; min-height:32px;
   padding:2px 9px; border:1px solid transparent; border-radius:8px;
   background:transparent; color:var(--ic-text); cursor:pointer; white-space:nowrap;
   font:700 14px/1.2 var(--ic-font-sans);
@@ -170,7 +170,7 @@
 }
 .ic-workbench-header .ic-top-controls {
   position:static; z-index:auto; inset:auto; margin:0; width:100%; max-width:none;
-  min-height:52px; padding:6px 16px; display:grid; gap:6px 10px;
+  min-height:36px; padding:2px 16px; display:grid; gap:6px 10px;
   grid-template-columns:minmax(0,1.25fr) auto minmax(0,1fr); align-items:center;
   background:var(--studio-shell); border:0; border-bottom:1px solid var(--studio-line);
   border-radius:0; box-shadow:none; overflow:visible;
@@ -191,7 +191,7 @@
 }
 .ic-plan-name > small { color:var(--ic-text-secondary); font:10.5px/1.2 var(--ic-font-sans); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ic-workbench-header .ic-pill {
-  min-height:31px; border-radius:7px; font-size:12.5px; padding:4px 8px; font-weight:600; white-space:nowrap;
+  min-height:28px; border-radius:7px; font-size:12.5px; padding:3px 8px; font-weight:600; white-space:nowrap;
 }
 .ic-work-utilities .ic-pill:not([aria-expanded="true"]) { background:transparent; border-color:transparent; }
 .ic-work-utilities .ic-pill:hover:not(:disabled) { border-color:var(--studio-line); background:var(--studio-raise); }

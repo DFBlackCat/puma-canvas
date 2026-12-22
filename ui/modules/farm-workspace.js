@@ -745,6 +745,9 @@ export function createFarmWorkspace({
     drillDeviceId: "",
     drillSection: "overview",
     selectedDeviceId: "",
+    selectedDeviceIds: new Set(),
+    bulkConfirm: "",
+    bulkBusy: false,
 
     // Overview filters
     kindFilter: "all",
@@ -1527,6 +1530,55 @@ export function createFarmWorkspace({
       </form>`;
   }
 
+  function renderBulkBar(rows) {
+    if (!fState.selectedDeviceIds.size) return "";
+    const selectedSet = fState.selectedDeviceIds;
+    const selectedDevices = fState.devices.filter((d) => selectedSet.has(d.id));
+    const eligibleAvds = selectedDevices
+      .filter((d) => {
+        const avdName = d.details?.avd_name || d.avd_name || "";
+        return avdName && !isProtectedAvd(d) && !PROTECTED_AVDS.has(avdName)
+          && (d.availability === "ready" || d.availability === "running" || d.availability === "busy" || d.running || fState.avds.some((a) => (typeof a === "string" ? a : a.name) === avdName && (a.running || a.state === "running")));
+      })
+      .map((d) => String(d.details?.avd_name || d.avd_name));
+    const uniqueAvds = [...new Set(eligibleAvds)];
+    const activeLeases = fState.leases.filter((l) => l.status === "active" && selectedSet.has(l.device_id));
+    const stopDisabledReason = !uniqueAvds.length ? "No non-protected running virtual phones in selection." : "";
+    const leaseDisabledReason = !activeLeases.length ? "No active reservations on selected devices." : "";
+
+    if (fState.bulkConfirm === "stop_avds") {
+      return `
+        <div class="fm-bulk-bar" role="region" aria-label="Confirm stopping selected virtual phones">
+          <span><strong>Stop ${uniqueAvds.length} disposable virtual phone${uniqueAvds.length === 1 ? "" : "s"}?</strong> Protected baselines are skipped.</span>
+          <div class="fm-bulk-actions">
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-confirm-exec="stop_avds"${fState.bulkBusy || !uniqueAvds.length ? " disabled" : ""}>${fState.bulkBusy ? "Stopping…" : "Confirm"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-confirm-cancel${fState.bulkBusy ? " disabled" : ""}>Cancel</button>
+          </div>
+        </div>`;
+    }
+    if (fState.bulkConfirm === "release_leases") {
+      return `
+        <div class="fm-bulk-bar" role="region" aria-label="Confirm releasing selected reservations">
+          <span><strong>Release ${activeLeases.length} active reservation${activeLeases.length === 1 ? "" : "s"}?</strong></span>
+          <div class="fm-bulk-actions">
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-confirm-exec="release_leases"${fState.bulkBusy || !activeLeases.length ? " disabled" : ""}>${fState.bulkBusy ? "Releasing…" : "Confirm"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-confirm-cancel${fState.bulkBusy ? " disabled" : ""}>Cancel</button>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="fm-bulk-bar" role="region" aria-label="Bulk device actions">
+        <span><strong>${selectedSet.size} selected</strong>${stopDisabledReason && leaseDisabledReason ? ` <span id="fm-bulk-reason" class="fm-muted">— ${esc(stopDisabledReason)} ${esc(leaseDisabledReason)}</span>` : ""}</span>
+        <div class="fm-bulk-actions">
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-ask="stop_avds"${uniqueAvds.length ? "" : ' disabled aria-describedby="fm-bulk-stop-reason"'}>Stop selected AVDs (${uniqueAvds.length})</button>
+          ${!uniqueAvds.length && !leaseDisabledReason ? `<span id="fm-bulk-stop-reason" class="fm-muted" style="font-size:11px;">${esc(stopDisabledReason)}</span>` : ""}
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-ask="release_leases"${activeLeases.length ? "" : ' disabled aria-describedby="fm-bulk-lease-reason"'}>Release selected reservations (${activeLeases.length})</button>
+          ${!activeLeases.length && !stopDisabledReason ? `<span id="fm-bulk-lease-reason" class="fm-muted" style="font-size:11px;">${esc(leaseDisabledReason)}</span>` : ""}
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-clear>Clear selection</button>
+        </div>
+      </div>`;
+  }
+
   function renderDevicesOverview() {
     const rows = filteredDevices();
     if (fState.loading && !fState.devices.length) {
@@ -1541,6 +1593,13 @@ export function createFarmWorkspace({
         </div>`;
     }
 
+    const visibleIds = new Set(rows.map((d) => d.id));
+    for (const id of [...fState.selectedDeviceIds]) {
+      if (!fState.devices.some((d) => d.id === id)) fState.selectedDeviceIds.delete(id);
+    }
+    const allVisibleSelected = rows.length > 0 && rows.every((d) => fState.selectedDeviceIds.has(d.id));
+    const bulkBarHtml = renderBulkBar(rows);
+
     if (fState.viewMode === "grid") {
       const cards = rows.map((d) => {
         const modelLine = [
@@ -1550,13 +1609,17 @@ export function createFarmWorkspace({
         const hwSerial = d.profile?.hardware_serial || (!looksLikeWirelessEndpoint(d.serial) ? d.serial : "") || d.id;
         const opState = resolveOperationalState(d);
         const opCardCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
+        const isSel = fState.selectedDeviceIds.has(d.id);
         return `
-          <button type="button" class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}" data-fm-open-device="${esc(d.id)}">
+          <div class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}${isSel ? " is-selected" : ""}" data-fm-open-device="${esc(d.id)}" role="group" aria-label="${esc(d.friendly_name || d.model || d.id)}">
             <div class="fm-card-top-media">
               <div class="fm-svg-frame">
                 <img class="fm-device-svg" src="${esc(deviceSvgSrc(d))}" alt="" loading="lazy" data-fm-svg-fallback="1">
               </div>
               <div class="fm-card-pills">
+                <label class="fm-card-check" data-fm-stop-prop title="Select ${esc(d.friendly_name || d.model || d.id)}">
+                  <input type="checkbox" data-fm-select-device="${esc(d.id)}" aria-label="Select ${esc(d.friendly_name || d.model || d.id)}"${isSel ? " checked" : ""}>
+                </label>
                 ${opState !== "available" ? operationalStatePillHtml(opState, esc) : ""}
                 ${availabilityPillHtml(d.archived ? "archived" : d.availability, esc)}
                 ${kindPillHtml(d, esc)}
@@ -1570,9 +1633,9 @@ export function createFarmWorkspace({
               <span class="fm-serial-text" title="${esc(hwSerial)}">${esc(hwSerial)}</span>
               ${d.canvas_role ? `<span class="fm-pill is-violet">${esc(d.canvas_role)}</span>` : `<span class="fm-muted" style="font-size:11px;">Open →</span>`}
             </div>
-          </button>`;
+          </div>`;
       }).join("");
-      return `<div class="fm-stage-scroll"><div class="fm-device-grid">${cards}</div></div>`;
+      return `${bulkBarHtml}<div class="fm-stage-scroll"><div class="fm-device-grid">${cards}</div></div>`;
     }
 
     const trs = rows.map((d) => {
@@ -1584,8 +1647,12 @@ export function createFarmWorkspace({
       const battText = d.battery_pct === null || d.battery_pct === undefined ? "—" : `${d.battery_pct}%`;
       const opState = resolveOperationalState(d);
       const opRowCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
+      const isSel = fState.selectedDeviceIds.has(d.id);
       return `
-        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}" data-fm-open-device="${esc(d.id)}">
+        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}${isSel ? " is-selected" : ""}" data-fm-open-device="${esc(d.id)}">
+          <td class="fm-check-col" data-fm-stop-prop>
+            <input type="checkbox" data-fm-select-device="${esc(d.id)}" aria-label="Select ${esc(d.friendly_name || d.model || d.id)}"${isSel ? " checked" : ""}>
+          </td>
           <td>
             <div class="fm-row-identity">
               <div class="fm-svg-frame fm-svg-frame-sm">
@@ -1603,7 +1670,7 @@ export function createFarmWorkspace({
           <td class="fm-mono">${esc(battText)}</td>
           <td>
             <div class="fm-row-actions" data-fm-stop-prop>
-              <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-open-device="${esc(d.id)}">Open</button>
+              <button type="button" class="fm-btn fm-btn-xs" data-fm-open-device="${esc(d.id)}">Open</button>
               <button type="button" class="fm-btn fm-btn-xs" data-fm-view-journal="${esc(d.id)}">Journal →</button>
             </div>
           </td>
@@ -1611,12 +1678,14 @@ export function createFarmWorkspace({
     }).join("");
 
     return `
+      ${bulkBarHtml}
       <div class="fm-stage-scroll">
         <div class="fm-table-card">
           <div class="fm-table-scroll">
             <table class="fm-table">
               <thead>
                 <tr>
+                  <th class="fm-check-col"><input type="checkbox" id="fm-select-all" aria-label="Select all visible devices"${allVisibleSelected ? " checked" : ""}${visibleIds.size ? "" : " disabled"}></th>
                   <th>Device</th>
                   <th>Type</th>
                   <th>Status</th>
@@ -2482,7 +2551,8 @@ export function createFarmWorkspace({
           <p class="fm-muted">Managed servers run strictly on ports ${esc(managedRange.start)}–${esc(managedRange.end)}. External Appium instances (such as 4723) remain protected.</p>
           <form id="fm-appium-start-form" class="fm-inline-row">
             <input name="port" type="number" min="${esc(managedRange.start)}" max="${esc(managedRange.end)}" class="fm-input" style="width:170px;" placeholder="Auto (${esc(managedRange.start)}–${esc(managedRange.end)})" aria-label="Managed Appium port">
-            <button type="submit" class="fm-btn fm-btn-xs fm-btn-primary"${state.config?.preview ? " disabled" : ""}>Start managed Appium</button>
+            <button type="submit" class="fm-btn fm-btn-xs fm-btn-primary"${state.config?.preview ? ' disabled aria-describedby="fm-appium-preview-reason"' : ""}>Start managed Appium</button>
+            ${state.config?.preview ? `<span id="fm-appium-preview-reason" class="fm-muted" style="font-size:11px;">Unavailable in preview mode.</span>` : ""}
           </form>
           <div class="fm-table-scroll">
             <table class="fm-table">
@@ -2683,12 +2753,16 @@ export function createFarmWorkspace({
       </form>` : "";
 
     const avdCards = fState.avds.length
-      ? fState.avds.map((avd) => {
+      ? fState.avds.map((avd, idx) => {
           const name = typeof avd === "string" ? avd : String(avd.name || "");
           const isProtected = isProtectedAvd(avd) || PROTECTED_AVDS.has(name);
           const running = Boolean(avd?.running || avd?.state === "running");
           const cpVal = fState.avdSnapInputs[name] || "";
           const cps = Array.isArray(fState.avdSnapshots[name]) ? fState.avdSnapshots[name] : null;
+          const reasonId = `fm-avd-reason-${idx}`;
+          const disabledReason = isProtected
+            ? "Protected baseline emulator — start, stop, and checkpoint actions are locked."
+            : (running ? "Virtual phone is already running." : "Virtual phone is not currently running.");
           return `
             <article class="fm-avd-card${isProtected ? " is-protected" : ""}">
               <div class="fm-inline-between">
@@ -2709,16 +2783,17 @@ export function createFarmWorkspace({
               <div class="fm-inline-between">
                 <span class="fm-muted" style="font-size:11px;">${esc(avd.serial || (isProtected ? "Excluded from reset and cleanup" : "Disposable instance"))}</span>
                 <div class="fm-inline-row">
-                  <button type="button" class="fm-btn fm-btn-xs${running ? "" : " fm-btn-primary"}" data-fm-avd-start="${esc(name)}"${running || isProtected ? " disabled" : ""}>Start</button>
-                  <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-avd-stop="${esc(name)}"${!running || isProtected ? " disabled" : ""}>Stop</button>
+                  <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-start="${esc(name)}"${running || isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Start</button>
+                  <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-avd-stop="${esc(name)}"${!running || isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Stop</button>
                 </div>
               </div>
               <div class="fm-inline-row">
                 <input type="text" class="fm-input" style="flex:1 1 120px;height:25px;" data-fm-avd-snap-input="${esc(name)}" value="${esc(cpVal)}" placeholder="VM checkpoint name">
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected ? " disabled" : ""}>Save checkpoint</button>
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected ? " disabled" : ""}>Restore checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Save checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Restore checkpoint</button>
                 <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-list="${esc(name)}">List</button>
               </div>
+              <span id="${reasonId}" class="fm-muted" style="font-size:11px;">${esc(disabledReason)}</span>
               ${cps ? `<div class="fm-muted" style="font-size:11.5px;">VM checkpoints: ${cps.length ? esc(cps.map((x) => (typeof x === "string" ? x : x.name)).join(", ")) : "None saved"}</div>` : ""}
             </article>`;
         }).join("")
@@ -3083,10 +3158,63 @@ export function createFarmWorkspace({
     render();
   }
 
+  let modalReturnFocus = null;
+  let modalReturnSelector = "";
+  let docKeyBound = false;
+
+  function trapDialogTab(container, e) {
+    if (e.key !== "Tab" || !container) return;
+    const focusables = Array.from(container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function captureModalFocus(selector = "") {
+    if (!modalReturnFocus && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus = document.activeElement;
+    }
+    if (selector) modalReturnSelector = selector;
+  }
+
+  function focusActiveModal() {
+    requestAnimationFrame(() => {
+      const dlg = getMount()?.querySelector?.('.fm-modal[role="dialog"][aria-modal="true"]');
+      if (!dlg || dlg.contains(document.activeElement)) return;
+      const target = dlg.querySelector('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+      if (target && typeof target.focus === "function") target.focus();
+      else {
+        dlg.setAttribute("tabindex", "-1");
+        dlg.focus();
+      }
+    });
+  }
+
   function closeModal() {
     fState.modal = null;
     fState.resetReadiness = { loading: false, deviceId: "", data: null, error: "" };
     render();
+    const prev = modalReturnFocus;
+    const sel = modalReturnSelector;
+    modalReturnFocus = null;
+    modalReturnSelector = "";
+    requestAnimationFrame(() => {
+      const target = (prev && prev.isConnected)
+        ? prev
+        : (sel ? getMount()?.querySelector?.(sel) : null);
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch { /* ignore */ }
+      }
+    });
   }
 
   async function saveProfileFields(dev, profilePatch, devicePatch, successMsg) {
@@ -3128,11 +3256,21 @@ export function createFarmWorkspace({
       }
     }, true);
 
-    mount.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && fState.modal) {
-        closeModal();
-      }
-    });
+    if (!docKeyBound) {
+      docKeyBound = true;
+      document.addEventListener("keydown", (e) => {
+        const curMount = getMount();
+        if (!curMount || curMount.hidden || !fState.modal) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (e.key === "Tab") {
+          trapDialogTab(curMount.querySelector('.fm-modal[role="dialog"][aria-modal="true"]'), e);
+        }
+      });
+    }
 
     mount.addEventListener("input", (e) => {
       if (e.target.id === "fm-search") {
@@ -3181,6 +3319,27 @@ export function createFarmWorkspace({
     });
 
     mount.addEventListener("change", async (e) => {
+      if (e.target.id === "fm-select-all") {
+        const rows = filteredDevices();
+        if (e.target.checked) {
+          for (const d of rows) fState.selectedDeviceIds.add(d.id);
+        } else {
+          for (const d of rows) fState.selectedDeviceIds.delete(d.id);
+        }
+        fState.bulkConfirm = "";
+        render();
+        return;
+      }
+      if (e.target.dataset?.fmSelectDevice !== undefined) {
+        const did = String(e.target.dataset.fmSelectDevice || "");
+        if (did) {
+          if (e.target.checked) fState.selectedDeviceIds.add(did);
+          else fState.selectedDeviceIds.delete(did);
+          fState.bulkConfirm = "";
+          render();
+        }
+        return;
+      }
       if (e.target.id === "fm-show-archived") {
         fState.showArchived = Boolean(e.target.checked);
         render();
@@ -3579,6 +3738,7 @@ export function createFarmWorkspace({
         }
         if (btn.dataset.fmOpenModal !== undefined) {
           const modalType = btn.dataset.fmOpenModal;
+          captureModalFocus(`[data-fm-open-modal="${CSS.escape ? CSS.escape(modalType) : modalType}"]`);
           fState.modal = { type: modalType };
           if (modalType === "reset-generation") {
             const dev = currentDevice();
@@ -3590,6 +3750,7 @@ export function createFarmWorkspace({
           } else {
             render();
           }
+          focusActiveModal();
           return;
         }
         if (btn.dataset.fmOpFilter !== undefined) {
@@ -3703,8 +3864,10 @@ export function createFarmWorkspace({
           return;
         }
         if (btn.dataset.fmOpenShot !== undefined) {
+          captureModalFocus(`[data-fm-open-shot="${CSS.escape ? CSS.escape(btn.dataset.fmOpenShot) : btn.dataset.fmOpenShot}"]`);
           fState.modal = { type: "lightbox", src: btn.dataset.fmOpenShot, label: btn.dataset.fmShotLabel || "" };
           render();
+          focusActiveModal();
           return;
         }
         if (btn.dataset.fmOpenRegister !== undefined) {
@@ -3767,8 +3930,10 @@ export function createFarmWorkspace({
           const target = btn.dataset.fmEditApp;
           const app = (fState.appsReport?.apps || []).find((a) => (a.package_name || a.app_id) === target);
           if (app) {
+            captureModalFocus(`[data-fm-edit-app="${CSS.escape ? CSS.escape(target) : target}"]`);
             fState.modal = { type: "edit-app", app };
             render();
+            focusActiveModal();
           }
           return;
         }
@@ -3777,7 +3942,69 @@ export function createFarmWorkspace({
           const target = btn.dataset.fmReportApp;
           const app = (fState.appsReport?.apps || []).find((a) => (a.package_name || a.app_id) === target);
           if (dev && app) {
+            captureModalFocus(`[data-fm-report-app="${CSS.escape ? CSS.escape(target) : target}"]`);
             fState.modal = { type: "report-puma", draft: buildPiiFreeIssueDraft(dev, app) };
+            render();
+            focusActiveModal();
+          }
+          return;
+        }
+        if (btn.dataset.fmBulkClear !== undefined) {
+          fState.selectedDeviceIds.clear();
+          fState.bulkConfirm = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkAsk !== undefined) {
+          fState.bulkConfirm = btn.dataset.fmBulkAsk;
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkConfirmCancel !== undefined) {
+          fState.bulkConfirm = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkConfirmExec !== undefined) {
+          const action = btn.dataset.fmBulkConfirmExec;
+          const selectedSet = new Set(fState.selectedDeviceIds);
+          fState.bulkBusy = true;
+          render();
+          let ok = 0;
+          let failed = 0;
+          try {
+            if (action === "stop_avds") {
+              const avdNames = [...new Set(
+                fState.devices
+                  .filter((d) => selectedSet.has(d.id) && !isProtectedAvd(d))
+                  .map((d) => String(d.details?.avd_name || d.avd_name || ""))
+                  .filter((n) => n && !PROTECTED_AVDS.has(n))
+                  .filter((n) => fState.avds.some((a) => (typeof a === "string" ? a : a.name) === n && (a.running || a.state === "running"))
+                    || fState.devices.some((d) => selectedSet.has(d.id) && String(d.details?.avd_name || d.avd_name || "") === n && (d.availability === "ready" || d.availability === "running" || d.availability === "busy" || d.running)))
+              )];
+              for (const name of avdNames) {
+                try {
+                  await api(`farm/avds/${encodeURIComponent(name)}/stop`, {});
+                  ok += 1;
+                } catch { failed += 1; }
+              }
+              toast?.(failed ? `Stopped ${ok} AVD(s); ${failed} failed.` : `Stopped ${ok} AVD(s).`, failed > 0);
+              await loadAvds({ force: true });
+            } else if (action === "release_leases") {
+              const leases = fState.leases.filter((l) => l.status === "active" && selectedSet.has(l.device_id));
+              for (const lease of leases) {
+                try {
+                  await api(`farm/leases/${encodeURIComponent(lease.id)}/release`, { reason: "bulk_release" });
+                  ok += 1;
+                } catch { failed += 1; }
+              }
+              toast?.(failed ? `Released ${ok} reservation(s); ${failed} failed.` : `Released ${ok} reservation(s).`, failed > 0);
+            }
+            fState.selectedDeviceIds.clear();
+            fState.bulkConfirm = "";
+            await loadCore({ force: true });
+          } finally {
+            fState.bulkBusy = false;
             render();
           }
           return;

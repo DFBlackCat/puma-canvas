@@ -715,6 +715,53 @@ export function createLibraryWorkspace({
     return Number(s.running || 0) + Number(s.cancelling || 0);
   }
 
+  let bootstrapDirty = true;
+  let modalReturnFocus = null;
+
+  function trapDialogTab(container, e) {
+    if (e.key !== "Tab" || !container) return;
+    const focusables = Array.from(container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function captureModalFocus() {
+    if (!modalReturnFocus && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus = document.activeElement;
+    }
+  }
+
+  function focusActiveModal() {
+    requestAnimationFrame(() => {
+      const dlg = resolveMount()?.querySelector?.('.lib-modal[role="dialog"][aria-modal="true"]');
+      if (!dlg || dlg.contains(document.activeElement)) return;
+      const target = dlg.querySelector('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+      if (target && typeof target.focus === "function") target.focus();
+      else {
+        dlg.setAttribute("tabindex", "-1");
+        dlg.focus();
+      }
+    });
+  }
+
+  function restoreModalFocus() {
+    const prev = modalReturnFocus;
+    modalReturnFocus = null;
+    if (prev && prev.isConnected && typeof prev.focus === "function") {
+      requestAnimationFrame(() => { try { prev.focus(); } catch { /* ignore */ } });
+    }
+  }
+
   async function loadBootstrap({ applySavedUi = false } = {}) {
     const mySeq = ++bootstrapReqSeq;
     ls.loading = true;
@@ -744,8 +791,10 @@ export function createLibraryWorkspace({
         ls.detail = null;
       }
       ls.initialized = true;
+      bootstrapDirty = false;
     } catch (err) {
       if (mySeq !== bootstrapReqSeq) return;
+      bootstrapDirty = true;
       ls.error = `Could not load Library: ${err.message}`;
     } finally {
       if (mySeq === bootstrapReqSeq) {
@@ -860,6 +909,7 @@ export function createLibraryWorkspace({
     else if (phys.some((d) => d.eligible)) defaultMode = "physical";
     const pool = defaultMode === "physical" ? phys : defaultMode === "virtual" ? virt : [];
     const firstEligible = pool.find((d) => d.eligible);
+    captureModalFocus();
     ls.modal = "launch";
     ls.modalError = "";
     ls.launch = {
@@ -871,6 +921,7 @@ export function createLibraryWorkspace({
       statusMessage: "",
     };
     renderModal();
+    focusActiveModal();
   }
 
   function openGenerateDataset() {
@@ -878,11 +929,13 @@ export function createLibraryWorkspace({
       void open({ tab: "datasets", openGenerate: true });
       return;
     }
+    captureModalFocus();
     ls.modal = "generate";
     ls.modalError = "";
     ls.gen.result = null;
     applyPresetToConfig(ls.gen.presetId, ls.gen.sizeId);
     renderModal();
+    focusActiveModal();
     void loadGeneratorDefaults();
   }
 
@@ -891,17 +944,20 @@ export function createLibraryWorkspace({
       void open({ tab: "datasets", openImport: true });
       return;
     }
+    captureModalFocus();
     ls.modal = "import";
     ls.modalError = "";
     ls.imp.result = null;
     ls.imp.progressText = "";
     renderModal();
+    focusActiveModal();
   }
 
   function closeModal() {
     ls.modal = null;
     ls.modalError = "";
     renderModal();
+    restoreModalFocus();
   }
 
   // ---- Rendering Helpers ----
@@ -1808,9 +1864,11 @@ export function createLibraryWorkspace({
             ${l.statusMessage ? `<div class="lib-callout is-good">${esc(l.statusMessage)}</div>` : ""}
           </div>
           <div class="lib-modal-foot">
-            ${needsDevice && !selectedDev?.eligible ? `<span class="lib-foot-note">Select an eligible device or choose Dry-run simulation.</span>` : ""}
+            ${l.launching
+              ? `<span id="lib-launch-disabled-reason" class="lib-foot-note">Launching scenario…</span>`
+              : (needsDevice && !selectedDev?.eligible ? `<span id="lib-launch-disabled-reason" class="lib-foot-note">Select an eligible device or choose Dry-run simulation.</span>` : "")}
             <button type="button" class="lib-btn" data-lib-close-modal ${l.launching ? "disabled" : ""}>Cancel</button>
-            <button type="button" class="lib-btn lib-btn-launch" style="height:32px" data-lib-confirm-launch ${canLaunch ? "" : "disabled"}>
+            <button type="button" class="lib-btn lib-btn-launch" style="height:32px" data-lib-confirm-launch ${canLaunch ? "" : 'disabled aria-describedby="lib-launch-disabled-reason"'}>
               ${l.launching ? `<span class="lib-spin"></span> Launching…` : "▶ Launch"}
             </button>
           </div>
@@ -2505,6 +2563,10 @@ export function createLibraryWorkspace({
 
     const onDocKeyDown = (ev) => {
       if (!ls.visible) return;
+      if (ev.key === "Tab" && ls.modal) {
+        trapDialogTab(el.querySelector('.lib-modal[role="dialog"][aria-modal="true"]'), ev);
+        return;
+      }
       if (ev.key === "Escape") {
         if (ls.modal) {
           ev.preventDefault();
@@ -3139,7 +3201,9 @@ export function createLibraryWorkspace({
       if (opts.itemKey) ls.selectedItemKey = String(opts.itemKey);
     }
 
-    await loadBootstrap({ applySavedUi: firstOpen && !opts?.collectionId });
+    if (!ls.initialized || bootstrapDirty) {
+      await loadBootstrap({ applySavedUi: firstOpen && !opts?.collectionId });
+    }
 
     if (opts?.collectionId && ls.colMap.has(opts.collectionId)) {
       ls.collectionId = opts.collectionId;
@@ -3153,18 +3217,22 @@ export function createLibraryWorkspace({
       render();
     }
     if (opts?.openGenerate) {
+      captureModalFocus();
       ls.modal = "generate";
       ls.modalError = "";
       ls.gen.result = null;
       applyPresetToConfig(ls.gen.presetId, ls.gen.sizeId);
       renderModal();
+      focusActiveModal();
       void loadGeneratorDefaults();
     } else if (opts?.openImport) {
+      captureModalFocus();
       ls.modal = "import";
       ls.modalError = "";
       ls.imp.result = null;
       ls.imp.progressText = "";
       renderModal();
+      focusActiveModal();
     }
   }
 
@@ -3190,6 +3258,7 @@ export function createLibraryWorkspace({
     open,
     close,
     refresh,
+    invalidateCache: () => { bootstrapDirty = true; },
     syncTheme,
     openGenerateDataset,
     openImportDataset,

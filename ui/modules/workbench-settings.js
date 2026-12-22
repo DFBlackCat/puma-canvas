@@ -1286,7 +1286,7 @@ export function createWorkbenchSettings({
     try {
       disc = await api(`integrations${did ? `?device_id=${encodeURIComponent(did)}` : ""}`);
     } catch {
-      loadError = "Could not load saved app records. Close and reopen Phone apps to try again.";
+      loadError = "Could not load saved app records.";
     }
     if (!pending.isConnected || !dialog.open) return;
 
@@ -1339,7 +1339,9 @@ export function createWorkbenchSettings({
         <section class="ic-layer-card" aria-labelledby="int-installed-head">
           <h3 class="ic-layer-head" id="int-installed-head">Installed apps with a PUMA integration (${installed.length})</h3>
           <p class="ic-muted">From the saved package list. Listing an app or matching its pin does not qualify it to run on this phone.</p>
-          ${rows || `<p class="ic-muted" role="status">${esc(empty)}</p>`}
+          ${rows || (loadError
+            ? `<p class="ic-muted" role="status">${esc(empty)} <button type="button" id="int-retry-btn" class="ic-btn-xs">Try again</button></p>`
+            : `<p class="ic-muted" role="status">${esc(empty)}</p>`)}
         </section>
         ${scopeNote}
         ${otherPackages.length ? `<section class="ic-layer-card" aria-label="Other installed packages">
@@ -1458,6 +1460,10 @@ export function createWorkbenchSettings({
       <div data-int-panel="regression"${tab === "regression" ? "" : " hidden"}>${renderRegression()}</div>
     `;
     bindOtherPackages();
+    const retryBtn = $("#int-retry-btn");
+    if (retryBtn) {
+      retryBtn.onclick = () => void openIntegrationsModal(did, targetApp, tab);
+    }
   }
 
   return { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmartSnap, openAboutModal, openHistoricalCleanup,

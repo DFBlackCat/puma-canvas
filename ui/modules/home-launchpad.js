@@ -231,7 +231,7 @@ export function createHomeLaunchpad(deps = {}) {
       <div class="hm-shell">
         <div class="hm-header">
           <div class="hm-heading-block">
-            <img class="hm-header-logo" src="/assets/home-mark.png" alt="PUMA Home" width="1590" height="665">
+            <img class="hm-header-logo" src="/assets/home-mark.png" alt="PUMA Home" width="268" height="112">
             <p class="hm-eyebrow">PUMA Workbench</p>
             <h1 class="hm-title">Where would you like to start?</h1>
             <p class="hm-subtitle">Prepare phones, build visual plans, and review run records in one local workspace.</p>
@@ -249,7 +249,7 @@ export function createHomeLaunchpad(deps = {}) {
         <div class="hm-grid" role="group" aria-label="PUMA tools" style="grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));">
           <article class="hm-card is-recommended">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/device-manager-mark.png" alt="" width="1590" height="660">
+              <img class="hm-card-logo" src="/assets/device-manager-mark.png" alt="" width="231" height="96">
               <span class="hm-pill is-accent">Recommended first step</span>
             </div>
             <div class="hm-card-body">
@@ -279,7 +279,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/library-mark.png" alt="" width="1590" height="663">
+              <img class="hm-card-logo" src="/assets/library-mark.png" alt="" width="230" height="96">
               <span class="hm-pill">Scenarios &amp; data</span>
             </div>
             <div class="hm-card-body">
@@ -309,7 +309,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+              <img class="hm-card-logo" src="/assets/canvas-mark.png" alt="" width="178" height="96">
               <span class="hm-pill">Plan builder</span>
             </div>
             <div class="hm-card-body">
@@ -339,7 +339,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/journal-mark.png" alt="" width="1590" height="666">
+              <img class="hm-card-logo" src="/assets/journal-mark.png" alt="" width="229" height="96">
               <span class="hm-pill">Review &amp; exports</span>
             </div>
             <div class="hm-card-body">
@@ -428,8 +428,15 @@ export function createHomeLaunchpad(deps = {}) {
     });
   }
 
-  async function refreshStats() {
+  const SUMMARY_TTL_MS = 15000;
+  let lastStatsAt = 0;
+  let statsDirty = true;
+
+  async function refreshStats({ force = false } = {}) {
     if (refreshInFlight || typeof api !== "function") return;
+    if (!force && !statsDirty && lastStatsAt > 0 && (Date.now() - lastStatsAt) < SUMMARY_TTL_MS) {
+      return;
+    }
     refreshInFlight = true;
     loadingStats = true;
     farmError = false;
@@ -444,9 +451,11 @@ export function createHomeLaunchpad(deps = {}) {
         api("journal?limit=1"),
       ]);
 
+      let anyOk = false;
       if (farmRes.status === "fulfilled" && farmRes.value && typeof farmRes.value === "object") {
         farmSummary = farmRes.value;
         farmError = false;
+        anyOk = true;
       } else {
         farmError = true;
       }
@@ -454,6 +463,7 @@ export function createHomeLaunchpad(deps = {}) {
       if (libraryRes.status === "fulfilled" && libraryRes.value && typeof libraryRes.value === "object") {
         librarySummary = libraryRes.value.counts || null;
         libraryError = false;
+        anyOk = true;
       } else {
         libraryError = true;
       }
@@ -465,8 +475,15 @@ export function createHomeLaunchpad(deps = {}) {
           confirmed: 0,
         };
         journalError = false;
+        anyOk = true;
       } else {
         journalError = true;
+      }
+      if (anyOk && !farmError && !libraryError && !journalError) {
+        lastStatsAt = Date.now();
+        statsDirty = false;
+      } else {
+        statsDirty = true;
       }
     } finally {
       loadingStats = false;
@@ -497,6 +514,7 @@ export function createHomeLaunchpad(deps = {}) {
     open,
     close,
     refreshStats,
+    invalidateCache: () => { statsDirty = true; },
     syncTheme,
     render,
     readShowHomePreference,

@@ -441,7 +441,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 46px;
+  min-height: 38px;
   padding: 0 14px;
   background: var(--lib-bg-surface);
   border-bottom: 1px solid var(--lib-border);
@@ -475,7 +475,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 44px;
+  height: 36px;
   padding: 0 10px;
   border: none;
   border-bottom: 2px solid transparent;
