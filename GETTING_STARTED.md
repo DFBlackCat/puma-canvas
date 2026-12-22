@@ -1,40 +1,54 @@
-# Getting Started with PUMA Canvas `0.6.0-beta.2`
+# Getting started with PUMA Canvas
 
-Go from a fresh Windows x64 install to your first multi-step Android run, Journal review, and exported dataset in minutes.
+This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.8.0-beta.7` to your first visual scenario, Android execution, Journal review, and exported package.
 
-## 1. Prerequisites
+## Prerequisites
 
-- **Windows x64** with **64-bit Python `3.12`** (`py -3.12`) and **Git for Windows**
-- **Android SDK Platform-Tools (`adb`)** on `PATH` (run `adb devices` and confirm your phone shows `device`)
-- **Appium** running on loopback when executing on a physical phone:
+- Windows x64 with 64-bit CPython `3.12` (`py -3.12`) and Git for Windows on `PATH`
+- Android SDK Platform-Tools (`adb`) on `PATH` with the target handset listed as `device` in `adb devices`
+- Appium running on loopback when executing on a phone or emulator:
+
   ```powershell
   appium --address 127.0.0.1 --port 4723
   ```
 
-## 2. Install and launch
+For offline or air-gapped installation, follow [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md).
 
-From your extracted source folder, install `0.6.0-beta.2` into a new empty folder and start **Normal** mode:
+## 1. Installing and launching
+
+From the extracted PUMA Canvas source folder, install into a new empty directory and launch **Normal** mode:
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-Beta062'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-beta.7'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
 
-Keep the launcher window open. On first launch it builds the local action catalogue and prints an address such as `http://127.0.0.1:<port>/`. Pass `-NoBrowser` if you want to open the link yourself. Check **Settings → About & compatibility** to confirm **`0.6.0-beta.2 · Beta`**, or open **`/help.html`** for the built-in offline Help guide.
+Keep the launcher window open and open the printed loopback URL (for example `http://127.0.0.1:<port>/`). Pass `-NoBrowser` if you prefer to open the URL manually. To verify the installed version, open **Settings** > **Runtime & about**. For the built-in offline reference, open `/help.html` from the **Help** link in the top bar.
 
-For offline installation with a pre-staged NFI PUMA `7.1.0` Git bundle and wheelhouse, see [`docs/CANVAS_NATIVE_INSTALL.md`](docs/CANVAS_NATIVE_INSTALL.md).
+## 2. Running in Demo mode without a handset
 
-## 3. Build, run, and review your first scenario
+To explore **Home**, **Library**, **Build**, **Journal**, and **Device Manager** with synthetic fixtures and no connected handset or Appium server, run:
 
-1. Open **Phones** and click **Find connected phones** (give each handset a friendly alias so identical models are easy to tell apart).
-2. In **Build**, drag actions or reusable blueprints from the left panel onto **Canvas**, or double-click empty space to quick-search.
-3. For a multi-phone blueprint such as **Two-phone multi-app workflow (18 stages)**, click the card and choose **Auto-assign connected phones**. Switch to **Phone Lanes** or **Step Stack** at any time — every step expands into its real execution stage.
-4. Click **Save**, then click **Run** to open **Review run**. Canvas refreshes connected phones automatically. Tick the confirmation for your target phone(s), acknowledge any one-time app-version drift prompt if shown, and start the run.
-5. Watch live spinners, elapsed timers, and colour-coded borders. Use the mouse wheel to scroll across **Phone Lanes** horizontally without losing your place during live updates. Click **Stop** whenever you want to pause early.
-6. Switch to **Journal** to scan results in **Clean** view. Hover any evidence chip for an instant preview, click it to open **Split View** or **Full View**, and type notes or pick a verdict — changes save automatically as you work.
-7. Click **Export** in **Journal** to bundle one or more phones or runs into **Excel (`.xlsx`)**, **CSV (`.csv`)**, **HTML dossier**, **CASE/UCO JSON-LD**, or a complete **`.zip`** package with `OPEN-FIRST.html` and `SHA256SUMS.txt`. Exports default to **UK `Europe/London`** day-first timestamps and let you choose any of 419 offline IANA timezones.
+```powershell
+powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas-Demo.ps1" -Port 0
+```
 
-## 4. Try Canvas without a phone (Demo mode)
+Demo mode uses an isolated `demo-data` database and blocks ADB discovery, APK installation, provisioning, and live device dispatch server-side (`HTTP 403`).
 
-Run `Start-PUMA-Canvas-Demo.ps1 -Port 0` to explore **Build** and **Journal**, rehearse sample fixtures, and inspect formatted exports without connecting a phone or starting Appium.
+## 3. Building, executing, and reviewing your first scenario
+
+1. In the bottom workspace switcher, open **Device Manager**. Select **Refresh** to discover connected Android devices (or open **Virtual phones** to manage Android Virtual Devices). Assign a readable alias so similar models remain distinct.
+2. Open **Library** to browse saved scenarios, reusable blueprints, and **Datasets & Packs**. To create synthetic offline data, select **+ Generate test data**, choose a preset (**Two-person chat**, **Web & media pack**, or **Quick smoke pack**), and generate a reproducible seeded pack.
+3. Open **Build**. From the left inventory panel, drag actions from the **Actions** tab or a blueprint from the **Blueprints** tab onto **Canvas** (or double-click empty space to open quick search).
+4. For a multi-phone blueprint such as **Two-phone multi-app workflow (18 stages)**, select the card and select **Auto-assign connected phones**. Switch between **Canvas**, **Step stack**, and **Phone lanes** from the top view switcher.
+5. Select **Save** (or press **Ctrl**+**S**), then select **Run** to open **Review run**. Confirm the target device (and acknowledge any one-time app-version drift prompt if shown), then start the run.
+6. Monitor progress via the live execution overlay, elapsed timers, and status borders. Select **Stop** at any time to request cancellation. If a run stops or requires review, select **View failure & logs** to jump directly to the corresponding **Journal** entry.
+7. Open **Journal**. Inspect rows in **Clean** view, point to an evidence chip for a quick preview, or select it to open the inline **Lightbox** / **Split view** with `.gtl` log rendering and SHA-256 verification. Record notes and select a practitioner verdict (**Confirmed**, **Partial**, **Failed**, or **Unable**); edits save automatically.
+8. Select **Export** in **Journal** to export filtered, selected, page, session, run, or all-phone records as **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **GTD Dossier (`.html`)**, **CASE / UCO Provenance (`.jsonld`)**, or a **Full package (`.zip`)** containing `OPEN-FIRST.html` and `SHA256SUMS.txt`.
+
+## Next steps
+
+- Review all five workspaces in the [User guide](USER_GUIDE.md).
+- Configure strict bench profiles, environment variables, or offline maps in [Installation and configuration](docs/installation-and-configuration.md).
+- Verify exported packages offline with `py -3.12 .\check_package.py <package.zip>`.

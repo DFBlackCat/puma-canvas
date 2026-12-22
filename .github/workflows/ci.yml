@@ -27,6 +27,17 @@ jobs:
           done < <(find ui -type f -name '*.js' -print0 | sort -z)
           echo "Checked $count JavaScript files."
 
+  docs-integrity:
+    name: Documentation integrity checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run documentation integrity tests
+        run: python -m unittest -v tests/test_docs_integrity.py
+
   python-windows:
     name: Python syntax & unit tests (Windows)
     runs-on: windows-latest

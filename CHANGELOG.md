@@ -173,7 +173,7 @@ First functional **Windows x64 + Android** beta release (`public_beta` stage), a
 - Imported outcomes retain their declared status without establishing physical dispatch.
 - Append-only recorder corrections include reason, reported author and original time.
 
-See [Candidate 2 review](docs/CANDIDATE_2_REVIEW.md) for limits and release gates.
+See Candidate 2 review (archived `docs/CANDIDATE_2_REVIEW.md`, removed in the documentation rewrite) for historical limits and release gates.
 
 ## `0.1.0-alpha.1+candidate.1` · Unreleased · 16 December 2026
 
