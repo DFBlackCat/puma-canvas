@@ -11,7 +11,7 @@ PUMA Canvas (`0.8.0-beta.7`) is licensed under [`EUPL-1.2`](LICENSE) for compati
 
 ## 2. Asset and privacy hygiene
 
-1. **Icons and media:** Archives ship 23 original PUMA Canvas SVG icons (`EUPL-1.2`), `android_settings.png`, three device SVGs, three brand marks, and 24 unmodified `CC0-1.0` audio cues (see [Third-party notices](THIRD_PARTY_NOTICES.md)). Any bundled library or media file requires an OSI-approved or `CC0-1.0` licence notice.
+1. **Icons and media:** Archives ship 23 original PUMA Canvas SVG icons (`EUPL-1.2`), `android_settings.png`, three device SVGs, five workspace brand marks plus `mascot.png`, and 24 unmodified `CC0-1.0` audio cues (see [Third-party notices](THIRD_PARTY_NOTICES.md)). Any bundled library or media file requires an OSI-approved or `CC0-1.0` licence notice.
 2. **Clean commits:** Keep handset serials, IMEIs, private LAN IP addresses (`192.168.x.x`, `10.x.x.x`), personal filesystem paths, internal document identifiers, credentials, and raw handset captures out of commits, tests, and documentation. Use synthetic identifiers and RFC 5737 addresses (`192.0.2.x`).
 
 ## 3. Documentation requirement
