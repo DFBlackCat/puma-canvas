@@ -1,26 +1,26 @@
 # Library and Datasets & Packs
 
-The **Library** workspace (`puma_canvas/library_service.py`, `ui/modules/library-workspace.js`, `ui/library/library.css`) centralises saved scenarios, reusable blueprints, operational run monitoring, and offline synthetic or user-supplied test datasets.
+The **Library** workspace (`puma_canvas/library_service.py`, `ui/modules/library-workspace.js`, `ui/library/library.css`) centralises saved scenarios, reusable blueprints, and offline synthetic or user-supplied test datasets.
 
 ## Tabs and views
 
-Library provides four tabs:
+Library provides three tabs:
 
 - **Library:** Shelf overview with geometric capsule artwork, **Recently Executed**, **Scenarios**, **Blueprints**, and **Datasets & Packs**.
 - **Collections:** Filterable browser across all types (**All types**, **Scenarios**, **Blueprints**, **Datasets & Packs**), sorted by **Recently used**, **Name A–Z**, **Name Z–A**, or **Readiness**, with **Grid**, **Compact**, and **List** views.
-- **Operations:** Summary chips (**Running**, **Queued**, **Needs review**, **Failed**, **Completed**) and a run table with **Inspect in Journal** and **Open in Build** jumps.
 - **Datasets & Packs:** Preset-first offline synthetic dataset generator (`synthetic_studio.py` + `synthetic_core`) and user-supplied file/folder importer.
 
-Top-bar actions provide **Back** / **Forward** navigation (`‹` / `›`), **+ New scenario**, **+ Generate test data**, and **+ Import dataset**.
+Inspect live and completed scenario runs in **Journal** (the backend `GET /api/library/operations` endpoint and `"operations"` bootstrap field remain available for programmatic run summaries).
+
+Top-bar actions on **Library** and **Collections** provide **Back** / **Forward** navigation (`‹` / `›`), **+ New scenario**, **Generate**, and **Import** (**Datasets & Packs** places **Generate** and **Import** inside the view).
 
 ## Smart and custom collections
 
 The left sidebar hosts:
 
 - Full-text search (**Search scenarios, blueprints, packs…**) and a **Ready only** toggle.
-- **Smart collections:** **Favourites**, **Recently Executed**, **Scenarios**, **Blueprints**, **Datasets & Packs**, and **Ready on available devices**.
+- **Smart collections:** **Favourites**, **Recently Executed**, **Scenarios**, **Blueprints**, and **Datasets & Packs**.
 - **Your collections:** Create, expand, add or remove items, and delete custom manual collections (backed by `library_collections` and `library_collection_items`).
-- Persistent **Operations** status indicator showing active runs.
 
 ## Item detail view and guided launch
 
@@ -36,7 +36,7 @@ Synthetic dataset generation moved from the deprecated modal drawer (`ui/modules
 
 ### Generating synthetic packs
 
-Select **+ Generate test data** to configure an offline, pure-stdlib synthetic bundle (`puma_canvas/synthetic_core/`):
+Select **Generate** to configure an offline, pure-stdlib synthetic bundle (`puma_canvas/synthetic_core/`):
 
 - **Presets:** **Two-person chat**, **Web & media pack**, and **Quick smoke pack**.
 - **Sizes:** `small`, `medium`, and `large`.
@@ -46,7 +46,7 @@ Select **+ Generate test data** to configure an offline, pure-stdlib synthetic b
 
 ### Importing user-supplied datasets
 
-Select **+ Import dataset** to import existing data labelled **User-supplied** alongside **Generated** packs:
+Select **Import** to import existing data labelled **User-supplied** alongside **Generated** packs:
 
 - **Upload mode:** Supports `csv`, `json`, `jsonl`, `ndjson`, `txt`, `md`, `log`, `tsv`, `xml`, images, audio, video, and PDF files (caps: 20 MB text, 100 MB media; `/api/synthetic/upload-dataset` body cap 140 MiB).
 - **Local folder path mode:** Auto-detects or accepts explicit `CSV`, `JSON`, `JSONL`, `Plain text`, or `Media file or folder` with target role (default `device_a`) and optional file copying.

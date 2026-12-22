@@ -6,6 +6,44 @@
  */
 (function () {
   const REGISTRY = new Map();
+  let leafletPromise = null;
+
+  function versionedAsset(route) {
+    try {
+      const versions = JSON.parse(document.querySelector('meta[name="puma-asset-versions"]')?.getAttribute("content") || "{}");
+      return versions[route] || route;
+    } catch {
+      return route;
+    }
+  }
+
+  function ensureLeaflet() {
+    if (window.L) return Promise.resolve(true);
+    if (leafletPromise) return leafletPromise;
+    leafletPromise = new Promise((resolve) => {
+      const cssRoute = "/vendor/leaflet/leaflet.css";
+      if (!document.querySelector(`link[data-puma-route="${cssRoute}"]`)) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.dataset.pumaRoute = cssRoute;
+        link.href = versionedAsset(cssRoute);
+        document.head.appendChild(link);
+      }
+      const script = document.createElement("script");
+      script.dataset.pumaRoute = "/vendor/leaflet/leaflet.js";
+      script.src = versionedAsset("/vendor/leaflet/leaflet.js");
+      script.onload = () => resolve(Boolean(window.L));
+      script.onerror = () => {
+        leafletPromise = null;
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    }).catch(() => {
+      leafletPromise = null;
+      return false;
+    });
+    return leafletPromise;
+  }
 
   function parseCoordPair(raw) {
     const s = String(raw || "").trim();
@@ -393,6 +431,7 @@
         setFallback(true, "Offline map mode active — drop a pin or type a location/address manually.");
       }
 
+      await ensureLeaflet();
       const mapContainer = document.getElementById("lp-map");
       if (mapContainer && window.L) {
         const cLat = hasInitialPin ? initLat : (cfg.default_center?.[0] ?? 52.0907);

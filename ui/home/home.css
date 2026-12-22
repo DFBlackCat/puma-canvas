@@ -385,10 +385,15 @@
 
 .hm-card.is-recommended {
   border-color: var(--hm-accent-border);
+  background:
+    linear-gradient(180deg, var(--hm-accent-soft) 0%, transparent 62%),
+    var(--hm-surface);
+  box-shadow: inset 0 3px 0 var(--hm-accent), var(--hm-shadow-card);
 }
 
 .hm-card.is-recommended:hover {
   border-color: var(--hm-accent);
+  box-shadow: inset 0 3px 0 var(--hm-accent), var(--hm-shadow-hover);
 }
 
 .hm-card-top {
@@ -487,8 +492,9 @@
 }
 
 .hm-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
   gap: 8px;
   margin-top: auto;
   padding-top: 10px;
@@ -516,6 +522,95 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hm-stat-more {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.hm-stats > .hm-stat-more:only-child {
+  margin-left: auto;
+}
+
+.hm-info-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--hm-radius-pill);
+  border: 1px solid var(--hm-border);
+  background: var(--hm-surface-subtle);
+  color: var(--hm-text-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.hm-info-btn:hover {
+  border-color: var(--hm-accent-border);
+  background: var(--hm-accent-soft);
+  color: var(--hm-accent);
+}
+
+.hm-info-btn:focus-visible {
+  outline: 2px solid var(--hm-focus);
+  outline-offset: 2px;
+}
+
+.hm-info-btn[aria-expanded="true"] {
+  border-color: var(--hm-accent-border);
+  background: var(--hm-accent-soft);
+  color: var(--hm-accent);
+}
+
+.hm-info-glyph {
+  font-style: italic;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.hm-info-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 168px;
+  padding: 9px 11px;
+  border-radius: var(--hm-radius-card);
+  border: 1px solid var(--hm-border-strong);
+  background: var(--hm-surface);
+  box-shadow: var(--hm-shadow-hover);
+}
+
+.hm-info-pop[hidden] {
+  display: none;
+}
+
+.hm-info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.hm-info-lbl {
+  color: var(--hm-text-muted);
+  white-space: nowrap;
+}
+
+.hm-info-val {
+  color: var(--hm-text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .hm-card-btn {
@@ -768,6 +863,7 @@
   #workspace-switcher-bar .ic-workspace-switch button,
   .hm-card,
   .hm-card-btn,
+  .hm-info-btn,
   .hm-step,
   .hm-launch-toggle {
     transition: none;

@@ -5,22 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PUMA Canvas</title>
   <link rel="icon" type="image/png" href="/assets/mascot.png">
-  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/design-tokens.css">
   <link rel="stylesheet" href="/canvas.css">
   <link rel="stylesheet" href="/concept-shell.css">
-  <link rel="stylesheet" href="/journal/tokens.css">
-  <link rel="stylesheet" href="/farm/farm.css">
-  <link rel="stylesheet" href="/library/library.css">
-  <link rel="stylesheet" href="/home/home.css">
-  <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/pickers.js"></script>
   <script src="/upstream-updates.js" defer></script>
   <script src="/uisfx-soft.js"></script>
   <script type="module" src="/canvas.js"></script>
 </head>
 <body>
-  <div id="startup-status" class="ic-startup-status" role="status"><img class="ic-startup-logo" src="/assets/canvas-mark.png" alt="" aria-hidden="true" width="745" height="401"><span id="startup-message">Opening your saved workspace…</span> <a href="" hidden>Try again</a></div>
+  <div id="startup-status" class="ic-startup-status" role="status"><img class="ic-startup-logo" src="/assets/canvas-mark.png" alt="" aria-hidden="true" width="178" height="96"><span id="startup-message">Opening your saved workspace…</span> <a href="" hidden>Try again</a></div>
   <div id="app" class="ic-app" inert aria-busy="true">
     <a class="ic-skip-board" href="#canvas-viewport">Skip to the board</a>
     <header class="ic-workbench-header" aria-label="PUMA Canvas">
@@ -33,42 +27,42 @@
                 <circle cx="3" cy="8" r="1.45"></circle><circle cx="8" cy="8" r="1.45"></circle><circle cx="13" cy="8" r="1.45"></circle>
                 <circle cx="3" cy="13" r="1.45"></circle><circle cx="8" cy="13" r="1.45"></circle><circle cx="13" cy="13" r="1.45"></circle>
               </svg>
-              <img id="masthead-brand-mark" class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+              <img id="masthead-brand-mark" class="ic-brand-mark" src="/assets/canvas-mark.png" alt="" width="178" height="96">
               <span id="masthead-brand-name" class="ic-brand-name">PUMA Canvas</span>
               <span class="ic-suite-caret" aria-hidden="true">▾</span>
             </button>
             <div id="suite-switcher-pop" class="ic-popover ic-suite-switcher-pop" hidden role="menu" aria-label="PUMA Suite">
               <div class="ic-pop-head" role="presentation"><strong>PUMA Suite</strong></div>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="home" aria-current="false">
-                <img class="ic-suite-item-thumb" src="/assets/home-mark.png" alt="" width="1590" height="665">
+                <img class="ic-suite-item-thumb" src="/assets/home-mark.png" alt="" width="268" height="112">
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Home</strong>
                   <span class="ic-muted">Launchpad and optional setup</span>
                 </span>
               </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="library" aria-current="false">
-                <img class="ic-suite-item-thumb" src="/assets/library-mark.png" alt="" width="1590" height="663">
+                <img class="ic-suite-item-thumb" src="/assets/library-mark.png" alt="" width="230" height="96">
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Library</strong>
                   <span class="ic-muted">Scenarios, blueprints, and test datasets</span>
                 </span>
               </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="build" aria-current="true">
-                <img class="ic-suite-item-thumb" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+                <img class="ic-suite-item-thumb" src="/assets/canvas-mark.png" alt="" width="178" height="96">
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Canvas</strong>
                   <span class="ic-muted">Visual scenario builder &amp; executor</span>
                 </span>
               </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="journal" aria-current="false">
-                <img class="ic-suite-item-thumb" src="/assets/journal-mark.png" alt="" width="1590" height="666">
+                <img class="ic-suite-item-thumb" src="/assets/journal-mark.png" alt="" width="229" height="96">
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Journal</strong>
                   <span class="ic-muted">Run history, inspection, outcomes &amp; exports</span>
                 </span>
               </button>
               <button type="button" class="ic-menu-item ic-suite-item ic-suite-item-brand" role="menuitem" tabindex="-1" data-suite-mode="farm" aria-current="false">
-                <img class="ic-suite-item-thumb" src="/assets/device-manager-mark.png" alt="" width="1590" height="660">
+                <img class="ic-suite-item-thumb" src="/assets/device-manager-mark.png" alt="" width="231" height="96">
                 <span class="ic-suite-item-copy">
                   <strong>PUMA Device Manager</strong>
                   <span class="ic-muted">Devices, status, setup, and virtual phones</span>
@@ -113,11 +107,13 @@
               </details>
               <div class="ic-dev-pop-foot">
                 <button id="popover-register-device-btn" type="button" class="ic-btn-xs">+ Add offline phone</button>
+                <button id="popover-open-device-manager" type="button" class="ic-btn-xs">Open Device Manager</button>
               </div>
             </div>
           </div>
           <span id="preview-mode-badge" class="ic-preview-badge" hidden title="Isolated demonstration mode — physical device discovery and execution are disabled">Device execution disabled</span>
           <a id="help-btn" class="ic-pill ic-help-btn" href="/help.html" target="_blank" rel="noopener" title="Open PUMA Canvas Help Guide (ADB, Appium, running plans)">Help</a>
+          <button id="shortcuts-help-btn" type="button" class="ic-pill ic-help-btn" aria-haspopup="dialog" title="Keyboard shortcuts (Ctrl+K)" aria-label="Keyboard shortcuts">?</button>
           <button id="about-btn" type="button" class="ic-pill">Settings</button>
         </div>
       </div>

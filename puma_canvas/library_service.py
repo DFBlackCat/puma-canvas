@@ -29,7 +29,6 @@ BUILTIN_LIBRARY_COLLECTIONS: tuple[tuple[str, str, str, dict[str, Any], int], ..
     ("COL-DYN-SCENARIOS", "Scenarios", "dynamic", {"kind": "scenario"}, 3),
     ("COL-DYN-BLUEPRINTS", "Blueprints", "dynamic", {"kind": "blueprint"}, 4),
     ("COL-DYN-DATASETS", "Datasets & Packs", "dynamic", {"kind": "dataset"}, 5),
-    ("COL-DYN-READY", "Ready on available devices", "dynamic", {"compat_ready": True}, 6),
 )
 
 _SAFE_IMPORT_DIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")

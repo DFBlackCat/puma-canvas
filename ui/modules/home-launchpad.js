@@ -84,6 +84,19 @@ export function createHomeLaunchpad(deps = {}) {
     if (listenersBound || typeof window === "undefined") return;
     listenersBound = true;
     window.addEventListener("puma:appearance-changed", handleAppearanceChanged);
+    document.addEventListener("click", (event) => {
+      const mount = getMount();
+      if (!mount || mount.hidden || mount.contains(event.target)) return;
+      closeInfoPopovers(mount);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const mount = getMount();
+      if (!mount || mount.hidden) return;
+      const openBtn = mount.querySelector('.hm-info-btn[aria-expanded="true"]');
+      if (!openBtn) return;
+      closeInfoPopovers(mount, { restoreFocus: true });
+    });
   }
 
   function computeChecklist() {
@@ -172,6 +185,55 @@ export function createHomeLaunchpad(deps = {}) {
     return { steps, doneCount };
   }
 
+  function toCount(value) {
+    const num = Number(value);
+    return Number.isFinite(num) ? Math.max(0, Math.trunc(num)) : null;
+  }
+
+  function renderStats({ sectionId, ariaLabel, infoLabel, primary = null, details = [] }) {
+    const detailRows = details.map((item) => `
+      <div class="hm-info-row">
+        <span class="hm-info-lbl">${esc(item.label)}</span>
+        <span class="hm-info-val" data-hm-stat="${esc(item.key)}">${esc(item.value)}</span>
+      </div>`).join("");
+    const primaryHtml = primary
+      ? `<div class="hm-stat">
+          <span class="hm-stat-val" data-hm-stat="${esc(primary.key)}">${esc(primary.value)}</span>
+          <span class="hm-stat-lbl">${esc(primary.label)}</span>
+        </div>`
+      : "";
+    const moreHtml = details.length
+      ? `<div class="hm-stat-more">
+          <button type="button" class="hm-info-btn" data-hm-info="${esc(sectionId)}" aria-expanded="false" aria-controls="hm-info-${esc(sectionId)}" aria-label="More ${esc(infoLabel)} counts" title="More ${esc(infoLabel)} counts">
+            <span class="hm-info-glyph" aria-hidden="true">i</span>
+          </button>
+          <div class="hm-info-pop" id="hm-info-${esc(sectionId)}" role="group" aria-label="${esc(infoLabel)} details" hidden>
+            ${detailRows}
+          </div>
+        </div>`
+      : "";
+    if (!primaryHtml && !moreHtml) return "";
+    return `<div class="hm-stats" aria-label="${esc(ariaLabel)}">
+      ${primaryHtml}
+      ${moreHtml}
+    </div>`;
+  }
+
+  function setInfoOpen(button, open) {
+    const popover = button?.closest(".hm-stat-more")?.querySelector(".hm-info-pop");
+    if (!popover) return;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    popover.hidden = !open;
+  }
+
+  function closeInfoPopovers(mount, { except = null, restoreFocus = false } = {}) {
+    mount.querySelectorAll('.hm-info-btn[aria-expanded="true"]').forEach((btn) => {
+      if (btn === except) return;
+      setInfoOpen(btn, false);
+      if (restoreFocus) btn.focus();
+    });
+  }
+
   function render() {
     const mount = getMount();
     if (!mount) return;
@@ -200,6 +262,63 @@ export function createHomeLaunchpad(deps = {}) {
     const jrnTotalVal = formatCount(journalSummary?.total, jrnOpts);
     const jrnUnreviewedVal = formatCount(journalSummary?.unreviewed, jrnOpts);
     const jrnConfirmedVal = formatCount(journalSummary?.confirmed, jrnOpts);
+
+    const libraryBlueprintCount = toCount(librarySummary?.blueprints ?? blueprintsCount);
+    const journalUnreviewedCount = toCount(journalSummary?.unreviewed);
+
+    const deviceStats = renderStats({
+      sectionId: "farm",
+      ariaLabel: "Device Manager summary",
+      infoLabel: "Device Manager",
+      primary: { key: "farm-ready", label: "Ready", value: farmReadyVal },
+      details: [
+        { key: "farm-total", label: "Phones", value: farmDevicesVal },
+        { key: "farm-virtual", label: "Virtual", value: farmVirtualVal },
+      ],
+    });
+
+    const libraryStats = renderStats({
+      sectionId: "library",
+      ariaLabel: "Library summary",
+      infoLabel: "Library",
+      primary: libraryBlueprintCount && libraryBlueprintCount > 0
+        ? { key: "library-blueprints", label: "Blueprints", value: libBlueprintsVal }
+        : null,
+      details: [
+        { key: "library-scenarios", label: "Scenarios", value: libScenariosVal },
+        { key: "library-datasets", label: "Datasets", value: libDatasetsVal },
+      ],
+    });
+
+    let buildPrimary = null;
+    if (draftStepsCount > 0) {
+      buildPrimary = { key: "canvas-draft", label: "Draft steps", value: String(draftStepsCount) };
+    } else if (savedScenariosCount > 0) {
+      buildPrimary = { key: "canvas-plans", label: "Saved plans", value: String(savedScenariosCount) };
+    }
+    const buildStats = renderStats({
+      sectionId: "build",
+      ariaLabel: "Build summary",
+      infoLabel: "Build",
+      primary: buildPrimary,
+      details: [
+        { key: "canvas-plans", label: "Saved plans", value: String(savedScenariosCount) },
+        { key: "canvas-draft", label: "Draft steps", value: String(draftStepsCount) },
+      ].filter((item) => item.key !== buildPrimary?.key),
+    });
+
+    const journalStats = renderStats({
+      sectionId: "journal",
+      ariaLabel: "Journal summary",
+      infoLabel: "Journal",
+      primary: journalUnreviewedCount && journalUnreviewedCount > 0
+        ? { key: "journal-unreviewed", label: "Unreviewed", value: jrnUnreviewedVal }
+        : null,
+      details: [
+        { key: "journal-total", label: "Entries", value: jrnTotalVal },
+        { key: "journal-confirmed", label: "Confirmed", value: jrnConfirmedVal },
+      ],
+    });
 
     const { steps, doneCount } = computeChecklist();
 
@@ -231,7 +350,7 @@ export function createHomeLaunchpad(deps = {}) {
       <div class="hm-shell">
         <div class="hm-header">
           <div class="hm-heading-block">
-            <img class="hm-header-logo" src="/assets/home-mark.png" alt="PUMA Home" width="1590" height="665">
+            <img class="hm-header-logo" src="/assets/home-mark.png" alt="PUMA Home" width="268" height="112">
             <p class="hm-eyebrow">PUMA Workbench</p>
             <h1 class="hm-title">Where would you like to start?</h1>
             <p class="hm-subtitle">Prepare phones, build visual plans, and review run records in one local workspace.</p>
@@ -249,7 +368,7 @@ export function createHomeLaunchpad(deps = {}) {
         <div class="hm-grid" role="group" aria-label="PUMA tools" style="grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));">
           <article class="hm-card is-recommended">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/device-manager-mark.png" alt="" width="1590" height="660">
+              <img class="hm-card-logo" src="/assets/device-manager-mark.png" alt="" width="231" height="96">
               <span class="hm-pill is-accent">Recommended first step</span>
             </div>
             <div class="hm-card-body">
@@ -257,20 +376,7 @@ export function createHomeLaunchpad(deps = {}) {
               <p class="hm-card-desc">Inspect connected phones, manage availability and quarantine status, and control virtual devices.</p>
               <p class="hm-card-note">Set up your phone first for reliable automation and complete app, account, and hardware records in Journal.</p>
             </div>
-            <div class="hm-stats" aria-label="Device Manager summary">
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="farm-total">${esc(farmDevicesVal)}</span>
-                <span class="hm-stat-lbl">Devices</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="farm-ready">${esc(farmReadyVal)}</span>
-                <span class="hm-stat-lbl">Ready</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="farm-virtual">${esc(farmVirtualVal)}</span>
-                <span class="hm-stat-lbl">Virtual</span>
-              </div>
-            </div>
+            ${deviceStats}
             <button type="button" class="hm-card-btn is-primary" data-hm-action="open-farm">
               <span>Open Device Manager</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
@@ -279,7 +385,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/library-mark.png" alt="" width="1590" height="663">
+              <img class="hm-card-logo" src="/assets/library-mark.png" alt="" width="230" height="96">
               <span class="hm-pill">Scenarios &amp; data</span>
             </div>
             <div class="hm-card-body">
@@ -287,20 +393,7 @@ export function createHomeLaunchpad(deps = {}) {
               <p class="hm-card-desc">Browse saved scenarios, reusable blueprints, and generated or imported test datasets in one place.</p>
               <p class="hm-card-note">Filter by device readiness, organise collections, and launch workflows directly into Build or a virtual phone.</p>
             </div>
-            <div class="hm-stats" aria-label="Library summary">
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="library-scenarios">${esc(libScenariosVal)}</span>
-                <span class="hm-stat-lbl">Scenarios</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="library-blueprints">${esc(libBlueprintsVal)}</span>
-                <span class="hm-stat-lbl">Blueprints</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="library-datasets">${esc(libDatasetsVal)}</span>
-                <span class="hm-stat-lbl">Datasets</span>
-              </div>
-            </div>
+            ${libraryStats}
             <button type="button" class="hm-card-btn" data-hm-action="open-library">
               <span>Open Library</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
@@ -309,7 +402,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/canvas-mark.png" alt="" width="745" height="401">
+              <img class="hm-card-logo" src="/assets/canvas-mark.png" alt="" width="178" height="96">
               <span class="hm-pill">Plan builder</span>
             </div>
             <div class="hm-card-body">
@@ -317,20 +410,7 @@ export function createHomeLaunchpad(deps = {}) {
               <p class="hm-card-desc">Assemble visual plans from actions and blueprints, assign phones, and run steps when ready.</p>
               <p class="hm-card-note">Draft plans and explore examples at any time. No phone is required until you choose to run.</p>
             </div>
-            <div class="hm-stats" aria-label="Build summary">
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="canvas-plans">${esc(String(savedScenariosCount))}</span>
-                <span class="hm-stat-lbl">Saved plans</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="canvas-blueprints">${esc(String(blueprintsCount))}</span>
-                <span class="hm-stat-lbl">Blueprints</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="canvas-draft">${esc(String(draftStepsCount))}</span>
-                <span class="hm-stat-lbl">Draft steps</span>
-              </div>
-            </div>
+            ${buildStats}
             <button type="button" class="hm-card-btn" data-hm-action="open-canvas">
               <span>Open Build</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
@@ -339,7 +419,7 @@ export function createHomeLaunchpad(deps = {}) {
 
           <article class="hm-card">
             <div class="hm-card-top">
-              <img class="hm-card-logo" src="/assets/journal-mark.png" alt="" width="1590" height="666">
+              <img class="hm-card-logo" src="/assets/journal-mark.png" alt="" width="229" height="96">
               <span class="hm-pill">Review &amp; exports</span>
             </div>
             <div class="hm-card-body">
@@ -347,20 +427,7 @@ export function createHomeLaunchpad(deps = {}) {
               <p class="hm-card-desc">Browse recorded actions, screenshots, and manual notes across runs and phones, then export reports.</p>
               <p class="hm-card-note">Entries are append-only and keep automated records distinct from practitioner notes and outcomes.</p>
             </div>
-            <div class="hm-stats" aria-label="Journal summary">
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="journal-total">${esc(jrnTotalVal)}</span>
-                <span class="hm-stat-lbl">Entries</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="journal-unreviewed">${esc(jrnUnreviewedVal)}</span>
-                <span class="hm-stat-lbl">Unreviewed</span>
-              </div>
-              <div class="hm-stat">
-                <span class="hm-stat-val" data-hm-stat="journal-confirmed">${esc(jrnConfirmedVal)}</span>
-                <span class="hm-stat-lbl">Confirmed</span>
-              </div>
-            </div>
+            ${journalStats}
             <button type="button" class="hm-card-btn" data-hm-action="open-journal">
               <span>Open Journal</span>
               <span class="hm-card-arrow" aria-hidden="true">&#8594;</span>
@@ -399,6 +466,16 @@ export function createHomeLaunchpad(deps = {}) {
     if (mount.dataset.hmBound === "1") return;
     mount.dataset.hmBound = "1";
     mount.addEventListener("click", (event) => {
+      const infoBtn = event.target.closest("[data-hm-info]");
+      if (infoBtn) {
+        const willOpen = infoBtn.getAttribute("aria-expanded") !== "true";
+        closeInfoPopovers(mount, { except: willOpen ? infoBtn : null });
+        setInfoOpen(infoBtn, willOpen);
+        return;
+      }
+      if (!event.target.closest(".hm-info-pop")) {
+        closeInfoPopovers(mount);
+      }
       const btn = event.target.closest("[data-hm-action]");
       if (!btn) return;
       const action = btn.dataset.hmAction;
@@ -420,6 +497,13 @@ export function createHomeLaunchpad(deps = {}) {
         onOpenSettings?.();
       }
     });
+    mount.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const openBtn = mount.querySelector('.hm-info-btn[aria-expanded="true"]');
+      if (!openBtn) return;
+      closeInfoPopovers(mount, { restoreFocus: true });
+      event.stopPropagation();
+    });
     mount.addEventListener("change", (event) => {
       const input = event.target;
       if (input && input.id === "hm-show-home-toggle") {
@@ -428,8 +512,15 @@ export function createHomeLaunchpad(deps = {}) {
     });
   }
 
-  async function refreshStats() {
+  const SUMMARY_TTL_MS = 15000;
+  let lastStatsAt = 0;
+  let statsDirty = true;
+
+  async function refreshStats({ force = false } = {}) {
     if (refreshInFlight || typeof api !== "function") return;
+    if (!force && !statsDirty && lastStatsAt > 0 && (Date.now() - lastStatsAt) < SUMMARY_TTL_MS) {
+      return;
+    }
     refreshInFlight = true;
     loadingStats = true;
     farmError = false;
@@ -444,9 +535,11 @@ export function createHomeLaunchpad(deps = {}) {
         api("journal?limit=1"),
       ]);
 
+      let anyOk = false;
       if (farmRes.status === "fulfilled" && farmRes.value && typeof farmRes.value === "object") {
         farmSummary = farmRes.value;
         farmError = false;
+        anyOk = true;
       } else {
         farmError = true;
       }
@@ -454,6 +547,7 @@ export function createHomeLaunchpad(deps = {}) {
       if (libraryRes.status === "fulfilled" && libraryRes.value && typeof libraryRes.value === "object") {
         librarySummary = libraryRes.value.counts || null;
         libraryError = false;
+        anyOk = true;
       } else {
         libraryError = true;
       }
@@ -465,8 +559,15 @@ export function createHomeLaunchpad(deps = {}) {
           confirmed: 0,
         };
         journalError = false;
+        anyOk = true;
       } else {
         journalError = true;
+      }
+      if (anyOk && !farmError && !libraryError && !journalError) {
+        lastStatsAt = Date.now();
+        statsDirty = false;
+      } else {
+        statsDirty = true;
       }
     } finally {
       loadingStats = false;
@@ -497,6 +598,7 @@ export function createHomeLaunchpad(deps = {}) {
     open,
     close,
     refreshStats,
+    invalidateCache: () => { statsDirty = true; },
     syncTheme,
     render,
     readShowHomePreference,

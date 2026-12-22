@@ -377,8 +377,8 @@ function resolveDrift(app) {
   return {
     direction: "newer",
     label: "Newer than supported",
-    cls: "is-bad",
-    message: app?.version_drift_message || `Newer than PUMA supports (${ref}). App updates may break actions.`,
+    cls: "is-warn",
+    message: app?.version_drift_message || `Newer than supported (ref ${ref}) · may break actions, never blocks runs.`,
   };
 }
 
@@ -745,6 +745,9 @@ export function createFarmWorkspace({
     drillDeviceId: "",
     drillSection: "overview",
     selectedDeviceId: "",
+    selectedDeviceIds: new Set(),
+    bulkConfirm: "",
+    bulkBusy: false,
 
     // Overview filters
     kindFilter: "all",
@@ -752,6 +755,9 @@ export function createFarmWorkspace({
     showArchived: false,
     search: "",
     registerOpen: false,
+    registerDiscovering: false,
+    registerDiscovery: null,
+    registerDiscoveryError: "",
 
     // Operational state & guided reset readiness
     opStateBusy: false,
@@ -1154,6 +1160,50 @@ export function createFarmWorkspace({
     return fState.refreshPromise;
   }
 
+  async function discoverPhonesForRegister() {
+    if (fState.registerDiscovering) return;
+    const prevSelectedId = String(fState.registerDiscovery?.selectedId || "");
+    fState.registerDiscovering = true;
+    fState.registerDiscoveryError = "";
+    render();
+    try {
+      const resp = await api("farm/devices/refresh", {
+        probe_adb: !state.config?.preview,
+        create_snapshots: false,
+      });
+      const allDevices = Array.isArray(resp?.devices) ? resp.devices : [];
+      const connected = allDevices.filter((d) => {
+        if (!d || d.archived) return false;
+        const plat = String(d.profile?.platform || "android").toLowerCase();
+        if (plat === "ios") return false;
+        const lastState = String(d.details?.last_state || "").toLowerCase();
+        const avail = String(d.availability || "").toLowerCase();
+        return lastState === "device" || avail === "ready" || avail === "needs_prep" || avail === "busy";
+      });
+      const warnings = Array.isArray(resp?.warnings)
+        ? resp.warnings.map((w) => String(w || "").trim()).filter(Boolean)
+        : [];
+      const stillPresent = prevSelectedId && connected.some((d) => String(d.id || d.serial || "") === prevSelectedId);
+      fState.registerDiscovery = {
+        devices: connected,
+        warnings,
+        adbProbed: Boolean(resp?.adb_probed),
+        previewMode: Boolean(state.config?.preview),
+        refreshedAt: String(resp?.refreshed_at || ""),
+        selectedId: stillPresent ? prevSelectedId : "",
+      };
+      fState.warnings = warnings;
+      await onDevicesChanged?.();
+      await loadCore({ force: true });
+    } catch (err) {
+      fState.registerDiscovery = null;
+      fState.registerDiscoveryError = String(err?.message || "Could not scan for connected phones.");
+    } finally {
+      fState.registerDiscovering = false;
+      render();
+    }
+  }
+
   async function loadCore({ force = false } = {}) {
     if (fState.coreLoadPromise) return fState.coreLoadPromise;
     if (!force && fState.lastDevicesLoadedAt && Date.now() - fState.lastDevicesLoadedAt < REFRESH_COOLDOWN_MS) {
@@ -1467,64 +1517,236 @@ export function createFarmWorkspace({
       </div>`;
   }
 
+  function renderRegisterFieldsHtml(prefill = null, isPrefilled = false) {
+    const serialVal = String(prefill?.serial || "");
+    const makeVal = String(prefill?.manufacturer || "");
+    const modelVal = String(prefill?.model || "");
+    const osVal = String(prefill?.android_version || prefill?.profile?.os_version || "");
+    const tzVal = String(prefill?.timezone || "Europe/London").trim() || "Europe/London";
+    const localeVal = String(prefill?.locale || "en-GB").trim() || "en-GB";
+    const envKindRaw = String(prefill?.environment_kind || "").toLowerCase();
+    const envKind = envKindRaw === "virtual" ? "virtual" : "physical";
+    const isSyntheticEnv = isPrefilled && envKindRaw === "synthetic";
+    const existingId = isPrefilled ? String(prefill?.id || "").trim() : "";
+    const friendlyVal = isPrefilled ? String(prefill?.friendly_name || "") : "";
+    const notesVal = isPrefilled ? String(prefill?.notes || "") : "";
+    const rawAvail = String(prefill?.availability || "offline").toLowerCase();
+    const preserveStatus = Boolean(existingId && !["offline", "ready", "needs_prep"].includes(rawAvail));
+    const preservedStatusLabel = rawAvail
+      ? rawAvail.charAt(0).toUpperCase() + rawAvail.slice(1).replace(/_/g, " ")
+      : "Unknown";
+    const availVal = ["offline", "ready", "needs_prep"].includes(rawAvail) ? rawAvail : "offline";
+    const suggestedName = [makeVal, modelVal].filter(Boolean).join(" ") || friendlyVal || serialVal || "Lab Pixel 8";
+    const optionalTag = ` <span class="fm-muted">(optional)</span>`;
+    return `
+      ${existingId ? `<input type="hidden" name="existing_device_id" value="${esc(existingId)}">` : ""}
+      <div class="fm-form-grid-3">
+        <label class="fm-field"><span>${isPrefilled ? "Friendly name" : "Device name"}${isPrefilled ? optionalTag : ""}</span>
+          <input name="friendly_name" class="fm-input"${isPrefilled ? "" : " required"} maxlength="100" value="${esc(friendlyVal)}" placeholder="${esc(suggestedName)}">
+        </label>
+        <label class="fm-field">Device type
+          ${isSyntheticEnv
+            ? `<select name="environment_kind" class="fm-select" disabled><option value="synthetic" selected>Synthetic fixture</option></select>`
+            : `<select name="environment_kind" class="fm-select">
+                <option value="physical"${envKind === "physical" ? " selected" : ""}>Physical</option>
+                <option value="virtual"${envKind === "virtual" ? " selected" : ""}>Virtual</option>
+              </select>`}
+        </label>
+        <label class="fm-field">Platform
+          <select name="platform" class="fm-select">
+            <option value="android" selected>Android</option>
+            <option value="ios">iOS</option>
+          </select>
+        </label>
+        <label class="fm-field"><span>Hardware serial / endpoint${optionalTag}</span>
+          <input name="serial" class="fm-input fm-mono" maxlength="120" value="${esc(serialVal)}" placeholder="R5CR123456 or emulator-5554">
+        </label>
+        <label class="fm-field"><span>Make${optionalTag}</span>
+          <input name="manufacturer" class="fm-input" maxlength="80" value="${esc(makeVal)}" placeholder="Google">
+        </label>
+        <label class="fm-field"><span>Model${optionalTag}</span>
+          <input name="model" class="fm-input" maxlength="120" value="${esc(modelVal)}" placeholder="Pixel 8">
+        </label>
+        <label class="fm-field"><span>OS version${optionalTag}</span>
+          <input name="android_version" class="fm-input" maxlength="40" value="${esc(osVal)}" placeholder="15">
+        </label>
+        <label class="fm-field">Status
+          ${preserveStatus
+            ? `<select name="availability" class="fm-select" disabled><option value="${esc(rawAvail)}" selected>${esc(preservedStatusLabel)}</option></select>`
+            : `<select name="availability" class="fm-select">
+                <option value="offline"${availVal === "offline" ? " selected" : ""}>Offline</option>
+                <option value="ready"${availVal === "ready" ? " selected" : ""}>Ready</option>
+                <option value="needs_prep"${availVal === "needs_prep" ? " selected" : ""}>Needs prep</option>
+              </select>`}
+        </label>
+        <label class="fm-field"><span>Timezone${optionalTag}</span>
+          <select name="timezone" class="fm-select">${timezoneOptionsHtml(tzVal)}</select>
+        </label>
+        <label class="fm-field"><span>Locale${optionalTag}</span>
+          <input name="locale" class="fm-input" maxlength="40" value="${esc(localeVal)}" placeholder="en-GB">
+        </label>
+        <label class="fm-field fm-field-wide"><span>Notes${optionalTag}</span>
+          <input name="notes" class="fm-input" maxlength="1200" value="${esc(notesVal)}" placeholder="Lab notes">
+        </label>
+      </div>
+      <div class="fm-form-actions">
+        ${isPrefilled ? `<button type="button" class="fm-btn" data-fm-clear-discovered>Clear selection</button>` : ""}
+        <button type="button" class="fm-btn" data-fm-close-register>Cancel</button>
+        <button type="submit" class="fm-btn fm-btn-primary">${existingId ? "Save phone details" : "Save device"}</button>
+      </div>`;
+  }
+
   function renderRegisterDrawer() {
     if (!fState.registerOpen) return "";
+    const discovery = fState.registerDiscovery;
+    const discoveredDevices = Array.isArray(discovery?.devices) ? discovery.devices : [];
+    const selectedId = String(discovery?.selectedId || "");
+    const selectedPhone = selectedId
+      ? discoveredDevices.find((d) => String(d.id || d.serial || "") === selectedId) || null
+      : null;
+
+    let discoveryStatusHtml = "";
+    if (fState.registerDiscovering) {
+      discoveryStatusHtml = `
+        <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+          <span class="fm-muted">Checking connected Android phones via ADB…</span>
+        </div>`;
+    } else if (fState.registerDiscoveryError) {
+      discoveryStatusHtml = `
+        <div class="fm-banner fm-banner-inline is-warn" role="status" aria-live="polite">
+          <span>Could not scan connected phones: ${esc(fState.registerDiscoveryError)} You can still register a phone manually below.</span>
+        </div>`;
+    } else if (discovery) {
+      const warningBanners = (discovery.warnings || []).map((w) => `
+        <div class="fm-banner fm-banner-inline is-warn" role="status" aria-live="polite">
+          <span>${esc(w)}</span>
+        </div>`).join("");
+      if (!discoveredDevices.length) {
+        const emptyText = discovery.previewMode
+          ? "ADB scanning is unavailable in demonstration mode. Use manual offline registration below."
+          : "No connected Android phones were found. Check USB or wireless debugging and scan again, or register a phone manually below.";
+        discoveryStatusHtml = `${warningBanners}
+          <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+            <span class="fm-muted">${esc(emptyText)}</span>
+          </div>`;
+      } else {
+        const rowsHtml = discoveredDevices.map((d) => {
+          const key = String(d.id || d.serial || "");
+          const isSelected = Boolean(selectedPhone && key === selectedId);
+          const title = d.friendly_name || [d.manufacturer, d.model].filter(Boolean).join(" ") || d.serial || "Android phone";
+          const osText = d.android_version || d.profile?.os_version || "";
+          const metaParts = [
+            d.serial ? `Serial ${d.serial}` : "",
+            [d.manufacturer, d.model].filter(Boolean).join(" "),
+            osText ? `Android ${osText}` : "",
+            d.environment_kind === "virtual" ? "Virtual" : "Physical",
+          ].filter(Boolean);
+          return `
+            <div class="fm-check-row">
+              <div class="fm-dev-primary">
+                <span class="fm-check-label">${esc(title)}</span>
+                <span class="fm-check-detail">${esc(metaParts.join(" · "))}</span>
+              </div>
+              <div class="fm-inline-row" style="gap:6px;">
+                ${availabilityPillHtml(d.availability, esc)}
+                <button type="button" class="fm-btn fm-btn-xs${isSelected ? " fm-btn-primary" : ""}" data-fm-select-discovered="${esc(key)}" aria-pressed="${isSelected}">${isSelected ? "Selected" : "Select"}</button>
+              </div>
+            </div>`;
+        }).join("");
+        discoveryStatusHtml = `${warningBanners}
+          <div class="fm-list-stack" role="region" aria-label="Connected Android phones">
+            <span class="fm-muted" style="font-size:12px;">Select a connected phone to prefill its details below.</span>
+            ${rowsHtml}
+          </div>`;
+      }
+    }
+
+    const selectedLabel = selectedPhone
+      ? (selectedPhone.friendly_name || [selectedPhone.manufacturer, selectedPhone.model].filter(Boolean).join(" ") || selectedPhone.serial || "selected phone")
+      : "";
+
+    const bodyHtml = selectedPhone
+      ? `
+        <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+          <span>Selected <strong>${esc(selectedLabel)}</strong>. Confirm the detected details and add an optional friendly name or notes.</span>
+        </div>
+        ${renderRegisterFieldsHtml(selectedPhone, true)}`
+      : `
+        <details class="fm-details fm-details-boxed">
+          <summary>Step 2: Register manually for offline phones</summary>
+          <div class="fm-details-body">
+            <p class="fm-muted" style="font-size:12px;">Use this fallback when a phone is offline or cannot be discovered over ADB.</p>
+            ${renderRegisterFieldsHtml(null, false)}
+          </div>
+        </details>`;
+
     return `
       <form id="fm-register-form" class="fm-register-drawer" autocomplete="off">
         <div class="fm-inline-between" style="margin-bottom:10px;">
           <strong>Register device</strong>
           <button type="button" class="fm-btn fm-btn-xs" data-fm-close-register>Cancel</button>
         </div>
-        <div class="fm-form-grid-3">
-          <label class="fm-field">Device name
-            <input name="friendly_name" class="fm-input" required maxlength="100" placeholder="Lab Pixel 8">
-          </label>
-          <label class="fm-field">Device type
-            <select name="environment_kind" class="fm-select">
-              <option value="physical">Physical</option>
-              <option value="virtual">Virtual</option>
-            </select>
-          </label>
-          <label class="fm-field">Platform
-            <select name="platform" class="fm-select">
-              <option value="android">Android</option>
-              <option value="ios">iOS</option>
-            </select>
-          </label>
-          <label class="fm-field">Hardware serial / endpoint
-            <input name="serial" class="fm-input fm-mono" maxlength="120" placeholder="R5CR123456 or emulator-5554">
-          </label>
-          <label class="fm-field">Make
-            <input name="manufacturer" class="fm-input" maxlength="80" placeholder="Google">
-          </label>
-          <label class="fm-field">Model
-            <input name="model" class="fm-input" maxlength="120" placeholder="Pixel 8">
-          </label>
-          <label class="fm-field">OS version
-            <input name="android_version" class="fm-input" maxlength="40" placeholder="15">
-          </label>
-          <label class="fm-field">Status
-            <select name="availability" class="fm-select">
-              <option value="offline">Offline</option>
-              <option value="ready">Ready</option>
-              <option value="needs_prep">Needs prep</option>
-            </select>
-          </label>
-          <label class="fm-field">Timezone
-            <select name="timezone" class="fm-select">${timezoneOptionsHtml("Europe/London")}</select>
-          </label>
-          <label class="fm-field">Locale
-            <input name="locale" class="fm-input" maxlength="40" value="en-GB" placeholder="en-GB">
-          </label>
-          <label class="fm-field fm-field-wide">Notes
-            <input name="notes" class="fm-input" maxlength="1200" placeholder="Optional lab notes">
-          </label>
+        <div class="fm-list-stack" style="margin-bottom:12px;">
+          <div class="fm-inline-between">
+            <div>
+              <strong>Step 1: Find connected phones</strong>
+              <div class="fm-muted" style="font-size:12px;">Scan connected Android phones over ADB to prefill serial, make, model, OS version, timezone, and locale.</div>
+            </div>
+            <button type="button" class="fm-btn fm-btn-primary" data-fm-discover-phones${fState.registerDiscovering ? " disabled" : ""}>${fState.registerDiscovering ? "Scanning connected phones…" : "Find connected phones"}</button>
+          </div>
+          ${discoveryStatusHtml}
         </div>
-        <div class="fm-form-actions">
-          <button type="button" class="fm-btn" data-fm-close-register>Cancel</button>
-          <button type="submit" class="fm-btn fm-btn-primary">Save device</button>
-        </div>
+        ${bodyHtml}
       </form>`;
+  }
+
+  function renderBulkBar(rows) {
+    if (!fState.selectedDeviceIds.size) return "";
+    const selectedSet = fState.selectedDeviceIds;
+    const selectedDevices = fState.devices.filter((d) => selectedSet.has(d.id));
+    const eligibleAvds = selectedDevices
+      .filter((d) => {
+        const avdName = d.details?.avd_name || d.avd_name || "";
+        return avdName && !isProtectedAvd(d) && !PROTECTED_AVDS.has(avdName)
+          && (d.availability === "ready" || d.availability === "running" || d.availability === "busy" || d.running || fState.avds.some((a) => (typeof a === "string" ? a : a.name) === avdName && (a.running || a.state === "running")));
+      })
+      .map((d) => String(d.details?.avd_name || d.avd_name));
+    const uniqueAvds = [...new Set(eligibleAvds)];
+    const activeLeases = fState.leases.filter((l) => l.status === "active" && selectedSet.has(l.device_id));
+    const stopDisabledReason = !uniqueAvds.length ? "No non-protected running virtual phones in selection." : "";
+    const leaseDisabledReason = !activeLeases.length ? "No active reservations on selected devices." : "";
+
+    if (fState.bulkConfirm === "stop_avds") {
+      return `
+        <div class="fm-bulk-bar" role="region" aria-label="Confirm stopping selected virtual phones">
+          <span><strong>Stop ${uniqueAvds.length} disposable virtual phone${uniqueAvds.length === 1 ? "" : "s"}?</strong> Protected baselines are skipped.</span>
+          <div class="fm-bulk-actions">
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-confirm-exec="stop_avds"${fState.bulkBusy || !uniqueAvds.length ? " disabled" : ""}>${fState.bulkBusy ? "Stopping…" : "Confirm"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-confirm-cancel${fState.bulkBusy ? " disabled" : ""}>Cancel</button>
+          </div>
+        </div>`;
+    }
+    if (fState.bulkConfirm === "release_leases") {
+      return `
+        <div class="fm-bulk-bar" role="region" aria-label="Confirm releasing selected reservations">
+          <span><strong>Release ${activeLeases.length} active reservation${activeLeases.length === 1 ? "" : "s"}?</strong></span>
+          <div class="fm-bulk-actions">
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-confirm-exec="release_leases"${fState.bulkBusy || !activeLeases.length ? " disabled" : ""}>${fState.bulkBusy ? "Releasing…" : "Confirm"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-confirm-cancel${fState.bulkBusy ? " disabled" : ""}>Cancel</button>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="fm-bulk-bar" role="region" aria-label="Bulk device actions">
+        <span><strong>${selectedSet.size} selected</strong>${stopDisabledReason && leaseDisabledReason ? ` <span id="fm-bulk-reason" class="fm-muted">— ${esc(stopDisabledReason)} ${esc(leaseDisabledReason)}</span>` : ""}</span>
+        <div class="fm-bulk-actions">
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-ask="stop_avds"${uniqueAvds.length ? "" : ' disabled aria-describedby="fm-bulk-stop-reason"'}>Stop selected AVDs (${uniqueAvds.length})</button>
+          ${!uniqueAvds.length && !leaseDisabledReason ? `<span id="fm-bulk-stop-reason" class="fm-muted" style="font-size:11px;">${esc(stopDisabledReason)}</span>` : ""}
+          <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-bulk-ask="release_leases"${activeLeases.length ? "" : ' disabled aria-describedby="fm-bulk-lease-reason"'}>Release selected reservations (${activeLeases.length})</button>
+          ${!activeLeases.length && !stopDisabledReason ? `<span id="fm-bulk-lease-reason" class="fm-muted" style="font-size:11px;">${esc(leaseDisabledReason)}</span>` : ""}
+          <button type="button" class="fm-btn fm-btn-xs" data-fm-bulk-clear>Clear selection</button>
+        </div>
+      </div>`;
   }
 
   function renderDevicesOverview() {
@@ -1541,6 +1763,13 @@ export function createFarmWorkspace({
         </div>`;
     }
 
+    const visibleIds = new Set(rows.map((d) => d.id));
+    for (const id of [...fState.selectedDeviceIds]) {
+      if (!fState.devices.some((d) => d.id === id)) fState.selectedDeviceIds.delete(id);
+    }
+    const allVisibleSelected = rows.length > 0 && rows.every((d) => fState.selectedDeviceIds.has(d.id));
+    const bulkBarHtml = renderBulkBar(rows);
+
     if (fState.viewMode === "grid") {
       const cards = rows.map((d) => {
         const modelLine = [
@@ -1550,13 +1779,17 @@ export function createFarmWorkspace({
         const hwSerial = d.profile?.hardware_serial || (!looksLikeWirelessEndpoint(d.serial) ? d.serial : "") || d.id;
         const opState = resolveOperationalState(d);
         const opCardCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
+        const isSel = fState.selectedDeviceIds.has(d.id);
         return `
-          <button type="button" class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}" data-fm-open-device="${esc(d.id)}">
+          <div class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}${isSel ? " is-selected" : ""}" data-fm-open-device="${esc(d.id)}" role="group" aria-label="${esc(d.friendly_name || d.model || d.id)}">
             <div class="fm-card-top-media">
               <div class="fm-svg-frame">
                 <img class="fm-device-svg" src="${esc(deviceSvgSrc(d))}" alt="" loading="lazy" data-fm-svg-fallback="1">
               </div>
               <div class="fm-card-pills">
+                <label class="fm-card-check" data-fm-stop-prop title="Select ${esc(d.friendly_name || d.model || d.id)}">
+                  <input type="checkbox" data-fm-select-device="${esc(d.id)}" aria-label="Select ${esc(d.friendly_name || d.model || d.id)}"${isSel ? " checked" : ""}>
+                </label>
                 ${opState !== "available" ? operationalStatePillHtml(opState, esc) : ""}
                 ${availabilityPillHtml(d.archived ? "archived" : d.availability, esc)}
                 ${kindPillHtml(d, esc)}
@@ -1570,9 +1803,9 @@ export function createFarmWorkspace({
               <span class="fm-serial-text" title="${esc(hwSerial)}">${esc(hwSerial)}</span>
               ${d.canvas_role ? `<span class="fm-pill is-violet">${esc(d.canvas_role)}</span>` : `<span class="fm-muted" style="font-size:11px;">Open →</span>`}
             </div>
-          </button>`;
+          </div>`;
       }).join("");
-      return `<div class="fm-stage-scroll"><div class="fm-device-grid">${cards}</div></div>`;
+      return `${bulkBarHtml}<div class="fm-stage-scroll"><div class="fm-device-grid">${cards}</div></div>`;
     }
 
     const trs = rows.map((d) => {
@@ -1584,8 +1817,12 @@ export function createFarmWorkspace({
       const battText = d.battery_pct === null || d.battery_pct === undefined ? "—" : `${d.battery_pct}%`;
       const opState = resolveOperationalState(d);
       const opRowCls = opState === "quarantined" ? " is-quarantined" : opState === "maintenance" ? " is-maintenance" : "";
+      const isSel = fState.selectedDeviceIds.has(d.id);
       return `
-        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}" data-fm-open-device="${esc(d.id)}">
+        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}${isSel ? " is-selected" : ""}" data-fm-open-device="${esc(d.id)}">
+          <td class="fm-check-col" data-fm-stop-prop>
+            <input type="checkbox" data-fm-select-device="${esc(d.id)}" aria-label="Select ${esc(d.friendly_name || d.model || d.id)}"${isSel ? " checked" : ""}>
+          </td>
           <td>
             <div class="fm-row-identity">
               <div class="fm-svg-frame fm-svg-frame-sm">
@@ -1603,7 +1840,7 @@ export function createFarmWorkspace({
           <td class="fm-mono">${esc(battText)}</td>
           <td>
             <div class="fm-row-actions" data-fm-stop-prop>
-              <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-open-device="${esc(d.id)}">Open</button>
+              <button type="button" class="fm-btn fm-btn-xs" data-fm-open-device="${esc(d.id)}">Open</button>
               <button type="button" class="fm-btn fm-btn-xs" data-fm-view-journal="${esc(d.id)}">Journal →</button>
             </div>
           </td>
@@ -1611,12 +1848,14 @@ export function createFarmWorkspace({
     }).join("");
 
     return `
+      ${bulkBarHtml}
       <div class="fm-stage-scroll">
         <div class="fm-table-card">
           <div class="fm-table-scroll">
             <table class="fm-table">
               <thead>
                 <tr>
+                  <th class="fm-check-col"><input type="checkbox" id="fm-select-all" aria-label="Select all visible devices"${allVisibleSelected ? " checked" : ""}${visibleIds.size ? "" : " disabled"}></th>
                   <th>Device</th>
                   <th>Type</th>
                   <th>Status</th>
@@ -1852,7 +2091,7 @@ export function createFarmWorkspace({
                     <span class="fm-mono">${esc(a.reference_version || "—")}</span>
                     ${drift.label ? `<span class="fm-pill ${drift.cls}">${esc(drift.label)}</span>` : ""}
                   </div>
-                  ${drift.message ? `<span class="fm-note-sm ${drift.direction === "newer" ? "is-bad" : "is-warn"}">${esc(drift.message)}</span>` : ""}
+                  ${drift.message ? `<span class="fm-note-sm is-warn">${esc(drift.message)}</span>` : ""}
                   ${drift.direction === "newer" ? `<div><button type="button" class="fm-btn fm-btn-xs" data-fm-report-app="${esc(a.package_name || a.app_id)}">Report to PUMA…</button></div>` : ""}
                 </div>
               </td>
@@ -2482,7 +2721,8 @@ export function createFarmWorkspace({
           <p class="fm-muted">Managed servers run strictly on ports ${esc(managedRange.start)}–${esc(managedRange.end)}. External Appium instances (such as 4723) remain protected.</p>
           <form id="fm-appium-start-form" class="fm-inline-row">
             <input name="port" type="number" min="${esc(managedRange.start)}" max="${esc(managedRange.end)}" class="fm-input" style="width:170px;" placeholder="Auto (${esc(managedRange.start)}–${esc(managedRange.end)})" aria-label="Managed Appium port">
-            <button type="submit" class="fm-btn fm-btn-xs fm-btn-primary"${state.config?.preview ? " disabled" : ""}>Start managed Appium</button>
+            <button type="submit" class="fm-btn fm-btn-xs fm-btn-primary"${state.config?.preview ? ' disabled aria-describedby="fm-appium-preview-reason"' : ""}>Start managed Appium</button>
+            ${state.config?.preview ? `<span id="fm-appium-preview-reason" class="fm-muted" style="font-size:11px;">Unavailable in preview mode.</span>` : ""}
           </form>
           <div class="fm-table-scroll">
             <table class="fm-table">
@@ -2683,12 +2923,16 @@ export function createFarmWorkspace({
       </form>` : "";
 
     const avdCards = fState.avds.length
-      ? fState.avds.map((avd) => {
+      ? fState.avds.map((avd, idx) => {
           const name = typeof avd === "string" ? avd : String(avd.name || "");
           const isProtected = isProtectedAvd(avd) || PROTECTED_AVDS.has(name);
           const running = Boolean(avd?.running || avd?.state === "running");
           const cpVal = fState.avdSnapInputs[name] || "";
           const cps = Array.isArray(fState.avdSnapshots[name]) ? fState.avdSnapshots[name] : null;
+          const reasonId = `fm-avd-reason-${idx}`;
+          const disabledReason = isProtected
+            ? "Protected baseline emulator — start, stop, and checkpoint actions are locked."
+            : (running ? "Virtual phone is already running." : "Virtual phone is not currently running.");
           return `
             <article class="fm-avd-card${isProtected ? " is-protected" : ""}">
               <div class="fm-inline-between">
@@ -2709,16 +2953,17 @@ export function createFarmWorkspace({
               <div class="fm-inline-between">
                 <span class="fm-muted" style="font-size:11px;">${esc(avd.serial || (isProtected ? "Excluded from reset and cleanup" : "Disposable instance"))}</span>
                 <div class="fm-inline-row">
-                  <button type="button" class="fm-btn fm-btn-xs${running ? "" : " fm-btn-primary"}" data-fm-avd-start="${esc(name)}"${running || isProtected ? " disabled" : ""}>Start</button>
-                  <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-avd-stop="${esc(name)}"${!running || isProtected ? " disabled" : ""}>Stop</button>
+                  <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-start="${esc(name)}"${running || isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Start</button>
+                  <button type="button" class="fm-btn fm-btn-xs fm-btn-danger" data-fm-avd-stop="${esc(name)}"${!running || isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Stop</button>
                 </div>
               </div>
               <div class="fm-inline-row">
                 <input type="text" class="fm-input" style="flex:1 1 120px;height:25px;" data-fm-avd-snap-input="${esc(name)}" value="${esc(cpVal)}" placeholder="VM checkpoint name">
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected ? " disabled" : ""}>Save checkpoint</button>
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected ? " disabled" : ""}>Restore checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Save checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Restore checkpoint</button>
                 <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-list="${esc(name)}">List</button>
               </div>
+              <span id="${reasonId}" class="fm-muted" style="font-size:11px;">${esc(disabledReason)}</span>
               ${cps ? `<div class="fm-muted" style="font-size:11.5px;">VM checkpoints: ${cps.length ? esc(cps.map((x) => (typeof x === "string" ? x : x.name)).join(", ")) : "None saved"}</div>` : ""}
             </article>`;
         }).join("")
@@ -3083,10 +3328,63 @@ export function createFarmWorkspace({
     render();
   }
 
+  let modalReturnFocus = null;
+  let modalReturnSelector = "";
+  let docKeyBound = false;
+
+  function trapDialogTab(container, e) {
+    if (e.key !== "Tab" || !container) return;
+    const focusables = Array.from(container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function captureModalFocus(selector = "") {
+    if (!modalReturnFocus && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus = document.activeElement;
+    }
+    if (selector) modalReturnSelector = selector;
+  }
+
+  function focusActiveModal() {
+    requestAnimationFrame(() => {
+      const dlg = getMount()?.querySelector?.('.fm-modal[role="dialog"][aria-modal="true"]');
+      if (!dlg || dlg.contains(document.activeElement)) return;
+      const target = dlg.querySelector('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+      if (target && typeof target.focus === "function") target.focus();
+      else {
+        dlg.setAttribute("tabindex", "-1");
+        dlg.focus();
+      }
+    });
+  }
+
   function closeModal() {
     fState.modal = null;
     fState.resetReadiness = { loading: false, deviceId: "", data: null, error: "" };
     render();
+    const prev = modalReturnFocus;
+    const sel = modalReturnSelector;
+    modalReturnFocus = null;
+    modalReturnSelector = "";
+    requestAnimationFrame(() => {
+      const target = (prev && prev.isConnected)
+        ? prev
+        : (sel ? getMount()?.querySelector?.(sel) : null);
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch { /* ignore */ }
+      }
+    });
   }
 
   async function saveProfileFields(dev, profilePatch, devicePatch, successMsg) {
@@ -3128,11 +3426,21 @@ export function createFarmWorkspace({
       }
     }, true);
 
-    mount.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && fState.modal) {
-        closeModal();
-      }
-    });
+    if (!docKeyBound) {
+      docKeyBound = true;
+      document.addEventListener("keydown", (e) => {
+        const curMount = getMount();
+        if (!curMount || curMount.hidden || !fState.modal) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (e.key === "Tab") {
+          trapDialogTab(curMount.querySelector('.fm-modal[role="dialog"][aria-modal="true"]'), e);
+        }
+      });
+    }
 
     mount.addEventListener("input", (e) => {
       if (e.target.id === "fm-search") {
@@ -3181,6 +3489,27 @@ export function createFarmWorkspace({
     });
 
     mount.addEventListener("change", async (e) => {
+      if (e.target.id === "fm-select-all") {
+        const rows = filteredDevices();
+        if (e.target.checked) {
+          for (const d of rows) fState.selectedDeviceIds.add(d.id);
+        } else {
+          for (const d of rows) fState.selectedDeviceIds.delete(d.id);
+        }
+        fState.bulkConfirm = "";
+        render();
+        return;
+      }
+      if (e.target.dataset?.fmSelectDevice !== undefined) {
+        const did = String(e.target.dataset.fmSelectDevice || "");
+        if (did) {
+          if (e.target.checked) fState.selectedDeviceIds.add(did);
+          else fState.selectedDeviceIds.delete(did);
+          fState.bulkConfirm = "";
+          render();
+        }
+        return;
+      }
       if (e.target.id === "fm-show-archived") {
         fState.showArchived = Boolean(e.target.checked);
         render();
@@ -3240,6 +3569,38 @@ export function createFarmWorkspace({
 
       if (form.id === "fm-register-form") {
         const fd = new FormData(form);
+        const existingId = String(fd.get("existing_device_id") || "").trim();
+        if (existingId) {
+          const updatePayload = {
+            serial: String(fd.get("serial") || "").trim(),
+            manufacturer: String(fd.get("manufacturer") || "").trim(),
+            model: String(fd.get("model") || "").trim(),
+            android_version: String(fd.get("android_version") || "").trim(),
+            locale: String(fd.get("locale") || "en-GB").trim(),
+            timezone: String(fd.get("timezone") || "Europe/London").trim(),
+            notes: String(fd.get("notes") || "").trim(),
+          };
+          const friendlyName = String(fd.get("friendly_name") || "").trim();
+          if (friendlyName) updatePayload.friendly_name = friendlyName;
+          if (fd.has("environment_kind")) {
+            updatePayload.environment_kind = String(fd.get("environment_kind") || "physical");
+          }
+          if (fd.has("availability")) {
+            updatePayload.availability = String(fd.get("availability") || "offline");
+          }
+          try {
+            const saved = await api(`farm/devices/${encodeURIComponent(existingId)}/update`, updatePayload);
+            fState.registerOpen = false;
+            fState.registerDiscovery = null;
+            fState.registerDiscoveryError = "";
+            toast?.(`Updated ${saved.friendly_name || saved.id}.`);
+            await loadCore({ force: true });
+            if (saved?.id) openDrillIn(saved.id, "overview");
+          } catch (err) {
+            toast?.(err.message || "Could not update device.", true);
+          }
+          return;
+        }
         const payload = {
           friendly_name: String(fd.get("friendly_name") || "").trim(),
           environment_kind: String(fd.get("environment_kind") || "physical"),
@@ -3256,6 +3617,8 @@ export function createFarmWorkspace({
         try {
           const created = await api("farm/devices/register", payload);
           fState.registerOpen = false;
+          fState.registerDiscovery = null;
+          fState.registerDiscoveryError = "";
           toast?.(`Registered ${created.friendly_name || created.id}.`);
           await loadCore({ force: true });
           if (created?.id) openDrillIn(created.id, "overview");
@@ -3579,6 +3942,7 @@ export function createFarmWorkspace({
         }
         if (btn.dataset.fmOpenModal !== undefined) {
           const modalType = btn.dataset.fmOpenModal;
+          captureModalFocus(`[data-fm-open-modal="${CSS.escape ? CSS.escape(modalType) : modalType}"]`);
           fState.modal = { type: modalType };
           if (modalType === "reset-generation") {
             const dev = currentDevice();
@@ -3590,6 +3954,7 @@ export function createFarmWorkspace({
           } else {
             render();
           }
+          focusActiveModal();
           return;
         }
         if (btn.dataset.fmOpFilter !== undefined) {
@@ -3703,17 +4068,49 @@ export function createFarmWorkspace({
           return;
         }
         if (btn.dataset.fmOpenShot !== undefined) {
+          captureModalFocus(`[data-fm-open-shot="${CSS.escape ? CSS.escape(btn.dataset.fmOpenShot) : btn.dataset.fmOpenShot}"]`);
           fState.modal = { type: "lightbox", src: btn.dataset.fmOpenShot, label: btn.dataset.fmShotLabel || "" };
           render();
+          focusActiveModal();
           return;
         }
         if (btn.dataset.fmOpenRegister !== undefined) {
           fState.registerOpen = !fState.registerOpen;
+          if (!fState.registerOpen) {
+            fState.registerDiscovery = null;
+            fState.registerDiscoveryError = "";
+          }
           render();
           return;
         }
         if (btn.dataset.fmCloseRegister !== undefined) {
           fState.registerOpen = false;
+          fState.registerDiscovery = null;
+          fState.registerDiscoveryError = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmDiscoverPhones !== undefined) {
+          await discoverPhonesForRegister();
+          return;
+        }
+        if (btn.dataset.fmSelectDiscovered !== undefined) {
+          if (fState.registerDiscovery) {
+            fState.registerDiscovery = {
+              ...fState.registerDiscovery,
+              selectedId: String(btn.dataset.fmSelectDiscovered || ""),
+            };
+          }
+          render();
+          return;
+        }
+        if (btn.dataset.fmClearDiscovered !== undefined) {
+          if (fState.registerDiscovery) {
+            fState.registerDiscovery = {
+              ...fState.registerDiscovery,
+              selectedId: "",
+            };
+          }
           render();
           return;
         }
@@ -3767,8 +4164,10 @@ export function createFarmWorkspace({
           const target = btn.dataset.fmEditApp;
           const app = (fState.appsReport?.apps || []).find((a) => (a.package_name || a.app_id) === target);
           if (app) {
+            captureModalFocus(`[data-fm-edit-app="${CSS.escape ? CSS.escape(target) : target}"]`);
             fState.modal = { type: "edit-app", app };
             render();
+            focusActiveModal();
           }
           return;
         }
@@ -3777,7 +4176,69 @@ export function createFarmWorkspace({
           const target = btn.dataset.fmReportApp;
           const app = (fState.appsReport?.apps || []).find((a) => (a.package_name || a.app_id) === target);
           if (dev && app) {
+            captureModalFocus(`[data-fm-report-app="${CSS.escape ? CSS.escape(target) : target}"]`);
             fState.modal = { type: "report-puma", draft: buildPiiFreeIssueDraft(dev, app) };
+            render();
+            focusActiveModal();
+          }
+          return;
+        }
+        if (btn.dataset.fmBulkClear !== undefined) {
+          fState.selectedDeviceIds.clear();
+          fState.bulkConfirm = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkAsk !== undefined) {
+          fState.bulkConfirm = btn.dataset.fmBulkAsk;
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkConfirmCancel !== undefined) {
+          fState.bulkConfirm = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmBulkConfirmExec !== undefined) {
+          const action = btn.dataset.fmBulkConfirmExec;
+          const selectedSet = new Set(fState.selectedDeviceIds);
+          fState.bulkBusy = true;
+          render();
+          let ok = 0;
+          let failed = 0;
+          try {
+            if (action === "stop_avds") {
+              const avdNames = [...new Set(
+                fState.devices
+                  .filter((d) => selectedSet.has(d.id) && !isProtectedAvd(d))
+                  .map((d) => String(d.details?.avd_name || d.avd_name || ""))
+                  .filter((n) => n && !PROTECTED_AVDS.has(n))
+                  .filter((n) => fState.avds.some((a) => (typeof a === "string" ? a : a.name) === n && (a.running || a.state === "running"))
+                    || fState.devices.some((d) => selectedSet.has(d.id) && String(d.details?.avd_name || d.avd_name || "") === n && (d.availability === "ready" || d.availability === "running" || d.availability === "busy" || d.running)))
+              )];
+              for (const name of avdNames) {
+                try {
+                  await api(`farm/avds/${encodeURIComponent(name)}/stop`, {});
+                  ok += 1;
+                } catch { failed += 1; }
+              }
+              toast?.(failed ? `Stopped ${ok} AVD(s); ${failed} failed.` : `Stopped ${ok} AVD(s).`, failed > 0);
+              await loadAvds({ force: true });
+            } else if (action === "release_leases") {
+              const leases = fState.leases.filter((l) => l.status === "active" && selectedSet.has(l.device_id));
+              for (const lease of leases) {
+                try {
+                  await api(`farm/leases/${encodeURIComponent(lease.id)}/release`, { reason: "bulk_release" });
+                  ok += 1;
+                } catch { failed += 1; }
+              }
+              toast?.(failed ? `Released ${ok} reservation(s); ${failed} failed.` : `Released ${ok} reservation(s).`, failed > 0);
+            }
+            fState.selectedDeviceIds.clear();
+            fState.bulkConfirm = "";
+            await loadCore({ force: true });
+          } finally {
+            fState.bulkBusy = false;
             render();
           }
           return;

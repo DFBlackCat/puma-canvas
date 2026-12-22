@@ -4,9 +4,6 @@ import { createPlanAuthoring } from "/modules/plan-authoring.js";
 import { captureRunStatusScope, createRunStatus, rememberRunStatusCheck } from "/modules/run-status.js";
 import { createRunOverlay } from "/modules/run-overlay.js";
 import { createWorkbenchSettings, setWorkbenchReady, STACK_LINKS_KEY } from "/modules/workbench-settings.js";
-import { createJournalWorkspace } from "/modules/journal-workspace.js";
-import { createLibraryWorkspace } from "/modules/library-workspace.js";
-import { createFarmWorkspace } from "/modules/farm-workspace.js";
 import { createHomeLaunchpad, readShowHomePreference } from "/modules/home-launchpad.js";
 import { createSyntheticDrawer } from "/modules/synthetic-drawer.js";
 import { createNodeDraftControls } from "/modules/node-draft-and-variables.js";
@@ -79,6 +76,64 @@ const JOURNAL_THEME_SELECTOR = [
 let currentAppearancePref = "auto";
 let lastSeenJournalLocalTheme = "";
 let libraryWorkspace = null;
+let journalWorkspace = null;
+let farmWorkspace = null;
+let libraryWorkspacePromise = null;
+let journalWorkspacePromise = null;
+let farmWorkspacePromise = null;
+let workspaceSwitchSeq = 0;
+const stylesheetPromises = new Map();
+const WORKSPACE_CSS = {
+  home: ["/home/home.css"],
+  library: ["/library/library.css"],
+  journal: ["/journal/tokens.css"],
+  farm: ["/farm/farm.css"],
+};
+
+function versionedLazyAsset(route) {
+  try {
+    const raw = document.querySelector('meta[name="puma-asset-versions"]')?.getAttribute("content") || "{}";
+    const map = JSON.parse(raw);
+    return map[route] || route;
+  } catch {
+    return route;
+  }
+}
+
+function ensureStylesheet(route) {
+  if (stylesheetPromises.has(route)) return stylesheetPromises.get(route);
+  const existing = document.querySelector(`link[data-puma-route="${route}"], link[href="${route}"], link[href^="${route}?"]`);
+  if (existing) {
+    const resolved = Promise.resolve(true);
+    stylesheetPromises.set(route, resolved);
+    return resolved;
+  }
+  const p = new Promise((resolve) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.dataset.pumaRoute = route;
+    link.href = versionedLazyAsset(route);
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), 3000);
+    link.onload = () => done(true);
+    link.onerror = () => done(false);
+    document.head.appendChild(link);
+  });
+  stylesheetPromises.set(route, p);
+  return p;
+}
+
+async function ensureWorkspaceCss(mode) {
+  const routes = WORKSPACE_CSS[mode] || [];
+  if (!routes.length) return;
+  await Promise.all(routes.map((route) => ensureStylesheet(route)));
+}
 
 function normalizeAppearance(value) {
   const s = String(value || "auto").trim().toLowerCase();
@@ -1295,14 +1350,14 @@ function setWorkspaceMode(mode) {
   const brandName = $("#masthead-brand-name");
   if (brandMark) {
     const markMeta = isHome
-      ? { src: "/assets/home-mark.png", w: "1590", h: "665" }
+      ? { src: "/assets/home-mark.png", w: "268", h: "112" }
       : isLibrary
-        ? { src: "/assets/library-mark.png", w: "1590", h: "663" }
+        ? { src: "/assets/library-mark.png", w: "230", h: "96" }
         : isJournal
-          ? { src: "/assets/journal-mark.png", w: "1590", h: "666" }
+          ? { src: "/assets/journal-mark.png", w: "229", h: "96" }
           : isFarm
-            ? { src: "/assets/device-manager-mark.png", w: "1590", h: "660" }
-            : { src: "/assets/canvas-mark.png", w: "745", h: "401" };
+            ? { src: "/assets/device-manager-mark.png", w: "231", h: "96" }
+            : { src: "/assets/canvas-mark.png", w: "178", h: "96" };
     brandMark.hidden = false;
     brandMark.setAttribute("src", markMeta.src);
     brandMark.setAttribute("width", markMeta.w);
@@ -1337,13 +1392,51 @@ function setWorkspaceMode(mode) {
   }
 }
 
+function workspaceMountEl(mode) {
+  if (mode === "home") return $("#home-workspace");
+  if (mode === "library") return $("#library-workspace");
+  if (mode === "journal") return $("#journal-workspace");
+  if (mode === "farm") return $("#farm-workspace");
+  return null;
+}
+
 function openWorkspaceMode(mode, opts = {}) {
   const target = normalizeWorkspaceMode(mode);
+  const seq = ++workspaceSwitchSeq;
   setWorkspaceMode(target);
-  if (target === "home") void homeLaunchpad?.open?.(opts);
-  else if (target === "library") void libraryWorkspace?.open?.(opts);
-  else if (target === "journal") void journalWorkspace?.open?.(opts);
-  else if (target === "farm") void farmWorkspace?.open?.(opts);
+  if (target === "build") return target;
+  const mount = workspaceMountEl(target);
+  let busyTimer = null;
+  let markedBusy = false;
+  if (mount) {
+    busyTimer = setTimeout(() => {
+      if (seq !== workspaceSwitchSeq) return;
+      mount.setAttribute("aria-busy", "true");
+      markedBusy = true;
+    }, 200);
+  }
+  void (async () => {
+    try {
+      await ensureWorkspaceCss(target);
+      if (seq !== workspaceSwitchSeq) return;
+      let ws = null;
+      if (target === "home") ws = homeLaunchpad;
+      else if (target === "library") ws = await ensureLibraryWorkspace();
+      else if (target === "journal") ws = await ensureJournalWorkspace();
+      else if (target === "farm") ws = await ensureFarmWorkspace();
+      if (seq !== workspaceSwitchSeq) return;
+      await ws?.open?.(opts);
+    } catch (err) {
+      if (seq === workspaceSwitchSeq) {
+        toast?.(err?.message || `Could not open ${target} workspace.`, true);
+      }
+    } finally {
+      if (busyTimer) clearTimeout(busyTimer);
+      if (markedBusy && mount && seq === workspaceSwitchSeq) {
+        mount.setAttribute("aria-busy", "false");
+      }
+    }
+  })();
   return target;
 }
 
@@ -2447,59 +2540,82 @@ async function jumpToCanvasStep(payload = {}) {
   return finishJump();
 }
 
-const journalWorkspace = createJournalWorkspace({
-  $, $$, state, api, esc, appLogo, deviceColor,
-  applyLoadedScenario, confirmUnsavedScenarioChanges,
-  openExecutionInspector: rawOpenExecutionInspector,
-  playSound, toast, onSwitchMode: setWorkspaceMode,
-  onJumpToCanvasStep: (payload) => void jumpToCanvasStep(payload),
-});
-
-const farmWorkspace = createFarmWorkspace({
-  $, state, api, esc, toast,
-  getActiveRun: () => state.activeRun || null,
-  onOpenCanvas: () => openWorkspaceMode("build"),
-  onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
-  onUseInCanvas: async (deviceId) => {
-    setWorkspaceMode("build");
-    if (!deviceById(deviceId)) {
-      await refreshDevicesAndReconciliations();
-    }
-    if (deviceById(deviceId)) {
-      state.defaultDeviceId = deviceId;
-      renderDeviceControl();
-      renderCanvas();
-      toast("Default device updated for new steps.");
-    } else {
-      toast("Device registered in Device Manager. Run Find connected phones in Build to link ADB hardware.", false);
-    }
-  },
-  onViewInJournal: (deviceId) => {
-    setWorkspaceMode("journal");
-    void journalWorkspace?.open?.({ tab: "timeline", deviceId });
-  },
-  onDevicesChanged: refreshDevicesAndReconciliations,
-  onOpenSyntheticStudio: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
-  onRoleAssigned: (deviceId, roleLabel) => {
-    const cleanRole = String(roleLabel || "").trim();
-    if (!cleanRole || !state.scenario) return;
-    if (!Array.isArray(state.scenario.phone_roles)) state.scenario.phone_roles = [];
-    const existing = state.scenario.phone_roles.find(
-      (r) => String(r.label || "").trim().toLowerCase() === cleanRole.toLowerCase()
-    );
-    if (existing) {
-      existing.device_id = deviceId;
-    } else {
-      state.scenario.phone_roles.push({
-        role_id: "r-" + (globalThis.crypto?.randomUUID?.() || `${Date.now()}`),
-        label: cleanRole,
-        device_id: deviceId,
-        platform: "android",
+async function ensureJournalWorkspace() {
+  if (journalWorkspace) return journalWorkspace;
+  if (!journalWorkspacePromise) {
+    journalWorkspacePromise = import("/modules/journal-workspace.js").then(({ createJournalWorkspace }) => {
+      journalWorkspace = createJournalWorkspace({
+        $, $$, state, api, esc, appLogo, deviceColor,
+        applyLoadedScenario, confirmUnsavedScenarioChanges,
+        openExecutionInspector: rawOpenExecutionInspector,
+        playSound, toast, onSwitchMode: setWorkspaceMode,
+        onJumpToCanvasStep: (payload) => void jumpToCanvasStep(payload),
       });
-    }
-    if (typeof renderCanvas === "function") renderCanvas();
-  },
-});
+      return journalWorkspace;
+    }).catch((err) => {
+      journalWorkspacePromise = null;
+      throw err;
+    });
+  }
+  return journalWorkspacePromise;
+}
+
+async function ensureFarmWorkspace() {
+  if (farmWorkspace) return farmWorkspace;
+  if (!farmWorkspacePromise) {
+    farmWorkspacePromise = import("/modules/farm-workspace.js").then(({ createFarmWorkspace }) => {
+      farmWorkspace = createFarmWorkspace({
+        $, state, api, esc, toast,
+        getActiveRun: () => state.activeRun || null,
+        onOpenCanvas: () => openWorkspaceMode("build"),
+        onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
+        onUseInCanvas: async (deviceId) => {
+          setWorkspaceMode("build");
+          if (!deviceById(deviceId)) {
+            await refreshDevicesAndReconciliations();
+          }
+          if (deviceById(deviceId)) {
+            state.defaultDeviceId = deviceId;
+            renderDeviceControl();
+            renderCanvas();
+            toast("Default device updated for new steps.");
+          } else {
+            toast("Device registered in Device Manager. Run Find connected phones in Build to link ADB hardware.", false);
+          }
+        },
+        onViewInJournal: (deviceId) => {
+          openWorkspaceMode("journal", { tab: "timeline", deviceId });
+        },
+        onDevicesChanged: refreshDevicesAndReconciliations,
+        onOpenSyntheticStudio: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
+        onRoleAssigned: (deviceId, roleLabel) => {
+          const cleanRole = String(roleLabel || "").trim();
+          if (!cleanRole || !state.scenario) return;
+          if (!Array.isArray(state.scenario.phone_roles)) state.scenario.phone_roles = [];
+          const existing = state.scenario.phone_roles.find(
+            (r) => String(r.label || "").trim().toLowerCase() === cleanRole.toLowerCase()
+          );
+          if (existing) {
+            existing.device_id = deviceId;
+          } else {
+            state.scenario.phone_roles.push({
+              role_id: "r-" + (globalThis.crypto?.randomUUID?.() || `${Date.now()}`),
+              label: cleanRole,
+              device_id: deviceId,
+              platform: "android",
+            });
+          }
+          if (typeof renderCanvas === "function") renderCanvas();
+        },
+      });
+      return farmWorkspace;
+    }).catch((err) => {
+      farmWorkspacePromise = null;
+      throw err;
+    });
+  }
+  return farmWorkspacePromise;
+}
 
 async function loadScenarioByIdIfNeeded(scenarioId, revision = null) {
   const cleanId = String(scenarioId || "").trim();
@@ -2579,44 +2695,56 @@ async function launchScenarioFromLibrary({ scenarioId, revision, deviceId, targe
   await proceed();
 }
 
-libraryWorkspace = createLibraryWorkspace({
-  $, state, api, esc, toast,
-  onOpenInBuild: ({ kind, id, item } = {}) => {
-    if (kind === "scenario" && id) {
-      const doLoad = () => void loadScenarioByIdIfNeeded(id);
-      if (state.scenario?.id !== id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
-      else doLoad();
-      return;
-    }
-    if (kind === "blueprint" && id) {
-      openWorkspaceMode("build");
-      switchInventoryTab("blueprints");
-      void openInspectBlueprintModal(id);
-      return;
-    }
-    if (item?.scenario_id) {
-      const doLoad = () => void loadScenarioByIdIfNeeded(item.scenario_id);
-      if (state.scenario?.id !== item.scenario_id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
-      else doLoad();
-      return;
-    }
-    openWorkspaceMode("build");
-  },
-  onLaunchScenario: (payload) => launchScenarioFromLibrary(payload),
-  onOpenInJournal: (payload) => onOpenStepInJournal(payload),
-  onOpenDeviceManager: ({ deviceId } = {}) => openWorkspaceMode("farm", deviceId ? { deviceId } : {}),
-  onStageToVm: ({ bundleId, localPath, contentOrigin } = {}) => {
-    openWorkspaceMode("farm", {
-      tab: "devices",
-      section: "provision",
-      stageBundle: { bundleId, localPath, contentOrigin },
+async function ensureLibraryWorkspace() {
+  if (libraryWorkspace) return libraryWorkspace;
+  if (!libraryWorkspacePromise) {
+    libraryWorkspacePromise = import("/modules/library-workspace.js").then(({ createLibraryWorkspace }) => {
+      libraryWorkspace = createLibraryWorkspace({
+        $, state, api, esc, toast,
+        onOpenInBuild: ({ kind, id, item } = {}) => {
+          if (kind === "scenario" && id) {
+            const doLoad = () => void loadScenarioByIdIfNeeded(id);
+            if (state.scenario?.id !== id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
+            else doLoad();
+            return;
+          }
+          if (kind === "blueprint" && id) {
+            openWorkspaceMode("build");
+            switchInventoryTab("blueprints");
+            void openInspectBlueprintModal(id);
+            return;
+          }
+          if (item?.scenario_id) {
+            const doLoad = () => void loadScenarioByIdIfNeeded(item.scenario_id);
+            if (state.scenario?.id !== item.scenario_id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
+            else doLoad();
+            return;
+          }
+          openWorkspaceMode("build");
+        },
+        onLaunchScenario: (payload) => launchScenarioFromLibrary(payload),
+        onOpenInJournal: (payload) => onOpenStepInJournal(payload),
+        onOpenDeviceManager: ({ deviceId } = {}) => openWorkspaceMode("farm", deviceId ? { deviceId } : {}),
+        onStageToVm: ({ bundleId, localPath, contentOrigin } = {}) => {
+          openWorkspaceMode("farm", {
+            tab: "devices",
+            section: "provision",
+            stageBundle: { bundleId, localPath, contentOrigin },
+          });
+        },
+        onCreateScenario: () => {
+          openWorkspaceMode("build");
+          confirmUnsavedScenarioChanges(() => resetToBlankScenario());
+        },
+      });
+      return libraryWorkspace;
+    }).catch((err) => {
+      libraryWorkspacePromise = null;
+      throw err;
     });
-  },
-  onCreateScenario: () => {
-    openWorkspaceMode("build");
-    confirmUnsavedScenarioChanges(() => resetToBlankScenario());
-  },
-});
+  }
+  return libraryWorkspacePromise;
+}
 
 homeLaunchpad = createHomeLaunchpad({
   $,
@@ -2671,8 +2799,7 @@ const syntheticDrawer = createSyntheticDrawer({
     insertEditableActionsFromContent(specs, meta);
   },
   onOpenFarm: () => {
-    setWorkspaceMode("farm");
-    void farmWorkspace?.open?.();
+    openWorkspaceMode("farm");
   },
   onScenarioImported: async (result) => {
     try {
@@ -2693,31 +2820,20 @@ const syntheticDrawer = createSyntheticDrawer({
 
 function openExecutionInspector(run, history, focusNodeId, opts) {
   const runId = typeof run === "string" ? run : (run?.id || "");
-  if (runId && journalWorkspace?.open) {
-    setWorkspaceMode("journal");
-    void journalWorkspace.open({ tab: "runs", runId, nodeId: focusNodeId || "" });
+  if (runId) {
+    openWorkspaceMode("journal", { tab: "runs", runId, nodeId: focusNodeId || "" });
     return;
   }
   return rawOpenExecutionInspector(run, history, focusNodeId, opts);
 }
 
 async function openRunsHistoryModal() {
-  if (journalWorkspace?.open) {
-    setWorkspaceMode("journal");
-    await journalWorkspace.open({ tab: "runs" });
-    return;
-  }
-  return rawOpenRunsHistoryModal();
+  openWorkspaceMode("journal", { tab: "runs" });
 }
 
 async function openRunHistory() {
   const targetId = state.activeRun?.id || state.lastRunId || state.activeRunId || state.lastValidation?.latest_execution?.id || "";
-  if (journalWorkspace?.open) {
-    setWorkspaceMode("journal");
-    await journalWorkspace.open({ tab: "runs", runId: targetId });
-    return;
-  }
-  return rawOpenRunHistory();
+  openWorkspaceMode("journal", { tab: "runs", runId: targetId });
 }
 
 function countRunFinishedNodes(run) {
@@ -3221,7 +3337,9 @@ function buildGlobalPaletteItems(rawQuery) {
       search: rawTrim.toLowerCase(),
       run: async () => {
         setWorkspaceMode("journal");
-        await journalWorkspace?.open?.({ tab: "timeline" });
+        await ensureWorkspaceCss("journal");
+        const jw = await ensureJournalWorkspace();
+        await jw?.open?.({ tab: "timeline" });
         requestAnimationFrame(() => {
           const inp = $("#ov-flt-search");
           if (inp) {
@@ -3637,6 +3755,19 @@ function setupEvents() {
       openWorkspaceMode(modeBtn.dataset.workspaceMode);
     });
   }
+  $("#popover-open-device-manager")?.addEventListener("click", () => {
+    closeToolbarPopup($("#device-popover"));
+    openWorkspaceMode("farm", { tab: "devices" });
+  });
+  $("#shortcuts-help-btn")?.addEventListener("click", () => {
+    if (state.workspaceMode === "journal") {
+      ($("#journal-workspace") || document).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      return;
+    }
+    openGlobalPalette();
+  });
   $("#build-rec-chip")?.addEventListener("click", () => {
     openWorkspaceMode("journal", { tab: "sessions" });
   });
@@ -3959,35 +4090,62 @@ function bindSoundControls() {
   }
 }
 
+function applyCatalogPayload(catalog) {
+  if (!catalog || typeof catalog !== "object") return;
+  const actionApps = catalog.action_apps || {};
+  const stateModels = catalog.state_models || {};
+  const blueprintLib = catalog.blueprint_library || {};
+  if (state.config && typeof state.config === "object") {
+    state.config.action_apps = actionApps;
+    state.config.state_models = stateModels;
+    state.config.blueprint_library = blueprintLib;
+  }
+  state.apps = actionApps;
+  setAppPackages(state.apps);
+  state.stateModels = stateModels;
+  state.appIds = Object.keys(state.apps).sort((a, b) => inventoryAppName(state.apps[a]).localeCompare(inventoryAppName(state.apps[b])));
+  state.blueprintBooks = blueprintLib.books || [];
+  state.blueprints = blueprintLib.blueprints || [];
+  ensureInventorySelection();
+  window.PumaUpstreamUpdates?.bind(api, actionApps);
+  const chromeStarter = state.blueprints.find(bp => bp.id === "bp-builtin-browser-activity"
+    && (bp.steps || []).length > 0 && bp.steps.every(step => step.app_id === "google_chrome"
+      && state.apps.google_chrome?.actions?.some(action => action.id === step.action_id)));
+  const starterButton = $("#browser-starter-btn");
+  if (starterButton && chromeStarter) {
+    starterButton.hidden = false;
+    starterButton.onclick = () => void openInspectBlueprintModal(chromeStarter.id, { starter: true });
+  }
+  renderInventory();
+  renderCanvas();
+}
+
 async function boot() {
   try {
-    const [config, templates] = await Promise.all([
-      api("bootstrap"),
-      api("templates"),
-      loadAppIconRegistry(),
-    ]);
+    const iconRegistryPromise = loadAppIconRegistry();
+    const config = await api("bootstrap?part=shell");
     installCatalog(config);
     restoreAppearance();
     restoreBoardSkin();
     restoreSmartSnap();
     showStartupRuntimeReview(config.runtime_preflight);
-    window.PumaUpstreamUpdates?.bind(api, config.action_apps);
     state.recording = config.recording_session || null;
     state.recActiveId = state.recording?.id || "";
     state.recPanelOpen = false;
     state.savedScenarios = config.scenarios || [];
     state.blueprintBooks = config.blueprint_library?.books || [];
     state.blueprints = config.blueprint_library?.blueprints || [];
-    const chromeStarter = state.blueprints.find(bp => bp.id === "bp-builtin-browser-activity"
-      && (bp.steps || []).length > 0 && bp.steps.every(step => step.app_id === "google_chrome"
-        && state.apps.google_chrome?.actions?.some(action => action.id === step.action_id)));
-    const starterButton = $("#browser-starter-btn");
-    if (starterButton && chromeStarter) {
-      starterButton.hidden = false;
-      starterButton.onclick = () => void openInspectBlueprintModal(chromeStarter.id, { starter: true });
-    }
+    state.savedTemplates = [];
 
-    state.savedTemplates = templates;
+    const templatesPromise = api("templates")
+      .then((rows) => {
+        state.savedTemplates = Array.isArray(rows) ? rows : [];
+      })
+      .catch(() => {
+        state.savedTemplates = [];
+        toast("Could not load saved templates.", true);
+      });
+
     setupEvents();
     bindDeviceConfigModal();
     markScenarioClean();
@@ -4014,6 +4172,20 @@ async function boot() {
     renderRecorderPanel();
     syncJournalChrome();
     setWorkbenchReady(true);
+
+    // Fetch full catalogue asynchronously after unlocking #app (M-06).
+    if (config.action_apps) {
+      void iconRegistryPromise.then(() => applyCatalogPayload(config));
+    } else {
+      void Promise.all([api("catalog"), iconRegistryPromise])
+        .then(([catalog]) => applyCatalogPayload(catalog))
+        .catch(() => toast("Could not load the action catalogue.", true));
+    }
+    void iconRegistryPromise.then(() => {
+      renderInventory();
+      renderCanvas();
+    });
+    void templatesPromise;
     void refreshDevicesAndReconciliations();
     void refreshRunsSummaryBadge();
     if (config.owned_compatibility_batch) {

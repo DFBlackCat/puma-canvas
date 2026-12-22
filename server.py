@@ -2,8 +2,10 @@
 
 import argparse
 import errno
+import gzip
 import hashlib
 import hmac
+import html as html_mod
 import io
 import json
 import os
@@ -58,6 +60,139 @@ UPLOAD_DATASET_MAX_BODY_BYTES = 140 * 1024 * 1024
 _CAPTURE_URL_RE = re.compile(r"^/api/capture/([A-Za-z0-9_-]+)/(\d+)$")
 _CAPTURE_SNIPPET_SUFFIXES = frozenset({".log", ".txt", ".xml", ".json", ".jsonl", ".csv", ".gtl"})
 _RESULTS_FALLBACK_MAX_BYTES = 2 * 1024 * 1024
+
+_COMPRESSIBLE_PREFIXES = ("text/",)
+_COMPRESSIBLE_EXACT = frozenset({
+    "application/json",
+    "application/javascript",
+    "text/javascript",
+    "image/svg+xml",
+    "application/xml",
+})
+_GZIP_MIN_BYTES = 256
+_STATIC_CACHE: dict[Path, dict] = {}
+_STATIC_CACHE_LOCK = threading.Lock()
+_LAZY_ASSET_ROUTES = (
+    "/vendor/leaflet/leaflet.js",
+    "/vendor/leaflet/leaflet.css",
+    "/farm/farm.css",
+    "/library/library.css",
+    "/home/home.css",
+    "/journal/tokens.css",
+)
+_HTML_ROUTES = frozenset({"/", "/help.html", "/help"})
+
+
+def _accepts_gzip(header: str) -> bool:
+    """Return True when gzip (or a wildcard) is acceptable with q > 0."""
+    gzip_q: float | None = None
+    star_q: float | None = None
+    for item in (header or "").split(","):
+        token = item.strip()
+        if not token:
+            continue
+        name, _, params = token.partition(";")
+        name = name.strip().lower()
+        if name not in {"gzip", "*"}:
+            continue
+        q = 1.0
+        for param in params.split(";"):
+            key, _, value = param.partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    q = float(value.strip())
+                except ValueError:
+                    q = 0.0
+        if name == "gzip":
+            gzip_q = q if gzip_q is None else max(gzip_q, q)
+        else:
+            star_q = q if star_q is None else max(star_q, q)
+    if gzip_q is not None:
+        return gzip_q > 0
+    return star_q is not None and star_q > 0
+
+
+def _is_compressible(media: str) -> bool:
+    base = media.split(";", 1)[0].strip().lower()
+    return base.startswith(_COMPRESSIBLE_PREFIXES) or base in _COMPRESSIBLE_EXACT
+
+
+def _read_static_cached(file_path: Path, media: str) -> dict:
+    """Cache raw bytes, hashes, and precompressed payload keyed by path and media."""
+    stat = file_path.stat()
+    signature = (stat.st_mtime_ns, stat.st_size)
+    with _STATIC_CACHE_LOCK:
+        entry = _STATIC_CACHE.get(file_path)
+        if entry and entry["signature"] == signature and entry["media"] == media:
+            return entry
+    raw = file_path.read_bytes()
+    sha1 = hashlib.sha1(raw).hexdigest()
+    gzip_bytes = None
+    if _is_compressible(media) and len(raw) >= _GZIP_MIN_BYTES:
+        gzip_bytes = gzip.compress(raw, compresslevel=6)
+    entry = {
+        "signature": signature,
+        "media": media,
+        "raw": raw,
+        "sha1": sha1,
+        "hash10": sha1[:10],
+        "etag": f'"{sha1[:16]}"',
+        "gzip": gzip_bytes,
+    }
+    with _STATIC_CACHE_LOCK:
+        _STATIC_CACHE[file_path] = entry
+    return entry
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    """Match If-None-Match against an ETag per RFC 9110 section 8.8.3.2."""
+    header = (if_none_match or "").strip()
+    if not header:
+        return False
+    if header == "*":
+        return True
+    target = etag[2:] if etag.startswith("W/") else etag
+    for tag in header.split(","):
+        candidate = tag.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/"):
+            candidate = candidate[2:]
+        if candidate == target:
+            return True
+    return False
+
+
+def _static_cache_control(query: dict, hash10: str) -> str:
+    if str(query.get("v") or "") == hash10:
+        return "private, max-age=31536000, immutable"
+    return "private, no-cache"
+
+
+def _build_asset_version_map() -> tuple[dict[str, str], str]:
+    """Map each non-HTML static route to a content hash and derive a combined signature."""
+    versions: dict[str, str] = {}
+    for route, (filename, media) in SERVE.items():
+        if route in _HTML_ROUTES:
+            continue
+        file_path = STATIC / filename
+        if not file_path.is_file():
+            continue
+        versions[route] = _read_static_cached(file_path, media)["hash10"]
+    digest = hashlib.sha1(
+        "\n".join(f"{route}={versions[route]}" for route in sorted(versions)).encode("utf-8")
+    ).hexdigest()[:16]
+    return versions, digest
+
+
+def _version_html_urls(html: str, versions: dict[str, str]) -> str:
+    for route, version in versions.items():
+        for attribute in ("href", "src"):
+            html = html.replace(f'{attribute}="{route}"', f'{attribute}="{route}?v={version}"')
+    return html
+
 
 SERVE = {
     "/": ("canvas.html", "text/html"),
@@ -587,12 +722,35 @@ class FarmHTTPServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def _send(self, body: bytes, media: str, status: int = 200, filename: str = "", cache: str = "no-store",
-              *, receipt: dict | None = None, csp: str = CSP) -> None:
+              *, receipt: dict | None = None, csp: str = CSP, etag: str | None = None,
+              gzip_body: bytes | None = None, vary_encoding: bool | None = None) -> None:
+        compressible = _is_compressible(media)
+        payload = body
+        encoding: str | None = None
+        if status not in (204, 304) and compressible and len(body) >= _GZIP_MIN_BYTES:
+            if _accepts_gzip(self.headers.get("Accept-Encoding", "")):
+                candidate = gzip_body if gzip_body is not None else gzip.compress(body, compresslevel=6)
+                if len(candidate) < len(body):
+                    payload = candidate
+                    encoding = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", media)
-        self.send_header("Content-Length", str(len(body)))
+        if status not in (204, 304):
+            self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", cache)
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+        if etag:
+            self.send_header("ETag", etag)
+        if compressible or vary_encoding:
+            self.send_header("Vary", "Accept-Encoding")
+        if status >= 400 and self.command in {"POST", "PUT", "PATCH", "DELETE"}:
+            # Avoid keep-alive desync or TCP RST when rejecting a request before draining its body.
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -603,13 +761,113 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         try:
             self.end_headers()
-            self.wfile.write(body)
+            if status not in (204, 304) and self.command != "HEAD":
+                self.wfile.write(payload)
         except ConnectionError:
             # A browser may cancel pending requests when it switches views or closes.
             self.close_connection = True
 
+    def _send_not_modified(self, etag: str, cache: str, csp: str | None = CSP, vary_encoding: bool = False) -> None:
+        self.send_response(304)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache)
+        if vary_encoding:
+            self.send_header("Vary", "Accept-Encoding")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        try:
+            self.end_headers()
+        except ConnectionError:
+            self.close_connection = True
+
     def _json(self, payload: object, status: int = 200) -> None:
-        self._send(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8", status)
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self._send(body, "application/json; charset=utf-8", status)
+
+    def _catalog_payload(self) -> dict:
+        return {
+            "action_apps": action_catalog.definitions(wb.RESEARCH),
+            "state_models": action_catalog.app_state_models(wb.RESEARCH),
+            "blueprint_library": blueprints.list_books_and_blueprints(),
+        }
+
+    def _bootstrap_shell_payload(self, devs: list, native: dict) -> dict:
+        return {
+            "token": TOKEN,
+            "product_name": "PUMA Canvas",
+            "cases": [] if native else [{"id": key, "name": name, "expected": expected}
+                                         for key, (name, expected) in wb.CASES.items()],
+            "pin": native.get("version", wb.PIN),
+            "app_version": wb.CANVAS_BUILD,
+            "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
+            "release_stage": wb.CANVAS_RELEASE_STAGE,
+            "rehearsal_available": bool(self.server.preview and native),
+            "mode": "demonstration" if self.server.preview else "normal",
+            "supported_platforms": [
+                "Host: Windows 10/11 (x64, Python 3.12)",
+                "Android: prior alpha exercised on a Moto G32, Android 13. This candidate still needs physical acceptance.",
+                "iOS: Action catalogue included; physical-device execution has not been tested for this release",
+            ],
+            "default_import": "" if native else str(wb.RESEARCH / "exploration"),
+            "appium_url": wb.APPIUM,
+            "runner_commit": native.get("revision", wb.DEMO_COMMIT),
+            "native_distribution": native,
+            "runtime_preflight": runtime_preflight(wb.RESEARCH),
+            "activity_types": [{"id": k, "label": v} for k, v in farm_domain.ACTIVITY_TYPES],
+            "devices": devs,
+            "personas": farm_domain.list_personas(),
+            "scenarios": scenario_engine.list_scenarios(devs={d["id"]: d for d in devs}),
+            "preview": self.server.preview,
+            "data_dir": str(wb.DATA),
+            "recording_session": session_recorder.active_session(),
+            "owned_compatibility_batch": compatibility_execution.owned_batch(),
+            "active_scenario_runs": scenario_engine.list_active_scenario_runs(),
+        }
+
+    def _serve_html(self, route: str, entry: dict, media: str) -> None:
+        versions, versions_sig = _build_asset_version_map()
+        html_etag = f'"{hashlib.sha1((entry["etag"] + versions_sig).encode("utf-8")).hexdigest()[:16]}"'
+        if route == "/":
+            if _etag_matches(self.headers.get("If-None-Match", ""), html_etag):
+                # Omit CSP on 304 so cached response retains its matching importmap nonce.
+                self._send_not_modified(html_etag, "private, no-cache", csp=None, vary_encoding=True)
+                return
+            import_map = {r: f"{r}?v={v}" for r, v in versions.items() if r.endswith(".js")}
+            lazy_map = {r: f"{r}?v={versions[r]}" for r in _LAZY_ASSET_ROUTES if r in versions}
+            nonce = secrets.token_urlsafe(16)
+            page_csp = (
+                f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )
+            html = _version_html_urls(entry["raw"].decode("utf-8"), versions)
+            injection = (
+                f'<meta name="puma-asset-versions" '
+                f'content="{html_mod.escape(json.dumps(lazy_map, separators=(",", ":")), quote=True)}">'
+                f'<script type="importmap" nonce="{nonce}">'
+                f'{json.dumps({"imports": import_map}, separators=(",", ":"))}</script>'
+            )
+            marker = html.find("<script")
+            if marker == -1:
+                html = html.replace("</head>", injection + "</head>", 1)
+            else:
+                html = html[:marker] + injection + html[marker:]
+            self._send(html.encode("utf-8"), f"{media}; charset=utf-8", cache="private, no-cache",
+                       csp=page_csp, etag=html_etag, vary_encoding=True)
+            return
+        nonce = secrets.token_urlsafe(16)
+        help_csp = (
+            f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+        if _etag_matches(self.headers.get("If-None-Match", ""), html_etag):
+            self._send_not_modified(html_etag, "private, no-cache", csp=None, vary_encoding=True)
+            return
+        html = _version_html_urls(entry["raw"].decode("utf-8"), versions)
+        html = html.replace("<script>", f'<script nonce="{nonce}">', 1)
+        self._send(html.encode("utf-8"), f"{media}; charset=utf-8", cache="private, no-cache",
+                   csp=help_csp, etag=html_etag, vary_encoding=True)
 
     def _trusted(self) -> bool:
         host = f"127.0.0.1:{self.server.server_port}"
@@ -649,6 +907,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._handle(self._get)
 
+    def do_HEAD(self) -> None:
+        self._handle(self._get)
+
     def _upstream_checker(self):
         checker = getattr(self.server, "upstream_checker", None)
         if checker is None:
@@ -678,7 +939,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "Asset not found."}, 404)
                 return
             data, media = asset
-            self._send(data, media, cache="private, max-age=300")
+            sha1 = hashlib.sha1(data).hexdigest()
+            etag = f'"{sha1[:16]}"'
+            cache = _static_cache_control(query, sha1[:10])
+            compressible = _is_compressible(media)
+            if _etag_matches(self.headers.get("If-None-Match", ""), etag):
+                self._send_not_modified(etag, cache, vary_encoding=compressible)
+                return
+            gz = gzip.compress(data, compresslevel=6) if compressible and len(data) >= _GZIP_MIN_BYTES else None
+            self._send(data, media, cache=cache, etag=etag, gzip_body=gz, vary_encoding=compressible)
             return
         if route.startswith("/assets/sounds/soft/"):
             # Local-only uisfx.com CC0 Soft pack audio assets: whitelisted filenames, zero path traversal.
@@ -691,7 +960,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "Asset not found."}, 404)
                 return
             media = "audio/ogg" if name.endswith(".ogg") else "audio/mpeg"
-            self._send(file_path.read_bytes(), media, cache="private, max-age=300")
+            entry = _read_static_cached(file_path, media)
+            cache = _static_cache_control(query, entry["hash10"])
+            if _etag_matches(self.headers.get("If-None-Match", ""), entry["etag"]):
+                self._send_not_modified(entry["etag"], cache, vary_encoding=_is_compressible(media))
+                return
+            self._send(entry["raw"], media, cache=cache, etag=entry["etag"],
+                       gzip_body=entry["gzip"], vary_encoding=_is_compressible(media))
             return
         if route.startswith("/assets/devices/"):
             # Local-only device silhouette SVG assets: whitelisted filenames, zero path traversal.
@@ -704,7 +979,14 @@ class Handler(BaseHTTPRequestHandler):
             if file_path.parent != devices_root or not file_path.is_file():
                 self._json({"error": "Asset not found."}, 404)
                 return
-            self._send(file_path.read_bytes(), "image/svg+xml", cache="private, max-age=300")
+            media = "image/svg+xml"
+            entry = _read_static_cached(file_path, media)
+            cache = _static_cache_control(query, entry["hash10"])
+            if _etag_matches(self.headers.get("If-None-Match", ""), entry["etag"]):
+                self._send_not_modified(entry["etag"], cache, vary_encoding=_is_compressible(media))
+                return
+            self._send(entry["raw"], media, cache=cache, etag=entry["etag"],
+                       gzip_body=entry["gzip"], vary_encoding=_is_compressible(media))
             return
         if route in SERVE:
             filename, media = SERVE[route]
@@ -712,56 +994,32 @@ class Handler(BaseHTTPRequestHandler):
             if not file_path.is_file():
                 self._json({"error": "Asset not found."}, 404)
                 return
-            data = file_path.read_bytes()
-            if route in {"/help.html", "/help"}:
-                nonce = secrets.token_urlsafe(16)
-                html = data.decode("utf-8").replace("<script>", f'<script nonce="{nonce}">', 1)
-                help_csp = (
-                    f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
-                    "img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-                )
-                self._send(html.encode("utf-8"), f"{media}; charset=utf-8", csp=help_csp)
-            else:
-                self._send(data, media if media.startswith("image/") else f"{media}; charset=utf-8")
+            entry = _read_static_cached(file_path, media)
+            if route in _HTML_ROUTES:
+                self._serve_html(route, entry, media)
+                return
+            content_media = media if media.startswith("image/") else f"{media}; charset=utf-8"
+            cache = _static_cache_control(query, entry["hash10"])
+            compressible = _is_compressible(content_media)
+            if _etag_matches(self.headers.get("If-None-Match", ""), entry["etag"]):
+                self._send_not_modified(entry["etag"], cache, vary_encoding=compressible)
+                return
+            self._send(entry["raw"], content_media, cache=cache, etag=entry["etag"],
+                       gzip_body=entry["gzip"], vary_encoding=compressible)
             return
 
         if route == "/api/bootstrap":
             devs = [{**d, "color": scenario_engine.device_color(d["id"])} for d in wb.devices()]
             native = action_catalog.native_distribution(wb.RESEARCH)
-            self._json({
-                "token": TOKEN,
-                "product_name": "PUMA Canvas",
-                "cases": [] if native else [{"id": key, "name": name, "expected": expected}
-                                             for key, (name, expected) in wb.CASES.items()],
-                "pin": native.get("version", wb.PIN),
-                "app_version": wb.CANVAS_BUILD,
-                "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
-                "release_stage": wb.CANVAS_RELEASE_STAGE,
-                "rehearsal_available": bool(self.server.preview and native),
-                "mode": "demonstration" if self.server.preview else "normal",
-                "supported_platforms": [
-                    "Host: Windows 10/11 (x64, Python 3.12)",
-                    "Android: prior alpha exercised on a Moto G32, Android 13. This candidate still needs physical acceptance.",
-                    "iOS: Action catalogue included; physical-device execution has not been tested for this release",
-                ],
-                "default_import": "" if native else str(wb.RESEARCH / "exploration"),
-                "appium_url": wb.APPIUM,
-                "runner_commit": native.get("revision", wb.DEMO_COMMIT),
-                "native_distribution": native,
-                "runtime_preflight": runtime_preflight(wb.RESEARCH),
-                "action_apps": action_catalog.definitions(wb.RESEARCH),
-                "state_models": action_catalog.app_state_models(wb.RESEARCH),
-                "activity_types": [{"id": k, "label": v} for k, v in farm_domain.ACTIVITY_TYPES],
-                "devices": devs,
-                "personas": farm_domain.list_personas(),
-                "scenarios": scenario_engine.list_scenarios(devs={d["id"]: d for d in devs}),
-                "blueprint_library": blueprints.list_books_and_blueprints(),
-                "preview": self.server.preview,
-                "data_dir": str(wb.DATA),
-                "recording_session": session_recorder.active_session(),
-                "owned_compatibility_batch": compatibility_execution.owned_batch(),
-                "active_scenario_runs": scenario_engine.list_active_scenario_runs(),
-            })
+            shell = self._bootstrap_shell_payload(devs, native)
+            if str(query.get("part") or "").strip().lower() == "shell":
+                self._json(shell)
+            else:
+                self._json({**shell, **self._catalog_payload()})
+            return
+
+        if route == "/api/catalog":
+            self._json(self._catalog_payload())
             return
 
         if route == "/api/overview":
@@ -1380,9 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
                 if png is not None:
                     self._send(png, "image/png")
                 else:
-                    self.send_response(204)
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
+                    self._send(b"", "image/png", 204)
             else:
                 self._json({"error": "Tile not found."}, 404)
         elif route.startswith("/api/script/"):

@@ -583,19 +583,19 @@ class Cycle9ExtinguishAuditTests(unittest.TestCase):
         self.assertNotIn("image-rendering:pixelated", css)
 
         html = (REPO_ROOT / "ui" / "canvas.html").read_text(encoding="utf-8")
-        self.assertIn('src="/assets/home-mark.png" alt="" width="1590" height="665"', html)
-        self.assertIn('src="/assets/library-mark.png" alt="" width="1590" height="663"', html)
-        self.assertIn('src="/assets/canvas-mark.png" alt="" width="745" height="401"', html)
-        self.assertIn('src="/assets/journal-mark.png" alt="" width="1590" height="666"', html)
-        self.assertIn('src="/assets/device-manager-mark.png" alt="" width="1590" height="660"', html)
+        self.assertIn('src="/assets/home-mark.png" alt="" width="268" height="112"', html)
+        self.assertIn('src="/assets/library-mark.png" alt="" width="230" height="96"', html)
+        self.assertIn('src="/assets/canvas-mark.png" alt="" width="178" height="96"', html)
+        self.assertIn('src="/assets/journal-mark.png" alt="" width="229" height="96"', html)
+        self.assertIn('src="/assets/device-manager-mark.png" alt="" width="231" height="96"', html)
 
         canvas_js = (REPO_ROOT / "ui" / "canvas.js").read_text(encoding="utf-8")
         for expected in (
-            '{ src: "/assets/home-mark.png", w: "1590", h: "665" }',
-            '{ src: "/assets/library-mark.png", w: "1590", h: "663" }',
-            '{ src: "/assets/journal-mark.png", w: "1590", h: "666" }',
-            '{ src: "/assets/device-manager-mark.png", w: "1590", h: "660" }',
-            '{ src: "/assets/canvas-mark.png", w: "745", h: "401" }',
+            '{ src: "/assets/home-mark.png", w: "268", h: "112" }',
+            '{ src: "/assets/library-mark.png", w: "230", h: "96" }',
+            '{ src: "/assets/journal-mark.png", w: "229", h: "96" }',
+            '{ src: "/assets/device-manager-mark.png", w: "231", h: "96" }',
+            '{ src: "/assets/canvas-mark.png", w: "178", h: "96" }',
         ):
             self.assertIn(expected, canvas_js)
 
