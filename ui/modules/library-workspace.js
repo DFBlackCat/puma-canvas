@@ -3,7 +3,6 @@ import { esc as defaultEsc } from "/modules/text.js";
 const TABS = [
   { id: "library", label: "Library" },
   { id: "collections", label: "Collections" },
-  { id: "operations", label: "Operations" },
   { id: "datasets", label: "Datasets & Packs" },
 ];
 
@@ -383,7 +382,7 @@ function itemBadgeMeta(item) {
   }
   const s = String(item.compatibility_status || "untested");
   if (s === "ready") return { label: "Ready", cls: "is-good" };
-  if (s === "ready_with_drift") return { label: "Ready (drift)", cls: "is-warn" };
+  if (s === "ready_with_drift" || s === "version_drift" || s === "drift") return { label: "Ready (drift)", cls: "is-warn" };
   if (s === "busy_or_fenced") return { label: "Reserved", cls: "is-warn" };
   if (s === "incompatible") return { label: "Incompatible", cls: "is-bad" };
   if (s === "offline_or_unscanned") return { label: "Offline", cls: "" };
@@ -449,7 +448,7 @@ export function createLibraryWorkspace({
     visible: false,
     loading: false,
     error: "",
-    tab: "library", // "library" | "collections" | "operations" | "datasets"
+    tab: "library", // "library" | "collections" | "datasets"
     datasetOriginFilter: "all", // "all" | "generated" | "user_supplied"
     collectionId: "COL-DYN-SCENARIOS",
     selectedItemKey: "",
@@ -710,11 +709,6 @@ export function createLibraryWorkspace({
     return sortItemsList(base.filter((i) => matchesLocalSearch(i, applyKindFilter)));
   }
 
-  function activeRunCount() {
-    const s = ls.operations?.summary || {};
-    return Number(s.running || 0) + Number(s.cancelling || 0);
-  }
-
   let bootstrapDirty = true;
   let modalReturnFocus = null;
 
@@ -801,16 +795,6 @@ export function createLibraryWorkspace({
         ls.loading = false;
         render();
       }
-    }
-  }
-
-  async function refreshOperations() {
-    try {
-      const res = await requestJson("library/operations?limit=50");
-      ls.operations = res || { summary: {}, runs: [] };
-      renderBodyOnly();
-    } catch (err) {
-      notify(`Could not refresh operations: ${err.message}`, "warn");
     }
   }
 
@@ -1011,15 +995,11 @@ export function createLibraryWorkspace({
   }
 
   function renderTopbar() {
-    const running = activeRunCount();
     const canBack = ls.historyIdx > 0;
     const canFwd = ls.historyIdx < ls.history.length - 1;
     const tabBtns = TABS.map((t) => {
       const active = ls.tab === t.id && !ls.selectedItemKey;
-      const badge = t.id === "operations" && running > 0
-        ? `<span class="lib-pill is-accent">${esc(running)}</span>`
-        : "";
-      return `<button type="button" class="lib-tab ${active ? "is-active" : ""}" data-lib-tab="${esc(t.id)}" role="tab" aria-selected="${active}">${esc(t.label)}${badge}</button>`;
+      return `<button type="button" class="lib-tab ${active ? "is-active" : ""}" data-lib-tab="${esc(t.id)}" role="tab" aria-selected="${active}">${esc(t.label)}</button>`;
     }).join("");
     return `
       <header class="lib-topbar">
@@ -1032,9 +1012,11 @@ export function createLibraryWorkspace({
           <nav class="lib-tabs" role="tablist" aria-label="Library sections">${tabBtns}</nav>
         </div>
         <div class="lib-topbar-actions">
-          <button type="button" class="lib-btn lib-btn-sm" data-lib-new-scenario>+ New scenario</button>
-          <button type="button" class="lib-btn lib-btn-sm" data-lib-open-generate>+ Generate test data</button>
-          <button type="button" class="lib-btn lib-btn-sm" data-lib-open-import>+ Import dataset</button>
+          ${ls.tab === "datasets"
+            ? ""
+            : `<button type="button" class="lib-btn lib-btn-sm" data-lib-new-scenario>+ New scenario</button>
+               <button type="button" class="lib-btn lib-btn-sm" data-lib-open-generate>Generate</button>
+               <button type="button" class="lib-btn lib-btn-sm" data-lib-open-import>Import</button>`}
         </div>
       </header>
     `;
@@ -1100,7 +1082,6 @@ export function createLibraryWorkspace({
   }
 
   function renderSidebarShell() {
-    const running = activeRunCount();
     const total = Number(ls.counts?.total ?? ls.items.length);
     return `
       <aside class="lib-sidebar ${ls.sidebarCollapsed ? "is-collapsed" : ""}" style="--lib-sidebar-w:${Math.round(ls.sidebarWidth)}px" aria-label="Library navigation">
@@ -1125,14 +1106,6 @@ export function createLibraryWorkspace({
           </div>
         </div>
         <div class="lib-side-tree">${renderSidebarTreeHtml()}</div>
-        <div class="lib-side-foot">
-          <button type="button" class="lib-ops-shortcut ${ls.tab === "operations" && !ls.selectedItemKey ? "is-active" : ""}" data-lib-tab="operations">
-            <span>Operations</span>
-            ${running > 0
-              ? `<span class="lib-pill is-accent">${esc(running)} active</span>`
-              : `<span class="lib-muted" style="font-size:11px;font-weight:500">No active runs</span>`}
-          </button>
-        </div>
       </aside>
       ${ls.sidebarCollapsed ? "" : `<div class="lib-resizer" data-lib-resizer role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>`}
     `;
@@ -1150,11 +1123,6 @@ export function createLibraryWorkspace({
           <div class="lib-empty">
             <h3>Your Library is ready</h3>
             <p>Create a scenario in Build, generate an offline synthetic test pack, or import a dataset file to begin.</p>
-            <div class="lib-action-group" style="justify-content:center">
-              <button type="button" class="lib-btn lib-btn-primary" data-lib-new-scenario>+ New scenario</button>
-              <button type="button" class="lib-btn" data-lib-open-generate>+ Generate test data</button>
-              <button type="button" class="lib-btn" data-lib-open-import>+ Import dataset</button>
-            </div>
           </div>
         </div>
       `;
@@ -1316,8 +1284,8 @@ export function createLibraryWorkspace({
           <h3>No packs saved yet</h3>
           <p>Generate a deterministic offline test pack with one click, or import your own CSV, JSON, JSONL, text, or media files.</p>
           <div class="lib-action-group" style="justify-content:center">
-            <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>+ Generate test data</button>
-            <button type="button" class="lib-btn" data-lib-open-import>+ Import dataset</button>
+            <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>Generate</button>
+            <button type="button" class="lib-btn" data-lib-open-import>Import</button>
           </div>
         </div>`;
 
@@ -1326,12 +1294,14 @@ export function createLibraryWorkspace({
         <div class="lib-pane-head">
           <div>
             <h2>Datasets &amp; Packs</h2>
-            <p>Offline deterministic synthetic packs and user-supplied datasets stored locally for attachment and staging.</p>
+            <p>Generate or import test datasets and scenario packs.</p>
           </div>
-          <div class="lib-toolbar-group">
-            <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>+ Generate test data</button>
-            <button type="button" class="lib-btn" data-lib-open-import>+ Import dataset</button>
-          </div>
+          ${visible.length
+            ? `<div class="lib-toolbar-group">
+                <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>Generate</button>
+                <button type="button" class="lib-btn" data-lib-open-import>Import</button>
+              </div>`
+            : ""}
         </div>
         <div class="lib-toolbar">
           <div class="lib-segmented" role="group" aria-label="Filter packs by origin">
@@ -1339,84 +1309,10 @@ export function createLibraryWorkspace({
             <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "generated" ? "is-active" : ""}" data-lib-ds-filter="generated">Generated (${esc(genCount)})</button>
             <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "user_supplied" ? "is-active" : ""}" data-lib-ds-filter="user_supplied">User-supplied (${esc(usrCount)})</button>
           </div>
-          <span class="lib-muted" style="font-size:12px">Limits: 20 MiB per text file · 100 MiB per media file · 50,000 rows · 500 files per folder.</span>
         </div>
         ${visible.length
           ? `<div class="lib-card-grid">${visible.map((it) => renderCard(it, { showDatasetQuick: true })).join("")}</div>`
           : emptyHtml}
-      </div>
-    `;
-  }
-
-  function renderOperationsView() {
-    const runs = Array.isArray(ls.operations?.runs) ? ls.operations.runs : [];
-    const summary = ls.operations?.summary || {};
-    const running = Number(summary.running || 0) + Number(summary.cancelling || 0);
-    const queued = runs.filter((r) => ["queued", "pending"].includes(String(r.state || "").toLowerCase())).length;
-    const needsReview = Number(summary.paused || 0) + runs.filter((r) => String(r.state || "").toLowerCase() === "needs_review").length;
-    const failed = Number(summary.failed || 0);
-    const completed = Number(summary.completed || 0);
-
-    return `
-      <div class="lib-pane-inner">
-        <div class="lib-pane-head">
-          <div>
-            <h2>Operations</h2>
-            <p>Live and recent scenario runs recorded across your workspace.</p>
-          </div>
-          <button type="button" class="lib-btn" data-lib-refresh-ops>Refresh</button>
-        </div>
-        <div class="lib-summary-strip">
-          <span class="lib-stat-chip ${running > 0 ? "is-accent" : ""}">Running <strong>${esc(running)}</strong></span>
-          <span class="lib-stat-chip">Queued <strong>${esc(queued)}</strong></span>
-          <span class="lib-stat-chip ${needsReview > 0 ? "is-warn" : ""}">Needs review <strong>${esc(needsReview)}</strong></span>
-          <span class="lib-stat-chip ${failed > 0 ? "is-bad" : ""}">Failed <strong>${esc(failed)}</strong></span>
-          <span class="lib-stat-chip ${completed > 0 ? "is-good" : ""}">Completed <strong>${esc(completed)}</strong></span>
-        </div>
-        ${runs.length
-          ? `<div class="lib-table-wrap">
-              <table class="lib-table">
-                <thead>
-                  <tr>
-                    <th>Scenario</th>
-                    <th>State</th>
-                    <th>Started</th>
-                    <th>Duration</th>
-                    <th>Nodes</th>
-                    <th>Summary</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${runs.map((r) => {
-                    const sm = runStateMeta(r.state);
-                    const firstNode = Array.isArray(r.nodes) ? r.nodes[0] : null;
-                    return `<tr>
-                      <td>
-                        <strong>${esc(r.scenario_name || r.scenario_id || "Scenario")}</strong>
-                        <div class="lib-muted lib-mono" style="font-size:11px">Rev ${esc(r.scenario_revision || 1)} · ${esc(r.id)}</div>
-                      </td>
-                      <td><span class="lib-pill ${esc(sm.cls)}">${esc(sm.label)}</span></td>
-                      <td class="lib-muted">${esc(formatDateShort(r.started_at))}</td>
-                      <td class="lib-muted">${esc(formatDuration(r.started_at, r.ended_at))}</td>
-                      <td class="lib-muted">${esc(r.node_count ?? (r.nodes?.length || 0))}</td>
-                      <td class="lib-muted">${esc(r.summary || "—")}</td>
-                      <td>
-                        <div class="lib-action-group">
-                          <button type="button" class="lib-btn lib-btn-sm" data-lib-open-journal="${esc(r.id)}" data-lib-journal-node="${esc(firstNode?.node_id || "")}">Inspect in Journal</button>
-                          ${r.scenario_id ? `<button type="button" class="lib-btn lib-btn-ghost lib-btn-sm" data-lib-open-build-scn="${esc(r.scenario_id)}">Open in Build</button>` : ""}
-                        </div>
-                      </td>
-                    </tr>`;
-                  }).join("")}
-                </tbody>
-              </table>
-            </div>`
-          : `<div class="lib-empty">
-              <h3>No scenario runs recorded</h3>
-              <p>Launch a scenario from Library to monitor execution status and inspect evidence in Journal.</p>
-              <button type="button" class="lib-btn" data-lib-select-col="COL-DYN-SCENARIOS">Browse scenarios</button>
-            </div>`}
       </div>
     `;
   }
@@ -1772,7 +1668,6 @@ export function createLibraryWorkspace({
     }
     if (ls.selectedItemKey) return renderHeroDetail();
     if (ls.tab === "collections") return renderCollectionsView();
-    if (ls.tab === "operations") return renderOperationsView();
     if (ls.tab === "datasets") return renderDatasetsView();
     return renderHomeShelves();
   }
@@ -2544,7 +2439,7 @@ export function createLibraryWorkspace({
 
   function applyHistoryEntry(entry) {
     if (!entry) return;
-    ls.tab = entry.tab || "library";
+    ls.tab = TABS.some((t) => t.id === entry.tab) ? entry.tab : "library";
     if (entry.collectionId) ls.collectionId = entry.collectionId;
     ls.selectedItemKey = entry.itemKey || "";
     ls.manageOpen = false;
@@ -2656,13 +2551,13 @@ export function createLibraryWorkspace({
       // Tabs
       const tabBtn = target.closest("[data-lib-tab]");
       if (tabBtn) {
-        const nextTab = tabBtn.getAttribute("data-lib-tab");
+        const requestedTab = tabBtn.getAttribute("data-lib-tab");
+        const nextTab = TABS.some((t) => t.id === requestedTab) ? requestedTab : "library";
         ls.tab = nextTab;
         ls.selectedItemKey = "";
         ls.detail = null;
         ls.manageOpen = false;
         pushHistory({ tab: nextTab, collectionId: ls.collectionId, itemKey: "" });
-        if (nextTab === "operations") void refreshOperations();
         render();
         return;
       }
@@ -2744,11 +2639,6 @@ export function createLibraryWorkspace({
         renderBodyOnly();
         return;
       }
-      if (target.closest("[data-lib-refresh-ops]")) {
-        void refreshOperations();
-        return;
-      }
-
       // Open item detail
       const openItemEl = target.closest("[data-lib-open-item]");
       if (openItemEl) {
@@ -3196,7 +3086,7 @@ export function createLibraryWorkspace({
 
     const firstOpen = !ls.initialized;
     if (opts && typeof opts === "object") {
-      if (opts.tab && TABS.some((t) => t.id === opts.tab)) ls.tab = opts.tab;
+      if (opts.tab) ls.tab = TABS.some((t) => t.id === opts.tab) ? opts.tab : "library";
       if (opts.collectionId) ls.collectionId = String(opts.collectionId);
       if (opts.itemKey) ls.selectedItemKey = String(opts.itemKey);
     }
@@ -3213,7 +3103,6 @@ export function createLibraryWorkspace({
       await openItemDetail(opts.itemKey, { recordHistory: true });
     } else {
       pushHistory({ tab: ls.tab, collectionId: ls.collectionId, itemKey: "" });
-      if (ls.tab === "operations") await refreshOperations();
       render();
     }
     if (opts?.openGenerate) {
@@ -3249,8 +3138,6 @@ export function createLibraryWorkspace({
     await loadBootstrap({ applySavedUi: false });
     if (ls.selectedItemKey) {
       await openItemDetail(ls.selectedItemKey, { recordHistory: false });
-    } else if (ls.tab === "operations") {
-      await refreshOperations();
     }
   }
 

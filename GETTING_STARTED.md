@@ -39,7 +39,7 @@ Demo mode uses an isolated `demo-data` database and blocks ADB discovery, APK in
 ## 3. Building, executing, and reviewing your first scenario
 
 1. In the bottom workspace switcher, open **Device Manager**. Select **Refresh** to discover connected Android devices (or open **Virtual phones** to manage Android Virtual Devices). Assign a readable alias so similar models remain distinct.
-2. Open **Library** to browse saved scenarios, reusable blueprints, and **Datasets & Packs**. To create synthetic offline data, select **+ Generate test data**, choose a preset (**Two-person chat**, **Web & media pack**, or **Quick smoke pack**), and generate a reproducible seeded pack.
+2. Open **Library** to browse saved scenarios, reusable blueprints, and **Datasets & Packs**. To create synthetic offline data, select **Generate**, choose a preset (**Two-person chat**, **Web & media pack**, or **Quick smoke pack**), and generate a reproducible seeded pack.
 3. Open **Build**. From the left inventory panel, drag actions from the **Actions** tab or a blueprint from the **Blueprints** tab onto **Canvas** (or double-click empty space to open quick search).
 4. For a multi-phone blueprint such as **Two-phone multi-app workflow (18 stages)**, select the card and select **Auto-assign connected phones**. Switch between **Canvas**, **Step stack**, and **Phone lanes** from the top view switcher.
 5. Select **Save** (or press **Ctrl**+**S**), then select **Run** to open **Review run**. Confirm the target device (and acknowledge any one-time app-version drift prompt if shown), then start the run.

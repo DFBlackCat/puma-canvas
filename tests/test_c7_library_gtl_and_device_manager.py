@@ -115,7 +115,6 @@ class TestLibraryFacadeAndCompatibility(_BaseC7TestCase):
             "COL-DYN-SCENARIOS",
             "COL-DYN-BLUEPRINTS",
             "COL-DYN-DATASETS",
-            "COL-DYN-READY",
         ):
             self.assertIn(expected, cids)
 

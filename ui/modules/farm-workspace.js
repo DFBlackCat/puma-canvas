@@ -377,8 +377,8 @@ function resolveDrift(app) {
   return {
     direction: "newer",
     label: "Newer than supported",
-    cls: "is-bad",
-    message: app?.version_drift_message || `Newer than PUMA supports (${ref}). App updates may break actions.`,
+    cls: "is-warn",
+    message: app?.version_drift_message || `Newer than supported (ref ${ref}) · may break actions, never blocks runs.`,
   };
 }
 
@@ -755,6 +755,9 @@ export function createFarmWorkspace({
     showArchived: false,
     search: "",
     registerOpen: false,
+    registerDiscovering: false,
+    registerDiscovery: null,
+    registerDiscoveryError: "",
 
     // Operational state & guided reset readiness
     opStateBusy: false,
@@ -1157,6 +1160,50 @@ export function createFarmWorkspace({
     return fState.refreshPromise;
   }
 
+  async function discoverPhonesForRegister() {
+    if (fState.registerDiscovering) return;
+    const prevSelectedId = String(fState.registerDiscovery?.selectedId || "");
+    fState.registerDiscovering = true;
+    fState.registerDiscoveryError = "";
+    render();
+    try {
+      const resp = await api("farm/devices/refresh", {
+        probe_adb: !state.config?.preview,
+        create_snapshots: false,
+      });
+      const allDevices = Array.isArray(resp?.devices) ? resp.devices : [];
+      const connected = allDevices.filter((d) => {
+        if (!d || d.archived) return false;
+        const plat = String(d.profile?.platform || "android").toLowerCase();
+        if (plat === "ios") return false;
+        const lastState = String(d.details?.last_state || "").toLowerCase();
+        const avail = String(d.availability || "").toLowerCase();
+        return lastState === "device" || avail === "ready" || avail === "needs_prep" || avail === "busy";
+      });
+      const warnings = Array.isArray(resp?.warnings)
+        ? resp.warnings.map((w) => String(w || "").trim()).filter(Boolean)
+        : [];
+      const stillPresent = prevSelectedId && connected.some((d) => String(d.id || d.serial || "") === prevSelectedId);
+      fState.registerDiscovery = {
+        devices: connected,
+        warnings,
+        adbProbed: Boolean(resp?.adb_probed),
+        previewMode: Boolean(state.config?.preview),
+        refreshedAt: String(resp?.refreshed_at || ""),
+        selectedId: stillPresent ? prevSelectedId : "",
+      };
+      fState.warnings = warnings;
+      await onDevicesChanged?.();
+      await loadCore({ force: true });
+    } catch (err) {
+      fState.registerDiscovery = null;
+      fState.registerDiscoveryError = String(err?.message || "Could not scan for connected phones.");
+    } finally {
+      fState.registerDiscovering = false;
+      render();
+    }
+  }
+
   async function loadCore({ force = false } = {}) {
     if (fState.coreLoadPromise) return fState.coreLoadPromise;
     if (!force && fState.lastDevicesLoadedAt && Date.now() - fState.lastDevicesLoadedAt < REFRESH_COOLDOWN_MS) {
@@ -1470,63 +1517,186 @@ export function createFarmWorkspace({
       </div>`;
   }
 
+  function renderRegisterFieldsHtml(prefill = null, isPrefilled = false) {
+    const serialVal = String(prefill?.serial || "");
+    const makeVal = String(prefill?.manufacturer || "");
+    const modelVal = String(prefill?.model || "");
+    const osVal = String(prefill?.android_version || prefill?.profile?.os_version || "");
+    const tzVal = String(prefill?.timezone || "Europe/London").trim() || "Europe/London";
+    const localeVal = String(prefill?.locale || "en-GB").trim() || "en-GB";
+    const envKindRaw = String(prefill?.environment_kind || "").toLowerCase();
+    const envKind = envKindRaw === "virtual" ? "virtual" : "physical";
+    const isSyntheticEnv = isPrefilled && envKindRaw === "synthetic";
+    const existingId = isPrefilled ? String(prefill?.id || "").trim() : "";
+    const friendlyVal = isPrefilled ? String(prefill?.friendly_name || "") : "";
+    const notesVal = isPrefilled ? String(prefill?.notes || "") : "";
+    const rawAvail = String(prefill?.availability || "offline").toLowerCase();
+    const preserveStatus = Boolean(existingId && !["offline", "ready", "needs_prep"].includes(rawAvail));
+    const preservedStatusLabel = rawAvail
+      ? rawAvail.charAt(0).toUpperCase() + rawAvail.slice(1).replace(/_/g, " ")
+      : "Unknown";
+    const availVal = ["offline", "ready", "needs_prep"].includes(rawAvail) ? rawAvail : "offline";
+    const suggestedName = [makeVal, modelVal].filter(Boolean).join(" ") || friendlyVal || serialVal || "Lab Pixel 8";
+    const optionalTag = ` <span class="fm-muted">(optional)</span>`;
+    return `
+      ${existingId ? `<input type="hidden" name="existing_device_id" value="${esc(existingId)}">` : ""}
+      <div class="fm-form-grid-3">
+        <label class="fm-field"><span>${isPrefilled ? "Friendly name" : "Device name"}${isPrefilled ? optionalTag : ""}</span>
+          <input name="friendly_name" class="fm-input"${isPrefilled ? "" : " required"} maxlength="100" value="${esc(friendlyVal)}" placeholder="${esc(suggestedName)}">
+        </label>
+        <label class="fm-field">Device type
+          ${isSyntheticEnv
+            ? `<select name="environment_kind" class="fm-select" disabled><option value="synthetic" selected>Synthetic fixture</option></select>`
+            : `<select name="environment_kind" class="fm-select">
+                <option value="physical"${envKind === "physical" ? " selected" : ""}>Physical</option>
+                <option value="virtual"${envKind === "virtual" ? " selected" : ""}>Virtual</option>
+              </select>`}
+        </label>
+        <label class="fm-field">Platform
+          <select name="platform" class="fm-select">
+            <option value="android" selected>Android</option>
+            <option value="ios">iOS</option>
+          </select>
+        </label>
+        <label class="fm-field"><span>Hardware serial / endpoint${optionalTag}</span>
+          <input name="serial" class="fm-input fm-mono" maxlength="120" value="${esc(serialVal)}" placeholder="R5CR123456 or emulator-5554">
+        </label>
+        <label class="fm-field"><span>Make${optionalTag}</span>
+          <input name="manufacturer" class="fm-input" maxlength="80" value="${esc(makeVal)}" placeholder="Google">
+        </label>
+        <label class="fm-field"><span>Model${optionalTag}</span>
+          <input name="model" class="fm-input" maxlength="120" value="${esc(modelVal)}" placeholder="Pixel 8">
+        </label>
+        <label class="fm-field"><span>OS version${optionalTag}</span>
+          <input name="android_version" class="fm-input" maxlength="40" value="${esc(osVal)}" placeholder="15">
+        </label>
+        <label class="fm-field">Status
+          ${preserveStatus
+            ? `<select name="availability" class="fm-select" disabled><option value="${esc(rawAvail)}" selected>${esc(preservedStatusLabel)}</option></select>`
+            : `<select name="availability" class="fm-select">
+                <option value="offline"${availVal === "offline" ? " selected" : ""}>Offline</option>
+                <option value="ready"${availVal === "ready" ? " selected" : ""}>Ready</option>
+                <option value="needs_prep"${availVal === "needs_prep" ? " selected" : ""}>Needs prep</option>
+              </select>`}
+        </label>
+        <label class="fm-field"><span>Timezone${optionalTag}</span>
+          <select name="timezone" class="fm-select">${timezoneOptionsHtml(tzVal)}</select>
+        </label>
+        <label class="fm-field"><span>Locale${optionalTag}</span>
+          <input name="locale" class="fm-input" maxlength="40" value="${esc(localeVal)}" placeholder="en-GB">
+        </label>
+        <label class="fm-field fm-field-wide"><span>Notes${optionalTag}</span>
+          <input name="notes" class="fm-input" maxlength="1200" value="${esc(notesVal)}" placeholder="Lab notes">
+        </label>
+      </div>
+      <div class="fm-form-actions">
+        ${isPrefilled ? `<button type="button" class="fm-btn" data-fm-clear-discovered>Clear selection</button>` : ""}
+        <button type="button" class="fm-btn" data-fm-close-register>Cancel</button>
+        <button type="submit" class="fm-btn fm-btn-primary">${existingId ? "Save phone details" : "Save device"}</button>
+      </div>`;
+  }
+
   function renderRegisterDrawer() {
     if (!fState.registerOpen) return "";
+    const discovery = fState.registerDiscovery;
+    const discoveredDevices = Array.isArray(discovery?.devices) ? discovery.devices : [];
+    const selectedId = String(discovery?.selectedId || "");
+    const selectedPhone = selectedId
+      ? discoveredDevices.find((d) => String(d.id || d.serial || "") === selectedId) || null
+      : null;
+
+    let discoveryStatusHtml = "";
+    if (fState.registerDiscovering) {
+      discoveryStatusHtml = `
+        <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+          <span class="fm-muted">Checking connected Android phones via ADB…</span>
+        </div>`;
+    } else if (fState.registerDiscoveryError) {
+      discoveryStatusHtml = `
+        <div class="fm-banner fm-banner-inline is-warn" role="status" aria-live="polite">
+          <span>Could not scan connected phones: ${esc(fState.registerDiscoveryError)} You can still register a phone manually below.</span>
+        </div>`;
+    } else if (discovery) {
+      const warningBanners = (discovery.warnings || []).map((w) => `
+        <div class="fm-banner fm-banner-inline is-warn" role="status" aria-live="polite">
+          <span>${esc(w)}</span>
+        </div>`).join("");
+      if (!discoveredDevices.length) {
+        const emptyText = discovery.previewMode
+          ? "ADB scanning is unavailable in demonstration mode. Use manual offline registration below."
+          : "No connected Android phones were found. Check USB or wireless debugging and scan again, or register a phone manually below.";
+        discoveryStatusHtml = `${warningBanners}
+          <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+            <span class="fm-muted">${esc(emptyText)}</span>
+          </div>`;
+      } else {
+        const rowsHtml = discoveredDevices.map((d) => {
+          const key = String(d.id || d.serial || "");
+          const isSelected = Boolean(selectedPhone && key === selectedId);
+          const title = d.friendly_name || [d.manufacturer, d.model].filter(Boolean).join(" ") || d.serial || "Android phone";
+          const osText = d.android_version || d.profile?.os_version || "";
+          const metaParts = [
+            d.serial ? `Serial ${d.serial}` : "",
+            [d.manufacturer, d.model].filter(Boolean).join(" "),
+            osText ? `Android ${osText}` : "",
+            d.environment_kind === "virtual" ? "Virtual" : "Physical",
+          ].filter(Boolean);
+          return `
+            <div class="fm-check-row">
+              <div class="fm-dev-primary">
+                <span class="fm-check-label">${esc(title)}</span>
+                <span class="fm-check-detail">${esc(metaParts.join(" · "))}</span>
+              </div>
+              <div class="fm-inline-row" style="gap:6px;">
+                ${availabilityPillHtml(d.availability, esc)}
+                <button type="button" class="fm-btn fm-btn-xs${isSelected ? " fm-btn-primary" : ""}" data-fm-select-discovered="${esc(key)}" aria-pressed="${isSelected}">${isSelected ? "Selected" : "Select"}</button>
+              </div>
+            </div>`;
+        }).join("");
+        discoveryStatusHtml = `${warningBanners}
+          <div class="fm-list-stack" role="region" aria-label="Connected Android phones">
+            <span class="fm-muted" style="font-size:12px;">Select a connected phone to prefill its details below.</span>
+            ${rowsHtml}
+          </div>`;
+      }
+    }
+
+    const selectedLabel = selectedPhone
+      ? (selectedPhone.friendly_name || [selectedPhone.manufacturer, selectedPhone.model].filter(Boolean).join(" ") || selectedPhone.serial || "selected phone")
+      : "";
+
+    const bodyHtml = selectedPhone
+      ? `
+        <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
+          <span>Selected <strong>${esc(selectedLabel)}</strong>. Confirm the detected details and add an optional friendly name or notes.</span>
+        </div>
+        ${renderRegisterFieldsHtml(selectedPhone, true)}`
+      : `
+        <details class="fm-details fm-details-boxed">
+          <summary>Step 2: Register manually for offline phones</summary>
+          <div class="fm-details-body">
+            <p class="fm-muted" style="font-size:12px;">Use this fallback when a phone is offline or cannot be discovered over ADB.</p>
+            ${renderRegisterFieldsHtml(null, false)}
+          </div>
+        </details>`;
+
     return `
       <form id="fm-register-form" class="fm-register-drawer" autocomplete="off">
         <div class="fm-inline-between" style="margin-bottom:10px;">
           <strong>Register device</strong>
           <button type="button" class="fm-btn fm-btn-xs" data-fm-close-register>Cancel</button>
         </div>
-        <div class="fm-form-grid-3">
-          <label class="fm-field">Device name
-            <input name="friendly_name" class="fm-input" required maxlength="100" placeholder="Lab Pixel 8">
-          </label>
-          <label class="fm-field">Device type
-            <select name="environment_kind" class="fm-select">
-              <option value="physical">Physical</option>
-              <option value="virtual">Virtual</option>
-            </select>
-          </label>
-          <label class="fm-field">Platform
-            <select name="platform" class="fm-select">
-              <option value="android">Android</option>
-              <option value="ios">iOS</option>
-            </select>
-          </label>
-          <label class="fm-field">Hardware serial / endpoint
-            <input name="serial" class="fm-input fm-mono" maxlength="120" placeholder="R5CR123456 or emulator-5554">
-          </label>
-          <label class="fm-field">Make
-            <input name="manufacturer" class="fm-input" maxlength="80" placeholder="Google">
-          </label>
-          <label class="fm-field">Model
-            <input name="model" class="fm-input" maxlength="120" placeholder="Pixel 8">
-          </label>
-          <label class="fm-field">OS version
-            <input name="android_version" class="fm-input" maxlength="40" placeholder="15">
-          </label>
-          <label class="fm-field">Status
-            <select name="availability" class="fm-select">
-              <option value="offline">Offline</option>
-              <option value="ready">Ready</option>
-              <option value="needs_prep">Needs prep</option>
-            </select>
-          </label>
-          <label class="fm-field">Timezone
-            <select name="timezone" class="fm-select">${timezoneOptionsHtml("Europe/London")}</select>
-          </label>
-          <label class="fm-field">Locale
-            <input name="locale" class="fm-input" maxlength="40" value="en-GB" placeholder="en-GB">
-          </label>
-          <label class="fm-field fm-field-wide">Notes
-            <input name="notes" class="fm-input" maxlength="1200" placeholder="Optional lab notes">
-          </label>
+        <div class="fm-list-stack" style="margin-bottom:12px;">
+          <div class="fm-inline-between">
+            <div>
+              <strong>Step 1: Find connected phones</strong>
+              <div class="fm-muted" style="font-size:12px;">Scan connected Android phones over ADB to prefill serial, make, model, OS version, timezone, and locale.</div>
+            </div>
+            <button type="button" class="fm-btn fm-btn-primary" data-fm-discover-phones${fState.registerDiscovering ? " disabled" : ""}>${fState.registerDiscovering ? "Scanning connected phones…" : "Find connected phones"}</button>
+          </div>
+          ${discoveryStatusHtml}
         </div>
-        <div class="fm-form-actions">
-          <button type="button" class="fm-btn" data-fm-close-register>Cancel</button>
-          <button type="submit" class="fm-btn fm-btn-primary">Save device</button>
-        </div>
+        ${bodyHtml}
       </form>`;
   }
 
@@ -1921,7 +2091,7 @@ export function createFarmWorkspace({
                     <span class="fm-mono">${esc(a.reference_version || "—")}</span>
                     ${drift.label ? `<span class="fm-pill ${drift.cls}">${esc(drift.label)}</span>` : ""}
                   </div>
-                  ${drift.message ? `<span class="fm-note-sm ${drift.direction === "newer" ? "is-bad" : "is-warn"}">${esc(drift.message)}</span>` : ""}
+                  ${drift.message ? `<span class="fm-note-sm is-warn">${esc(drift.message)}</span>` : ""}
                   ${drift.direction === "newer" ? `<div><button type="button" class="fm-btn fm-btn-xs" data-fm-report-app="${esc(a.package_name || a.app_id)}">Report to PUMA…</button></div>` : ""}
                 </div>
               </td>
@@ -3399,6 +3569,38 @@ export function createFarmWorkspace({
 
       if (form.id === "fm-register-form") {
         const fd = new FormData(form);
+        const existingId = String(fd.get("existing_device_id") || "").trim();
+        if (existingId) {
+          const updatePayload = {
+            serial: String(fd.get("serial") || "").trim(),
+            manufacturer: String(fd.get("manufacturer") || "").trim(),
+            model: String(fd.get("model") || "").trim(),
+            android_version: String(fd.get("android_version") || "").trim(),
+            locale: String(fd.get("locale") || "en-GB").trim(),
+            timezone: String(fd.get("timezone") || "Europe/London").trim(),
+            notes: String(fd.get("notes") || "").trim(),
+          };
+          const friendlyName = String(fd.get("friendly_name") || "").trim();
+          if (friendlyName) updatePayload.friendly_name = friendlyName;
+          if (fd.has("environment_kind")) {
+            updatePayload.environment_kind = String(fd.get("environment_kind") || "physical");
+          }
+          if (fd.has("availability")) {
+            updatePayload.availability = String(fd.get("availability") || "offline");
+          }
+          try {
+            const saved = await api(`farm/devices/${encodeURIComponent(existingId)}/update`, updatePayload);
+            fState.registerOpen = false;
+            fState.registerDiscovery = null;
+            fState.registerDiscoveryError = "";
+            toast?.(`Updated ${saved.friendly_name || saved.id}.`);
+            await loadCore({ force: true });
+            if (saved?.id) openDrillIn(saved.id, "overview");
+          } catch (err) {
+            toast?.(err.message || "Could not update device.", true);
+          }
+          return;
+        }
         const payload = {
           friendly_name: String(fd.get("friendly_name") || "").trim(),
           environment_kind: String(fd.get("environment_kind") || "physical"),
@@ -3415,6 +3617,8 @@ export function createFarmWorkspace({
         try {
           const created = await api("farm/devices/register", payload);
           fState.registerOpen = false;
+          fState.registerDiscovery = null;
+          fState.registerDiscoveryError = "";
           toast?.(`Registered ${created.friendly_name || created.id}.`);
           await loadCore({ force: true });
           if (created?.id) openDrillIn(created.id, "overview");
@@ -3872,11 +4076,41 @@ export function createFarmWorkspace({
         }
         if (btn.dataset.fmOpenRegister !== undefined) {
           fState.registerOpen = !fState.registerOpen;
+          if (!fState.registerOpen) {
+            fState.registerDiscovery = null;
+            fState.registerDiscoveryError = "";
+          }
           render();
           return;
         }
         if (btn.dataset.fmCloseRegister !== undefined) {
           fState.registerOpen = false;
+          fState.registerDiscovery = null;
+          fState.registerDiscoveryError = "";
+          render();
+          return;
+        }
+        if (btn.dataset.fmDiscoverPhones !== undefined) {
+          await discoverPhonesForRegister();
+          return;
+        }
+        if (btn.dataset.fmSelectDiscovered !== undefined) {
+          if (fState.registerDiscovery) {
+            fState.registerDiscovery = {
+              ...fState.registerDiscovery,
+              selectedId: String(btn.dataset.fmSelectDiscovered || ""),
+            };
+          }
+          render();
+          return;
+        }
+        if (btn.dataset.fmClearDiscovered !== undefined) {
+          if (fState.registerDiscovery) {
+            fState.registerDiscovery = {
+              ...fState.registerDiscovery,
+              selectedId: "",
+            };
+          }
           render();
           return;
         }

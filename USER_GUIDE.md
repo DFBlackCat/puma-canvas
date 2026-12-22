@@ -9,7 +9,7 @@ Switch between the five primary workspaces from the bottom bar or the top-left s
 | Workspace | Primary tasks | Detailed guide |
 | --- | --- | --- |
 | **Home** | View live counts across devices, Library, Build, and Journal; follow the four-step optional setup checklist; control **Show Home on launch** | This guide |
-| **Library** | Organise scenarios, blueprints, smart and custom collections, notes, tags, **Operations**, and **Datasets & Packs** (Synthetic Studio generation and uploads) | [Library and Datasets & Packs](docs/library.md) |
+| **Library** | Organise scenarios, blueprints, smart and custom collections, notes, tags, and **Datasets & Packs** (Synthetic Studio generation and uploads) | [Library and Datasets & Packs](docs/library.md) |
 | **Build** | Author single-phone and multi-phone plans in **Canvas**, **Step stack**, and **Phone lanes**; configure Magic Variables and edge conditions; run scenarios | [Scenario authoring](docs/scenario-authoring.md), [Execution and recovery](docs/execution-and-recovery.md) |
 | **Journal** | Review automated and manual entries, inspect screenshots and inline `.gtl` logs, record verdicts, filter with `WHERE`, and export multi-phone bundles | [PUMA Journal](docs/journal.md) |
 | **Device Manager** | Maintain persistent device biographies, operational states, **Reset Readiness**, identity reconciliations, Appium, leases, host nodes, and AVDs | [Device management](docs/device-management.md) |

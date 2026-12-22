@@ -32,7 +32,7 @@ This document provides the complete technical inventory of PUMA Canvas `0.8.0-be
 | Authoring | Constrained pairwise covering-array generator (`research_prototypes/pairwise_coverage/`) | Experimental | [Technical architecture](technical-architecture.md) |
 | Blueprints | Versioned blueprint books, extract from scenario, version diffs, `PUMABP1:` sharing, campaign contracts, glyph PNG import | Operational | [Blueprint development](blueprint-development.md) |
 | Blueprints | 12 bundled JSON-subset YAML blueprints (six active on pinned NFI PUMA `7.1.0`) | Operational | [Blueprint development](blueprint-development.md) |
-| Library | Shelves, smart and custom collections, Grid/Compact/List views, search, notes, tags, favourites, **Operations** run view, guided launch modal | Operational | [Library and Datasets & Packs](library.md) |
+| Library | Shelves, smart and custom collections, Grid/Compact/List views, search, notes, tags, favourites, guided launch modal | Operational | [Library and Datasets & Packs](library.md) |
 | Ground truth data | **Datasets & Packs** (Synthetic Studio presets, seeds, pure-stdlib PNG/BMP/AVI/WAV/SVG/TXT/CSV/JSONL, inline previews, `.zip` download, `synthetic_core` CLI) | Operational | [Library and Datasets & Packs](library.md) |
 | Ground truth data | User-supplied dataset upload and local folder import with provenance attribution | Operational | [Library and Datasets & Packs](library.md) |
 | Devices | **Device Manager** persistent biographies, operational states (`available`, `quarantined`, `maintenance`), **Reset Readiness**, epochs, audit diffs, identity reconciliation | Operational | [Device management](device-management.md) |

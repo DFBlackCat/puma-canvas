@@ -58,7 +58,7 @@ PUMA Canvas implements a layered interruption architecture:
 
 ## Reading an interrupted run
 
-Open a run from **Journal** or **Library** > **Operations** and review the interruption summary (**What happened before interruption?**). Groups correspond to the phone assigned to perform the action; receiving handsets are not counted as duplicate executions.
+Open a run from **Journal** and review the interruption summary (**What happened before interruption?**). Groups correspond to the phone assigned to perform the action; receiving handsets are not counted as duplicate executions.
 
 | Status label | Meaning |
 | --- | --- |

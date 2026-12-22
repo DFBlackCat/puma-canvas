@@ -3755,6 +3755,19 @@ function setupEvents() {
       openWorkspaceMode(modeBtn.dataset.workspaceMode);
     });
   }
+  $("#popover-open-device-manager")?.addEventListener("click", () => {
+    closeToolbarPopup($("#device-popover"));
+    openWorkspaceMode("farm", { tab: "devices" });
+  });
+  $("#shortcuts-help-btn")?.addEventListener("click", () => {
+    if (state.workspaceMode === "journal") {
+      ($("#journal-workspace") || document).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      return;
+    }
+    openGlobalPalette();
+  });
   $("#build-rec-chip")?.addEventListener("click", () => {
     openWorkspaceMode("journal", { tab: "sessions" });
   });

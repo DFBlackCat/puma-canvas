@@ -12,7 +12,7 @@ body:
       label: Area
       options:
         - Home launchpad
-        - Library / Collections / Operations
+        - Library / Collections
         - Library — Datasets & Packs (Synthetic Studio)
         - Build — Canvas
         - Build — Phone Lanes / Step Stack
