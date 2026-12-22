@@ -49,14 +49,16 @@ PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture 
 - **Plan export and import:** Export **Canvas draft (`.json`)**, role-based authority-stripped **Portable plan (`.json`)**, or **Python source (`.py`)** for inspection (Canvas does not execute `.py` exports).
 
 <p align="center">
-  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build workspace showing a two-step scenario, application catalogue, platform and origin filters, and five-workspace bottom bar" width="900" />
+  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build workspace showing a five-step multi-phone graph with updated application icons across nodes and sidebar" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/media/02_phone_lanes_stages.png" alt="Phone Lanes multi-phone timeline showing Receiving cards and cross-track connectors from an earlier 0.6.0-beta.2 capture" width="900" />
+  <img src="docs/media/02_phone_lanes_stages.png" alt="Phone Lanes multi-phone timeline in 0.8.0-beta.7 displaying concurrent stages, cross-track connectors, and updated application icons" width="900" />
 </p>
 
-*Note: the **Phone Lanes** capture above shows an earlier `0.6.0-beta.2` interface layout (previous two-tab header); it is retained pending screenshot refresh.*
+<p align="center">
+  <img src="docs/media/12_step_stack_view.png" alt="Step Stack view grouping concurrent multi-phone actions by execution stage with updated application icons" width="900" />
+</p>
 
 Detailed guide: [Scenario authoring](docs/scenario-authoring.md).
 
@@ -95,7 +97,11 @@ Detailed guide: [Device management](docs/device-management.md).
 - **User-supplied dataset imports:** Upload files (caps: 20 MB text, 100 MB media; 140 MiB request limit) or import local folders (`csv`, `json`, `jsonl`, `ndjson`, `txt`, `md`, `log`, `tsv`, `xml`, images, audio, video, PDF), labelled **User-supplied** alongside **Generated** packs with explicit synthetic provenance tracking through runs, Journal, and exports.
 
 <p align="center">
-  <img src="docs/media/06_library_shelves_light.png" alt="PUMA Library workspace showing smart collections, Recently Executed, Scenarios, and Blueprints shelves" width="900" />
+  <img src="docs/media/06_library_shelves_light.png" alt="PUMA Library workspace showing the new PUMA Library logo, smart collections, Datasets and Packs, Scenarios, and Blueprints shelves" width="900" />
+</p>
+
+<p align="center">
+  <img src="docs/media/09_datasets_and_packs.png" alt="Generate test data modal inside Library Datasets and Packs displaying Two-person chat, Web and media pack, and Quick smoke pack presets" width="900" />
 </p>
 
 Detailed guide: [Library and Datasets & Packs](docs/library.md).
@@ -127,18 +133,26 @@ Detailed guide: [Execution and recovery](docs/execution-and-recovery.md).
 - **Exports, `.pumax/1`, and offline verification:** Journal Export Hub outputs **Excel (`.xlsx`)** (streaming `xlsxwriter`, four sheets, formula-neutralised), **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, and **Full package (`.zip`)** with `OPEN-FIRST.html` and `SHA256SUMS.txt` across 419 offline IANA timezones (`Europe/London` default). Also supports 5-format Run History exports, inert single/multi-stream `.pumax/1` packages, CSV/TSV/JSON typed verification, version regression diffs, KDL `v0.6` text hash-chain checks, and the stdlib-only `check_package.py` verifier.
 
 <p align="center">
-  <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing filters, WHERE toggle, Record activity, Export, and Europe/London status bar" width="900" />
+  <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing the new Journal logo, five updated application icons, filters, WHERE toggle, Record activity, and Export" width="900" />
 </p>
 
 <p align="center">
   <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal dark-mode Evidence Lightbox displaying inline GTL log lines, Wrap and Copy controls, SHA-256 verify, and verdict bar" width="900" />
 </p>
 
+<p align="center">
+  <img src="docs/media/13_journal_export_hub.png" alt="PUMA Journal Export Hub displaying eight export scopes, seven export formats, and Europe/London timezone default" width="900" />
+</p>
+
 Detailed guide: [PUMA Journal](docs/journal.md).
 
 ### Usability, accessibility, audio, and offline help
 
-- **Unified appearance and Quick Jump:** Light, Dark, and Auto theme preference (`puma.appearance.v1`) synced across **Home**, **Library**, **Build**, and **Journal** (see [Known limitations](KNOWN_LIMITATIONS.md) for Device Manager live-sync note), global **Ctrl**+**K** palette, keyboard shortcuts across Build/Journal/Settings, 23 original `EUPL-1.2` app icons + three device SVGs, 24 `CC0-1.0` Soft UI audio cues (`ui/uisfx-soft.js`), and the built-in offline `/help.html` reference.
+- **Unified appearance and Quick Jump:** Light, Dark, and Auto theme preference (`puma.appearance.v1`) synced across **Home**, **Library**, **Build**, and **Journal** (see [Known limitations](KNOWN_LIMITATIONS.md) for Device Manager live-sync note), global **Ctrl**+**K** palette, suite switcher featuring five original pixel-art workspace marks, keyboard shortcuts across Build/Journal/Settings, 23 original `EUPL-1.2` app icons + three device SVGs, 24 `CC0-1.0` Soft UI audio cues (`ui/uisfx-soft.js`), and the built-in offline `/help.html` reference.
+
+<p align="center">
+  <img src="docs/media/11_suite_switcher_logos.png" alt="PUMA Suite switcher popover displaying original pixel-art marks for Home, Library, Canvas, Journal, and Device Manager" width="900" />
+</p>
 
 <p align="center">
   <img src="docs/media/05_help_guide.png" alt="Built-in offline PUMA Canvas Help Guide displaying searchable operator reference sections" width="900" />

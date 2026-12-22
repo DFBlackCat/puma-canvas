@@ -91,7 +91,7 @@ The backend consists of 34 root Python modules and 88 modules under `puma_canvas
 - **Zero build step:** 65 JavaScript files under `ui/` (nine top-level, 43 in `ui/modules/`, 12 in `ui/journal/`, and vendored Leaflet `1.9.4` in `ui/vendor/leaflet/`).
 - **Stylesheets:** Nine CSS files anchored by unified design tokens (`ui/design-tokens.css`, `ui/canvas.css`, `ui/concept-shell.css`, `ui/home/home.css`, `ui/library/library.css`, `ui/farm/farm.css`, `ui/journal/tokens.css`, `ui/puma-classic.css`, and Leaflet CSS).
 - **HTML entry points:** `ui/canvas.html` (served at `/`) and `ui/help.html` (served at `/help` and `/help.html`). `ui/index.html` is an unserved legacy shell.
-- **Static assets:** 23 original `EUPL-1.2` app-icon SVGs + `android_settings.png` (`ui/assets/app-icons/registry.json`), three device SVGs, three brand marks (`canvas-mark.png`, `journal-mark.png`, `mascot.png`), and 24 `CC0-1.0` `.mp3` UI audio cues.
+- **Static assets:** 23 original `EUPL-1.2` app-icon SVGs + `android_settings.png` (`ui/assets/app-icons/registry.json`), three device SVGs, five workspace brand marks (`home-mark.png`, `library-mark.png`, `canvas-mark.png`, `journal-mark.png`, `device-manager-mark.png`) plus `mascot.png`, and 24 `CC0-1.0` `.mp3` UI audio cues.
 - **Legacy compatibility hooks:** Hidden `.ic-legacy-shell-hooks` DOM anchors remain bound in JS, and deprecated `ui/modules/synthetic-drawer.js` remains imported in `ui/canvas.js` even though generation moved to **Library** > **Datasets & Packs**.
 
 ## SQLite persistence (`v13`)
