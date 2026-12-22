@@ -137,7 +137,7 @@ Detailed guide: [Execution and recovery](docs/execution-and-recovery.md).
 </p>
 
 <p align="center">
-  <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal dark-mode Evidence Lightbox displaying inline GTL log lines, Wrap and Copy controls, SHA-256 verify, and verdict bar" width="900" />
+  <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal in Dark mode with the Forensic Inspector open on Evidence showing inline synthetic GTL log preview, Verify SHA-256, updated application icons, and verdict controls" width="900" />
 </p>
 
 <p align="center">
