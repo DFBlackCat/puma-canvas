@@ -4122,7 +4122,7 @@ function applyCatalogPayload(catalog) {
 
 async function boot() {
   try {
-    void loadAppIconRegistry();
+    const iconRegistryPromise = loadAppIconRegistry();
     const config = await api("bootstrap?part=shell");
     installCatalog(config);
     restoreAppearance();
@@ -4175,12 +4175,16 @@ async function boot() {
 
     // Fetch full catalogue asynchronously after unlocking #app (M-06).
     if (config.action_apps) {
-      applyCatalogPayload(config);
+      void iconRegistryPromise.then(() => applyCatalogPayload(config));
     } else {
-      void api("catalog")
-        .then((catalog) => applyCatalogPayload(catalog))
+      void Promise.all([api("catalog"), iconRegistryPromise])
+        .then(([catalog]) => applyCatalogPayload(catalog))
         .catch(() => toast("Could not load the action catalogue.", true));
     }
+    void iconRegistryPromise.then(() => {
+      renderInventory();
+      renderCanvas();
+    });
     void templatesPromise;
     void refreshDevicesAndReconciliations();
     void refreshRunsSummaryBadge();
