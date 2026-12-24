@@ -3009,3 +3009,79 @@ select {
     transition: none;
   }
 }
+
+/* Lens light palette. Share navigation and selection colours across the
+   workbench while retaining independent board skins and status colours. */
+:root[data-theme="light"],
+#app[data-theme="light"],
+[data-journal-theme="light"],
+[data-farm-theme="light"] {
+  --lens-madder: #4e1d4c;
+  --lens-buff: #ebd3a2;
+  --puma-bg-base: #f6f1e8;
+  --puma-bg-surface: #fffdf9;
+  --puma-bg-elevated: #fcf8f2;
+  --puma-bg-subtle: #f3ece2;
+  --puma-bg-hover: #eee4d8;
+  --puma-bg-active: #eedcb9;
+  --puma-bg-selected: #f7e9cd;
+  --puma-text-primary: #281426;
+  --puma-text-secondary: #463540;
+  --puma-text-muted: #665760;
+  --puma-text-muted-selected: var(--lens-madder);
+  --puma-border: #d8cec4;
+  --puma-border-strong: #baa9a7;
+  --puma-border-control: #89767e;
+  --puma-dots: #cbbeb7;
+  --puma-focus-ring: #85385d;
+  --puma-primary: var(--lens-madder);
+  --puma-primary-hover: #351132;
+  --puma-accent: var(--lens-madder);
+  --puma-accent-strong: var(--lens-madder);
+  --puma-accent-btn-bg: var(--lens-madder);
+  --puma-accent-btn-hover: var(--puma-primary-hover);
+  --puma-accent-soft: #f7e9cd;
+  --puma-accent-pill-bg: #faf0dc;
+  --puma-accent-border: #ad865b;
+}
+
+:root[data-theme="light"],
+#app[data-theme="light"] {
+  --ic-bg: var(--puma-bg-surface);
+  --ic-surface-subtle: var(--puma-bg-elevated);
+  --ic-surface-muted: var(--puma-bg-subtle);
+  --ic-surface-tint: var(--puma-bg-base);
+  --ic-ink: var(--puma-text-primary);
+  --ic-text: var(--puma-text-primary);
+  --ic-text-secondary: var(--puma-text-secondary);
+  --ic-text-muted: var(--puma-text-muted);
+  --ic-text-subtle: var(--puma-text-muted);
+  --ic-border: var(--puma-border);
+  --ic-border-strong: var(--puma-border-strong);
+  --ic-border-control: var(--puma-border-control);
+  --ic-accent: var(--puma-accent);
+  --ic-accent-ink: var(--puma-accent);
+  --studio-shell: var(--puma-bg-surface);
+  --studio-board: var(--puma-bg-base);
+  --studio-dots: var(--puma-dots);
+  --studio-line: var(--puma-border);
+  --studio-card-line: var(--puma-border-strong);
+  --studio-raise: var(--puma-bg-subtle);
+  --studio-primary: var(--puma-primary);
+  --studio-primary-hover: var(--puma-primary-hover);
+  --studio-focus: var(--puma-focus-ring);
+}
+
+#app[data-theme="light"] #workspace-switcher-bar {
+  --hm-surface-bar: var(--lens-madder);
+  --hm-text-secondary: #fffdf9;
+  --hm-surface-hover: #683164;
+  --hm-text: white;
+  --hm-accent-soft: var(--lens-buff);
+  --hm-accent: var(--lens-madder);
+  --hm-focus: white;
+}
+
+#app[data-theme="light"] #workspace-switcher-bar button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--lens-madder);
+}
