@@ -8211,12 +8211,15 @@ ul.ic-quick-run-checklist,
   filter: invert(1);
 }
 
+:root[data-theme="dark"] .ic-masthead,
 #app[data-theme="dark"] .ic-masthead {
   background: var(--puma-bg-surface, #152033);
   border-bottom-color: var(--puma-border, #283A54);
   color: var(--puma-text-primary, #EAF0F8);
 }
 
+:root[data-theme="dark"] .ic-top-controls,
+:root[data-theme="dark"] .ic-inventory,
 #app[data-theme="dark"] .ic-top-controls,
 #app[data-theme="dark"] .ic-inventory {
   background: var(--puma-bg-surface, #152033);
@@ -8230,20 +8233,26 @@ ul.ic-quick-run-checklist,
   background-size: 20px 20px;
 }
 
+:root[data-theme="dark"] .ic-bottom-controls,
 #app[data-theme="dark"] .ic-bottom-controls {
   background: transparent;
   border-color: var(--puma-border, #283A54);
   color: var(--puma-text-primary, #EAF0F8);
 }
 
+:root[data-theme="dark"] .ic-corner-brand,
 #app[data-theme="dark"] .ic-corner-brand {
   border-radius: 10px;
 }
 
+:root[data-theme="dark"] .ic-app-icon,
 #app[data-theme="dark"] .ic-app-icon {
   background: transparent;
 }
 
+:root[data-theme="dark"] .ic-popover,
+:root[data-theme="dark"] .ic-device-popover,
+:root[data-theme="dark"] .ic-dialog,
 #app[data-theme="dark"] .ic-popover,
 #app[data-theme="dark"] .ic-device-popover,
 #app[data-theme="dark"] .ic-dialog,
