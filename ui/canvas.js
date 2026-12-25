@@ -210,9 +210,14 @@ function applyAppearancePreference(value, { persist = true, syncJournal = true }
     void api("journal/workspace", { theme: pref }).catch(() => {});
   }
   try {
+    const homeMount = typeof document !== "undefined" ? document.getElementById("home-workspace") : null;
+    if (homeMount) homeMount.dataset.homeTheme = effective;
+    const farmMount = typeof document !== "undefined" ? document.getElementById("farm-workspace") : null;
+    if (farmMount) farmMount.dataset.farmTheme = effective;
     const libMount = typeof document !== "undefined" ? document.getElementById("library-workspace") : null;
     if (libMount) libMount.dataset.libraryTheme = effective;
     libraryWorkspace?.syncTheme?.();
+    farmWorkspace?.syncTheme?.();
   } catch { /* ignore */ }
   if (typeof window !== "undefined" && typeof CustomEvent === "function") {
     window.dispatchEvent(new CustomEvent("puma:appearance-changed", { detail: { appearance: pref, effective } }));
