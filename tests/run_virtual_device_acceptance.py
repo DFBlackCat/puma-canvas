@@ -316,7 +316,7 @@ def run_acceptance(
         }
 
         print(f"[4/8] Saving baseline snapshot '{snapshot_name}'...")
-        snap_save = am.save_snapshot(snapshot_name, port=port, timeout_s=120.0)
+        snap_save = am.save_snapshot(snapshot_name, port=port, timeout_s=120.0, avd_name=avd_name, disposable=True)
         raw_list_proc = _run_adb(adb_path, port, ["emu", "avd", "snapshot", "list"], timeout=30.0)
         snap_list_raw = f"{raw_list_proc.stdout}\n{raw_list_proc.stderr}".strip()
         snap_list = am.parse_snapshot_list(snap_list_raw)
@@ -370,7 +370,7 @@ def run_acceptance(
         receipt["steps"]["journal"] = {"ok": True, **journal_record}
 
         print(f"[7/8] Restoring snapshot '{snapshot_name}' and verifying reset...")
-        snap_load = am.load_snapshot(snapshot_name, port=port, timeout_s=120.0)
+        snap_load = am.load_snapshot(snapshot_name, port=port, timeout_s=120.0, avd_name=avd_name, disposable=True)
         adb_ready = _wait_for_adb_responsive(adb_path, port, timeout_s=60.0)
         reset_proc = _run_adb(adb_path, port, ["shell", "settings", "get", "system", "screen_brightness"])
         brightness_after_restore = reset_proc.stdout.strip()

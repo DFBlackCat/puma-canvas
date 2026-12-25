@@ -36,7 +36,7 @@ const GENERATOR_PRESETS = [
   },
   {
     id: "web_media_pack",
-    label: "Web & media pack",
+    label: "Web & media dataset",
     description: "Offline HTML brief, synthetic PNG images, AVI clip, and working notes.",
     theme: "north locker inventory",
     applications: ["settings", "google_chrome", "open_camera"],
@@ -48,8 +48,8 @@ const GENERATOR_PRESETS = [
   },
   {
     id: "quick_smoke_pack",
-    label: "Quick smoke pack",
-    description: "Minimal deterministic pack for fast checks and dry-run attachment.",
+    label: "Quick smoke dataset",
+    description: "Minimal deterministic dataset for fast checks and dry-run attachment.",
     theme: "morning route sheet",
     applications: ["settings", "google_chrome"],
     sizes: {
@@ -543,7 +543,7 @@ function itemKindLabel(item) {
   if (item?.kind === "scenario") return "Scenario";
   if (item?.kind === "blueprint") return "Blueprint";
   if (item?.kind === "dataset") {
-    return item.content_origin === "user_supplied" ? "User-supplied pack" : "Generated pack";
+    return item.content_origin === "user_supplied" ? "User-supplied dataset" : "Generated dataset";
   }
   return "Item";
 }
@@ -1086,7 +1086,6 @@ export function createLibraryWorkspace({
     expandedCols: new Set(),
     newCollectionName: "",
     items: [],
-    filteredItems: [],
     itemMap: new Map(),
     graphCache: new Map(), // key: `${item_key}@r${rev}` -> extracted workflow graph
     collections: [],
@@ -1120,6 +1119,7 @@ export function createLibraryWorkspace({
       sizeId: "small",
       config: cloneJson(BUILTIN_DEFAULT_CONFIG),
       defaultsLoaded: false,
+      dirty: false,
       loading: false,
       result: null,
       advancedOpen: false,
@@ -1589,25 +1589,6 @@ export function createLibraryWorkspace({
     }
   }
 
-  async function refreshFilteredItemsFromServer() {
-    const params = new URLSearchParams();
-    if (ls.collectionId && ls.collectionId !== "all") params.set("collection_id", ls.collectionId);
-    if (ls.kindFilter && ls.kindFilter !== "all") params.set("kind", ls.kindFilter);
-    if (ls.searchText.trim()) params.set("q", ls.searchText.trim());
-    if (ls.readyOnly) params.set("ready_only", "true");
-    params.set("sort", ls.sortBy || "recent_desc");
-    try {
-      const res = await requestJson(`library/items?${params.toString()}`);
-      if (Array.isArray(res.collections)) syncCollections(res.collections);
-      ls.filteredItems = Array.isArray(res.items) ? res.items : [];
-      for (const it of ls.filteredItems) ls.itemMap.set(it.item_key, it);
-      renderBodyOnly();
-      renderInspectorOnly();
-    } catch {
-      // Keep client-side filtered view responsive if transient error occurs.
-    }
-  }
-
   async function selectItem(itemKey, { openFullDetail = false, recordHistory = true } = {}) {
     if (!itemKey) return;
     const item = ls.itemMap.get(itemKey);
@@ -1670,9 +1651,14 @@ export function createLibraryWorkspace({
     try {
       const res = await requestJson("synthetic-studio/defaults");
       if (res?.config && typeof res.config === "object") {
+        ls.gen.defaultsLoaded = true;
+        if (ls.gen.dirty) return;
+        const dlg = resolveMount()?.querySelector?.(".lib-modal");
+        const active = document.activeElement;
+        const isEditingField = Boolean(dlg && active && dlg.contains(active) && active.matches("input, textarea, select"));
+        if (isEditingField) return;
         ls.gen.config = cloneJson(res.config);
         applyPresetToConfig(ls.gen.presetId, ls.gen.sizeId);
-        ls.gen.defaultsLoaded = true;
         if (ls.modal === "generate") renderModal();
       }
     } catch {
@@ -1738,6 +1724,7 @@ export function createLibraryWorkspace({
     ls.openMenuKey = "";
     ls.modal = "generate";
     ls.modalError = "";
+    ls.gen.dirty = false;
     ls.gen.result = null;
     applyPresetToConfig(ls.gen.presetId, ls.gen.sizeId);
     renderModal();
@@ -1770,6 +1757,8 @@ export function createLibraryWorkspace({
   // ---- Overflow Menu Popover ----
   function renderOverflowMenu(item, menuId) {
     if (ls.openMenuKey !== menuId || !item) return "";
+    const dlUrl = item.kind === "dataset" ? safeDownloadUrl(item.download_url) : "";
+    const isConfirmingDel = item.kind === "dataset" && ls.confirmDeleteKey === item.item_key;
     return `
       <div class="lib-card-menu puma-ctx-menu" role="menu" aria-label="Item actions" data-lib-stop>
         ${item.kind === "scenario" || item.kind === "blueprint"
@@ -1778,10 +1767,27 @@ export function createLibraryWorkspace({
         ${item.kind === "scenario"
           ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-launch-item="${esc(item.item_key)}">Launch scenario…</button>`
           : ""}
+        ${item.kind === "blueprint"
+          ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-dup-bp="${esc(item.item_key)}">Duplicate blueprint</button>`
+          : ""}
         <button type="button" class="puma-ctx-item" role="menuitem" data-lib-open-full="${esc(item.item_key)}">Inspect full details</button>
         <button type="button" class="puma-ctx-item" role="menuitem" data-lib-toggle-fav="${esc(item.item_key)}">${item.is_favorite ? "Remove from Favourites" : "Add to Favourites"}</button>
+        ${item.kind === "dataset" && dlUrl
+          ? `<a class="puma-ctx-item" role="menuitem" href="${esc(dlUrl)}" download data-lib-stop>Download .zip</a>`
+          : ""}
         <hr class="puma-ctx-sep">
         <button type="button" class="puma-ctx-item" role="menuitem" data-lib-copy="${esc(item.entity_id)}" data-lib-copy-label="ID">Copy ID</button>
+        ${item.kind === "dataset"
+          ? (isConfirmingDel
+            ? `<div class="lib-menu-confirm" data-lib-stop>
+                 <span style="font-size:11.5px;font-weight:600;color:var(--lib-bad)">Delete dataset from disk?</span>
+                 <div style="display:flex;gap:6px">
+                   <button type="button" class="lib-btn lib-btn-danger lib-btn-sm" data-lib-confirm-del-ds="${esc(item.item_key)}">Delete</button>
+                   <button type="button" class="lib-btn lib-btn-ghost lib-btn-sm" data-lib-cancel-del-ds>Cancel</button>
+                 </div>
+               </div>`
+            : `<button type="button" class="puma-ctx-item lib-ctx-danger" role="menuitem" data-lib-ask-del-ds="${esc(item.item_key)}" data-lib-stop>Delete dataset…</button>`)
+          : ""}
       </div>
     `;
   }
@@ -1807,7 +1813,7 @@ export function createLibraryWorkspace({
     const previewBody = item.kind === "dataset"
       ? `<div class="lib-ds-preview">
            <div class="lib-ds-stats puma-num">${esc(datasetMetricSummary(item))}</div>
-           <div class="lib-ds-sub">${esc(item.seed !== null && item.seed !== undefined ? `Seed #${item.seed}` : (item.source_filenames?.slice(0, 2).join(", ") || "Local pack"))}</div>
+           <div class="lib-ds-sub">${esc(item.seed !== null && item.seed !== undefined ? `Seed #${item.seed}` : (item.source_filenames?.slice(0, 2).join(", ") || "Local dataset"))}</div>
          </div>`
       : `<div class="lib-wf-canvas">
            ${renderWorkflowSvg(item, graph, esc, { variant: "card", devices: collectKnownDevices(item) })}
@@ -1960,7 +1966,7 @@ export function createLibraryWorkspace({
           <button type="button" class="lib-circle-nav" data-lib-open-new-col title="New collection" aria-label="New collection">+</button>
         </div>
         <div class="lib-side-search-wrap">
-          <input type="search" class="lib-side-search" data-lib-search value="${esc(ls.searchText)}" placeholder="Search scenarios, blueprints, packs…" aria-label="Search Library">
+          <input type="search" class="lib-side-search" data-lib-search value="${esc(ls.searchText)}" placeholder="Search scenarios, blueprints, datasets…" aria-label="Search Library">
           <div class="lib-side-filter-row">
             <button type="button" class="lib-btn lib-btn-sm ${ls.readyOnly ? "is-active" : ""}" data-lib-toggle-ready aria-pressed="${ls.readyOnly}">Ready only</button>
             ${hasActiveFilters() ? `<button type="button" class="lib-btn lib-btn-ghost lib-btn-sm" data-lib-clear-filters>Clear</button>` : ""}
@@ -2021,14 +2027,19 @@ export function createLibraryWorkspace({
           <div class="lib-browser-head">
             <div>
               <h1 class="lib-display-title">Scenario Browser</h1>
-              <p class="lib-display-sub">Browse and manage executable scenarios, reusable blueprints, and test packs.</p>
+              <p class="lib-display-sub">Browse and manage executable scenarios, reusable blueprints, and test datasets.</p>
             </div>
             <button type="button" class="lib-btn lib-btn-sm" data-lib-new-scenario>+ New scenario</button>
           </div>
-          <div class="lib-empty">
-            <h3>Your Library is ready</h3>
-            <p>Create a scenario in Build, generate an offline synthetic test pack, or import a dataset file to begin.</p>
-          </div>
+          ${ls.error
+            ? `<div class="lib-empty">
+                 <h3>Library unavailable</h3>
+                 <p>Use Retry above to reload your saved scenarios, blueprints, and datasets.</p>
+               </div>`
+            : `<div class="lib-empty">
+                 <h3>Your Library is ready</h3>
+                 <p>Create a scenario in Build, generate an offline synthetic dataset, or import a dataset file to begin.</p>
+               </div>`}
         </div>
       `;
     }
@@ -2061,12 +2072,11 @@ export function createLibraryWorkspace({
         <div class="lib-browser-head">
           <div>
             <h1 class="lib-display-title">Scenario Browser</h1>
-            <p class="lib-display-sub">Browse and manage executable scenarios, reusable blueprints, and test packs.</p>
+            <p class="lib-display-sub">Browse and manage executable scenarios, reusable blueprints, and test datasets.</p>
           </div>
           <button type="button" class="lib-btn lib-btn-sm" data-lib-new-scenario>+ New scenario</button>
         </div>
         ${filterBar}
-        ${ls.error ? `<div class="lib-callout is-bad">${esc(ls.error)}</div>` : ""}
         ${totalVisible === 0
           ? `<div class="lib-empty">
                <h3>No matching items</h3>
@@ -2100,14 +2110,18 @@ export function createLibraryWorkspace({
 
     let bodyHtml = "";
     if (!items.length) {
-      bodyHtml = `
-        <div class="lib-empty">
-          <h3>No items match this view</h3>
-          <p>${col && !col.is_builtin ? "Add scenarios, blueprints, or datasets from any item's Manage menu." : "Adjust your filters or create a new scenario or test pack."}</p>
-          ${hasActiveFilters()
-            ? `<button type="button" class="lib-btn" data-lib-clear-filters>Clear filters</button>`
-            : ""}
-        </div>`;
+      bodyHtml = ls.error && !ls.items.length
+        ? `<div class="lib-empty">
+            <h3>Collection unavailable</h3>
+            <p>Use Retry above to reload Library items.</p>
+          </div>`
+        : `<div class="lib-empty">
+            <h3>No items match this view</h3>
+            <p>${col && !col.is_builtin ? "Add scenarios, blueprints, or datasets from any item's Manage menu." : "Adjust your filters or create a new scenario or dataset."}</p>
+            ${hasActiveFilters()
+              ? `<button type="button" class="lib-btn" data-lib-clear-filters>Clear filters</button>`
+              : ""}
+          </div>`;
     } else if (ls.viewMode === "compact") {
       bodyHtml = `<div class="lib-card-grid is-compact">${items.map(renderCompactCard).join("")}</div>`;
     } else if (ls.viewMode === "list") {
@@ -2127,7 +2141,7 @@ export function createLibraryWorkspace({
               ${items.map((it) => {
                 const badge = itemBadgeMeta(it);
                 const isSel = ls.selectedItemKey === it.item_key && !ls.detailViewOpen;
-                return `<tr class="is-clickable ${isSel ? "is-selected" : ""}" data-lib-open-item="${esc(it.item_key)}">
+                return `<tr class="is-clickable ${isSel ? "is-selected" : ""}" data-lib-open-item="${esc(it.item_key)}" tabindex="0" aria-selected="${isSel}">
                   <td><strong>${it.is_favorite ? "★ " : ""}${esc(it.title)}</strong></td>
                   <td>${esc(itemKindLabel(it))}</td>
                   <td><span class="lib-pill ${esc(badge.cls)}">${esc(badge.label)}</span></td>
@@ -2188,17 +2202,22 @@ export function createLibraryWorkspace({
     );
     const activeFilter = Boolean(hasActiveFilters() || ls.datasetOriginFilter !== "all");
 
-    const emptyHtml = totalDatasets > 0 && activeFilter
+    const emptyHtml = ls.error && !ls.items.length
       ? `<div class="lib-empty">
-          <h3>No packs match your filters</h3>
-          <p>Adjust your search text, origin filter, or readiness toggle to view saved packs.</p>
+          <h3>Datasets unavailable</h3>
+          <p>Use Retry above to reload saved datasets.</p>
+        </div>`
+      : totalDatasets > 0 && activeFilter
+      ? `<div class="lib-empty">
+          <h3>No datasets match your filters</h3>
+          <p>Adjust your search text, origin filter, or readiness toggle to view saved datasets.</p>
           <div class="lib-action-group" style="justify-content:center">
             <button type="button" class="lib-btn" data-lib-clear-filters>Clear filters</button>
           </div>
         </div>`
       : `<div class="lib-empty">
-          <h3>No packs saved yet</h3>
-          <p>Generate a deterministic offline test pack with one click, or import your own CSV, JSON, JSONL, text, or media files.</p>
+          <h3>No datasets saved yet</h3>
+          <p>Generate a deterministic offline dataset with one click, or import your own CSV, JSON, JSONL, text, or media files.</p>
           <div class="lib-action-group" style="justify-content:center">
             <button type="button" class="lib-btn lib-btn-primary" data-lib-open-generate>Generate</button>
             <button type="button" class="lib-btn" data-lib-open-import>Import</button>
@@ -2210,16 +2229,16 @@ export function createLibraryWorkspace({
         <div class="lib-browser-head">
           <div>
             <h1 class="lib-display-title">Datasets &amp; Packs</h1>
-            <p class="lib-display-sub">Generate or import test datasets and scenario packs stored locally.</p>
+            <p class="lib-display-sub">Generate or import local test datasets.</p>
           </div>
         </div>
         <div class="lib-toolbar">
-          <div class="lib-segmented" role="group" aria-label="Filter packs by origin">
-            <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "all" ? "is-active" : ""}" data-lib-ds-filter="all">All packs (${esc(allDatasets.length)})</button>
+          <div class="lib-segmented" role="group" aria-label="Filter datasets by origin">
+            <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "all" ? "is-active" : ""}" data-lib-ds-filter="all">All datasets (${esc(allDatasets.length)})</button>
             <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "generated" ? "is-active" : ""}" data-lib-ds-filter="generated">Generated (${esc(genCount)})</button>
             <button type="button" class="lib-seg-btn ${ls.datasetOriginFilter === "user_supplied" ? "is-active" : ""}" data-lib-ds-filter="user_supplied">User-supplied (${esc(usrCount)})</button>
           </div>
-          <span class="lib-browser-count puma-num">${esc(plural(visible.length, "pack"))}</span>
+          <span class="lib-browser-count puma-num">${esc(plural(visible.length, "dataset"))}</span>
         </div>
         ${visible.length
           ? `<div class="lib-wf-grid">${visible.map((it) => renderWorkflowCard(it, { showDatasetQuick: true })).join("")}</div>`
@@ -2342,15 +2361,15 @@ export function createLibraryWorkspace({
     const datasetHtml = ds
       ? `
         <section class="lib-insp-section">
-          <h3 class="lib-insp-label">${ds.isSelf ? "Pack file" : "Attached dataset"}</h3>
+          <h3 class="lib-insp-label">${ds.isSelf ? "Dataset file" : "Attached dataset"}</h3>
           <div class="lib-insp-dataset-card">
             <span class="lib-insp-ds-ico">${UI_SVG.table}</span>
             <div class="lib-insp-ds-info">
               <strong title="${esc(ds.name)}">${esc(ds.name)}</strong>
-              <span class="puma-num">${esc(ds.meta || "Local pack")}</span>
+              <span class="puma-num">${esc(ds.meta || "Local dataset")}</span>
             </div>
             ${ds.downloadUrl
-              ? `<a class="lib-insp-dl-btn" href="${esc(ds.downloadUrl)}" download title="Download pack" aria-label="Download ${esc(ds.name)}">${UI_SVG.download}</a>`
+              ? `<a class="lib-insp-dl-btn" href="${esc(ds.downloadUrl)}" download title="Download dataset" aria-label="Download ${esc(ds.name)}">${UI_SVG.download}</a>`
               : ""}
           </div>
         </section>
@@ -2574,7 +2593,7 @@ export function createLibraryWorkspace({
                       <tbody>
                         ${runs.map((r) => {
                           const sm = runStateMeta(r.state);
-                          return `<tr class="is-clickable" data-lib-open-journal="${esc(r.id)}">
+                          return `<tr class="is-clickable" data-lib-open-journal="${esc(r.id)}" tabindex="0">
                             <td class="puma-mono">${esc(r.id)}<div class="lib-muted" style="font-size:11px">Rev ${esc(r.scenario_revision || item.revision || 1)}</div></td>
                             <td><span class="lib-pill ${esc(sm.cls)}">${esc(sm.label)}</span></td>
                             <td class="lib-muted puma-num">${esc(formatDateShort(r.started_at))}</td>
@@ -2603,6 +2622,7 @@ export function createLibraryWorkspace({
       const bpSteps = Array.isArray(matchedDetail?.blueprint?.steps) ? matchedDetail.blueprint.steps : [];
       actionLeft = `
         <button type="button" class="lib-btn lib-btn-primary" data-lib-open-build="${esc(item.item_key)}">${UI_SVG.play}<span>Open in Build</span></button>
+        <button type="button" class="lib-btn" data-lib-dup-bp="${esc(item.item_key)}">Duplicate</button>
         <span class="lib-pill puma-num">v${esc(item.version || "1.0")}</span>
         ${item.book_name ? `<span class="lib-pill">${esc(item.book_name)}</span>` : ""}
       `;
@@ -2669,7 +2689,7 @@ export function createLibraryWorkspace({
         ${typeof onStageToVm === "function" ? `<button type="button" class="lib-btn lib-btn-sm" data-lib-stage-vm="${esc(item.item_key)}">Stage to virtual phone</button>` : ""}
         ${ls.confirmDeleteKey === item.item_key
           ? `<span class="lib-inline-confirm">
-              <span>Delete pack from disk?</span>
+              <span>Delete dataset from disk?</span>
               <button type="button" class="lib-btn lib-btn-danger lib-btn-sm" data-lib-confirm-del-ds="${esc(item.item_key)}">Delete</button>
               <button type="button" class="lib-btn lib-btn-ghost lib-btn-sm" data-lib-cancel-del-ds>Cancel</button>
             </span>`
@@ -2697,7 +2717,7 @@ export function createLibraryWorkspace({
             <section class="lib-panel">
               <h3>Provenance &amp; integrity</h3>
               <dl class="lib-meta-kv">
-                <dt>Pack ID</dt><dd class="puma-mono">${esc(item.entity_id)}</dd>
+                <dt>Dataset ID</dt><dd class="puma-mono">${esc(item.entity_id)}</dd>
                 <dt>Origin</dt><dd>${esc(isGenerated ? "Offline deterministic generator (synthetic)" : "User-supplied dataset import")}</dd>
                 <dt>Created</dt><dd class="puma-num">${esc(formatDateShort(item.created_at))}</dd>
                 ${item.local_path ? `<dt>Folder path</dt><dd class="puma-mono">${esc(item.local_path)}</dd>` : ""}
@@ -2780,14 +2800,27 @@ export function createLibraryWorkspace({
     `;
   }
 
+  function renderErrorBanner() {
+    if (!ls.error) return "";
+    return `
+      <div class="lib-callout is-bad lib-error-banner" role="alert">
+        <span>${esc(ls.error)}</span>
+        <button type="button" class="lib-btn lib-btn-sm" data-lib-retry-load>Retry</button>
+      </div>
+    `;
+  }
+
   function renderMainContent() {
     if (ls.loading && !ls.initialized) {
       return `<div class="lib-browser-inner"><div class="lib-empty"><span class="lib-spin"></span><p>Loading Library…</p></div></div>`;
     }
-    if (ls.detailViewOpen && ls.selectedItemKey) return renderHeroDetail();
-    if (ls.tab === "collections") return renderCollectionsView();
-    if (ls.tab === "datasets") return renderDatasetsView();
-    return renderScenarioBrowser();
+    const errBanner = renderErrorBanner();
+    let content = "";
+    if (ls.detailViewOpen && ls.selectedItemKey) content = renderHeroDetail();
+    else if (ls.tab === "collections") content = renderCollectionsView();
+    else if (ls.tab === "datasets") content = renderDatasetsView();
+    else content = renderScenarioBrowser();
+    return errBanner ? `${errBanner}${content}` : content;
   }
 
   // ---- Modals (Wada 179 styled, focus-trapped, Escape-dismissible) ----
@@ -2798,7 +2831,7 @@ export function createLibraryWorkspace({
           <div class="lib-modal-head">
             <div>
               <h2 id="lib-newcol-title">Create collection</h2>
-              <p>Group scenarios, blueprints, and packs into a custom Library collection.</p>
+              <p>Group scenarios, blueprints, and datasets into a custom Library collection.</p>
             </div>
             <button type="button" class="lib-btn lib-btn-ghost lib-btn-icon" data-lib-close-modal aria-label="Close">×</button>
           </div>
@@ -2891,7 +2924,7 @@ export function createLibraryWorkspace({
                     : `<div class="lib-callout is-warn">No ${l.targetMode === "physical" ? "physical" : "virtual"} phones are registered yet. Switch to Dry-run simulation or open Device Manager to register one.</div>`}
                 </div>`}
 
-            <label class="lib-field">Attach dataset pack (optional)
+            <label class="lib-field">Attach dataset (optional)
               <select class="lib-select" data-lib-launch-dataset>
                 <option value="">None</option>
                 ${datasets.map((ds) => {
@@ -2936,12 +2969,12 @@ export function createLibraryWorkspace({
           <div class="lib-modal-head">
             <div>
               <h2 id="lib-gen-title">Generate test data</h2>
-              <p>Creates a local deterministic synthetic pack with fictional UK drama numbers and .example addresses.</p>
+              <p>Creates a local deterministic synthetic dataset with fictional UK drama numbers and .example addresses.</p>
             </div>
             <button type="button" class="lib-btn lib-btn-ghost lib-btn-icon" data-lib-close-modal aria-label="Close">×</button>
           </div>
           <div class="lib-modal-body">
-            <div class="lib-preset-grid" role="group" aria-label="Test pack presets">
+            <div class="lib-preset-grid" role="group" aria-label="Dataset presets">
               ${GENERATOR_PRESETS.map((p) => `
                 <button type="button" class="lib-preset-card ${g.presetId === p.id ? "is-active" : ""}" data-lib-gen-preset="${esc(p.id)}">
                   <strong>${esc(p.label)}</strong>
@@ -2954,7 +2987,7 @@ export function createLibraryWorkspace({
                 <input type="text" class="lib-input" data-lib-gen-cfg="conversation_theme" maxlength="120" value="${esc(cfg.conversation_theme || "")}" placeholder="e.g. harbour bench kit check">
               </label>
               <div class="lib-field">Size
-                <div class="lib-segmented" role="group" aria-label="Pack size">
+                <div class="lib-segmented" role="group" aria-label="Dataset size">
                   <button type="button" class="lib-seg-btn ${g.sizeId === "small" ? "is-active" : ""}" data-lib-gen-size="small">Small</button>
                   <button type="button" class="lib-seg-btn ${g.sizeId === "medium" ? "is-active" : ""}" data-lib-gen-size="medium">Medium</button>
                   <button type="button" class="lib-seg-btn ${g.sizeId === "large" ? "is-active" : ""}" data-lib-gen-size="large">Large</button>
@@ -2963,12 +2996,12 @@ export function createLibraryWorkspace({
             </div>
 
             ${ls.modalError ? `<div class="lib-callout is-bad">${esc(ls.modalError)}</div>` : ""}
-            ${g.loading ? `<div class="lib-callout is-accent" style="display:flex;align-items:center;gap:8px"><span class="lib-spin"></span> Generating local synthetic pack…</div>` : ""}
+            ${g.loading ? `<div class="lib-callout is-accent" style="display:flex;align-items:center;gap:8px"><span class="lib-spin"></span> Generating local synthetic dataset…</div>` : ""}
             ${res ? `
               <section class="lib-gen-result" aria-live="polite">
                 <div class="lib-panel-head">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    <strong>Pack saved to Datasets &amp; Packs</strong>
+                    <strong>Dataset saved to Datasets &amp; Packs</strong>
                     <button type="button" class="lib-pill is-good is-btn puma-num" data-lib-copy="${esc(res.manifest?.seed ?? cfg.seed)}" data-lib-copy-label="Seed">Seed #${esc(res.manifest?.seed ?? cfg.seed)} · Copy</button>
                   </div>
                   <span class="puma-mono lib-muted" style="font-size:11px">${esc(res.bundle_id || "")}</span>
@@ -2985,7 +3018,7 @@ export function createLibraryWorkspace({
                   ${res.local_path ? `<button type="button" class="lib-btn lib-btn-sm" data-lib-copy="${esc(res.local_path)}" data-lib-copy-label="Folder path">Copy folder path</button>` : ""}
                   ${prevUrl ? `<a class="lib-btn lib-btn-sm" href="${esc(prevUrl)}" target="_blank" rel="noopener">Open preview</a>` : ""}
                   ${briefUrl ? `<a class="lib-btn lib-btn-sm" href="${esc(briefUrl)}" target="_blank" rel="noopener">Open case brief</a>` : ""}
-                  ${res.bundle_id ? `<button type="button" class="lib-btn lib-btn-sm" data-lib-inspect-gen-bundle="${esc(res.bundle_id)}">Inspect pack details</button>` : ""}
+                  ${res.bundle_id ? `<button type="button" class="lib-btn lib-btn-sm" data-lib-inspect-gen-bundle="${esc(res.bundle_id)}">Inspect dataset details</button>` : ""}
                 </div>
                 ${thumbs.length ? `
                   <div class="lib-thumb-grid">
@@ -3095,7 +3128,7 @@ export function createLibraryWorkspace({
             <span class="lib-foot-note">Offline only. Never modifies connected devices.</span>
             <button type="button" class="lib-btn" data-lib-close-modal>Close</button>
             <button type="button" class="lib-btn lib-btn-primary" data-lib-submit-generate ${g.loading ? "disabled" : ""}>
-              ${g.loading ? `<span class="lib-spin"></span> Generating…` : "Generate pack"}
+              ${g.loading ? `<span class="lib-spin"></span> Generating…` : "Generate dataset"}
             </button>
           </div>
         </div>
@@ -3119,7 +3152,7 @@ export function createLibraryWorkspace({
           <div class="lib-modal-head">
             <div>
               <h2 id="lib-imp-title">Import dataset</h2>
-              <p>Upload files from your computer as a user-supplied pack stored locally.</p>
+              <p>Upload files from your computer as a user-supplied dataset stored locally.</p>
             </div>
             <button type="button" class="lib-btn lib-btn-ghost lib-btn-icon" data-lib-close-modal aria-label="Close">×</button>
           </div>
@@ -3168,7 +3201,7 @@ export function createLibraryWorkspace({
             ${res ? `
               <section class="lib-gen-result" aria-live="polite">
                 <div class="lib-panel-head">
-                  <strong>User-supplied pack imported</strong>
+                  <strong>User-supplied dataset imported</strong>
                   <span class="lib-pill is-violet">${esc(String(res.detected_kind || "data").toUpperCase())}</span>
                 </div>
                 <div class="lib-chip-row">
@@ -3177,7 +3210,7 @@ export function createLibraryWorkspace({
                 </div>
                 <div class="lib-action-group">
                   ${dlUrl ? `<a class="lib-btn lib-btn-sm" href="${esc(dlUrl)}" download>Download .zip</a>` : ""}
-                  ${res.import_id ? `<button type="button" class="lib-btn lib-btn-primary lib-btn-sm" data-lib-inspect-imp-pack="${esc(res.import_id)}">Inspect pack details</button>` : ""}
+                  ${res.import_id ? `<button type="button" class="lib-btn lib-btn-primary lib-btn-sm" data-lib-inspect-imp-pack="${esc(res.import_id)}">Inspect dataset details</button>` : ""}
                 </div>
               </section>` : ""}
 
@@ -3199,7 +3232,7 @@ export function createLibraryWorkspace({
                 </div>
                 <label class="lib-popover-check" style="padding:0">
                   <input type="checkbox" data-lib-imp-folder-copy ${imp.folderCopy ? "checked" : ""}>
-                  <span>Copy files into local pack folder</span>
+                  <span>Copy files into local dataset folder</span>
                 </label>
                 <div>
                   <button type="button" class="lib-btn lib-btn-sm" data-lib-submit-folder-import ${imp.uploading ? "disabled" : ""}>Import folder</button>
@@ -3458,6 +3491,31 @@ export function createLibraryWorkspace({
     }
   }
 
+  async function handleDuplicateBlueprint(itemKey) {
+    const item = ls.itemMap.get(itemKey) || ls.detail?.item;
+    if (!item || item.kind !== "blueprint") return;
+    try {
+      ls.openMenuKey = "";
+      const res = await requestJson(`blueprints/${encodeURIComponent(item.entity_id)}/duplicate`, {
+        method: "POST",
+        body: { name: `${item.title} (Copy)` },
+      });
+      await loadBootstrap({ applySavedUi: false });
+      const newId = res?.id || res?.blueprint?.id || "";
+      if (newId) {
+        ls.selectedItemKey = `blueprint:${newId}`;
+        if (ls.detailViewOpen) {
+          await selectItem(ls.selectedItemKey, { openFullDetail: true, recordHistory: true });
+        } else {
+          render();
+        }
+      }
+      notify(`Duplicated "${item.title}".`);
+    } catch (err) {
+      notify(`Could not duplicate blueprint: ${err.message}`, "warn");
+    }
+  }
+
   async function handleDeleteDataset(itemKey) {
     const item = ls.itemMap.get(itemKey) || ls.detail?.item;
     if (!item || item.kind !== "dataset") return;
@@ -3468,19 +3526,21 @@ export function createLibraryWorkspace({
     try {
       await requestJson(route, { method: "DELETE" });
       ls.confirmDeleteKey = "";
+      ls.openMenuKey = "";
       ls.selectedItemKey = "";
       ls.detail = null;
       ls.detailViewOpen = false;
       ls.tab = "datasets";
       await loadBootstrap({ applySavedUi: false });
-      notify("Pack deleted.");
+      notify("Dataset deleted.");
     } catch (err) {
-      notify(`Could not delete pack: ${err.message}`, "warn");
+      notify(`Could not delete dataset: ${err.message}`, "warn");
     }
   }
 
   async function handleGenerateSubmit() {
     ls.gen.loading = true;
+    ls.gen.result = null;
     ls.modalError = "";
     renderModal();
     try {
@@ -3500,9 +3560,9 @@ export function createLibraryWorkspace({
       });
       ls.gen.result = res;
       await loadBootstrap({ applySavedUi: false });
-      notify(`Generated pack saved (Seed #${res.manifest?.seed ?? cfg.seed}).`);
+      notify(`Generated dataset saved (Seed #${res.manifest?.seed ?? cfg.seed}).`);
     } catch (err) {
-      ls.modalError = err.message || "Could not generate synthetic pack.";
+      ls.modalError = err.message || "Could not generate synthetic dataset.";
     } finally {
       ls.gen.loading = false;
       renderModal();
@@ -3512,6 +3572,7 @@ export function createLibraryWorkspace({
   async function handleUploadFiles() {
     if (!ls.imp.files.length) return;
     ls.imp.uploading = true;
+    ls.imp.result = null;
     ls.modalError = "";
     ls.imp.progressText = `Reading ${plural(ls.imp.files.length, "file")}…`;
     renderModal();
@@ -3543,7 +3604,7 @@ export function createLibraryWorkspace({
       ls.imp.files = [];
       ls.imp.progressText = "";
       await loadBootstrap({ applySavedUi: false });
-      notify("Dataset imported as a user-supplied pack.");
+      notify("Dataset imported.");
     } catch (err) {
       ls.modalError = err.message || "Could not upload dataset.";
       ls.imp.progressText = "";
@@ -3561,6 +3622,7 @@ export function createLibraryWorkspace({
       return;
     }
     ls.imp.uploading = true;
+    ls.imp.result = null;
     ls.modalError = "";
     ls.imp.progressText = "Importing local folder…";
     renderModal();
@@ -3577,7 +3639,7 @@ export function createLibraryWorkspace({
       ls.imp.result = res;
       ls.imp.progressText = "";
       await loadBootstrap({ applySavedUi: false });
-      notify("Local folder imported as a user-supplied pack.");
+      notify("Local folder imported as a dataset.");
     } catch (err) {
       ls.modalError = err.message || "Could not import local folder.";
       ls.imp.progressText = "";
@@ -3646,6 +3708,7 @@ export function createLibraryWorkspace({
 
     const onDocKeyDown = (ev) => {
       if (!ls.visible) return;
+      if (document.querySelector("dialog[open]")) return;
       if (ev.key === "Tab" && ls.modal) {
         trapDialogTab(el.querySelector('.lib-modal[role="dialog"][aria-modal="true"]'), ev);
         return;
@@ -3656,12 +3719,19 @@ export function createLibraryWorkspace({
           closeModal();
         } else if (ls.openMenuKey) {
           ev.preventDefault();
+          const prevMenuKey = ls.openMenuKey;
           ls.openMenuKey = "";
+          if (!ls.detailViewOpen) ls.confirmDeleteKey = "";
           renderBodyOnly();
           renderInspectorOnly();
+          const trigger = Array.from(el.querySelectorAll("[data-lib-toggle-menu]"))
+            .find((btn) => btn.getAttribute("data-lib-toggle-menu") === prevMenuKey);
+          trigger?.focus?.();
         } else if (ls.manageOpen) {
+          ev.preventDefault();
           ls.manageOpen = false;
           renderBodyOnly();
+          el.querySelector("[data-lib-toggle-manage]")?.focus?.();
         }
       }
     };
@@ -3679,12 +3749,18 @@ export function createLibraryWorkspace({
       const toggleMenuBtn = target.closest("[data-lib-toggle-menu]");
       if (ls.openMenuKey && !toggleMenuBtn && !target.closest(".lib-card-menu")) {
         ls.openMenuKey = "";
+        if (!ls.detailViewOpen) ls.confirmDeleteKey = "";
         renderBodyOnly();
         renderInspectorOnly();
       }
       if (ls.manageOpen && !target.closest(".lib-menu-anchor")) {
         ls.manageOpen = false;
         renderBodyOnly();
+      }
+
+      if (target.closest("[data-lib-retry-load]")) {
+        void refresh();
+        return;
       }
 
       if (target.matches("[data-lib-modal-backdrop]")) {
@@ -3715,7 +3791,7 @@ export function createLibraryWorkspace({
         return;
       }
 
-      if (target.closest("[data-lib-stop]") && !target.closest("[data-lib-open-build],[data-lib-launch-item],[data-lib-open-full],[data-lib-toggle-fav]")) {
+      if (target.closest("[data-lib-stop]") && !target.closest("[data-lib-open-build],[data-lib-launch-item],[data-lib-open-full],[data-lib-toggle-fav],[data-lib-dup-bp],[data-lib-ask-del-ds],[data-lib-confirm-del-ds],[data-lib-cancel-del-ds]")) {
         ev.stopPropagation();
         return;
       }
@@ -3771,6 +3847,9 @@ export function createLibraryWorkspace({
         ls.detailViewOpen = false;
         ls.manageOpen = false;
         ls.openMenuKey = "";
+        ls.error = "";
+        ls.confirmDeleteKey = "";
+        ls.confirmDeleteColId = "";
         if (nextTab === "datasets") {
           const cur = ls.itemMap.get(ls.selectedItemKey);
           if (!cur || cur.kind !== "dataset") {
@@ -3795,7 +3874,6 @@ export function createLibraryWorkspace({
         ls.readyOnly = !ls.readyOnly;
         schedulePersistUi();
         render();
-        if (ls.tab === "collections") void refreshFilteredItemsFromServer();
         return;
       }
       if (target.closest("[data-lib-clear-filters]")) {
@@ -3825,6 +3903,9 @@ export function createLibraryWorkspace({
         ls.collectionId = cid;
         ls.detailViewOpen = false;
         ls.openMenuKey = "";
+        ls.error = "";
+        ls.confirmDeleteKey = "";
+        ls.confirmDeleteColId = "";
         const list = getFilteredItemsForCollection(cid, true);
         if (list.length && !list.some((i) => i.item_key === ls.selectedItemKey)) {
           ls.selectedItemKey = list[0].item_key;
@@ -3832,7 +3913,6 @@ export function createLibraryWorkspace({
         pushHistory({ tab: "collections", collectionId: cid, itemKey: ls.selectedItemKey, detail: false });
         schedulePersistUi();
         render();
-        void refreshFilteredItemsFromServer();
         return;
       }
       const askDelCol = target.closest("[data-lib-ask-del-col]");
@@ -3876,11 +3956,15 @@ export function createLibraryWorkspace({
         return;
       }
 
-      // Select card into Right Inspector
+      // Select card into Right Inspector (or Hero Detail directly on narrow viewports)
       const openItemEl = target.closest("[data-lib-open-item]");
       if (openItemEl) {
         const key = openItemEl.getAttribute("data-lib-open-item");
-        void selectItem(key, { openFullDetail: false });
+        let isNarrow = false;
+        try {
+          isNarrow = Boolean(window.matchMedia?.("(max-width: 960px)")?.matches);
+        } catch { /* ignore */ }
+        void selectItem(key, { openFullDetail: isNarrow });
         return;
       }
       if (target.closest("[data-lib-close-detail]")) {
@@ -3960,19 +4044,30 @@ export function createLibraryWorkspace({
         }
         return;
       }
+      const dupBpBtn = target.closest("[data-lib-dup-bp]");
+      if (dupBpBtn) {
+        ev.stopPropagation();
+        void handleDuplicateBlueprint(dupBpBtn.getAttribute("data-lib-dup-bp"));
+        return;
+      }
       const askDelDs = target.closest("[data-lib-ask-del-ds]");
       if (askDelDs) {
+        ev.stopPropagation();
         ls.confirmDeleteKey = askDelDs.getAttribute("data-lib-ask-del-ds");
         renderBodyOnly();
+        renderInspectorOnly();
         return;
       }
       if (target.closest("[data-lib-cancel-del-ds]")) {
+        ev.stopPropagation();
         ls.confirmDeleteKey = "";
         renderBodyOnly();
+        renderInspectorOnly();
         return;
       }
       const confirmDelDs = target.closest("[data-lib-confirm-del-ds]");
       if (confirmDelDs) {
+        ev.stopPropagation();
         void handleDeleteDataset(confirmDelDs.getAttribute("data-lib-confirm-del-ds"));
         return;
       }
@@ -4001,6 +4096,7 @@ export function createLibraryWorkspace({
       // Generate modal controls
       const presetBtn = target.closest("[data-lib-gen-preset]");
       if (presetBtn) {
+        ls.gen.dirty = true;
         applyPresetToConfig(presetBtn.getAttribute("data-lib-gen-preset"), ls.gen.sizeId);
         ls.modalError = "";
         renderModal();
@@ -4008,16 +4104,19 @@ export function createLibraryWorkspace({
       }
       const sizeBtn = target.closest("[data-lib-gen-size]");
       if (sizeBtn) {
+        ls.gen.dirty = true;
         applyPresetToConfig(ls.gen.presetId, sizeBtn.getAttribute("data-lib-gen-size"));
         renderModal();
         return;
       }
       if (target.closest("[data-lib-gen-rand-seed]")) {
+        ls.gen.dirty = true;
         ls.gen.config.seed = Math.floor(Math.random() * 900000) + 100;
         renderModal();
         return;
       }
       if (target.closest("[data-lib-gen-add-p]")) {
+        ls.gen.dirty = true;
         const parts = ls.gen.config.participants || [];
         const { n, id: personaId } = nextUniquePrefixedId(parts, "persona_id", "p");
         const seed = Number(ls.gen.config.seed || 42);
@@ -4042,6 +4141,7 @@ export function createLibraryWorkspace({
       }
       const remP = target.closest("[data-lib-gen-rem-p]");
       if (remP) {
+        ls.gen.dirty = true;
         const idx = Number(remP.getAttribute("data-lib-gen-rem-p"));
         const parts = ls.gen.config.participants || [];
         if (parts.length > 2) {
@@ -4067,6 +4167,7 @@ export function createLibraryWorkspace({
         return;
       }
       if (target.closest("[data-lib-gen-add-r]")) {
+        ls.gen.dirty = true;
         const parts = ls.gen.config.participants || [];
         if (parts.length >= 2) {
           const rels = ls.gen.config.relationships || [];
@@ -4087,6 +4188,7 @@ export function createLibraryWorkspace({
       }
       const remR = target.closest("[data-lib-gen-rem-r]");
       if (remR) {
+        ls.gen.dirty = true;
         const idx = Number(remR.getAttribute("data-lib-gen-rem-r"));
         const rels = ls.gen.config.relationships || [];
         if (rels.length > 1) {
@@ -4147,9 +4249,24 @@ export function createLibraryWorkspace({
     el.addEventListener("keydown", (ev) => {
       const target = ev.target;
       if (!(target instanceof Element)) return;
-      if ((ev.key === "Enter" || ev.key === " ") && target.matches(".lib-wf-card[data-lib-open-item]")) {
+      if ((ev.key === "Enter" || ev.key === " ") && target.matches(".lib-wf-card[data-lib-open-item], tr[data-lib-open-item]")) {
         ev.preventDefault();
-        void selectItem(target.getAttribute("data-lib-open-item"), { openFullDetail: false });
+        let isNarrow = false;
+        try {
+          isNarrow = Boolean(window.matchMedia?.("(max-width: 960px)")?.matches);
+        } catch { /* ignore */ }
+        void selectItem(target.getAttribute("data-lib-open-item"), { openFullDetail: isNarrow });
+        return;
+      }
+      if ((ev.key === "Enter" || ev.key === " ") && target.matches("tr[data-lib-open-journal]")) {
+        ev.preventDefault();
+        const runId = target.getAttribute("data-lib-open-journal");
+        const nodeRunId = target.getAttribute("data-lib-journal-node") || "";
+        if (typeof onOpenInJournal === "function") {
+          onOpenInJournal({ runId, stepId: "", nodeRunId });
+        } else {
+          notify("Journal callback is not connected.");
+        }
       }
     });
 
@@ -4171,10 +4288,6 @@ export function createLibraryWorkspace({
           if (other !== t && other.value !== t.value) other.value = t.value;
         }
         renderBodyOnly();
-        clearTimeout(ls.searchTimer);
-        ls.searchTimer = setTimeout(() => {
-          if (ls.tab === "collections") void refreshFilteredItemsFromServer();
-        }, 280);
       } else if (t.matches("[data-lib-new-col-input]")) {
         ls.newCollectionName = t.value;
         if (ls.modalError) ls.modalError = "";
@@ -4183,12 +4296,15 @@ export function createLibraryWorkspace({
       } else if (t.matches("[data-lib-tags-input]")) {
         ls.tagsDraft = t.value;
       } else if (t.hasAttribute("data-lib-gen-cfg")) {
+        ls.gen.dirty = true;
         ls.gen.config[t.getAttribute("data-lib-gen-cfg")] = t.value;
       } else if (t.hasAttribute("data-lib-gen-num")) {
+        ls.gen.dirty = true;
         const key = t.getAttribute("data-lib-gen-num");
         const parsed = Number(t.value);
         if (Number.isFinite(parsed)) ls.gen.config[key] = Math.trunc(parsed);
       } else if (t.hasAttribute("data-lib-gen-p")) {
+        ls.gen.dirty = true;
         const idx = Number(t.getAttribute("data-lib-gen-p"));
         const field = t.getAttribute("data-lib-gen-pf");
         if (ls.gen.config.participants?.[idx]) ls.gen.config.participants[idx][field] = t.value;
@@ -4217,12 +4333,10 @@ export function createLibraryWorkspace({
         ls.kindFilter = t.value;
         schedulePersistUi();
         renderBodyOnly();
-        void refreshFilteredItemsFromServer();
       } else if (t.matches("[data-lib-sort]")) {
         ls.sortBy = t.value;
         schedulePersistUi();
         renderBodyOnly();
-        void refreshFilteredItemsFromServer();
       } else if (t.hasAttribute("data-lib-toggle-membership")) {
         const cid = t.getAttribute("data-lib-toggle-membership");
         const key = t.getAttribute("data-lib-membership-item");
@@ -4233,12 +4347,14 @@ export function createLibraryWorkspace({
       } else if (t.matches("[data-lib-launch-dataset]")) {
         ls.launch.datasetId = t.value;
       } else if (t.hasAttribute("data-lib-gen-app")) {
+        ls.gen.dirty = true;
         const appId = t.getAttribute("data-lib-gen-app");
         const set = new Set(ls.gen.config.applications || []);
         if (t.checked) set.add(appId);
         else set.delete(appId);
         ls.gen.config.applications = [...set];
       } else if (t.hasAttribute("data-lib-gen-r")) {
+        ls.gen.dirty = true;
         const idx = Number(t.getAttribute("data-lib-gen-r"));
         const field = t.getAttribute("data-lib-gen-rf");
         if (ls.gen.config.relationships?.[idx]) ls.gen.config.relationships[idx][field] = t.value;

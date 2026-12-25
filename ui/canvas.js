@@ -323,6 +323,8 @@ const pointerState = {
 };
 let toastTimer = null;
 let pollTimer = null;
+let runPollGen = 0;
+let canvasDirty = false;
 let validationTimer = null;
 let validationRequest = 0;
 let prevOnlinePhysicalCount = null;
@@ -1332,6 +1334,36 @@ function confirmUnsavedScenarioChanges(onProceed, onCancel = null) {
   };
 }
 
+function stopRunPolling() {
+  runPollGen += 1;
+  clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+function invalidateWorkspaceCaches() {
+  try { homeLaunchpad?.invalidateCache?.(); } catch { /* ignore */ }
+  try { libraryWorkspace?.invalidateCache?.(); } catch { /* ignore */ }
+}
+
+function syncEditActionButtons() {
+  const undoBtn = $("#undo-btn");
+  if (undoBtn) undoBtn.disabled = !(state.undoStack?.length > 0);
+  const redoBtn = $("#redo-btn");
+  if (redoBtn) redoBtn.disabled = !(state.redoStack?.length > 0);
+  const dupBtn = $("#dup-btn");
+  if (dupBtn) dupBtn.disabled = !(state.selectedNodes?.size > 0);
+}
+
+function pruneGroupsForDeletedNodes(removedIds) {
+  if (!removedIds?.size || !Array.isArray(state.scenario.groups)) return;
+  state.scenario.groups = state.scenario.groups
+    .map((g) => ({ ...g, node_ids: (g.node_ids || []).filter((id) => !removedIds.has(id)) }))
+    .filter((g) => g.node_ids.length > 0);
+  if (state.editingGroupId && !state.scenario.groups.some((g) => g.id === state.editingGroupId)) {
+    state.editingGroupId = "";
+  }
+}
+
 function resetToBlankScenario() {
   rememberView();
   resetPlanProjection();
@@ -1352,8 +1384,8 @@ function resetToBlankScenario() {
   state.editingGroupId = "";
   state.selectedNodes.clear();
   state.selectedEdgeId = "";
-  clearInterval(pollTimer);
-  pollTimer = null;
+  stopRunPolling();
+  syncEditActionButtons();
   state.activeRun = null;
   state.activeRunId = "";
   state.lastRunId = "";
@@ -1428,6 +1460,9 @@ async function api(route, data) {
     err.current = body.current || null;
     throw err;
   }
+  if (data !== undefined && /^(blueprints\/(from-scenario|import|[^/]+\/(meta|move|duplicate|delete))|blueprint-books(\/|$)|devices(\/|$)|discover$|reconciliations\/|personas(\/|$))/.test(String(route || ""))) {
+    invalidateWorkspaceCaches();
+  }
   return body;
 }
 
@@ -1443,6 +1478,7 @@ function snapshotHistory() {
   state.undoStack.push(draftSnapshot());
   if (state.undoStack.length > 60) state.undoStack.shift();
   state.redoStack = [];
+  syncEditActionButtons();
 }
 
 function restoreSnapshot(rawJson) {
@@ -1487,6 +1523,7 @@ function undo() {
   if (!state.undoStack.length) return;
   state.redoStack.push(draftSnapshot());
   restoreSnapshot(state.undoStack.pop());
+  syncEditActionButtons();
   playSound("ui", "undo");
 }
 
@@ -1495,6 +1532,7 @@ function redo() {
   if (!state.redoStack.length) return;
   state.undoStack.push(draftSnapshot());
   restoreSnapshot(state.redoStack.pop());
+  syncEditActionButtons();
   playSound("ui", "redo");
 }
 
@@ -2096,9 +2134,19 @@ function setWorkspaceMode(mode) {
   }
   syncJournalChrome();
   if (isBuild) {
-    requestAnimationFrame(() => {
+    if (canvasDirty) {
+      canvasDirty = false;
       renderCanvas();
-    });
+    } else {
+      requestAnimationFrame(() => {
+        if (canvasDirty) {
+          canvasDirty = false;
+          renderCanvas();
+          return;
+        }
+        renderCanvas();
+      });
+    }
   }
 }
 
@@ -2111,10 +2159,23 @@ function workspaceMountEl(mode) {
 }
 
 function openWorkspaceMode(mode, opts = {}) {
+  const prevMode = state.workspaceMode || "";
   const target = normalizeWorkspaceMode(mode);
   const seq = ++workspaceSwitchSeq;
+  if (prevMode && prevMode !== target) {
+    if (prevMode === "farm") farmWorkspace?.close?.();
+    else if (prevMode === "journal") journalWorkspace?.close?.();
+    else if (prevMode === "library") libraryWorkspace?.close?.();
+    else if (prevMode === "home") homeLaunchpad?.close?.();
+  }
   setWorkspaceMode(target);
-  if (target === "build") return target;
+  if (target === "build") {
+    if (canvasDirty) {
+      canvasDirty = false;
+      renderCanvas();
+    }
+    return target;
+  }
   const mount = workspaceMountEl(target);
   let busyTimer = null;
   let markedBusy = false;
@@ -2398,6 +2459,7 @@ async function refreshDevicesAndReconciliations() {
       else if (onlinePhysicalCount < prevOnlinePhysicalCount) playSound("devices", "disconnected");
     }
     prevOnlinePhysicalCount = onlinePhysicalCount;
+    invalidateWorkspaceCaches();
     renderDeviceControl();
     renderCanvas();
   } catch (err) {
@@ -3177,6 +3239,7 @@ async function saveCurrentScenario({ allowDuringDispatch = false } = {}) {
       // The response acknowledges the submitted draft only. Keep later edits
       // (or another loaded plan) separate from the acknowledged revision.
       state.cleanScenarioSnapshot = state.scenario === saved ? scenarioDirtyFingerprint(saved) : submitted;
+      invalidateWorkspaceCaches();
       syncDirtyIndicator();
       renderCanvas();
       scheduleValidation(0);
@@ -3323,6 +3386,8 @@ function applyLoadedScenario(scn, {draft = false} = {}) {
   state.activeRunId = "";
   state.lastRunId = "";
   state.activeTest = null;
+  stopRunPolling();
+  syncEditActionButtons();
   closeExecNodePopover();
   markScenarioClean();
   if (draft) state.cleanScenarioSnapshot = "new-draft";
@@ -3471,13 +3536,10 @@ async function ensureFarmWorkspace() {
       farmWorkspace = createFarmWorkspace({
         $, state, api, esc, toast,
         getActiveRun: () => state.activeRun || null,
-        onOpenCanvas: async (opts) => {
-    const scnId = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.scenarioId || opts.id || "" : "");
-    if (scnId) {
-      try { await loadScenarioByIdIfNeeded(scnId); } catch (_err) {}
-    }
-    return openWorkspaceMode("build");
-  },
+        onOpenCanvas: (opts) => {
+          const scnId = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.scenarioId || opts.id || "" : "");
+          return openScenarioInBuildGuarded(scnId);
+        },
         onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
         onUseInCanvas: async (deviceId) => {
           setWorkspaceMode("build");
@@ -3550,6 +3612,30 @@ async function loadScenarioByIdIfNeeded(scenarioId, revision = null) {
   }
 }
 
+function openScenarioInBuildGuarded(scnId = "") {
+  const cleanId = String(scnId || "").trim();
+  if (!cleanId) return Promise.resolve(openWorkspaceMode("build"));
+  const runLoad = async () => {
+    try {
+      const ok = await loadScenarioByIdIfNeeded(cleanId);
+      if (!ok) return null;
+    } catch (err) {
+      toast(err?.message || "Could not load scenario.", true);
+      return null;
+    }
+    return openWorkspaceMode("build");
+  };
+  if (state.scenario?.id !== cleanId && isScenarioDirty()) {
+    return new Promise((resolve) => {
+      confirmUnsavedScenarioChanges(
+        () => { void runLoad().then(resolve); },
+        () => resolve(null),
+      );
+    });
+  }
+  return runLoad();
+}
+
 async function launchScenarioFromLibrary({ scenarioId, revision, deviceId, targetMode, datasetId } = {}) {
   const proceed = async () => {
     const ok = await loadScenarioByIdIfNeeded(scenarioId, revision);
@@ -3613,9 +3699,7 @@ async function ensureLibraryWorkspace() {
         $, state, api, esc, toast,
         onOpenInBuild: ({ kind, id, item } = {}) => {
           if (kind === "scenario" && id) {
-            const doLoad = () => void loadScenarioByIdIfNeeded(id);
-            if (state.scenario?.id !== id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
-            else doLoad();
+            void openScenarioInBuildGuarded(id);
             return;
           }
           if (kind === "blueprint" && id) {
@@ -3625,9 +3709,7 @@ async function ensureLibraryWorkspace() {
             return;
           }
           if (item?.scenario_id) {
-            const doLoad = () => void loadScenarioByIdIfNeeded(item.scenario_id);
-            if (state.scenario?.id !== item.scenario_id && isScenarioDirty()) confirmUnsavedScenarioChanges(doLoad);
-            else doLoad();
+            void openScenarioInBuildGuarded(item.scenario_id);
             return;
           }
           openWorkspaceMode("build");
@@ -3664,12 +3746,9 @@ homeLaunchpad = createHomeLaunchpad({
   onOpenWorkspace: (mode, opts) => openWorkspaceMode(mode, opts),
   onOpenLibrary: (opts) => openWorkspaceMode("library", opts),
   onOpenFarmTab: (tab) => openWorkspaceMode("farm", tab ? { tab } : {}),
-  onOpenCanvas: async (opts) => {
+  onOpenCanvas: (opts) => {
     const scnId = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.scenarioId || opts.id || "" : "");
-    if (scnId) {
-      try { await loadScenarioByIdIfNeeded(scnId); } catch (_err) {}
-    }
-    return openWorkspaceMode("build");
+    return openScenarioInBuildGuarded(scnId);
   },
   onOpenJournal: (opts) => openWorkspaceMode("journal", opts),
   onOpenSettings: () => openAboutModal(),
@@ -3777,21 +3856,28 @@ function completedBlueprintIds(run) {
 }
 
 function startRunPolling() {
-  clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
+  stopRunPolling();
+  const gen = runPollGen;
+  const tick = async () => {
+    if (gen !== runPollGen) return;
     const expectedRunId = state.activeRunId;
-    if (!expectedRunId) return;
+    if (!expectedRunId) {
+      stopRunPolling();
+      return;
+    }
+    let keepPolling = true;
     try {
       const prevFinished = countRunFinishedNodes(state.activeRun);
       const prevCurrentNodeId = state.activeRun?.current_node_id || "";
       const prevBpDone = completedBlueprintIds(state.activeRun);
       const srun = await api(`scenario-runs/${encodeURIComponent(expectedRunId)}`);
-      if (state.activeRunId !== expectedRunId) return;
+      if (gen !== runPollGen || state.activeRunId !== expectedRunId) return;
       state.activeRun = srun;
       state.lastRunId = srun.id;
-      renderCanvas();
+      if (state.workspaceMode !== "build") canvasDirty = true;
+      else renderCanvas();
       syncJournalChrome();
-      if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
+      if (state.workspaceMode === "build" && state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
         const pop = $("#exec-node-popover");
         if (!pop.contains(document.activeElement)) {
           openExecNodePopover(state.execPopoverNodeId);
@@ -3807,7 +3893,9 @@ function startRunPolling() {
         }
       }
       if (!["running", "cancelling"].includes(srun.state)) {
-        clearInterval(pollTimer);
+        keepPolling = false;
+        stopRunPolling();
+        invalidateWorkspaceCaches();
         $("#run-btn").hidden = false;
         $("#run-mode-btn").hidden = false;
         $("#cancel-btn").hidden = true;
@@ -3885,7 +3973,11 @@ function startRunPolling() {
         }
       }
     } catch { /* keep polling */ }
-  }, 700);
+    if (keepPolling && gen === runPollGen && state.activeRunId === expectedRunId) {
+      pollTimer = setTimeout(() => { void tick(); }, 700);
+    }
+  };
+  pollTimer = setTimeout(() => { void tick(); }, 700);
 }
 
 function closeToolbarPopup(panel, restoreFocus = false) {
@@ -4028,12 +4120,12 @@ function openEvolutionModal() {
     <p class="ic-muted">Evolutionary scenario generation and workspace control-flow status.</p>
     <section class="ic-form-section">
       <h3>Loops, parallel stages, and branching</h3>
-      <p class="ic-capability-note">To repeat steps, use per-action <strong>Repeat</strong> or scenario <strong>Run ×N</strong>. To run phones side by side, place steps in <strong>Phone Lanes</strong> parallel stages. To branch after a step, set <strong>Edge Conditions</strong> (<code>on_success</code>, <code>on_failure</code>, or <code>if_contains:</code>) on the connector.</p>
+      <p class="ic-capability-note">To repeat steps, use per-action <strong>Repeat</strong> or scenario <strong>Run ×N</strong>. To run phones side by side, place steps in <strong>Phone Lanes</strong> parallel stages. To branch after a step, set <strong>Edge Conditions</strong> (<code>always</code>, <code>on_success</code>, and <code>on_failure</code> cycle directly on connectors in Canvas; <code>if_contains:</code> is JSON/engine-only).</p>
     </section>
     <section class="ic-form-section">
       <h3>Evolutionary generation</h3>
       <div class="ic-field"><label>Deterministic seed</label>
-        <input id="evo-seed" type="number" value="${state.scenario.seed || 42}">
+        <input id="evo-seed" type="number" value="${Number(state.scenario.seed) || 42}">
       </div>
       <div class="ic-dialog-actions">
         <button type="button" id="evo-generate-btn" class="ic-pill">Generate seeded</button>
@@ -4130,7 +4222,7 @@ function buildGlobalPaletteItems(rawQuery) {
     },
     {
       section: "Workspaces",
-      label: "Go to Library",
+      label: "Library",
       sub: "Scenarios, blueprints, and test datasets",
       hint: "Library",
       search: "library scenarios blueprints datasets packs generate import",
@@ -4138,7 +4230,7 @@ function buildGlobalPaletteItems(rawQuery) {
     },
     {
       section: "Workspaces",
-      label: "Go to Device Manager",
+      label: "Device Manager",
       sub: "Connected phones, status, setup, and virtual phones",
       hint: "Device Manager",
       search: "device manager farm devices prep inventory physical quarantine maintenance",
@@ -4162,7 +4254,7 @@ function buildGlobalPaletteItems(rawQuery) {
     },
     {
       section: "Workspaces",
-      label: "Canvas",
+      label: "Build (Canvas)",
       sub: "Visual scenario builder and executor",
       hint: "Build",
       search: "canvas build scenario editor flow",
@@ -4659,6 +4751,15 @@ function setupEvents() {
       }
       return;
     }
+    if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const target = e.target;
+      const editable = target?.isContentEditable || target?.closest?.("input,textarea,select,[contenteditable='true'],[contenteditable='']");
+      if (!editable && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        openGlobalPalette({ mode: "shortcuts" });
+        return;
+      }
+    }
     const inJournal = state.workspaceMode === "journal" || state.workspaceMode === "farm" || state.workspaceMode === "home" || state.workspaceMode === "library";
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
       if (inJournal) return;
@@ -4819,6 +4920,20 @@ function setupEvents() {
       } else {
         deleteSelected();
       }
+    } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (!e.defaultPrevented && state.selectedNodes.size === 1 && !e.target?.closest?.("button,a,[role='button'],[role='menuitem'],.ic-node")) {
+        const nid = [...state.selectedNodes][0];
+        e.preventDefault();
+        if (isMatchingRunOverlayActive()) {
+          if (state.activeRun?.nodes?.[nid]) {
+            openExecNodePopover(nid, $(`.ic-node[data-node-id="${CSS.escape(nid)}"]`));
+          } else {
+            void guardMatchingRunOverlayEdit("edit node configuration");
+          }
+        } else {
+          void openNodeConfig(nid);
+        }
+      }
     }
   });
 
@@ -4864,12 +4979,6 @@ function setupEvents() {
     openWorkspaceMode("farm", { tab: "devices" });
   });
   $("#shortcuts-help-btn")?.addEventListener("click", () => {
-    if (state.workspaceMode === "journal") {
-      ($("#journal-workspace") || document).dispatchEvent(
-        new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
-      );
-      return;
-    }
     openGlobalPalette({ mode: "shortcuts" });
   });
   // Ensure #card-more-pop items always carry menuitem/separator ARIA roles (DLG-099)
@@ -4945,7 +5054,7 @@ function setupEvents() {
     closePopovers, getBlueprintParamMeta, openBlueprintDiffModal, openCardMoreMenu, openDeviceConfigModal,
     openInheritedSettingsModal, openOverridePicker, openVariablePicker, playSound, refreshNextCompat,
     renderCanvas, requestCloseNodeCard, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
-    spawnActionNode, syncNodeCardDirtyIndicator, toast, toggleBlueprintExpanded, validateCurrentScenario,
+    spawnActionNode, syncDirtyIndicator, syncNodeCardDirtyIndicator, toast, toggleBlueprintExpanded, validateCurrentScenario,
   });
 
   bindDialogInteractions({
@@ -4963,16 +5072,23 @@ function deleteSelected() {
   if (guardMatchingRunOverlayEdit("delete selected items")) return;
   if (state.selectedNodes.size && guardLockedNodes(state.selectedNodes)) return;
   snapshotHistory();
-  closeExecNodePopover();
+  closePopovers();
+  closeNodeCard();
   if (state.selectedEdgeId) {
     state.scenario.edges = state.scenario.edges.filter((e) => e.id !== state.selectedEdgeId);
     state.selectedEdgeId = "";
   }
   if (state.selectedNodes.size) {
-    state.scenario.nodes = state.scenario.nodes.filter((n) => !state.selectedNodes.has(n.id));
-    state.scenario.edges = state.scenario.edges.filter((e) => !state.selectedNodes.has(e.from) && !state.selectedNodes.has(e.to));
+    const removedIds = new Set(state.selectedNodes);
+    state.scenario.nodes = state.scenario.nodes.filter((n) => !removedIds.has(n.id));
+    state.scenario.edges = state.scenario.edges.filter((e) => !removedIds.has(e.from) && !removedIds.has(e.to));
+    pruneGroupsForDeletedNodes(removedIds);
     state.selectedNodes.clear();
   }
+  if (state.selectedEdgeId && !state.scenario.edges.some((e) => e.id === state.selectedEdgeId)) {
+    state.selectedEdgeId = "";
+  }
+  syncEditActionButtons();
   playSound("ui", "delete");
   renderCanvas();
   scheduleValidation(40);
@@ -5040,6 +5156,7 @@ function pasteClipboard() {
   }
   state.selectedNodes = newSel;
   state.selectedEdgeId = "";
+  syncEditActionButtons();
   renderCanvas();
   scheduleValidation(40);
   void refreshNextCompat();
@@ -5051,13 +5168,16 @@ function duplicateSelected() {
   if (!state.selectedNodes.size) return;
   if (guardMatchingRunOverlayEdit("duplicate selected items")) return;
   snapshotHistory();
+  const usedNodeIds = new Set((state.scenario.nodes || []).map((n) => n.id));
+  const usedEdgeIds = new Set((state.scenario.edges || []).map((e) => e.id));
   const remap = {};
   const newSel = new Set();
   for (const nid of state.selectedNodes) {
     const orig = state.scenario.nodes.find((n) => n.id === nid);
     if (!orig) continue;
     const copy = structuredClone(orig);
-    copy.id = "n-" + Math.random().toString(36).slice(2, 8);
+    delete copy.operator_notes;
+    copy.id = makeUniqueId(orig.kind === "blueprint" ? "bp" : "n", usedNodeIds);
     copy.x += 36;
     copy.y += 36;
     remap[nid] = copy.id;
@@ -5066,15 +5186,19 @@ function duplicateSelected() {
   }
   for (const e of [...state.scenario.edges]) {
     if (remap[e.from] && remap[e.to]) {
-      state.scenario.edges.push({
-        id: "e-" + Math.random().toString(36).slice(2, 7),
-        from: remap[e.from], to: remap[e.to], condition: e.condition,
-      });
+      const edgeCopy = structuredClone(e);
+      edgeCopy.id = makeUniqueId("e", usedEdgeIds);
+      edgeCopy.from = remap[e.from];
+      edgeCopy.to = remap[e.to];
+      state.scenario.edges.push(edgeCopy);
     }
   }
   state.selectedNodes = newSel;
+  state.selectedEdgeId = "";
+  syncEditActionButtons();
   renderCanvas();
   scheduleValidation(40);
+  void refreshNextCompat();
 }
 
 function nextGroupName(groups = state.scenario.groups || []) {

@@ -915,11 +915,17 @@ def update_device_claims(
     ``provisioned`` is False.
     """
     if isinstance(target, dict):
-        sp = target.setdefault("synthetic_provenance", {})
-        if not isinstance(sp, dict):
-            sp = {}
-            target["synthetic_provenance"] = sp
-        claims = dict(sp.get("device_claims") or {})
+        existing_sp = target.get("synthetic_provenance") if isinstance(target.get("synthetic_provenance"), dict) else None
+        raw_claims = (
+            target.get("device_claims")
+            if isinstance(target.get("device_claims"), dict)
+            else (
+                existing_sp.get("device_claims")
+                if existing_sp is not None and isinstance(existing_sp.get("device_claims"), dict)
+                else {}
+            )
+        )
+        claims = dict(raw_claims or {})
         srun_id = ""
         scn_id = str(target.get("id") or "").strip()
     else:
@@ -935,15 +941,33 @@ def update_device_claims(
                 if row is None:
                     raise LookupError(f"Scenario run '{srun_id}' not found.")
                 fit = json.loads(row["fitness_json"] or "{}")
-                sp = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) else {}
-                claims = dict(sp.get("device_claims") or {})
+                existing_sp = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) else None
+                raw_claims = (
+                    fit.get("device_claims")
+                    if isinstance(fit.get("device_claims"), dict)
+                    else (
+                        existing_sp.get("device_claims")
+                        if existing_sp is not None and isinstance(existing_sp.get("device_claims"), dict)
+                        else {}
+                    )
+                )
+                claims = dict(raw_claims or {})
             else:
                 row = db.execute("SELECT body FROM scenarios WHERE id = ?", (scn_id,)).fetchone()
                 if row is None:
                     raise LookupError(f"Scenario '{scn_id}' not found.")
                 body_obj = json.loads(row["body"] or "{}")
-                sp = body_obj.get("synthetic_provenance") if isinstance(body_obj.get("synthetic_provenance"), dict) else {}
-                claims = dict(sp.get("device_claims") or {})
+                existing_sp = body_obj.get("synthetic_provenance") if isinstance(body_obj.get("synthetic_provenance"), dict) else None
+                raw_claims = (
+                    body_obj.get("device_claims")
+                    if isinstance(body_obj.get("device_claims"), dict)
+                    else (
+                        existing_sp.get("device_claims")
+                        if existing_sp is not None and isinstance(existing_sp.get("device_claims"), dict)
+                        else {}
+                    )
+                )
+                claims = dict(raw_claims or {})
 
     current_prov = bool(claims.get("provisioned") or claims.get("provisioned_on_device"))
     if provisioned is not None:
@@ -981,10 +1005,13 @@ def update_device_claims(
     claims["updated_at"] = wb.now()
 
     if isinstance(target, dict):
-        sp["device_claims"] = copy.deepcopy(claims)
+        target["device_claims"] = copy.deepcopy(claims)
+        existing_sp = target.get("synthetic_provenance")
+        if isinstance(existing_sp, dict) and existing_sp.get("is_synthetic") is True:
+            existing_sp["device_claims"] = copy.deepcopy(claims)
         if isinstance(target.get("metadata"), dict):
-            meta_sp = target["metadata"].setdefault("synthetic_provenance", {})
-            if isinstance(meta_sp, dict):
+            meta_sp = target["metadata"].get("synthetic_provenance")
+            if isinstance(meta_sp, dict) and meta_sp.get("is_synthetic") is True:
                 meta_sp["device_claims"] = copy.deepcopy(claims)
     if persist:
         with wb.transaction() as db:
@@ -992,21 +1019,25 @@ def update_device_claims(
                 row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
                 if row is not None:
                     fit = json.loads(row["fitness_json"] or "{}")
-                    sp_db = fit.get("synthetic_provenance") if isinstance(fit.get("synthetic_provenance"), dict) else {"is_synthetic": True}
-                    sp_db["device_claims"] = copy.deepcopy(claims)
-                    fit["synthetic_provenance"] = sp_db
                     fit["device_claims"] = copy.deepcopy(claims)
+                    existing_sp = fit.get("synthetic_provenance")
+                    if isinstance(existing_sp, dict) and existing_sp.get("is_synthetic") is True:
+                        existing_sp["device_claims"] = copy.deepcopy(claims)
+                        fit["synthetic_provenance"] = existing_sp
                     db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
             elif scn_id:
                 row = db.execute("SELECT body FROM scenarios WHERE id = ?", (scn_id,)).fetchone()
                 if row is not None:
                     body_obj = json.loads(row["body"] or "{}")
-                    sp_db = body_obj.get("synthetic_provenance") if isinstance(body_obj.get("synthetic_provenance"), dict) else {"is_synthetic": True}
-                    sp_db["device_claims"] = copy.deepcopy(claims)
-                    body_obj["synthetic_provenance"] = sp_db
+                    body_obj["device_claims"] = copy.deepcopy(claims)
+                    existing_sp = body_obj.get("synthetic_provenance")
+                    if isinstance(existing_sp, dict) and existing_sp.get("is_synthetic") is True:
+                        existing_sp["device_claims"] = copy.deepcopy(claims)
+                        body_obj["synthetic_provenance"] = existing_sp
                     meta = body_obj.get("metadata") if isinstance(body_obj.get("metadata"), dict) else {}
-                    if isinstance(meta.get("synthetic_provenance"), dict):
-                        meta["synthetic_provenance"]["device_claims"] = copy.deepcopy(claims)
+                    meta_sp = meta.get("synthetic_provenance")
+                    if isinstance(meta_sp, dict) and meta_sp.get("is_synthetic") is True:
+                        meta_sp["device_claims"] = copy.deepcopy(claims)
                         body_obj["metadata"] = meta
                     db.execute("UPDATE scenarios SET body = ? WHERE id = ?", (json.dumps(body_obj, ensure_ascii=False), scn_id))
     return claims
@@ -1746,13 +1777,13 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
                     "SELECT COUNT(*) FROM scenario_node_runs WHERE scenario_run_id = ? AND state IN ('passed', 'failed', 'inconclusive')",
                     (srun_id,),
                 ).fetchone()
-                if exec_cnt and int(exec_cnt[0] or 0) > 0 and synthetic_profile is None:
-                    update_device_claims(
-                        srun_id,
-                        executed=True,
-                        source_event="scenario_execution_observed",
-                        persist=True,
-                    )
+            if exec_cnt and int(exec_cnt[0] or 0) > 0 and synthetic_profile is None:
+                update_device_claims(
+                    srun_id,
+                    executed=True,
+                    source_event="scenario_execution_observed",
+                    persist=True,
+                )
         except Exception:
             pass
 
@@ -2043,14 +2074,25 @@ def _catalogue_admission(fn):
     return protected
 
 
-def _scenario_body_matches_existing(cand: dict, stored_body: str) -> bool:
+def _scenario_body_matches_existing(cand: dict, stored_body: str, raw_cand: dict | None = None) -> bool:
     try:
-        stored = normalize_scenario(json.loads(stored_body))
+        stored_raw = json.loads(stored_body)
+        stored = normalize_scenario(stored_raw)
     except (ValueError, TypeError):
         return False
-    keys = ("name", "seed", "device_id", "defaults", "defaults_overrides", "params",
-            "nodes", "edges", "groups", "metadata", "synthetic_provenance")
-    return all(cand.get(k) == stored.get(k) for k in keys)
+    keys = (
+        "name", "seed", "device_id", "defaults", "defaults_overrides", "params",
+        "nodes", "edges", "groups", "metadata", "synthetic_provenance",
+        "phone_roles", "track_controls",
+    )
+    if not all(cand.get(k) == stored.get(k) for k in keys):
+        return False
+    for k in ("halt_all_phones", "negative_controls", "allow_disposable_emulator"):
+        cand_val = raw_cand.get(k) if isinstance(raw_cand, dict) and k in raw_cand else cand.get(k)
+        stored_val = stored_raw.get(k) if isinstance(stored_raw, dict) and k in stored_raw else stored.get(k)
+        if cand_val != stored_val:
+            return False
+    return True
 
 
 def _ensure_scenario_saved_for_execution(raw_or_id: dict | str) -> dict:
@@ -2064,7 +2106,7 @@ def _ensure_scenario_saved_for_execution(raw_or_id: dict | str) -> dict:
             revision = raw_or_id.get("expected_revision", raw_or_id.get("revision"))
             if type(revision) is not int or revision != row["revision"]:
                 raise wb.ConflictError("Another tab changed this plan. Reload the current revision or save a copy.")
-            if _scenario_body_matches_existing(cand, row["body"]):
+            if _scenario_body_matches_existing(cand, row["body"], raw_cand=raw_or_id):
                 # The checked snapshot is authoritative. A second read by ID might
                 # return another tab's new revision after the comparison.
                 return normalize_scenario(json.loads(row["body"]))

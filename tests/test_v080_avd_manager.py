@@ -296,15 +296,17 @@ class TestAvdManager(unittest.TestCase):
             ["adb", "-s", "emulator-5556", "emu", "avd", "snapshot", "list"],
         )
         self.assertEqual(
-            am.build_snapshot_command("save", "clean_baseline", port=5556, adb_path="adb"),
+            am.build_snapshot_command("save", "clean_baseline", port=5556, adb_path="adb", disposable=True),
             ["adb", "-s", "emulator-5556", "emu", "avd", "snapshot", "save", "clean_baseline"],
         )
         self.assertEqual(
-            am.build_snapshot_command("load", "clean_baseline", port=5556, adb_path="adb"),
+            am.build_snapshot_command("load", "clean_baseline", port=5556, adb_path="adb", disposable=True),
             ["adb", "-s", "emulator-5556", "emu", "avd", "snapshot", "load", "clean_baseline"],
         )
+        with self.assertRaises(am.AvdSafetyError):
+            am.build_snapshot_command("save", "clean_baseline", port=5556, adb_path="adb")
         with self.assertRaises(ValueError):
-            am.build_snapshot_command("save", "../bad", port=5556, adb_path="adb")
+            am.build_snapshot_command("save", "../bad", port=5556, adb_path="adb", disposable=True)
 
     def test_snapshot_parsing_and_ko_rejection(self) -> None:
         raw = (
@@ -328,7 +330,7 @@ class TestAvdManager(unittest.TestCase):
             ko = subprocess.CompletedProcess([], 0, "KO: Snapshot 'missing' does not exist\n", "")
             with mock.patch.object(am, "_run_subprocess", return_value=ko):
                 with self.assertRaises(am.AvdError):
-                    am.load_snapshot("missing", port=5556, sdk_root=sdk)
+                    am.load_snapshot("missing", port=5556, sdk_root=sdk, disposable=True)
 
     def test_identity_and_virtualisation_diagnosis(self) -> None:
         responses = {

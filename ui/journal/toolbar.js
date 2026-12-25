@@ -23,7 +23,7 @@ function defaultEsc(v) {
 /**
  * Render the single slim toolbar (#ov-bar-1, 46px):
  *   Left: Sidebar toggle · Session/Run context dropdown (+ live dot & Stop when recording)
- *         · Search input (Ctrl+K hint) · Filters ▾ (+ Reset when active)
+ *         · Search input (/ hint) · Filters ▾ (+ Reset when active)
  *   Right: + Add note · Export · Inspector · View ▾
  */
 export function renderBarOne({
@@ -68,7 +68,7 @@ export function renderBarOne({
     ? `Recording: ${sessionTitle}${runTitle ? ` · Run: ${runTitle}` : ""}`
     : (runTitle ? `Run: ${runTitle}` : "Choose session or run context");
 
-  const effectiveSearch = searchValue !== "" ? searchValue : (flt.search || "");
+  const effectiveSearch = searchValue !== undefined && searchValue !== null ? searchValue : (flt.search || "");
 
   const searchFocused = typeof document !== "undefined" && document.activeElement?.id === "ov-flt-search";
   const prevCaretStart = searchFocused ? document.activeElement.selectionStart : null;
@@ -106,7 +106,7 @@ export function renderBarOne({
 
       <div class="ov-search-wrap">
         <input class="ov-input" id="ov-flt-search" type="search" value="${esc(effectiveSearch)}" placeholder="Search…" aria-label="Search journal entries">
-        <span class="ov-kbd ov-search-kbd" aria-hidden="true">Ctrl+K</span>
+        <span class="ov-kbd ov-search-kbd" aria-hidden="true">/</span>
       </div>
 
       <button type="button" class="ov-btn${filtersOpen || fltCount > 0 ? " is-active" : ""}" id="ov-filters-btn" data-ov-action="toggle-filters-pop" aria-haspopup="dialog" aria-expanded="${filtersOpen ? "true" : "false"}">Filters${fltCount > 0 ? ` (${fltCount})` : ""} ▾</button>

@@ -75,10 +75,18 @@ function formatRelativeTime(iso) {
 
 function formatRunLabel(run) {
   if (!run) return "No runs yet";
+  const runNum = Number(run.run_number);
+  if (Number.isFinite(runNum) && runNum > 0) {
+    return `Run #${String(Math.trunc(runNum)).padStart(3, "0")}`;
+  }
   const rawId = String(run.id || "").trim();
-  const numMatch = rawId.match(/(\d{1,5})$/);
-  if (numMatch) return `Run ${numMatch[1].padStart(3, "0")}`;
+  const srunMatch = rawId.match(/^srun-([0-9a-f]{6,})$/i);
+  if (srunMatch) return `Run #${srunMatch[1].slice(0, 6)}`;
+  if (/^\d+$/.test(rawId)) return `Run #${rawId.padStart(3, "0")}`;
+  const numMatch = rawId.match(/^run[-_]?(\d{1,6})$/i);
+  if (numMatch) return `Run #${numMatch[1].padStart(3, "0")}`;
   if (rawId.length <= 12 && rawId) return rawId;
+  if (rawId) return `Run #${rawId.slice(0, 6)}`;
   return `Rev ${run.scenario_revision || 1}`;
 }
 
@@ -519,6 +527,9 @@ export function createHomeLaunchpad(deps = {}) {
   let setupExpanded = false;
   let loadingStats = false;
   let farmError = false;
+  let devicesError = false;
+  let scenariosError = false;
+  let runsError = false;
   let libraryError = false;
   let journalError = false;
   let isOpen = false;
@@ -531,6 +542,7 @@ export function createHomeLaunchpad(deps = {}) {
   const scenarioDetailCache = new Map();
   const runDetailCache = new Map();
   const inflightDetails = new Set();
+  const failedDetailIds = new Set();
 
   function getMount() {
     return $("#home-workspace");
@@ -660,33 +672,49 @@ export function createHomeLaunchpad(deps = {}) {
     if (!row || typeof api !== "function") return;
     const tasks = [];
     const scnId = row.id;
+    const scnFailKey = `scn:${scnId}`;
     const activeMatches = state.scenario?.id === scnId && Array.isArray(state.scenario?.nodes) && state.scenario.nodes.length > 0;
-    if (!row.deleted && !activeMatches && !scenarioDetailCache.has(scnId) && !inflightDetails.has(`scn:${scnId}`)) {
-      inflightDetails.add(`scn:${scnId}`);
+    if (!row.deleted && !activeMatches && !scenarioDetailCache.has(scnId) && !inflightDetails.has(scnFailKey) && !failedDetailIds.has(scnFailKey)) {
+      inflightDetails.add(scnFailKey);
       tasks.push(
         api(`scenarios/${encodeURIComponent(scnId)}`)
           .then((res) => {
-            if (res && typeof res === "object") scenarioDetailCache.set(scnId, res);
+            if (res && typeof res === "object") {
+              failedDetailIds.delete(scnFailKey);
+              scenarioDetailCache.set(scnId, res);
+            } else {
+              scenarioDetailCache.delete(scnId);
+              failedDetailIds.add(scnFailKey);
+            }
           })
           .catch(() => {
-            scenarioDetailCache.set(scnId, null);
+            scenarioDetailCache.delete(scnId);
+            failedDetailIds.add(scnFailKey);
           })
-          .finally(() => inflightDetails.delete(`scn:${scnId}`))
+          .finally(() => inflightDetails.delete(scnFailKey))
       );
     }
 
     const latestRunId = row.latestRun?.id ? String(row.latestRun.id) : "";
-    if (latestRunId && !runDetailCache.has(latestRunId) && !inflightDetails.has(`run:${latestRunId}`)) {
-      inflightDetails.add(`run:${latestRunId}`);
+    const runFailKey = `run:${latestRunId}`;
+    if (latestRunId && !runDetailCache.has(latestRunId) && !inflightDetails.has(runFailKey) && !failedDetailIds.has(runFailKey)) {
+      inflightDetails.add(runFailKey);
       tasks.push(
         api(`scenario-runs/${encodeURIComponent(latestRunId)}`)
           .then((res) => {
-            if (res && typeof res === "object") runDetailCache.set(latestRunId, res);
+            if (res && typeof res === "object") {
+              failedDetailIds.delete(runFailKey);
+              runDetailCache.set(latestRunId, res);
+            } else {
+              runDetailCache.delete(latestRunId);
+              failedDetailIds.add(runFailKey);
+            }
           })
           .catch(() => {
-            runDetailCache.set(latestRunId, null);
+            runDetailCache.delete(latestRunId);
+            failedDetailIds.add(runFailKey);
           })
-          .finally(() => inflightDetails.delete(`run:${latestRunId}`))
+          .finally(() => inflightDetails.delete(runFailKey))
       );
     }
 
@@ -799,6 +827,26 @@ export function createHomeLaunchpad(deps = {}) {
     }
 
     if (!selected) {
+      if (scenariosError || runsError) {
+        return `<section class="hm-panel hm-featured is-empty" aria-label="Resume work">
+          <div class="hm-featured-copy">
+            <h2 class="hm-featured-title">Could not load scenarios</h2>
+            <p class="hm-featured-desc">Saved scenarios or run history could not be reached. Retry to refresh your workspace.</p>
+            <div class="hm-featured-badge-row">
+              <span class="hm-run-badge is-bad">Load failed</span>
+            </div>
+          </div>
+          <div class="hm-featured-actions">
+            <button type="button" class="hm-btn is-primary" data-hm-action="retry-load">
+              <span>Retry</span>
+            </button>
+            <button type="button" class="hm-btn" data-hm-action="open-library">
+              <span>Browse Library</span>
+              <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
+            </button>
+          </div>
+        </section>`;
+      }
       const draftCount = Array.isArray(state.scenario?.nodes) ? state.scenario.nodes.length : 0;
       const draftDetail = draftCount > 0 ? state.scenario : null;
       const draftModel = draftDetail ? buildWorkflowDiagramModel(draftDetail, null) : null;
@@ -848,10 +896,19 @@ export function createHomeLaunchpad(deps = {}) {
         : "Open in Build to inspect steps or review recorded results in Journal.")
     ).trim();
 
+    const scnFailed = failedDetailIds.has(`scn:${selected.id}`);
     let diagramHtml = "";
     if (diagramModel) {
       diagramHtml = renderWorkflowSvg(diagramModel, esc);
-    } else if (loadingStats || (!selected.deleted && !scenarioDetailCache.has(selected.id) && !activeMatches)) {
+    } else if (scnFailed) {
+      diagramHtml = `<div class="hm-featured-empty-diagram">
+        <strong>Workflow preview unavailable</strong>
+        <span>Could not load scenario details.</span>
+        <button type="button" class="hm-pill-btn" data-hm-action="retry-load">Retry</button>
+      </div>`;
+    } else if (inflightDetails.has(`scn:${selected.id}`) || (loadingStats && !selected.deleted && !activeMatches)) {
+      diagramHtml = `<div class="hm-featured-empty-diagram"><span>Loading workflow preview…</span></div>`;
+    } else if (!selected.deleted && !scenarioDetailCache.has(selected.id) && !activeMatches) {
       diagramHtml = `<div class="hm-featured-empty-diagram"><span>Loading workflow preview…</span></div>`;
     } else {
       diagramHtml = `<div class="hm-featured-empty-diagram">
@@ -860,21 +917,28 @@ export function createHomeLaunchpad(deps = {}) {
       </div>`;
     }
 
+    const openCanvasBtn = (isPrimary) => {
+      const cls = isPrimary ? "hm-btn is-primary" : "hm-btn";
+      if (selected.deleted) {
+        return `<button type="button" class="${cls}" data-hm-action="open-canvas" data-scenario-id="${esc(selected.id)}" disabled title="Scenario deleted" aria-label="Scenario deleted">
+          <span>Scenario deleted</span>
+        </button>`;
+      }
+      return `<button type="button" class="${cls}" data-hm-action="open-canvas" data-scenario-id="${esc(selected.id)}">
+          <span>Open in Build</span>
+          <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
+        </button>`;
+    };
+
     const primaryAction = latestRun
       ? `<button type="button" class="hm-btn is-primary" data-hm-action="review-featured-journal" data-run-id="${esc(latestRun.id)}">
           <span>Review in Journal</span>
           <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
         </button>`
-      : `<button type="button" class="hm-btn is-primary" data-hm-action="open-canvas">
-          <span>Open in Build</span>
-          <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
-        </button>`;
+      : openCanvasBtn(true);
 
     const secondaryAction = latestRun
-      ? `<button type="button" class="hm-btn" data-hm-action="open-canvas">
-          <span>Open in Build</span>
-          <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
-        </button>`
+      ? openCanvasBtn(false)
       : `<button type="button" class="hm-btn" data-hm-action="open-journal">
           <span>Open Journal</span>
           <span class="hm-btn-arrow" aria-hidden="true">&#8594;</span>
@@ -901,11 +965,26 @@ export function createHomeLaunchpad(deps = {}) {
     const allDevs = getMergedDevices();
     const connectedCount = allDevs.filter((d) => d.isConnected).length;
     const shown = allDevs.slice(0, MAX_BENCH_ROWS);
-    const pillClass = connectedCount > 0 ? "hm-pill is-good" : "hm-pill";
-    const pillLabel = connectedCount === 1 ? "1 phone connected" : `${connectedCount} phones connected`;
+    const pillClass = devicesError && !shown.length ? "hm-pill is-bad" : (connectedCount > 0 ? "hm-pill is-good" : "hm-pill");
+    const pillLabel = devicesError && !shown.length
+      ? "Status unavailable"
+      : (connectedCount === 1 ? "1 phone connected" : `${connectedCount} phones connected`);
+
+    const benchErrNotice = devicesError && shown.length
+      ? `<div class="hm-empty-box" role="alert" style="flex:0 0 auto;margin-bottom:8px;flex-direction:row;align-items:center;justify-content:space-between">
+          <span><span class="hm-pill is-bad">Load failed</span> Could not refresh bench devices.</span>
+          <button type="button" class="hm-pill-btn" data-hm-action="retry-load">Retry</button>
+        </div>`
+      : "";
 
     let bodyHtml = "";
-    if (!shown.length) {
+    if (!shown.length && devicesError) {
+      bodyHtml = `<div class="hm-empty-box" role="alert">
+        <strong><span class="hm-pill is-bad">Load failed</span> Could not load bench devices</strong>
+        <span>Device Manager records could not be reached. Check that the local server is running and retry.</span>
+        <button type="button" class="hm-pill-btn" data-hm-action="retry-load">Retry</button>
+      </div>`;
+    } else if (!shown.length) {
       bodyHtml = `<div class="hm-empty-box">
         <strong>${loadingStats ? "Checking connected phones…" : "No phones on your bench yet"}</strong>
         <span>${loadingStats ? "Scanning Device Manager records." : "Connect a physical phone by USB/Wi-Fi or start a virtual device in Device Manager."}</span>
@@ -957,6 +1036,7 @@ export function createHomeLaunchpad(deps = {}) {
         <h2 id="hm-bench-heading" class="hm-panel-title">Bench</h2>
         <span class="${pillClass}"><span class="hm-dot" aria-hidden="true"></span>${esc(pillLabel)}</span>
       </div>
+      ${benchErrNotice}
       ${bodyHtml}
       ${overflowNote}
     </section>`;
@@ -964,8 +1044,21 @@ export function createHomeLaunchpad(deps = {}) {
 
   function renderRecentScenariosCard(rows) {
     const shown = rows.slice(0, MAX_RECENT_SCENARIOS);
+    const recentLoadFailed = scenariosError || runsError;
+    const recentErrNotice = recentLoadFailed && shown.length
+      ? `<div class="hm-empty-box" role="alert" style="flex:0 0 auto;margin-bottom:8px;flex-direction:row;align-items:center;justify-content:space-between">
+          <span><span class="hm-pill is-bad">Load failed</span> Could not refresh ${scenariosError && runsError ? "scenarios and run history" : scenariosError ? "scenarios" : "run history"}.</span>
+          <button type="button" class="hm-pill-btn" data-hm-action="retry-load">Retry</button>
+        </div>`
+      : "";
     let contentHtml = "";
-    if (!shown.length) {
+    if (!shown.length && recentLoadFailed) {
+      contentHtml = `<div class="hm-empty-box" role="alert">
+        <strong><span class="hm-pill is-bad">Load failed</span> Could not load recent scenarios</strong>
+        <span>${esc(scenariosError && runsError ? "Saved scenarios and run history could not be reached." : scenariosError ? "Saved scenarios could not be reached." : "Run history could not be reached.")}</span>
+        <button type="button" class="hm-pill-btn" data-hm-action="retry-load">Retry</button>
+      </div>`;
+    } else if (!shown.length) {
       contentHtml = `<div class="hm-empty-box">
         <strong>${loadingStats ? "Loading scenarios…" : "No recent scenarios yet"}</strong>
         <span>${loadingStats ? "Fetching saved scenarios and run history." : "Saved scenarios and their run history will appear here once you build or run a plan."}</span>
@@ -1034,6 +1127,7 @@ export function createHomeLaunchpad(deps = {}) {
           <span aria-hidden="true">&#8594;</span>
         </button>
       </div>
+      ${recentErrNotice}
       ${contentHtml}
     </section>`;
   }
@@ -1049,15 +1143,18 @@ export function createHomeLaunchpad(deps = {}) {
     const libOpts = { loading: loadingStats, unavailable: libraryError };
     const jrnOpts = { loading: loadingStats, unavailable: journalError };
 
-    const farmReadyVal = formatCount(farmSummary?.ready, farmOpts);
-    const farmDevicesVal = formatCount(farmSummary?.total, farmOpts);
-    const farmVirtualVal = formatCount(farmSummary?.virtual, farmOpts);
-    const libScenariosVal = formatCount(librarySummary?.scenarios ?? savedScenariosCount, libOpts);
-    const libBlueprintsVal = formatCount(librarySummary?.blueprints ?? blueprintsCount, libOpts);
-    const libDatasetsVal = formatCount(librarySummary?.datasets ?? 0, libOpts);
-    const jrnTotalVal = formatCount(journalSummary?.total, jrnOpts);
-    const jrnUnreviewedVal = formatCount(journalSummary?.unreviewed, jrnOpts);
-    const jrnConfirmedVal = formatCount(journalSummary?.confirmed, jrnOpts);
+    const farmReadyVal = formatCount(farmError ? null : farmSummary?.ready, farmOpts);
+    const farmDevicesVal = formatCount(farmError ? null : farmSummary?.total, farmOpts);
+    const farmVirtualVal = formatCount(farmError ? null : farmSummary?.virtual, farmOpts);
+    const libScenariosRaw = libraryError ? null : (librarySummary?.scenarios ?? (scenariosError ? null : savedScenariosCount));
+    const libBlueprintsRaw = libraryError ? null : (librarySummary?.blueprints ?? blueprintsCount);
+    const libDatasetsRaw = libraryError ? null : (librarySummary?.datasets ?? 0);
+    const libScenariosVal = formatCount(libScenariosRaw, libOpts);
+    const libBlueprintsVal = formatCount(libBlueprintsRaw, libOpts);
+    const libDatasetsVal = formatCount(libDatasetsRaw, libOpts);
+    const jrnTotalVal = formatCount(journalError ? null : journalSummary?.total, jrnOpts);
+    const jrnUnreviewedVal = formatCount(journalError ? null : journalSummary?.unreviewed, jrnOpts);
+    const jrnConfirmedVal = formatCount(journalError ? null : journalSummary?.confirmed, jrnOpts);
 
     const actions = [
       {
@@ -1085,7 +1182,7 @@ export function createHomeLaunchpad(deps = {}) {
         title: "Library",
         desc: "Browse scenarios and test datasets.",
         statKey: "library-scenarios",
-        statVal: toCount(librarySummary?.scenarios ?? savedScenariosCount) > 0 ? `${libScenariosVal} saved` : "",
+        statVal: !libraryError && toCount(libScenariosRaw) > 0 ? `${libScenariosVal} saved` : "",
         details: [
           { key: "library-scenarios", label: "Scenarios", value: libScenariosVal },
           { key: "library-blueprints", label: "Blueprints", value: libBlueprintsVal },
@@ -1103,7 +1200,7 @@ export function createHomeLaunchpad(deps = {}) {
         statKey: "canvas-draft",
         statVal: draftStepsCount > 0 ? `${draftStepsCount} draft` : "",
         details: [
-          { key: "canvas-plans", label: "Saved plans", value: String(savedScenariosCount) },
+          { key: "canvas-plans", label: "Saved plans", value: scenariosError ? "—" : String(savedScenariosCount) },
           { key: "canvas-draft", label: "Draft steps", value: String(draftStepsCount) },
         ],
       },
@@ -1259,6 +1356,9 @@ export function createHomeLaunchpad(deps = {}) {
   function selectScenario(scnId, { restoreFocus = false } = {}) {
     if (!scnId || scnId === selectedScenarioId) return;
     selectedScenarioId = scnId;
+    failedDetailIds.delete(`scn:${scnId}`);
+    const row = getScenarioRows().find((r) => r.id === scnId);
+    if (row?.latestRun?.id) failedDetailIds.delete(`run:${String(row.latestRun.id)}`);
     render();
     if (restoreFocus) {
       const mount = getMount();
@@ -1300,7 +1400,11 @@ export function createHomeLaunchpad(deps = {}) {
       } else if (action === "open-library") {
         onOpenLibrary();
       } else if (action === "open-canvas") {
-        onOpenCanvas();
+        const scenarioId = btn.dataset.scenarioId || "";
+        if (scenarioId) onOpenCanvas({ scenarioId });
+        else onOpenCanvas();
+      } else if (action === "retry-load") {
+        void refreshStats({ force: true });
       } else if (action === "open-journal") {
         onOpenJournal();
       } else if (action === "review-featured-journal") {
@@ -1353,9 +1457,13 @@ export function createHomeLaunchpad(deps = {}) {
     refreshInFlight = true;
     loadingStats = true;
     farmError = false;
+    devicesError = false;
+    scenariosError = false;
+    runsError = false;
     libraryError = false;
     journalError = false;
-    if (isOpen && !lastRendered) render();
+    failedDetailIds.clear();
+    if (isOpen && (!lastRendered || force)) render();
 
     try {
       const [farmRes, devicesRes, scnRes, runsRes, libraryRes, journalRes] = await Promise.allSettled([
@@ -1378,17 +1486,26 @@ export function createHomeLaunchpad(deps = {}) {
 
       if (devicesRes.status === "fulfilled" && Array.isArray(devicesRes.value?.devices)) {
         farmDevices = devicesRes.value.devices;
+        devicesError = false;
         anyOk = true;
+      } else {
+        devicesError = true;
       }
 
       if (scnRes.status === "fulfilled" && Array.isArray(scnRes.value)) {
         scenariosList = scnRes.value;
+        scenariosError = false;
         anyOk = true;
+      } else {
+        scenariosError = true;
       }
 
       if (runsRes.status === "fulfilled" && Array.isArray(runsRes.value?.items)) {
         scenarioRuns = runsRes.value.items;
+        runsError = false;
         anyOk = true;
+      } else {
+        runsError = true;
       }
 
       if (libraryRes.status === "fulfilled" && libraryRes.value && typeof libraryRes.value === "object") {
@@ -1411,7 +1528,7 @@ export function createHomeLaunchpad(deps = {}) {
         journalError = true;
       }
 
-      if (anyOk && !farmError && !libraryError && !journalError) {
+      if (anyOk && !farmError && !devicesError && !scenariosError && !runsError && !libraryError && !journalError) {
         lastStatsAt = Date.now();
         statsDirty = false;
       } else {
@@ -1450,6 +1567,7 @@ export function createHomeLaunchpad(deps = {}) {
       statsDirty = true;
       scenarioDetailCache.clear();
       runDetailCache.clear();
+      failedDetailIds.clear();
     },
     syncTheme,
     render,

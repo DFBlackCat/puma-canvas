@@ -13,11 +13,10 @@ import {
   setDisplayTimezone,
 } from "/modules/recording-clock.js";
 import {
+  SAVED_FILTERS_KEY,
   WHERE_PRESETS,
   WHERE_FIELDS,
   parseWhereClient,
-  syncSavedFilters,
-  persistSavedFilter,
   removeSavedFilter,
   syncQueryHistory,
   pushRecentQueryLocal,
@@ -66,7 +65,7 @@ import {
 } from "/journal/quick-record.js";
 
 const PREFS_STORAGE_KEY = "puma.journal.workspace.prefs.v1";
-const SAVED_FILTERS_LS_KEY = "puma_journal_saved_filters";
+const LEGACY_SAVED_FILTERS_LS_KEY = "puma_journal_saved_filters";
 const LIVE_POLL_INTERVAL_MS = 2500;
 
 function normalizeSavedFilterRecord(item) {
@@ -89,9 +88,23 @@ function normalizeSavedFilterRecord(item) {
 
 function loadSavedFiltersFromStorage() {
   try {
-    const raw = globalThis.localStorage?.getItem(SAVED_FILTERS_LS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    const storage = globalThis.localStorage;
+    if (!storage) return [];
+    const canonicalRaw = storage.getItem(SAVED_FILTERS_KEY);
+    if (canonicalRaw === null) {
+      const legacyRaw = storage.getItem(LEGACY_SAVED_FILTERS_LS_KEY);
+      if (legacyRaw !== null) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (Array.isArray(legacyParsed)) {
+          const migrated = legacyParsed.map(normalizeSavedFilterRecord).filter(Boolean);
+          persistSavedFiltersToStorage(migrated);
+          return migrated;
+        }
+      }
+      return [];
+    }
+    if (!canonicalRaw) return [];
+    const parsed = JSON.parse(canonicalRaw);
     if (!Array.isArray(parsed)) return [];
     return parsed.map(normalizeSavedFilterRecord).filter(Boolean);
   } catch {
@@ -101,11 +114,16 @@ function loadSavedFiltersFromStorage() {
 
 function persistSavedFiltersToStorage(list) {
   try {
+    const storage = globalThis.localStorage;
+    if (!storage) return [];
     const compact = (Array.isArray(list) ? list : [])
       .map(normalizeSavedFilterRecord)
       .filter(Boolean)
-      .map(({ id, name, where, created_at }) => ({ id, name, where, created_at }));
-    globalThis.localStorage?.setItem(SAVED_FILTERS_LS_KEY, JSON.stringify(compact));
+      .map(({ id, name, where, where_clause, record_scope, sort_spec, created_at }) => ({
+        id, name, where, where_clause, record_scope, sort_spec, created_at,
+      }));
+    storage.setItem(SAVED_FILTERS_KEY, JSON.stringify(compact));
+    try { storage.removeItem(LEGACY_SAVED_FILTERS_LS_KEY); } catch { /* ignore */ }
     return compact;
   } catch {
     return [];
@@ -1087,28 +1105,27 @@ export function createJournalWorkspace({
   }
 
   async function loadFilterMetadata() {
-    const localSaved = loadSavedFiltersFromStorage();
-    let remoteSaved = [];
+    let remoteSaved = null;
+    let remoteOk = false;
     try {
-      const saved = await syncSavedFilters(api);
-      remoteSaved = Array.isArray(saved) ? saved : (Array.isArray(saved?.saved_filters) ? saved.saved_filters : []);
-    } catch {
-      try {
-        const res = await api("journal/saved-filters");
-        remoteSaved = Array.isArray(res?.saved_filters) ? res.saved_filters : [];
-      } catch {
-        remoteSaved = [];
+      const res = await api("journal/saved-filters");
+      const list = Array.isArray(res?.saved_filters)
+        ? res.saved_filters
+        : (Array.isArray(res) ? res : null);
+      if (list) {
+        remoteSaved = list;
+        remoteOk = true;
       }
+    } catch {
+      remoteOk = false;
     }
-    const mergedMap = new Map();
-    for (const item of [...remoteSaved, ...localSaved]) {
-      const norm = normalizeSavedFilterRecord(item);
-      if (!norm) continue;
-      const key = `${norm.name.toLowerCase()}::${norm.where}`;
-      if (!mergedMap.has(key)) mergedMap.set(key, norm);
+    if (remoteOk) {
+      // Authoritative server sync prevents deleted filters from resurrecting on reload.
+      jState.savedFilters = remoteSaved.map(normalizeSavedFilterRecord).filter(Boolean);
+      persistSavedFiltersToStorage(jState.savedFilters);
+    } else {
+      jState.savedFilters = loadSavedFiltersFromStorage();
     }
-    jState.savedFilters = Array.from(mergedMap.values());
-    persistSavedFiltersToStorage(jState.savedFilters);
     const localRecent = (() => {
       try {
         const r = loadRecentQueriesLocal();
@@ -1550,7 +1567,20 @@ export function createJournalWorkspace({
 
   function findEntryById(entryId) {
     if (!entryId) return null;
-    return jState.rawEntries.find((e) => e.id === entryId || rootIdOf(e) === entryId) || null;
+    const exact = jState.rawEntries.find((e) => e.id === entryId);
+    if (exact) return exact;
+    let best = null;
+    let bestRev = -1;
+    for (const e of jState.rawEntries) {
+      if (rootIdOf(e) === entryId) {
+        const rev = Number(e?.revision_n ?? e?.latest_revision_n ?? 0);
+        if (!best || rev > bestRev) {
+          best = e;
+          bestRev = rev;
+        }
+      }
+    }
+    return best;
   }
 
   async function loadJournal({ resetPage = false, resetSnapshot = false, fresh = false, silent = false } = {}) {
@@ -1651,15 +1681,17 @@ export function createJournalWorkspace({
       jState.totalRows = Number(data?.total_rows ?? jState.filteredTotal);
       jState.rawTotalRows = Number(data?.raw_total_rows ?? jState.totalRows);
       if (offset === 0) {
-        jState.snapshotMaxSeq = null;
         jState.pendingNewEntries = 0;
       }
       if (data?.pagination && typeof data.pagination === "object") {
-        if (offset > 0 && !isFresh && data.pagination.snapshot_max_seq !== undefined && data.pagination.snapshot_max_seq !== null) {
+        if (data.pagination.snapshot_max_seq !== undefined && data.pagination.snapshot_max_seq !== null) {
           jState.snapshotMaxSeq = Number(data.pagination.snapshot_max_seq);
+        } else if (offset === 0) {
+          jState.snapshotMaxSeq = null;
         }
         jState.hasMore = Boolean(data.pagination.has_more);
       } else {
+        if (offset === 0) jState.snapshotMaxSeq = null;
         jState.hasMore = (offset + jState.rawEntries.length) < jState.filteredTotal;
       }
       jState.knownDevices = Array.isArray(data?.known_devices) ? data.known_devices : [];
@@ -3645,7 +3677,20 @@ export function createJournalWorkspace({
 
   function buildCmdItems(qRaw) {
     const q = String(qRaw || "").trim().toLowerCase();
+    const switchWorkspace = (mode) => {
+      if (typeof window !== "undefined" && typeof window.pumaOpenWorkspace === "function") {
+        window.pumaOpenWorkspace(mode);
+        return;
+      }
+      const trigger = document.querySelector(`#workspace-mode-switch [data-workspace-mode="${mode}"]`)
+        || document.querySelector(`[data-workspace-mode="${mode}"]`);
+      trigger?.click?.();
+    };
     const actions = [
+      { id: "ws-home", section: "Switch workspace", label: "Home", run: () => switchWorkspace("home") },
+      { id: "ws-farm", section: "Switch workspace", label: "Device Manager", run: () => switchWorkspace("farm") },
+      { id: "ws-library", section: "Switch workspace", label: "Library", run: () => switchWorkspace("library") },
+      { id: "ws-build", section: "Switch workspace", label: "Build (Canvas)", run: () => switchWorkspace("build") },
       { id: "refresh", section: "Actions", label: "Refresh journal", hint: "Latest", run: () => void refresh({ fromUser: true }) },
       ...(jState.selectedIds.size > 0 ? [
         { id: "batch-confirm", section: "Actions", label: "Confirm selected entries", hint: `${jState.selectedIds.size} selected`, run: () => void handleBatchConfirm() },
@@ -3663,6 +3708,7 @@ export function createJournalWorkspace({
       { id: "manual", section: "Actions", label: "Add manual note…", run: () => openModal({ type: "manual" }) },
       { id: "insp", section: "Layout", label: "Toggle entry inspector", hint: "\\", run: () => toggleInspector() },
       { id: "where", section: "Layout", label: "Toggle filter query box", hint: "Ctrl+L", run: () => toggleWhereDrawer() },
+      { id: "shortcuts", section: "Layout", label: "Keyboard shortcuts", run: () => openModal({ type: "shortcuts" }) },
       { id: "theme", section: "Layout", label: "Switch light / dark theme", hint: resolveEffectiveTheme(), run: () => { jState.prefs.theme = resolveEffectiveTheme() === "dark" ? "light" : "dark"; schedulePersistPrefs(); syncThemeAndDensity(); } },
       { id: "export", section: "Actions", label: "Open export hub…", run: () => { jState.exportOpen = true; renderAll(); void refreshExportCount(); } },
     ];
@@ -4051,9 +4097,27 @@ export function createJournalWorkspace({
           <textarea class="ov-textarea" id="ov-sp-expr" name="where_clause" readonly>${esc(m.whereClause || "")}</textarea>
         </div>
       `;
+    } else if (m.type === "shortcuts") {
+      title = "Keyboard shortcuts";
+      body = `
+        <div class="ov-shortcut-list" style="display:grid;grid-template-columns:auto 1fr;gap:8px 16px;align-items:center;">
+          <span class="ov-kbd">Ctrl+K</span><span>Open command palette</span>
+          <span class="ov-kbd">/</span><span>Focus search box</span>
+          <span class="ov-kbd">Ctrl+L</span><span>Toggle WHERE filter bar</span>
+          <span class="ov-kbd">\\</span><span>Toggle entry inspector</span>
+          <span class="ov-kbd">Shift+M</span><span>Toggle quick record bar</span>
+          <span class="ov-kbd">j / k / ↑ / ↓</span><span>Move between rows</span>
+          <span class="ov-kbd">Space</span><span>Select or deselect focused row</span>
+          <span class="ov-kbd">Enter</span><span>Inspect focused row (or enter active cell)</span>
+          <span class="ov-kbd">c / p / f / u</span><span>Quick verdict (Confirmed / Partial / Failed / Unable)</span>
+          <span class="ov-kbd">Ctrl+C</span><span>Copy selected rows as TSV</span>
+          <span class="ov-kbd">Alt+← / Alt+→</span><span>Reorder focused column</span>
+          <span class="ov-kbd">Esc</span><span>Close top popover, modal, or drawer</span>
+        </div>
+      `;
     }
 
-    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias" || m.type === "dataset-overview";
+    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias" || m.type === "dataset-overview" || m.type === "shortcuts";
     const modalWidthCls = m.type === "dataset-overview" ? "ov-modal ov-modal-wide" : "ov-modal";
     bd.innerHTML = selfContainedForm ? `
       <div class="${modalWidthCls}">
@@ -4271,17 +4335,8 @@ export function createJournalWorkspace({
           record_scope: jState.prefs.record_scope,
           sort_spec: [{ col: "started_at", dir: "desc" }],
         };
-        let savedObj = null;
-        try {
-          savedObj = await persistSavedFilter(api, payload);
-        } catch {
-          try {
-            savedObj = await api("journal/saved-filters", payload);
-          } catch {
-            savedObj = null;
-          }
-        }
-        const normSaved = normalizeSavedFilterRecord(savedObj || payload);
+        const savedObj = await api("journal/saved-filters", payload);
+        const normSaved = normalizeSavedFilterRecord(savedObj && typeof savedObj === "object" ? savedObj : payload);
         if (normSaved) {
           jState.savedFilters = [
             normSaved,
@@ -5045,6 +5100,8 @@ export function createJournalWorkspace({
         }
         const savedBtn = e.target.closest("[data-ov-fp-saved]");
         if (savedBtn) {
+          e.preventDefault();
+          e.stopPropagation();
           const expr = savedBtn.getAttribute("data-ov-fp-saved") || "";
           closeFiltersPopover();
           applyWhereExpression(expr);
@@ -6186,7 +6243,14 @@ export function createJournalWorkspace({
           session_id: jState.quickRecord.session_id,
         });
       } else if (t.id === "ov-qr-device") {
-        jState.quickRecord.device_id = t.value || "";
+        const prevDev = jState.quickRecord.device_id || "";
+        const nextDev = t.value || "";
+        jState.quickRecord.device_id = nextDev;
+        if (prevDev !== nextDev && Array.isArray(jState.quickRecord.attachments) && jState.quickRecord.attachments.length > 0) {
+          jState.quickRecord.attachments = [];
+          renderQuickRecord();
+          notify("Cleared attached screenshots because the selected phone changed.");
+        }
         saveQuickRecordPrefs({
           device_id: jState.quickRecord.device_id,
           app_name: jState.quickRecord.app_name || "",
@@ -6545,6 +6609,22 @@ export function createJournalWorkspace({
       },
       isWhereOpen: () => Boolean(jState.whereOpen),
       closeWhere: () => { if (jState.whereOpen) toggleWhereDrawer(); },
+      isQuickRecordOpen: () => Boolean(jState.quickRecordOpen),
+      closeQuickRecord: () => {
+        if (!jState.quickRecordOpen) return;
+        jState.quickRecordOpen = false;
+        jState.quickRecord.error = "";
+        renderShellVisibility();
+        renderCtxBar();
+        renderQuickRecord();
+      },
+      focusSearch: () => {
+        const inp = getMount()?.querySelector("#ov-flt-search");
+        if (inp) {
+          inp.focus();
+          try { inp.select?.(); } catch { /* ignore */ }
+        }
+      },
       isModalOpen: () => Boolean(jState.modal),
       closeModal,
       isInspectorOpen: () => Boolean(jState.inspectorOpen),
@@ -6604,6 +6684,8 @@ export function createJournalWorkspace({
     mount.hidden = false;
     mount.dataset.journalOpen = "true";
     syncThemeAndDensity();
+    startLiveClock();
+    updateLiveClockEl();
 
     const targetRunId = String(opts.runId || "").trim();
     const targetStepId = String(opts.stepId || opts.nodeId || "").trim();
@@ -6733,10 +6815,18 @@ export function createJournalWorkspace({
 
   function close() {
     stopLivePolling();
-    closeCtxMenu();
+    if (liveClockTimer) {
+      clearInterval(liveClockTimer);
+      liveClockTimer = null;
+    }
+    closeFilterPopovers();
     closeSettingsPopover();
     closeCmdPalette();
     closeModal();
+    if (jState.quickRecordOpen) {
+      jState.quickRecordOpen = false;
+      jState.quickRecord.error = "";
+    }
     hoverPeek?.hide?.();
     evidenceViewer?.close?.();
     const mount = getMount();

@@ -357,6 +357,7 @@ function bindShellFilterEnhancements(mount) {
   if (!recentFilterDocBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
     recentFilterDocBound = true;
     document.addEventListener("click", (ev) => {
+      if (ev.defaultPrevented) return;
       const target = ev.target;
       if (!target || typeof target.closest !== "function") return;
       if (target.closest("[data-ov-del-filter]")) return;
@@ -890,9 +891,9 @@ export function renderPaginationBar({
   const totalN = Math.max(0, Number(totalRows || 0));
   const filtN = Math.max(0, Number(filteredTotal || 0));
   const sizeN = Math.max(1, Number(pageSize || 100));
-  const pageN = Math.max(1, Number(page || 1));
-  const retN = Math.max(0, Number(returnedCount || 0));
   const totalPages = Math.max(1, Math.ceil(filtN / sizeN));
+  const pageN = Math.max(1, Math.min(totalPages, Number(page || 1)));
+  const retN = Math.max(0, Number(returnedCount || 0));
   const showBar = Boolean(errMsg || totalN > 0 || filtN > 0 || loading);
   el.hidden = !showBar;
   if (!showBar) {
@@ -910,8 +911,8 @@ export function renderPaginationBar({
       ? `<span class="ov-page-banner">Showing <strong>0</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`
       : `<span class="ov-page-banner">Showing <strong>0</strong> activities</span>`;
   } else {
-    const startIdx = (pageN - 1) * sizeN + 1;
-    const endIdx = Math.min(startIdx + Math.max(retN, 1) - 1, filtN);
+    const startIdx = Math.min(filtN, (pageN - 1) * sizeN + 1);
+    const endIdx = Math.min(Math.max(startIdx, startIdx + Math.max(retN, 1) - 1), filtN);
     if (isFiltered || filtN !== totalN) {
       bannerHtml = `<span class="ov-page-banner">Showing <strong>${startIdx.toLocaleString()}–${endIdx.toLocaleString()}</strong> of <strong>${filtN.toLocaleString()}</strong> matching activities · ${totalN.toLocaleString()} total activities</span>`;
     } else {

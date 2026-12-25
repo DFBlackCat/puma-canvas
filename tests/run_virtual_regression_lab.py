@@ -400,7 +400,7 @@ def run_live(args: argparse.Namespace, output_path: Path) -> dict[str, Any]:
     persistent_enabled = bool(getattr(args, "persistent_appium", False))
 
     def restore_baseline(ctx: dict[str, Any]) -> dict[str, Any]:
-        res = am.load_snapshot(ctx["baseline_snapshot"], port=port)
+        res = am.load_snapshot(ctx["baseline_snapshot"], port=port, avd_name=args.avd_name, disposable=True)
         return {
             "ok": True,
             **res,

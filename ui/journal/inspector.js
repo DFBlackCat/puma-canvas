@@ -493,12 +493,16 @@ function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
   })
     .then(async (resp) => {
       if (!resp.ok) {
-        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        if (resp.status === 404) {
+          cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        } else {
+          inspectorMetaCache.delete(cacheKey);
+        }
         return null;
       }
       const data = await resp.json().catch(() => null);
       if (!data || typeof data !== "object") {
-        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        inspectorMetaCache.delete(cacheKey);
         return null;
       }
       cacheInspectorMeta(cacheKey, { status: "done", data });
@@ -517,7 +521,7 @@ function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
       }
     })
     .catch(() => {
-      cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+      inspectorMetaCache.delete(cacheKey);
     });
 }
 

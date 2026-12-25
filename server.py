@@ -753,12 +753,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if receipt:
             fields = ("status", "package_sha256", "listed_files", "linked_artefacts", "chains_checked")
             self.send_header("X-Canvas-Receipt", json.dumps({k: receipt[k] for k in fields}))
         if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            safe_filename = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", str(filename)).strip(" .") or "download"
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_filename}"')
         try:
             self.end_headers()
             if status not in (204, 304) and self.command != "HEAD":
@@ -776,6 +778,7 @@ class Handler(BaseHTTPRequestHandler):
         if csp:
             self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         try:
             self.end_headers()
@@ -988,6 +991,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(entry["raw"], media, cache=cache, etag=entry["etag"],
                        gzip_body=entry["gzip"], vary_encoding=_is_compressible(media))
             return
+        if route == "/index.html":
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            return
         if route in SERVE:
             filename, media = SERVE[route]
             file_path = STATIC / filename
@@ -1073,6 +1086,14 @@ class Handler(BaseHTTPRequestHandler):
             kwargs = {}
             if raw_port not in (None, ""):
                 kwargs["port"] = int(raw_port)
+            else:
+                try:
+                    avd_home = self._resolve_farm_avd_home(avd_name)
+                    resolved_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=None)
+                    if resolved_port is not None:
+                        kwargs["port"] = resolved_port
+                except Exception:
+                    pass
             self._call_avd_manager("list_snapshots", **kwargs)
             return
 
@@ -1813,6 +1834,9 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, route: str, query: dict) -> None:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
             self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
+            return
+        if self.headers.get("Transfer-Encoding") and "Content-Length" not in self.headers:
+            self._json({"error": "Content-Length header is required."}, 411)
             return
         size = int(self.headers.get("Content-Length", "-1"))
         max_body = UPLOAD_DATASET_MAX_BODY_BYTES if route == "/api/synthetic/upload-dataset" else 24 * 1024 * 1024
@@ -3298,6 +3322,18 @@ class Handler(BaseHTTPRequestHandler):
             kwargs = {}
             if body.get("port") not in (None, ""):
                 kwargs["port"] = int(body["port"])
+            else:
+                # Allocate a free even emulator console port (starting at 5556) to avoid multi-AVD collisions.
+                from puma_canvas import avd_manager as _am
+                used_ports = {
+                    int(item["port"])
+                    for item in _am.list_avds(probe_live=True)
+                    if item.get("running") and item.get("port")
+                }
+                for cand in range(5556, 5680, 2):
+                    if cand not in used_ports:
+                        kwargs["port"] = cand
+                        break
             if isinstance(body.get("headless"), bool):
                 kwargs["headless"] = body["headless"]
             avd_home = self._resolve_farm_avd_home(avd_name)
@@ -3340,7 +3376,7 @@ class Handler(BaseHTTPRequestHandler):
             requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
             verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
             if verified_port is not None:
-                kwargs = {"port": verified_port, "avd_name": avd_name}
+                kwargs = {"port": verified_port, "avd_name": avd_name, "disposable": True}
                 if action == "restore":
                     if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
                         farm_service.record_device_event(
@@ -3350,6 +3386,15 @@ class Handler(BaseHTTPRequestHandler):
                             details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
                             allow_missing=True,
                         )
+                        try:
+                            farm_service.record_environment_transition(
+                                avd_name,
+                                "snapshot_restored",
+                                snapshot_name=snap_name,
+                                details={"avd_name": avd_name, "port": verified_port},
+                            )
+                        except Exception:
+                            pass
                 else:
                     if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
                         farm_service.record_device_event(

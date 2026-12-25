@@ -353,7 +353,7 @@ function entryReviewOutcome(entry) {
 }
 
 function entryNoteText(entry) {
-  return String(entry?.effective_note || entry?.practitioner_note || "");
+  return String(entry?.effective_note ?? entry?.practitioner_note ?? "");
 }
 
 function shortDigest(hex) {

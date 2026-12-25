@@ -313,9 +313,22 @@ export function bindBoardInteractions({
           return;
         }
         snapshotHistory();
+        closePopovers();
+        closeNodeCard();
         state.scenario.nodes = state.scenario.nodes.filter((n) => n.id !== node.id);
         state.scenario.edges = state.scenario.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
+        if (Array.isArray(state.scenario.groups)) {
+          state.scenario.groups = state.scenario.groups
+            .map((g) => ({ ...g, node_ids: (g.node_ids || []).filter((id) => id !== node.id) }))
+            .filter((g) => g.node_ids.length > 0);
+          if (state.editingGroupId && !state.scenario.groups.some((g) => g.id === state.editingGroupId)) {
+            state.editingGroupId = "";
+          }
+        }
         state.selectedNodes.delete(node.id);
+        if (state.selectedEdgeId && !state.scenario.edges.some((edge) => edge.id === state.selectedEdgeId)) {
+          state.selectedEdgeId = "";
+        }
         renderCanvas();
         void validateCurrentScenario(true);
         void refreshNextCompat();
@@ -453,7 +466,83 @@ export function bindBoardInteractions({
     trimDrag = { nodeId, startX: e.clientX, origMs, nextMs: origMs, badgeEl, handleEl: trim };
   }, true);
 
+  const activateBlueprintCardControl = (target, { restoreFocus = false } = {}) => {
+    const bpToggle = target.closest("[data-bp-toggle]");
+    if (bpToggle) {
+      const nid = bpToggle.dataset.bpToggle;
+      toggleBlueprintExpanded(nid);
+      if (restoreFocus) {
+        $(`[data-bp-toggle="${CSS.escape(nid)}"]`)?.focus({ preventScroll: true });
+      }
+      return true;
+    }
+    const bpRepPick = target.closest("[data-bp-rep-pick]");
+    if (bpRepPick) {
+      const nid = bpRepPick.dataset.bpRepPick;
+      const rep = Number(bpRepPick.dataset.bpRep || 1);
+      state.bpActiveRep = {
+        ...(state.bpActiveRep || {}),
+        [nid]: rep,
+      };
+      renderCanvas();
+      if (restoreFocus) {
+        $(`[data-bp-rep-pick="${CSS.escape(nid)}"][data-bp-rep="${rep}"]`)?.focus({ preventScroll: true });
+      }
+      return true;
+    }
+    const bpUpgrade = target.closest("[data-bp-upgrade]");
+    if (bpUpgrade) {
+      if (guardMatchingRunOverlayEdit("upgrade blueprint")) return true;
+      void openBlueprintDiffModal(bpUpgrade.dataset.bpUpgrade);
+      return true;
+    }
+    const bpStepFix = target.closest("[data-fix-bp-step]");
+    if (bpStepFix) {
+      if (guardMatchingRunOverlayEdit("modify blueprint step")) return true;
+      try {
+        const fx = JSON.parse(bpStepFix.dataset.fixBpStep || "{}");
+        if (fx?.kind) void applyFix(fx);
+      } catch { /* ignore */ }
+      return true;
+    }
+    return false;
+  };
+
+  const cycleEdgeBadge = (badgeBtn, { restoreFocus = false } = {}) => {
+    if (guardMatchingRunOverlayEdit("change edge condition")) return;
+    const edge = state.scenario.edges.find((x) => x.id === badgeBtn.dataset.edgeBadge);
+    if (!edge) return;
+    if (isNodeLockedById(edge.from) || isNodeLockedById(edge.to)) {
+      toast(LOCKED_TRACK_TOAST);
+      return;
+    }
+    snapshotHistory();
+    const order = ["always", "on_success", "on_failure"];
+    edge.condition = order[(order.indexOf(edge.condition || "always") + 1) % order.length];
+    state.selectedEdgeId = edge.id;
+    renderCanvas();
+    if (restoreFocus) {
+      $(`[data-edge-badge="${CSS.escape(edge.id)}"]`)?.focus({ preventScroll: true });
+    }
+    void validateCurrentScenario(true);
+    void refreshNextCompat();
+  };
+
   vp.addEventListener("click", event => {
+    if (event.detail === 0) {
+      const badgeBtn = event.target.closest("[data-edge-badge]");
+      if (badgeBtn) {
+        event.stopPropagation();
+        event.preventDefault();
+        cycleEdgeBadge(badgeBtn, { restoreFocus: true });
+        return;
+      }
+      if (activateBlueprintCardControl(event.target, { restoreFocus: true })) {
+        event.stopPropagation();
+        event.preventDefault();
+        return;
+      }
+    }
     const renameBtn = event.target.closest("[data-rename-group]");
     if (renameBtn) {
       event.stopPropagation();
@@ -809,6 +898,13 @@ export function bindBoardInteractions({
   });
 
   vp.addEventListener("keydown", (e) => {
+    const fixRow = e.target.closest("[data-fix-bp-step]");
+    if (fixRow && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) activateBlueprintCardControl(fixRow);
+      return;
+    }
     const input = e.target.closest(".ic-group-title-input[data-group-title-input]");
     if (!input) return;
     e.stopPropagation();
@@ -894,35 +990,7 @@ export function bindBoardInteractions({
       return;
     }
 
-    const bpToggle = e.target.closest("[data-bp-toggle]");
-    if (bpToggle) {
-      toggleBlueprintExpanded(bpToggle.dataset.bpToggle);
-      return;
-    }
-    const bpRepPick = e.target.closest("[data-bp-rep-pick]");
-    if (bpRepPick) {
-      state.bpActiveRep = {
-        ...(state.bpActiveRep || {}),
-        [bpRepPick.dataset.bpRepPick]: Number(bpRepPick.dataset.bpRep || 1),
-      };
-      renderCanvas();
-      return;
-    }
-    const bpUpgrade = e.target.closest("[data-bp-upgrade]");
-    if (bpUpgrade) {
-      if (guardMatchingRunOverlayEdit("upgrade blueprint")) return;
-      void openBlueprintDiffModal(bpUpgrade.dataset.bpUpgrade);
-      return;
-    }
-    const bpStepFix = e.target.closest("[data-fix-bp-step]");
-    if (bpStepFix) {
-      if (guardMatchingRunOverlayEdit("modify blueprint step")) return;
-      try {
-        const fx = JSON.parse(bpStepFix.dataset.fixBpStep || "{}");
-        if (fx?.kind) void applyFix(fx);
-      } catch { /* ignore */ }
-      return;
-    }
+    if (activateBlueprintCardControl(e.target)) return;
 
     const nodeEl = e.target.closest(".ic-node");
     if (nodeEl) {
@@ -977,15 +1045,7 @@ export function bindBoardInteractions({
 
     const badgeBtn = e.target.closest("[data-edge-badge]");
     if (badgeBtn) {
-      if (guardMatchingRunOverlayEdit("change edge condition")) return;
-      const edge = state.scenario.edges.find((x) => x.id === badgeBtn.dataset.edgeBadge);
-      if (edge) {
-        snapshotHistory();
-        const order = ["always", "on_success", "on_failure"];
-        edge.condition = order[(order.indexOf(edge.condition || "always") + 1) % order.length];
-        state.selectedEdgeId = edge.id;
-        renderCanvas();
-      }
+      cycleEdgeBadge(badgeBtn);
       return;
     }
 

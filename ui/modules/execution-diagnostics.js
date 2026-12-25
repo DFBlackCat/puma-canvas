@@ -76,6 +76,12 @@ export function createExecutionDiagnostics({
       const resp = await fetch(ev.url);
       if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const contentType = String(resp.headers?.get?.("content-type") || "").toLowerCase();
+      const isTextual = !contentType || contentType.startsWith("text/") || contentType.includes("json") || contentType.includes("xml") || contentType.includes("javascript") || contentType.includes("csv");
+      if (!isTextual) {
+        containerEl.innerHTML = `${headHtml}<div class="ic-muted">Binary file (${esc(contentType)}) cannot be previewed inline. Open full tab or download to inspect it.</div>`;
+        return;
+      }
       const txt = await resp.text();
       if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       const pre = document.createElement("pre");

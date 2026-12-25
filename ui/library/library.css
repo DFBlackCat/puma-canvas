@@ -1950,7 +1950,6 @@
   border-radius: var(--lib-radius-panel);
   border: 1px solid var(--lib-border);
   background: var(--lib-bg-surface);
-  overflow: hidden;
   box-shadow: none;
 }
 
@@ -1960,6 +1959,7 @@
   display: flex;
   align-items: center;
   overflow: hidden;
+  border-radius: var(--puma-radius-panel, 10px) var(--puma-radius-panel, 10px) 0 0;
   background: var(--puma-nav-bg, #1C4286);
   color: #FFFFFF;
 }
@@ -2050,6 +2050,7 @@
   flex-wrap: wrap;
   padding: 11px 18px;
   border-top: 1px solid var(--lib-border);
+  border-radius: 0 0 var(--puma-radius-panel, 10px) var(--puma-radius-panel, 10px);
   background: var(--lib-bg-elevated);
 }
 
@@ -2288,6 +2289,27 @@
   border-color: var(--lib-accent-border);
   background: var(--lib-accent-bg);
   color: var(--lib-accent);
+}
+
+.lib-error-banner {
+  max-width: 1180px;
+  margin: 0 auto 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lib-ctx-danger {
+  color: var(--lib-bad);
+}
+
+.lib-menu-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
 }
 
 .lib-inline-confirm {

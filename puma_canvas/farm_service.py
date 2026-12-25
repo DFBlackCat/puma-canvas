@@ -49,6 +49,7 @@ EPOCH_MINTING_EVENTS: frozenset[str] = frozenset({
 })
 
 PROTECTED_AVD_NAMES: frozenset[str] = frozenset({"Medium_Phone_API_35"})
+_PROTECTED_AVD_NAMES_FOLDED: frozenset[str] = frozenset(name.casefold() for name in PROTECTED_AVD_NAMES)
 _CAPABILITIES_REGISTER_CACHE: dict[str, Any] = {"mtime": None, "index": {}}
 
 APPIUM_PORT_START = 4723
@@ -721,6 +722,28 @@ def _normalize_packages(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _is_clearly_physical_serial(
+    serial: str,
+    *,
+    connection_type: str = "",
+    details: dict[str, Any] | None = None,
+) -> bool:
+    raw_serial = str(serial or "").strip()
+    if not raw_serial:
+        return False
+    low = raw_serial.casefold()
+    if low in wb.GENERIC_SERIALS or low.startswith(("emulator-", "virt-", "synthetic-", "sim-")):
+        return False
+    d = details if isinstance(details, dict) else {}
+    if d.get("is_synthetic") is True or str(d.get("device_origin") or "").strip().casefold() in {"synthetic", "virtual"}:
+        return False
+    if str(connection_type or "").strip().casefold() in {"emulator", "simulated fixture"}:
+        return False
+    if low.startswith(("127.0.0.1:", "localhost:", "[::1]:")):
+        return False
+    return True
+
+
 def _infer_environment_kind(raw: dict[str, Any]) -> str:
     classified = classify_device_origin(
         str(raw.get("serial") or ""),
@@ -770,6 +793,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "id": str(row["id"]),
         "friendly_name": str(row["friendly_name"] or ""),
         "environment_kind": env_kind,
+        "platform": str(profile.get("platform") or ("virtual" if env_kind == "virtual" else "android")),
         "serial": str(row["serial"] or ""),
         "manufacturer": manufacturer,
         "model": str(row["model"] or ""),
@@ -2092,7 +2116,26 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
     friendly_name = str(payload.get("friendly_name") or payload.get("alias") or payload.get("model") or dev_id).strip()
     if not friendly_name or len(friendly_name) > 100:
         raise ValueError("Enter a friendly name between 1 and 100 characters.")
+    raw_details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+    details = copy.deepcopy(raw_details)
+    serial_val = str(payload.get("serial") or "").strip()[:120]
+    conn_val = str(payload.get("connection_type") or payload.get("transport") or "").strip()[:60]
     env_kind = _infer_environment_kind(payload)
+    if (
+        str(payload.get("environment_kind") or "").strip().lower() == "virtual"
+        and _is_clearly_physical_serial(serial_val, connection_type=conn_val, details={**payload, **details})
+    ):
+        raise ValueError(
+            f"Device serial '{serial_val}' appears to be physical hardware and cannot be registered as virtual."
+        )
+    raw_platform = payload.get("platform")
+    if raw_platform is None and isinstance(details.get("profile"), dict):
+        raw_platform = details["profile"].get("platform")
+    if raw_platform not in (None, ""):
+        norm_platform = _normalize_profile_value("platform", raw_platform)
+        prof_obj = copy.deepcopy(details.get("profile")) if isinstance(details.get("profile"), dict) else {}
+        prof_obj["platform"] = norm_platform
+        details["profile"] = prof_obj
     availability = str(payload.get("availability") or "offline").strip().lower()
     if availability not in VALID_AVAILABILITIES:
         raise ValueError(f"Unsupported availability: {availability!r}.")
@@ -2106,7 +2149,6 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
     storage_free_mb = _safe_int(payload.get("storage_free_mb"), field="storage_free_mb", minimum=0)
     clock_offset_ms = _safe_int(payload.get("clock_offset_ms"), field="clock_offset_ms")
     packages = _normalize_packages(payload.get("packages"))
-    details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
     prep_profile_id = str(payload.get("prep_profile_id") or "").strip()
     ts = _iso_utc()
     last_seen_at = str(payload.get("last_seen_at") or (ts if availability == "ready" else "")).strip()
@@ -2170,10 +2212,14 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
 def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Update payload must be a JSON object.")
+    farm_domain.reject_secrets(payload)
     with wb.transaction() as db:
         ensure_schema(db)
         current = _row_to_device(_require_device_row(db, device_id))
         updates: dict[str, Any] = {}
+        effective_serial = str(payload.get("serial") if "serial" in payload else current["serial"]).strip()
+        effective_conn = str(payload.get("connection_type") if "connection_type" in payload else current["connection_type"]).strip()
+        effective_details = payload.get("details") if isinstance(payload.get("details"), dict) else current["details"]
         if "friendly_name" in payload or "alias" in payload:
             raw_name = payload.get("friendly_name") if "friendly_name" in payload else payload.get("alias")
             name = str(raw_name or "").strip()
@@ -2184,9 +2230,6 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             kind = str(payload.get("environment_kind") or "").strip().lower()
             if kind not in VALID_ENV_KINDS:
                 raise ValueError(f"Unsupported environment_kind: {kind!r}.")
-            effective_serial = str(payload.get("serial") if "serial" in payload else current["serial"]).strip()
-            effective_conn = str(payload.get("connection_type") if "connection_type" in payload else current["connection_type"]).strip()
-            effective_details = payload.get("details") if isinstance(payload.get("details"), dict) else current["details"]
             origin_check = classify_device_origin(
                 effective_serial,
                 transport=effective_conn,
@@ -2197,7 +2240,24 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(
                     f"Device '{effective_serial or device_id}' is classified as {origin_check} and cannot be marked physical."
                 )
+            if kind == "virtual" and _is_clearly_physical_serial(
+                effective_serial,
+                connection_type=effective_conn,
+                details={**current["details"], **effective_details},
+            ):
+                raise ValueError(
+                    f"Device serial '{effective_serial}' appears to be physical hardware and cannot be marked virtual."
+                )
             updates["environment_kind"] = kind
+        elif "serial" in payload and current["environment_kind"] == "virtual":
+            if _is_clearly_physical_serial(
+                effective_serial,
+                connection_type=effective_conn,
+                details={**current["details"], **effective_details},
+            ):
+                raise ValueError(
+                    f"Device serial '{effective_serial}' appears to be physical hardware and cannot be assigned to a virtual device."
+                )
         if "availability" in payload:
             avail = str(payload.get("availability") or "").strip().lower()
             if avail not in VALID_AVAILABILITIES:
@@ -2243,10 +2303,23 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             updates["notes"] = notes
         if "packages" in payload:
             updates["packages_json"] = _canonical_json(_normalize_packages(payload.get("packages")))
-        if "details" in payload:
-            if not isinstance(payload.get("details"), dict):
+        if "details" in payload or "platform" in payload:
+            if "details" in payload and not isinstance(payload.get("details"), dict):
                 raise ValueError("details must be a JSON object.")
-            merged = {**current["details"], **payload["details"]}
+            merged = copy.deepcopy(current["details"])
+            if "details" in payload:
+                merged.update(copy.deepcopy(payload["details"]))
+            if "platform" in payload and payload["platform"] not in (None, ""):
+                norm_plat = _normalize_profile_value("platform", payload["platform"])
+                prof_obj = copy.deepcopy(merged.get("profile")) if isinstance(merged.get("profile"), dict) else {}
+                prof_obj["platform"] = norm_plat
+                merged["profile"] = prof_obj
+            elif isinstance(payload.get("details"), dict) and isinstance(payload["details"].get("profile"), dict) and payload["details"]["profile"].get("platform") not in (None, ""):
+                norm_plat = _normalize_profile_value("platform", payload["details"]["profile"]["platform"])
+                prof_obj = copy.deepcopy(current["details"].get("profile")) if isinstance(current["details"].get("profile"), dict) else {}
+                prof_obj.update(copy.deepcopy(payload["details"]["profile"]))
+                prof_obj["platform"] = norm_plat
+                merged["profile"] = prof_obj
             updates["details_json"] = _canonical_json(merged)
         if "archived" in payload:
             arch = 1 if payload.get("archived") else 0
@@ -2724,6 +2797,120 @@ def _refresh_inventory_impl(
     seen_ids: set[str] = set()
     refreshed_count = 0
 
+    # Phase 1: brief snapshot read so slow ADB probes never hold a SQLite write lock.
+    with wb.transaction() as db:
+        ensure_schema(db)
+        existing_snapshot = {
+            str(r["id"]): _row_to_device(r)
+            for r in db.execute("SELECT * FROM farm_devices").fetchall()
+        }
+
+    # Phase 2: run all ADB probes unlocked.
+    helpers_patched = _probe_helpers_patched()
+    probe_results: dict[str, dict[str, Any]] = {}
+    for raw in discovered:
+        did = str(raw.get("id") or "").strip()
+        if not did:
+            continue
+        existing = existing_snapshot.get(did)
+        serial = str(raw.get("serial") or (existing["serial"] if existing else "")).strip()
+        state = str(raw.get("state") or "offline").strip().lower()
+        is_online = state == "device"
+        is_synthetic = bool(
+            raw.get("is_synthetic")
+            or str(raw.get("device_origin") or "").strip().lower() == "synthetic"
+            or str(raw.get("transport") or "").strip().casefold() == "simulated fixture"
+        )
+        existing_pkgs_by_name = {
+            str(p.get("package") or "").strip(): p
+            for p in (existing["packages"] if existing else [])
+            if str(p.get("package") or "").strip()
+        }
+        base_packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else copy.deepcopy(
+            existing["packages"] if existing else []
+        )
+        probed_battery: int | None = None
+        probed_charging: bool | None = None
+        probed_storage: int | None = None
+        probed_res = ""
+        probed_fp = ""
+        hw_probe: dict[str, Any] = {}
+        pkg_timestamps: dict[str, dict[str, str]] = {}
+        if adb_probed and is_online and serial and not is_synthetic:
+            if (not force) and (not helpers_patched) and _raw_fast_bundle_is_fresh(raw):
+                if raw.get("charging") is not None:
+                    probed_charging = bool(raw.get("charging"))
+                hw_probe = {
+                    k: raw[k]
+                    for k in (
+                        "hardware_serial",
+                        "architecture",
+                        "os_build",
+                        "security_patch",
+                        "bootloader_state",
+                        "carrier",
+                        "carrier_2",
+                        "ram_gb",
+                        "storage_total_gb",
+                        "storage_free_mb",
+                    )
+                    if raw.get(k) not in (None, "")
+                }
+                raw_storage = hw_probe.get("storage_free_mb")
+                if raw_storage is not None:
+                    probed_storage = int(raw_storage)
+                probed_res = str(raw.get("resolution") or "").strip()
+                probed_fp = str(raw.get("build_fingerprint") or "").strip()
+            else:
+                bundle = None if helpers_patched else _probe_device_fast_bundle(serial)
+                if bundle is not None:
+                    batt_probe = bundle.get("battery") or {"battery_pct": None, "charging": None}
+                    if batt_probe.get("battery_pct") is not None:
+                        probed_battery = batt_probe["battery_pct"]
+                    if batt_probe.get("charging") is not None:
+                        probed_charging = batt_probe["charging"]
+                    hw_probe = dict(bundle.get("hardware_profile") or {})
+                    ps = hw_probe.get("storage_free_mb")
+                    if ps is None:
+                        ps = bundle.get("storage_free_mb")
+                    if ps is not None:
+                        probed_storage = ps
+                    probed_res = str(bundle.get("resolution") or "").strip()
+                    if not raw.get("build_fingerprint"):
+                        probed_fp = str(bundle.get("build_fingerprint") or "").strip()
+                else:
+                    batt_probe = _probe_battery(serial)
+                    if batt_probe["battery_pct"] is not None:
+                        probed_battery = batt_probe["battery_pct"]
+                    if batt_probe["charging"] is not None:
+                        probed_charging = batt_probe["charging"]
+                    hw_probe = _probe_hardware_profile(serial) or {}
+                    ps = hw_probe.get("storage_free_mb")
+                    if ps is None:
+                        ps = _probe_storage_free_mb(serial)
+                    if ps is not None:
+                        probed_storage = ps
+                    probed_res = _probe_resolution(serial)
+                    if not raw.get("build_fingerprint"):
+                        probed_fp = _probe_build_fingerprint(serial)
+            # Avoid a duplicate full `dumpsys package` scan when packages already carry timestamps.
+            need_pkg_timestamps = refresh_package_timestamps or (
+                not _packages_have_timestamps(base_packages)
+                and not _packages_have_timestamps(list(existing_pkgs_by_name.values()))
+            )
+            if need_pkg_timestamps:
+                pkg_timestamps = _probe_package_timestamps(serial) or {}
+        probe_results[did] = {
+            "battery_pct": probed_battery,
+            "charging": probed_charging,
+            "storage_free_mb": probed_storage,
+            "resolution": probed_res,
+            "build_fingerprint": probed_fp,
+            "hw_probe": hw_probe,
+            "pkg_timestamps": pkg_timestamps,
+        }
+
+    # Phase 3: merge and commit inside a short write transaction against fresh rows.
     with wb.transaction() as db:
         ensure_schema(db)
         existing_rows = {
@@ -2775,83 +2962,21 @@ def _refresh_inventory_impl(
             base_packages = _normalize_packages(raw.get("packages")) if isinstance(raw.get("packages"), list) else copy.deepcopy(
                 existing["packages"] if existing else []
             )
-            helpers_patched = _probe_helpers_patched()
+            pr = probe_results.get(did) or {}
             charging_val = existing["charging"] if existing else None
             storage_free_mb = existing["storage_free_mb"] if existing else None
             resolution = existing["resolution"] if existing else ""
-            probed_fp = ""
-            hw_probe: dict[str, Any] = {}
-            pkg_timestamps: dict[str, dict[str, str]] = {}
-            if adb_probed and is_online and serial and not is_synthetic:
-                if (not force) and (not helpers_patched) and _raw_fast_bundle_is_fresh(raw):
-                    if raw.get("charging") is not None:
-                        charging_val = bool(raw.get("charging"))
-                    hw_probe = {
-                        k: raw[k]
-                        for k in (
-                            "hardware_serial",
-                            "architecture",
-                            "os_build",
-                            "security_patch",
-                            "bootloader_state",
-                            "carrier",
-                            "carrier_2",
-                            "ram_gb",
-                            "storage_total_gb",
-                            "storage_free_mb",
-                        )
-                        if raw.get(k) not in (None, "")
-                    }
-                    raw_storage = hw_probe.get("storage_free_mb")
-                    if raw_storage is not None and "storage_free_mb" not in manual_overrides:
-                        storage_free_mb = int(raw_storage)
-                    raw_res = str(raw.get("resolution") or "").strip()
-                    if raw_res:
-                        resolution = raw_res
-                    probed_fp = str(raw.get("build_fingerprint") or "").strip()
-                else:
-                    bundle = None if helpers_patched else _probe_device_fast_bundle(serial)
-                    if bundle is not None:
-                        batt_probe = bundle.get("battery") or {"battery_pct": None, "charging": None}
-                        if batt_probe.get("battery_pct") is not None:
-                            battery_pct = batt_probe["battery_pct"]
-                        if batt_probe.get("charging") is not None:
-                            charging_val = batt_probe["charging"]
-                        hw_probe = dict(bundle.get("hardware_profile") or {})
-                        probed_storage = hw_probe.get("storage_free_mb")
-                        if probed_storage is None:
-                            probed_storage = bundle.get("storage_free_mb")
-                        if probed_storage is not None and "storage_free_mb" not in manual_overrides:
-                            storage_free_mb = probed_storage
-                        probed_res = str(bundle.get("resolution") or "").strip()
-                        if probed_res:
-                            resolution = probed_res
-                        if not raw.get("build_fingerprint"):
-                            probed_fp = str(bundle.get("build_fingerprint") or "").strip()
-                    else:
-                        batt_probe = _probe_battery(serial)
-                        if batt_probe["battery_pct"] is not None:
-                            battery_pct = batt_probe["battery_pct"]
-                        if batt_probe["charging"] is not None:
-                            charging_val = batt_probe["charging"]
-                        hw_probe = _probe_hardware_profile(serial) or {}
-                        probed_storage = hw_probe.get("storage_free_mb")
-                        if probed_storage is None:
-                            probed_storage = _probe_storage_free_mb(serial)
-                        if probed_storage is not None and "storage_free_mb" not in manual_overrides:
-                            storage_free_mb = probed_storage
-                        probed_res = _probe_resolution(serial)
-                        if probed_res:
-                            resolution = probed_res
-                        if not raw.get("build_fingerprint"):
-                            probed_fp = _probe_build_fingerprint(serial)
-                # Avoid a duplicate full `dumpsys package` scan when packages already carry timestamps.
-                need_pkg_timestamps = refresh_package_timestamps or (
-                    not _packages_have_timestamps(base_packages)
-                    and not _packages_have_timestamps(list(existing_pkgs_by_name.values()))
-                )
-                if need_pkg_timestamps:
-                    pkg_timestamps = _probe_package_timestamps(serial) or {}
+            if pr.get("battery_pct") is not None:
+                battery_pct = pr["battery_pct"]
+            if pr.get("charging") is not None:
+                charging_val = pr["charging"]
+            hw_probe = dict(pr.get("hw_probe") or {})
+            if pr.get("storage_free_mb") is not None and "storage_free_mb" not in manual_overrides:
+                storage_free_mb = pr["storage_free_mb"]
+            if pr.get("resolution"):
+                resolution = str(pr["resolution"])
+            probed_fp = str(pr.get("build_fingerprint") or "")
+            pkg_timestamps = dict(pr.get("pkg_timestamps") or {})
 
             raw_offset = raw.get("manual_clock_offset_ms")
             if raw_offset is None:
@@ -3419,10 +3544,24 @@ def evaluate_prep_profile(device_id: str, profile_id: str = "") -> dict[str, Any
             "Messaging app detected." if found else "No lab messaging app detected in saved inventory.",
         )
 
+    op_state = str(device.get("operational_state") or "available").strip().lower()
+    if op_state != "available":
+        add_check(
+            "operational_state",
+            "Operational state",
+            True,
+            "fail",
+            "available",
+            op_state,
+            f"Device is currently in '{op_state}' state and cannot run sessions.",
+        )
+
     required_checks = [c for c in checks if c["required"]]
     all_required_pass = bool(required_checks) and all(c["status"] == "pass" for c in required_checks)
     if device["archived"]:
         overall = "archived"
+    elif op_state != "available":
+        overall = op_state
     elif avail == "offline":
         overall = "offline"
     elif all_required_pass:
@@ -3437,7 +3576,7 @@ def evaluate_prep_profile(device_id: str, profile_id: str = "") -> dict[str, Any
         "profile_name": profile["name"],
         "profile_description": profile["description"],
         "checked_at": _iso_utc(),
-        "ready": all_required_pass and not device["archived"],
+        "ready": all_required_pass and not device["archived"] and op_state == "available",
         "overall": overall,
         "checks": checks,
     }
@@ -5264,10 +5403,10 @@ def get_compatibility_readiness_issues(
 
 
 def _is_protected_device(device: dict[str, Any]) -> bool:
-    name = str(device.get("friendly_name") or "").strip()
+    name = str(device.get("friendly_name") or "").strip().casefold()
     details = device.get("details") if isinstance(device.get("details"), dict) else {}
-    avd_name = str(details.get("avd_name") or "").strip()
-    if name in PROTECTED_AVD_NAMES or avd_name in PROTECTED_AVD_NAMES:
+    avd_name = str(details.get("avd_name") or "").strip().casefold()
+    if name in _PROTECTED_AVD_NAMES_FOLDED or avd_name in _PROTECTED_AVD_NAMES_FOLDED:
         return True
     if details.get("protected") is True:
         return True
@@ -5324,6 +5463,15 @@ def install_local_apk(
     serial = str(device.get("serial") or "").strip()
     if not serial:
         raise ValueError("Device has no ADB serial configured.")
+    if not allow_physical and _is_clearly_physical_serial(
+        serial,
+        connection_type=str(device.get("connection_type") or ""),
+        details=device.get("details") if isinstance(device.get("details"), dict) else {},
+    ):
+        raise PermissionError(
+            f"Refusing APK installation on device '{device['friendly_name'] or device_id}' "
+            f"because serial '{serial}' appears to be physical hardware."
+        )
 
     args = ["-s", serial, "install"]
     if replace:

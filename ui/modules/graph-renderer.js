@@ -482,7 +482,7 @@ export function createGraphRenderer({
         const stepFix = expMatches.find((s) => s.fix)?.fix;
         const execInspectAttr = runMatch ? ` data-inspect-exec-node="${esc(runNodeId)}"` : "";
         const fixIdxAttr = !execInspectAttr && stepFix && (hasErr || stepOpBad)
-          ? ` data-fix-bp-step="${esc(JSON.stringify(stepFix))}"`
+          ? ` role="button" tabindex="0" data-fix-bp-step="${esc(JSON.stringify(stepFix))}"`
           : "";
         const tipParts = [
           ...stepIssues,
@@ -906,6 +906,7 @@ export function createGraphRenderer({
     }
     el.hidden = false;
     syncMinimapCollapsed(el);
+    if (_minimapCollapsed) return;
     const svg = $("#canvas-minimap-svg", el);
     if (!svg) return;
 
@@ -1018,6 +1019,9 @@ export function createGraphRenderer({
   let projectionSignature = "";
   let projectionChoice = null;
   let phoneDefaultUsed = false;
+  let _lastGroupLayerHtml = "";
+  let _lastEdgeLayerHtml = "";
+  let _lastEdgeBadgeLayerHtml = "";
 
   function syncBoardToolsForView(view) {
     const isStackView = view === "stack";
@@ -1618,7 +1622,10 @@ export function createGraphRenderer({
     const ids = [...new Set(projNodes.flatMap(projectionPhones))];
     const spectrumIds = orderedSpectrumDeviceIds(ids);
     const colorOfPhone = (id) => resolvePhoneColor(id, spectrumIds, "#64748b");
-    if (planProjection === "lanes" && ids.length < 2) planProjection = "";
+    if (planProjection === "lanes" && ids.length < 2) {
+      planProjection = "";
+      projectionChoice = "";
+    }
     if (ids.length >= 2 && projectionChoice === null && !phoneDefaultUsed &&
         !state.activeRun && !state.activeConfigNodeId) {
       planProjection = "lanes";
@@ -1995,6 +2002,12 @@ export function createGraphRenderer({
     $("#fit-btn").disabled = !state.scenario.nodes.length;
     $("#clear-btn").setAttribute("aria-disabled", String(!state.scenario.nodes.length));
     $("#edit-selected-node").disabled = state.selectedNodes.size !== 1;
+    const undoBtn = $("#undo-btn");
+    if (undoBtn) undoBtn.disabled = !(state.undoStack?.length > 0);
+    const redoBtn = $("#redo-btn");
+    if (redoBtn) redoBtn.disabled = !(state.redoStack?.length > 0);
+    const dupBtn = $("#dup-btn");
+    if (dupBtn) dupBtn.disabled = !(state.selectedNodes?.size > 0);
     $("#scenario-name").value = state.scenario.name;
     const roles = new Set(state.scenario.nodes.flatMap(projectionPhones)).size;
     const boxes = state.scenario.nodes;
@@ -2416,7 +2429,11 @@ export function createGraphRenderer({
       return `<div class="ic-group-box" data-group-id="${esc(g.id)}" style="left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px">` +
         `<span class="ic-group-label">${headerHtml}</span></div>`;
     }).join("");
-    grpLayer.innerHTML = swimlanesHtml + groupsHtml;
+    const nextGroupHtml = swimlanesHtml + groupsHtml;
+    if (nextGroupHtml !== _lastGroupLayerHtml || (nextGroupHtml && !grpLayer.childNodes.length)) {
+      grpLayer.innerHTML = nextGroupHtml;
+      _lastGroupLayerHtml = nextGroupHtml;
+    }
 
     renderEdges(rects);
     renderMinimap(rects, swimlanes, minimapFailedIds, minimapPassedIds);
@@ -2609,11 +2626,15 @@ export function createGraphRenderer({
         wireSvg = `<path class="ic-edge-wire" d="${orthogonalWirePath(x1, y1, wireTemp.toX + 4000, wireTemp.toY + 4000)}"></path>`;
       }
     }
-    svg.innerHTML = defs + paths + wireSvg;
+    const nextEdgeHtml = defs + paths + wireSvg;
+    if (nextEdgeHtml !== _lastEdgeLayerHtml || (nextEdgeHtml && !svg.childNodes.length)) {
+      svg.innerHTML = nextEdgeHtml;
+      _lastEdgeLayerHtml = nextEdgeHtml;
+    }
 
     const badgeLayer = $("#edge-badge-layer");
     if (badgeLayer) {
-      badgeLayer.innerHTML = state.scenario.edges.map((e) => {
+      const nextBadgeHtml = state.scenario.edges.map((e) => {
         const a = rects[e.from];
         const b = rects[e.to];
         if (!a || !b) return "";
@@ -2624,9 +2645,10 @@ export function createGraphRenderer({
         const my = mid.my;
         let htmlOut = "";
         if (hasCondBadge) {
+          const condLabel = ({ always: "Always", on_success: "If returned", on_failure: "If failed" })[e.condition || "always"] || String(e.condition);
           htmlOut += `<button type="button" class="ic-edge-badge" data-edge-badge="${esc(e.id)}" ` +
-            `style="left:${mx}px;top:${my}px" title="Click to cycle condition (${esc(e.condition || "always")})">` +
-            `${esc(({on_success: "If returned", on_failure: "If failed"})[e.condition] || "Always")}</button>`;
+            `style="left:${mx}px;top:${my}px" title="${esc(`Click or press Enter to cycle condition (${condLabel})`)}">` +
+            `${esc(condLabel)}</button>`;
         }
         const ev = edgeEval.get(e.id);
         if (ev?.execMarkerKind === "tick") {
@@ -2642,6 +2664,10 @@ export function createGraphRenderer({
         }
         return htmlOut;
       }).join("");
+      if (nextBadgeHtml !== _lastEdgeBadgeLayerHtml || (nextBadgeHtml && !badgeLayer.childNodes.length)) {
+        badgeLayer.innerHTML = nextBadgeHtml;
+        _lastEdgeBadgeLayerHtml = nextBadgeHtml;
+      }
     }
   }
 

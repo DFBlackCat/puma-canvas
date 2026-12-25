@@ -1049,7 +1049,8 @@
 .fm-cap-matrix-wrap {
   border: 1px solid var(--fm-border);
   border-radius: var(--fm-radius-card);
-  overflow: hidden;
+  overflow-x: auto;
+  padding: 2px;
   background: var(--fm-bg-surface);
 }
 
@@ -1653,7 +1654,8 @@
   background: var(--fm-bg-surface);
   border: 1px solid var(--fm-border);
   border-radius: var(--fm-radius-panel);
-  overflow: hidden;
+  overflow-x: auto;
+  padding: 2px;
 }
 
 .fm-table-scroll {
@@ -2189,7 +2191,9 @@
 }
 
 .fm-pill.is-muted {
-  opacity: 0.72;
+  border-color: var(--fm-border-strong);
+  background: var(--puma-bg-subtle, var(--fm-bg-subtle));
+  color: var(--puma-text-secondary, var(--fm-text-secondary));
 }
 
 /* ---- Typography Helpers ---- */
@@ -2630,7 +2634,7 @@
 
 /* ---- Modals (Wada 179 Scrim & Elevation) ---- */
 .fm-modal-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 60;
   display: flex;

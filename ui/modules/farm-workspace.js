@@ -41,7 +41,11 @@ const DRILL_SECTIONS = [
   { id: "provision", label: "Provision & reset" },
 ];
 
-const PROTECTED_AVDS = new Set(["Medium_Phone_API_35"]);
+const PROTECTED_AVDS = new Set(["medium_phone_api_35"]);
+
+function isProtectedAvdName(name) {
+  return Boolean(name && PROTECTED_AVDS.has(String(name).trim().toLowerCase()));
+}
 
 const FALLBACK_TIMEZONES = [
   { id: "Europe/London", label: "Europe/London (UK — GMT/BST)" },
@@ -265,9 +269,9 @@ function deviceSvgSrc(dev) {
 function isProtectedAvd(devOrAvd) {
   if (!devOrAvd || typeof devOrAvd !== "object") return false;
   return Boolean(
-    PROTECTED_AVDS.has(devOrAvd.name) ||
-    PROTECTED_AVDS.has(devOrAvd.friendly_name) ||
-    PROTECTED_AVDS.has(devOrAvd.details?.avd_name) ||
+    isProtectedAvdName(devOrAvd.name) ||
+    isProtectedAvdName(devOrAvd.friendly_name) ||
+    isProtectedAvdName(devOrAvd.details?.avd_name) ||
     devOrAvd.protected ||
     devOrAvd.details?.protected,
   );
@@ -857,6 +861,7 @@ export function createFarmWorkspace({
     showArchived: false,
     search: "",
     registerOpen: false,
+    registerSubmitting: false,
     registerDiscovering: false,
     registerDiscovery: null,
     registerDiscoveryError: "",
@@ -864,6 +869,7 @@ export function createFarmWorkspace({
     // Operational state & guided reset readiness
     opStateBusy: false,
     opReasonByDevice: {},
+    resetSubmitting: false,
     resetReadiness: { loading: false, deviceId: "", data: null, error: "" },
 
     // Device detail data
@@ -876,6 +882,7 @@ export function createFarmWorkspace({
     appSortKey: "name",
     appSortDir: "asc",
     accounts: [],
+    prevAccountStatusByKey: {},
     showArchivedAccounts: false,
     accountCustomApp: false,
     editingAccountId: "",
@@ -1670,6 +1677,7 @@ export function createFarmWorkspace({
     const localeVal = String(prefill?.locale || "en-GB").trim() || "en-GB";
     const envKindRaw = String(prefill?.environment_kind || "").toLowerCase();
     const envKind = envKindRaw === "virtual" ? "virtual" : "physical";
+    const platVal = resolvePlatform(prefill) === "ios" ? "ios" : "android";
     const isSyntheticEnv = isPrefilled && envKindRaw === "synthetic";
     const existingId = isPrefilled ? String(prefill?.id || "").trim() : "";
     const friendlyVal = isPrefilled ? String(prefill?.friendly_name || "") : "";
@@ -1685,8 +1693,8 @@ export function createFarmWorkspace({
     return `
       ${existingId ? `<input type="hidden" name="existing_device_id" value="${esc(existingId)}">` : ""}
       <div class="fm-form-grid-3">
-        <label class="fm-field"><span>${isPrefilled ? "Friendly name" : "Device name"}${isPrefilled ? optionalTag : ""}</span>
-          <input name="friendly_name" class="fm-input"${isPrefilled ? "" : " required"} maxlength="100" value="${esc(friendlyVal)}" placeholder="${esc(suggestedName)}">
+        <label class="fm-field"><span>${isPrefilled ? "Friendly name" : "Device name"}${optionalTag}</span>
+          <input name="friendly_name" class="fm-input" maxlength="100" value="${esc(friendlyVal)}" placeholder="${esc(suggestedName)}">
         </label>
         <label class="fm-field">Device type
           ${isSyntheticEnv
@@ -1698,8 +1706,8 @@ export function createFarmWorkspace({
         </label>
         <label class="fm-field">Platform
           <select name="platform" class="fm-select">
-            <option value="android" selected>Android</option>
-            <option value="ios">iOS</option>
+            <option value="android"${platVal !== "ios" ? " selected" : ""}>Android</option>
+            <option value="ios"${platVal === "ios" ? " selected" : ""}>iOS</option>
           </select>
         </label>
         <label class="fm-field"><span>Hardware serial / endpoint${optionalTag}</span>
@@ -1736,7 +1744,7 @@ export function createFarmWorkspace({
       <div class="fm-form-actions">
         ${isPrefilled ? `<button type="button" class="fm-btn" data-fm-clear-discovered>Clear selection</button>` : ""}
         <button type="button" class="fm-btn" data-fm-close-register>Cancel</button>
-        <button type="submit" class="fm-btn fm-btn-primary">${existingId ? "Save phone details" : "Save device"}</button>
+        <button type="submit" class="fm-btn fm-btn-primary"${fState.registerSubmitting ? " disabled" : ""}>${fState.registerSubmitting ? "Saving…" : (existingId ? "Save phone details" : "Save device")}</button>
       </div>`;
   }
 
@@ -1855,7 +1863,7 @@ export function createFarmWorkspace({
     const eligibleAvds = selectedDevices
       .filter((d) => {
         const avdName = d.details?.avd_name || d.avd_name || "";
-        return avdName && !isProtectedAvd(d) && !PROTECTED_AVDS.has(avdName)
+        return avdName && !isProtectedAvd(d) && !isProtectedAvdName(avdName)
           && (d.availability === "ready" || d.availability === "running" || d.availability === "busy" || d.running || fState.avds.some((a) => (typeof a === "string" ? a : a.name) === avdName && (a.running || a.state === "running")));
       })
       .map((d) => String(d.details?.avd_name || d.avd_name));
@@ -2412,7 +2420,7 @@ export function createFarmWorkspace({
         const isChecked = fState.selectedDeviceIds.has(d.id);
         const isActive = Boolean(selectedDev && d.id === selectedDev.id);
         return `
-          <div class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}${isActive || isChecked ? " is-selected" : ""}" data-fm-select-bench="${esc(d.id)}" data-fm-dbl-open="${esc(d.id)}" role="group" aria-label="${esc(d.friendly_name || d.model || d.id)}">
+          <div class="fm-device-card${d.archived ? " is-archived" : ""}${opCardCls}${isActive || isChecked ? " is-selected" : ""}" data-fm-select-bench="${esc(d.id)}" data-fm-dbl-open="${esc(d.id)}" role="group" tabindex="0" aria-label="${esc(d.friendly_name || d.model || d.id)}">
             <div class="fm-card-top-media">
               <div class="fm-svg-frame">
                 <img class="fm-device-svg" src="${esc(deviceSvgSrc(d))}" alt="" loading="lazy" data-fm-svg-fallback="1">
@@ -2454,7 +2462,7 @@ export function createFarmWorkspace({
       const isChecked = fState.selectedDeviceIds.has(d.id);
       const isActive = Boolean(selectedDev && d.id === selectedDev.id);
       return `
-        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}${isActive || isChecked ? " is-selected" : ""}" data-fm-select-bench="${esc(d.id)}" data-fm-dbl-open="${esc(d.id)}">
+        <tr class="fm-device-row${d.archived ? " is-archived" : ""}${opRowCls}${isActive || isChecked ? " is-selected" : ""}" data-fm-select-bench="${esc(d.id)}" data-fm-dbl-open="${esc(d.id)}" tabindex="0">
           <td class="fm-check-col" data-fm-stop-prop>
             <input type="checkbox" data-fm-select-device="${esc(d.id)}" aria-label="Select ${esc(d.friendly_name || d.model || d.id)}"${isChecked ? " checked" : ""}>
           </td>
@@ -2924,6 +2932,7 @@ export function createFarmWorkspace({
 
     return `
       <form id="fm-account-form" class="fm-card" autocomplete="off">
+        ${editing?.id ? `<input type="hidden" name="id" value="${esc(editing.id)}">` : ""}
         <div class="fm-card-head">
           <h3>${editing ? "Edit app account" : "Add app account"}</h3>
           <div class="fm-inline-row">
@@ -3622,7 +3631,7 @@ export function createFarmWorkspace({
     const avdCards = fState.avds.length
       ? fState.avds.map((avd, idx) => {
           const name = typeof avd === "string" ? avd : String(avd.name || "");
-          const isProtected = isProtectedAvd(avd) || PROTECTED_AVDS.has(name);
+          const isProtected = isProtectedAvd(avd) || isProtectedAvdName(name);
           const running = Boolean(avd?.running || avd?.state === "running");
           const cpVal = fState.avdSnapInputs[name] || "";
           const cps = Array.isArray(fState.avdSnapshots[name]) ? fState.avdSnapshots[name] : null;
@@ -3656,12 +3665,12 @@ export function createFarmWorkspace({
               </div>
               <div class="fm-inline-row">
                 <input type="text" class="fm-input" style="flex:1 1 120px;height:25px;" data-fm-avd-snap-input="${esc(name)}" value="${esc(cpVal)}" placeholder="VM checkpoint name">
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Save checkpoint</button>
-                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected ? ` disabled aria-describedby="${reasonId}"` : ""}>Restore checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-save="${esc(name)}"${isProtected || !running ? ` disabled aria-describedby="${reasonId}"` : ""}>Save checkpoint</button>
+                <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-restore="${esc(name)}"${isProtected || !running ? ` disabled aria-describedby="${reasonId}"` : ""}>Restore checkpoint</button>
                 <button type="button" class="fm-btn fm-btn-xs" data-fm-avd-snap-list="${esc(name)}">List</button>
               </div>
               <span id="${reasonId}" class="fm-muted" style="font-size:11px;">${esc(disabledReason)}</span>
-              ${cps ? `<div class="fm-muted" style="font-size:11.5px;">VM checkpoints: ${cps.length ? esc(cps.map((x) => (typeof x === "string" ? x : x.name)).join(", ")) : "None saved"}</div>` : ""}
+              ${cps ? `<div class="fm-muted" style="font-size:11.5px;">VM checkpoints: ${cps.length ? esc(cps.map((x) => (typeof x === "string" ? x : (x?.tag || x?.name || x?.id || ""))).filter(Boolean).join(", ")) : "None saved"}</div>` : ""}
             </article>`;
         }).join("")
       : `<div class="fm-card fm-empty">${esc(fState.avdMessage || "No virtual phones found.")}</div>`;
@@ -3921,7 +3930,7 @@ export function createFarmWorkspace({
             </div>
             <div class="fm-modal-foot">
               <button type="button" class="fm-btn" data-fm-close-modal>Cancel</button>
-              <button type="submit" class="fm-btn fm-btn-primary"${canConfirm ? "" : " disabled"}>Advance to Generation ${esc(gen + 1)}</button>
+              <button type="submit" class="fm-btn fm-btn-primary"${canConfirm && !fState.resetSubmitting ? "" : " disabled"}>${fState.resetSubmitting ? "Advancing…" : `Advance to Generation ${esc(gen + 1)}`}</button>
             </div>
           </form>
         </div>`;
@@ -4163,6 +4172,7 @@ export function createFarmWorkspace({
   function closeRegister({ restoreFocus = true } = {}) {
     if (!fState.registerOpen && !fState.registerDiscovery && !fState.registerDiscoveryError) return;
     fState.registerOpen = false;
+    fState.registerSubmitting = false;
     fState.registerDiscovery = null;
     fState.registerDiscoveryError = "";
     render();
@@ -4187,6 +4197,7 @@ export function createFarmWorkspace({
 
   function closeModal() {
     fState.modal = null;
+    fState.resetSubmitting = false;
     fState.resetReadiness = { loading: false, deviceId: "", data: null, error: "" };
     render();
     const prev = modalReturnFocus;
@@ -4259,6 +4270,29 @@ export function createFarmWorkspace({
         }
       });
     }
+
+    mount.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+      const target = e.target;
+      if (!target || typeof target.matches !== "function") return;
+      if (!target.matches(".fm-device-card[data-fm-select-bench], .fm-device-row[data-fm-select-bench]")) return;
+      const did = target.dataset?.fmSelectBench;
+      if (!did) return;
+      e.preventDefault();
+      if (e.key === "Enter") {
+        openDrillIn(did, "overview");
+        return;
+      }
+      fState.selectedDeviceId = did;
+      fState.triageEditingAlias = false;
+      render();
+      const selDev = fState.devices.find((d) => d.id === did);
+      if (selDev) void prefetchTriageDeviceData(selDev);
+      requestAnimationFrame(() => {
+        const selector = CSS.escape ? `[data-fm-select-bench="${CSS.escape(did)}"]` : `[data-fm-select-bench="${did}"]`;
+        mount.querySelector(selector)?.focus?.();
+      });
+    });
 
     mount.addEventListener("input", (e) => {
       if (e.target.id === "fm-search") {
@@ -4403,8 +4437,12 @@ export function createFarmWorkspace({
       }
 
       if (form.id === "fm-register-form") {
+        if (fState.registerSubmitting) return;
         const fd = new FormData(form);
+        const submitBtn = form.querySelector('button[type="submit"]');
         const existingId = String(fd.get("existing_device_id") || "").trim();
+        fState.registerSubmitting = true;
+        if (submitBtn) submitBtn.disabled = true;
         if (existingId) {
           const updatePayload = {
             serial: String(fd.get("serial") || "").trim(),
@@ -4420,11 +4458,20 @@ export function createFarmWorkspace({
           if (fd.has("environment_kind")) {
             updatePayload.environment_kind = String(fd.get("environment_kind") || "physical");
           }
+          if (fd.has("platform")) {
+            updatePayload.platform = String(fd.get("platform") || "android");
+          }
           if (fd.has("availability")) {
             updatePayload.availability = String(fd.get("availability") || "offline");
           }
           try {
             const saved = await api(`farm/devices/${encodeURIComponent(existingId)}/update`, updatePayload);
+            if (updatePayload.platform) {
+              await api(`farm/devices/${encodeURIComponent(existingId)}/profile`, { platform: updatePayload.platform }).catch((err) => {
+                if (err.status === 404 || err.status === 501) return null;
+                throw err;
+              });
+            }
             fState.registerOpen = false;
             fState.registerDiscovery = null;
             fState.registerDiscoveryError = "";
@@ -4433,6 +4480,9 @@ export function createFarmWorkspace({
             if (saved?.id) openDrillIn(saved.id, "overview");
           } catch (err) {
             toast?.(err.message || "Could not update device.", true);
+          } finally {
+            fState.registerSubmitting = false;
+            if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
           }
           return;
         }
@@ -4459,6 +4509,9 @@ export function createFarmWorkspace({
           if (created?.id) openDrillIn(created.id, "overview");
         } catch (err) {
           toast?.(err.message || "Could not register device.", true);
+        } finally {
+          fState.registerSubmitting = false;
+          if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
         }
         return;
       }
@@ -4496,8 +4549,9 @@ export function createFarmWorkspace({
         const devicePatch = { model: modelVal };
         if (endpointVal && looksLikeWirelessEndpoint(endpointVal)) devicePatch.serial = endpointVal;
         try {
-          fState.modal = null;
           await saveProfileFields(dev, profilePatch, devicePatch, "Phone information saved.");
+          fState.modal = null;
+          render();
         } catch (err) {
           toast?.(err.message || "Could not save phone information.", true);
         }
@@ -4510,26 +4564,33 @@ export function createFarmWorkspace({
         const fd = new FormData(form);
         const addedRaw = String(fd.get("primary_account_added_at") || "").trim();
         const plat = String(fd.get("platform") || "android");
-        const profilePatch = {
-          platform: plat,
-          os_version: String(fd.get("os_version") || "").trim(),
-          os_build: String(fd.get("os_build") || "").trim(),
-          security_patch: String(fd.get("security_patch") || "").trim(),
-          screen_lock_type: String(fd.get("screen_lock_type") || "").trim(),
-          vault_reference: String(fd.get("vault_reference") || "").trim(),
-          primary_account_type: plat === "ios" ? "apple" : "google",
-          primary_account_email: String(fd.get("primary_account_email") || "").trim(),
-          primary_account_display_name: String(fd.get("primary_account_display_name") || "").trim(),
-          primary_account_added_at: addedRaw ? new Date(addedRaw).toISOString() : "",
-        };
-        const devicePatch = {
-          locale: String(fd.get("locale") || "").trim(),
-          timezone: String(fd.get("timezone") || "Europe/London").trim(),
-          notes: String(fd.get("notes") || "").trim(),
-        };
         try {
-          fState.modal = null;
+          let addedAtIso = "";
+          if (addedRaw) {
+            const addedDate = new Date(addedRaw);
+            if (Number.isNaN(addedDate.getTime())) throw new Error("Enter a valid account added date and time.");
+            addedAtIso = addedDate.toISOString();
+          }
+          const profilePatch = {
+            platform: plat,
+            os_version: String(fd.get("os_version") || "").trim(),
+            os_build: String(fd.get("os_build") || "").trim(),
+            security_patch: String(fd.get("security_patch") || "").trim(),
+            screen_lock_type: String(fd.get("screen_lock_type") || "").trim(),
+            vault_reference: String(fd.get("vault_reference") || "").trim(),
+            primary_account_type: plat === "ios" ? "apple" : "google",
+            primary_account_email: String(fd.get("primary_account_email") || "").trim(),
+            primary_account_display_name: String(fd.get("primary_account_display_name") || "").trim(),
+            primary_account_added_at: addedAtIso,
+          };
+          const devicePatch = {
+            locale: String(fd.get("locale") || "").trim(),
+            timezone: String(fd.get("timezone") || "Europe/London").trim(),
+            notes: String(fd.get("notes") || "").trim(),
+          };
           await saveProfileFields(dev, profilePatch, devicePatch, "OS and account details saved.");
+          fState.modal = null;
+          render();
         } catch (err) {
           toast?.(err.message || "Could not save OS details.", true);
         }
@@ -4542,15 +4603,21 @@ export function createFarmWorkspace({
         if (!dev || !app) return;
         const fd = new FormData(form);
         const manualRaw = String(fd.get("manual_install_at") || "").trim();
-        const payload = {
-          package: app.package_name || app.app_id,
-          manual_install_at: manualRaw ? new Date(manualRaw).toISOString() : "",
-          account_username: String(fd.get("account_username") || "").trim(),
-          account_display_name: String(fd.get("account_display_name") || "").trim(),
-          account_email: String(fd.get("account_email") || "").trim(),
-          notes: String(fd.get("notes") || "").trim(),
-        };
         try {
+          let manualIso = "";
+          if (manualRaw) {
+            const manualDate = new Date(manualRaw);
+            if (Number.isNaN(manualDate.getTime())) throw new Error("Enter a valid install date and time.");
+            manualIso = manualDate.toISOString();
+          }
+          const payload = {
+            package: app.package_name || app.app_id,
+            manual_install_at: manualIso,
+            account_username: String(fd.get("account_username") || "").trim(),
+            account_display_name: String(fd.get("account_display_name") || "").trim(),
+            account_email: String(fd.get("account_email") || "").trim(),
+            notes: String(fd.get("notes") || "").trim(),
+          };
           await api(`farm/devices/${encodeURIComponent(dev.id)}/packages/metadata`, payload);
           fState.modal = null;
           toast?.("App metadata saved.");
@@ -4562,6 +4629,7 @@ export function createFarmWorkspace({
       }
 
       if (form.id === "fm-modal-reset-form") {
+        if (fState.resetSubmitting) return;
         const dev = currentDevice();
         if (!dev) return;
         const rr = fState.resetReadiness;
@@ -4573,6 +4641,9 @@ export function createFarmWorkspace({
         const fd = new FormData(form);
         const notes = String(fd.get("notes") || "").trim();
         const clearAccounts = fd.get("clear_accounts") === "on";
+        const submitBtn = form.querySelector('button[type="submit"]');
+        fState.resetSubmitting = true;
+        if (submitBtn) submitBtn.disabled = true;
         try {
           const resp = await api(`farm/devices/${encodeURIComponent(dev.id)}/reset-generation`, {
             clear_accounts: clearAccounts,
@@ -4586,6 +4657,9 @@ export function createFarmWorkspace({
           await loadCore({ force: true });
         } catch (err) {
           toast?.(err.message || "Could not start fresh generation.", true);
+        } finally {
+          fState.resetSubmitting = false;
+          if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
         }
         return;
       }
@@ -4646,18 +4720,29 @@ export function createFarmWorkspace({
         const username = String(fd.get("username") || "").trim();
         const displayName = String(fd.get("display_name") || "").trim();
         const addedRaw = String(fd.get("added_at") || "").trim();
-        const payload = {
-          app_id: appId,
-          app_name: appName,
-          account_alias: displayName || username || appName,
-          username,
-          display_name: displayName,
-          email: String(fd.get("email") || "").trim(),
-          added_at: addedRaw ? new Date(addedRaw).toISOString() : "",
-          status: String(fd.get("status") || "unprepared"),
-          notes: String(fd.get("notes") || "").trim(),
-        };
+        const editingAcc = fState.editingAccountId
+          ? fState.accounts.find((a) => String(a.id || `${a.app_id}::${a.account_alias}`) === fState.editingAccountId) || null
+          : null;
+        const editId = String(fd.get("id") || editingAcc?.id || "").trim();
         try {
+          let addedAtIso = "";
+          if (addedRaw) {
+            const addedDate = new Date(addedRaw);
+            if (Number.isNaN(addedDate.getTime())) throw new Error("Enter a valid added date and time.");
+            addedAtIso = addedDate.toISOString();
+          }
+          const payload = {
+            app_id: appId,
+            app_name: appName,
+            account_alias: displayName || username || appName,
+            username,
+            display_name: displayName,
+            email: String(fd.get("email") || "").trim(),
+            added_at: addedAtIso,
+            status: String(fd.get("status") || "unprepared"),
+            notes: String(fd.get("notes") || "").trim(),
+          };
+          if (editId) payload.id = editId;
           await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`, payload);
           fState.editingAccountId = "";
           fState.accountCustomApp = false;
@@ -5240,14 +5325,26 @@ export function createFarmWorkspace({
           const key = btn.dataset.fmToggleAccountArchive;
           const acc = fState.accounts.find((a) => String(a.id || `${a.app_id}::${a.account_alias}`) === key);
           if (!dev || !acc) return;
-          const nextStatus = String(acc.status || "").toLowerCase() === "archived" ? "ready" : "archived";
+          const curStatus = String(acc.status || "").trim().toLowerCase();
+          const isArchived = curStatus === "archived";
+          const storedPrev = String(acc.previous_status || fState.prevAccountStatusByKey[key] || "").trim().toLowerCase();
+          const restoredStatus = (storedPrev && storedPrev !== "archived") ? storedPrev : "unprepared";
+          const nextStatus = isArchived ? restoredStatus : "archived";
+          const nextPayload = {
+            ...acc,
+            app_id: acc.app_id,
+            account_alias: acc.account_alias || acc.display_name || acc.username || acc.app_id,
+            status: nextStatus,
+          };
+          if (acc.id) nextPayload.id = acc.id;
+          if (!isArchived) {
+            const prior = (curStatus && curStatus !== "archived") ? curStatus : "unprepared";
+            fState.prevAccountStatusByKey[key] = prior;
+            nextPayload.previous_status = prior;
+          }
           try {
-            await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`, {
-              ...acc,
-              app_id: acc.app_id,
-              account_alias: acc.account_alias || acc.display_name || acc.username || acc.app_id,
-              status: nextStatus,
-            });
+            await api(`farm/devices/${encodeURIComponent(dev.id)}/accounts`, nextPayload);
+            if (isArchived) delete fState.prevAccountStatusByKey[key];
             toast?.(nextStatus === "archived" ? "Account archived." : "Account restored.");
             await loadDeviceAccounts(dev.id);
             render();
@@ -5638,6 +5735,16 @@ export function createFarmWorkspace({
     if (opts.deviceId) {
       fState.selectedDeviceId = opts.deviceId;
       fState.drillDeviceId = opts.deviceId;
+      fState.deviceProfile = null;
+      fState.profileReport = fState.profileReportsByDevice[opts.deviceId] || null;
+      fState.appsReport = fState.appsByDevice[opts.deviceId] || null;
+      fState.accounts = [];
+      fState.history = fState.historyByDevice[opts.deviceId] || [];
+      fState.snapshots = [];
+      fState.envTransitions = [];
+      fState.apkInstallOpen = false;
+      fState.editingAccountId = "";
+      fState.accountCustomApp = false;
       if (!opts.tab && !opts.view) fState.surface = "devices";
     }
     if (opts.tab || opts.view) {
@@ -5705,6 +5812,8 @@ export function createFarmWorkspace({
     fState.opened = false;
     fState.modal = null;
     fState.registerOpen = false;
+    fState.registerSubmitting = false;
+    fState.resetSubmitting = false;
     fState.registerDiscovery = null;
     fState.registerDiscoveryError = "";
     fState.triageEditingAlias = false;

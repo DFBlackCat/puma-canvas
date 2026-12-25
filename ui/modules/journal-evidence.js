@@ -581,8 +581,6 @@ export function createEvidenceViewer(deps = {}) {
   let lastSavedFlash = "";
   let docKeyHandlerBound = false;
 
-  const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
-
   function isImagePath(raw) {
     const clean = String(raw || "").trim().split(/[?#]/)[0];
     return Boolean(clean && IMAGE_EXT_RE.test(clean));

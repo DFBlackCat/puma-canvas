@@ -135,9 +135,13 @@ class FarmDeviceProvider(dp.DeviceProvider):
                 }
                 continue
 
+            op_state = str(resolved.get("operational_state") or "available").strip().lower()
             overall_state = str(report.get("overall") or "needs_prep")
-            is_ready = bool(report.get("ready"))
-            if overall_state in {"offline", "archived"}:
+            is_ready = bool(report.get("ready")) and op_state == "available"
+            if op_state != "available":
+                overall_state = op_state
+                blockers.append(f"Device '{did}' is in '{op_state}' operational state.")
+            if overall_state in {"offline", "archived", "quarantined", "maintenance"}:
                 any_blocked = True
             elif not is_ready:
                 any_needs_prep = True

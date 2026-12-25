@@ -141,8 +141,18 @@ if ($CanvasArchive) {
     Expand-Archive -LiteralPath $CanvasArchive -DestinationPath $canvas
 } else {
     New-Item -ItemType Directory -Path $canvas | Out-Null
+    $excludedCopyNames = @(
+        '.git', '.github', 'tests', '__pycache__',
+        'local-data', 'native-data', 'demo-data', 'research_prototypes',
+        '.venv', 'venv', 'node_modules',
+        '.pytest_cache', '.mypy_cache', '.ruff_cache',
+        'scratch', 'tmp', 'temp'
+    )
     Get-ChildItem -LiteralPath $CanvasDir -Force | Where-Object {
-        $_.Name -notin @('.git', '.github', '__pycache__', 'local-data', 'native-data', 'demo-data', 'research_prototypes')
+        $lowerName = $_.Name.ToLowerInvariant()
+        ($lowerName -notin $excludedCopyNames) -and
+        ($lowerName -notin @('.ds_store', 'thumbs.db')) -and
+        ($lowerName -notmatch '(\.pyc|\.pyo|\.tmp|\.temp|\.bak|\.swp|\.orig|\.rej|\.log|\.zip|\.manifest\.json)$')
     } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $canvas $_.Name) -Recurse -Force
     }
