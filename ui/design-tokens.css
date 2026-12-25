@@ -1,376 +1,880 @@
 /* ==========================================================================
-   PUMA Workbench — Authoritative Shared Design Tokens & Visual Grammar
-   Release target: 0.8.0-beta.5 (Cycle 6)
-   Palette: Sanzo Wada harmonious combinations (https://sanzo-wada.dmbk.io/)
-            paired with calm, familiar IDE-neutral light and charcoal surfaces.
-   WCAG 2.1 AA: >= 4.5:1 for text & pills, >= 3.0:1 for focus & control borders.
-   Shared across Build, Journal, Farm, and Home workspaces.
+   PUMA Canvas — Sanzo Wada Combination No. 179 Authoritative Design Tokens
+   Palette: Deep Lyons Blue (#1C4286), Golden Yellow (#F3A257),
+            Red Orange (#DD4027), Neutral Mist Blue (#F5F8FC) & Paper White (#FFFFFF)
+            + Coherent Dark Lab Companion.
+   Standards: WCAG 2.2 AA/AAA (>= 4.5:1 text, >= 3.0:1 UI graphics & focus),
+              Swiss/Bringhurst Editorial Typography, Offline/CSP-Strict.
+   Shared across Home, Device Manager, Library, Build, Journal, Classic, & Modals.
    ========================================================================== */
 
-/* ---- Reference Sanzo Wada Swatches + Light Theme (Default) ---- */
+/* ---- Sanzo Wada Combination No. 179 Light Theme (Default) ---- */
 :root {
   color-scheme: light;
 
-  /* Named Sanzo Wada reference swatches */
-  --puma-wada-helvetia-blue: #0057ba;
-  --puma-wada-helvetia-blue-hover: #004596;
-  --puma-wada-olympic-blue: #4f8fe6;
-  --puma-wada-salvia-blue: #96bfe6;
-  --puma-wada-dark-tyrian-blue: #0d2b52;
-  --puma-wada-dark-medici-blue: #417777;
-  --puma-wada-deep-slate-green: #0f261f;
-  --puma-wada-slate: #34454c;
-  --puma-wada-neutral-gray: #b5d1cc;
-  --puma-wada-mineral-gray: #9fc2b2;
+  /* Canonical Sanzo Wada Combination No. 179 Raw Swatches */
+  --puma-wada-lyons-blue: #1C4286;
+  --puma-wada-lyons-blue-hover: #153369;
+  --puma-wada-lyons-blue-deep: #112A58;
+  --puma-wada-lyons-blue-tint: #E9F0FA;
+  --puma-wada-golden-yellow: #F3A257;
+  --puma-wada-golden-yellow-hover: #E89342;
+  --puma-wada-golden-soft: #FEF4E2;
+  --puma-wada-golden-tint: #FDECC8;
+  --puma-wada-golden-border: #DF9A4E;
+  --puma-wada-red-orange: #DD4027;
+  --puma-wada-red-orange-solid: #C4321B;
+  --puma-wada-red-orange-hover: #A82814;
+  --puma-wada-red-orange-ink: #B32B16;
+  --puma-wada-red-orange-soft: #FDECE9;
+  --puma-wada-red-orange-border: #E8998B;
+  --puma-wada-mist-blue: #F5F8FC;
+  --puma-wada-paper-white: #FFFFFF;
 
-  /* IDE-neutral light surfaces */
-  --puma-bg-base: #f4f6f8;
-  --puma-bg-surface: #ffffff;
-  --puma-bg-elevated: #f8f9fb;
-  --puma-bg-subtle: #edf0f3;
-  --puma-bg-hover: #e5eaef;
-  --puma-bg-active: #dce3ea;
-  --puma-bg-selected: #e8f1fb;
-  --puma-bg-input: #ffffff;
-  --puma-bg-paper: #ffffff;
-  --puma-bg-scrim: rgba(26, 36, 43, 0.50);
+  /* Core Surfaces (Mist Blue Canvas + Crisp Paper White Panels) */
+  --puma-bg-base: #F5F8FC;
+  --puma-bg-canvas: #F5F8FC;
+  --puma-bg-surface: #FFFFFF;
+  --puma-bg-elevated: #F9FBFD;
+  --puma-bg-subtle: #ECF2F9;
+  --puma-bg-hover: #E4EDF7;
+  --puma-bg-active: #D8E4F3;
+  --puma-bg-selected: #FEF4E2;          /* Golden Yellow selection tint */
+  --puma-bg-selected-strong: #FDECC8;   /* Deeper Golden Yellow focus tint */
+  --puma-bg-input: #FFFFFF;
+  --puma-bg-paper: #FFFFFF;
+  --puma-bg-scrim: rgba(20, 36, 59, 0.48);
 
-  /* Borders, canvas dots & focus */
-  --puma-border: #d2dae1;
-  --puma-border-strong: #aebbc6;
-  --puma-border-control: #75828c;
-  --puma-dots: #c0cdd6;
-  --puma-focus-ring: #0057ba;
-  --puma-neutral-border: #b5d1cc;
-  --puma-mineral-border: #9fc2b2;
+  /* Workspace Alias Compatibility (Home / Farm / Library) */
+  --puma-surface: #FFFFFF;
+  --puma-surface-subtle: #ECF2F9;
+  --puma-surface-bar: #ECF2F9;
+  --puma-surface-hover: #E4EDF7;
+  --puma-on-accent: #FFFFFF;
+  --puma-focus: #1C4286;
 
-  /* Typography inks (WCAG AA >= 4.5:1 across surface/elevated/subtle) */
-  --puma-text-primary: #1a242b;
-  --puma-text-secondary: #34454c;
-  --puma-text-muted: #4d5f66;
-  --puma-text-muted-selected: #223d5a;
-  --puma-text-disabled: #52636b;
+  /* Shell & Navigation Surfaces */
+  --puma-nav-bg: #1C4286;               /* Deep Lyons Blue bottom bar */
+  --puma-nav-ink: #FFFFFF;
+  --puma-nav-ink-muted: rgba(255, 255, 255, 0.86);
+  --puma-nav-hover: rgba(255, 255, 255, 0.12);
+  --puma-nav-active-bg: #F3A257;        /* Golden Yellow active tab */
+  --puma-nav-active-ink: #14243B;       /* Deep Ink on Golden Yellow (7.52:1) */
+  --puma-lane-header-bg: #1C4286;       /* Build swimlane / Inspector header */
+  --puma-lane-header-ink: #FFFFFF;
+  --puma-playhead: #F3A257;             /* Journal synchronized timeline playhead */
+  --puma-playhead-ink: #14243B;
 
-  /* Primary / Accent (Helvetia Blue + Salvia Blue) */
-  --puma-primary: #0057ba;
-  --puma-primary-hover: #004596;
-  --puma-accent: #0057ba;
-  --puma-accent-strong: #0057ba;
-  --puma-accent-btn-bg: #0057ba;
-  --puma-accent-btn-hover: #004596;
-  --puma-accent-ink: #ffffff;
-  --puma-accent-soft: rgba(0, 87, 186, 0.11);
-  --puma-accent-pill-bg: #edf4fc;
-  --puma-accent-border: #96bfe6;
+  /* Hairline Borders, Canvas Dots & Focus */
+  --puma-border: #D4DFEE;
+  --puma-border-strong: #B8C7DC;
+  --puma-border-control: #7389A8;       /* 3.51:1 non-text contrast */
+  --puma-border-active: #1C4286;        /* Crisp active card/node border */
+  --puma-dots: #C7D6EA;                 /* Subtle Mist Blue canvas dot grid */
+  --puma-focus-ring: #1C4286;
+  --puma-focus-ring-on-dark: #F3A257;
+  --puma-neutral-border: #B8C7DC;
+  --puma-mineral-border: #9AD1B3;
 
-  /* Semantic: Good (Deep Slate Green ink / Mineral Gray border) */
-  --puma-good: #184e3d;
-  --puma-good-bg: rgba(65, 119, 119, 0.12);
-  --puma-good-pill-bg: #edf5f1;
-  --puma-good-border: #9fc2b2;
+  /* Typography Inks (WCAG 2.2 AA/AAA Verified) */
+  --puma-text-primary: #14243B;         /* 15.61:1 on White / 14.66:1 on Mist */
+  --puma-text-secondary: #42546D;       /* 7.72:1 on White / 7.25:1 on Mist */
+  --puma-text-muted: #5E6F87;           /* 5.12:1 on White / 4.81:1 on Mist */
+  --puma-text-muted-selected: #2B3F5C;
+  --puma-text-disabled: #64758C;        /* >= 4.6:1 readable disabled text */
 
-  /* Semantic: Warning (calm ochre) */
-  --puma-warn: #7a4a06;
-  --puma-warn-bg: rgba(122, 74, 6, 0.10);
-  --puma-warn-pill-bg: #fdf5e6;
-  --puma-warn-border: #d9b06a;
+  /* Primary / Accent (Deep Lyons Blue) */
+  --puma-primary: #1C4286;
+  --puma-primary-hover: #153369;
+  --puma-accent: #1C4286;
+  --puma-accent-hover: #153369;
+  --puma-accent-strong: #1C4286;
+  --puma-accent-btn-bg: #1C4286;
+  --puma-accent-btn-hover: #153369;
+  --puma-accent-ink: #FFFFFF;
+  --puma-accent-soft: #E9F0FA;
+  --puma-accent-pill-bg: #E9F0FA;
+  --puma-accent-border: #8AA9D6;
 
-  /* Semantic: Bad / Danger (muted carmine) */
-  --puma-bad: #9b1c26;
-  --puma-bad-bg: rgba(155, 28, 38, 0.10);
-  --puma-bad-pill-bg: #fdf0f0;
-  --puma-bad-border: #dba0a4;
+  /* Semantic: Verified Pass / Connected (Strictly Restrained Green) */
+  --puma-good: #1F7A4C;                 /* 4.69:1 on #E6F4EC */
+  --puma-good-solid: #1F7A4C;
+  --puma-good-soft: #E6F4EC;
+  --puma-good-bg: rgba(31, 122, 76, 0.12);
+  --puma-good-pill-bg: #E6F4EC;
+  --puma-good-border: #9AD1B3;
 
-  /* Semantic: Violet / Amendment (calm dusky wisteria — no neon) */
-  --puma-violet: #5a3a7a;
-  --puma-violet-bg: rgba(90, 58, 122, 0.10);
-  --puma-violet-pill-bg: #f4f0f8;
-  --puma-violet-border: #c2b2d4;
+  /* Semantic: Warning / Partial / Selection Attention (Golden Ochre) */
+  --puma-warn: #8A4F08;                 /* 6.01:1 on #FEF4E2 */
+  --puma-warn-graphic: #F3A257;
+  --puma-warn-soft: #FEF4E2;
+  --puma-warn-bg: rgba(243, 162, 87, 0.18);
+  --puma-warn-pill-bg: #FEF4E2;
+  --puma-warn-border: #DF9A4E;
 
-  /* Semantic: Neutral / Slate (Slate ink / Neutral Gray border) */
-  --puma-slate: #34454c;
-  --puma-slate-bg: rgba(52, 69, 76, 0.08);
-  --puma-slate-pill-bg: #edf0f3;
-  --puma-slate-border: #b5d1cc;
+  /* Semantic: Failure / Destructive Intervention (Red Orange) */
+  --puma-bad: #B32B16;                  /* 5.61:1 small text on #FDECE9 */
+  --puma-bad-graphic: #DD4027;          /* Wada 179 bar/border/icon swatch */
+  --puma-bad-solid: #C4321B;            /* 5.50:1 solid Cancel/Failed CTA */
+  --puma-bad-solid-hover: #A82814;
+  --puma-bad-soft: #FDECE9;
+  --puma-bad-bg: rgba(221, 64, 39, 0.12);
+  --puma-bad-pill-bg: #FDECE9;
+  --puma-bad-border: #E8998B;
 
-  /* Shadows */
-  --puma-shadow-sm: 0 2px 6px rgba(26, 36, 43, 0.07);
-  --puma-shadow-md: 0 10px 26px rgba(26, 36, 43, 0.12);
-  --puma-shadow-lg: 0 18px 46px rgba(26, 36, 43, 0.18);
+  /* Semantic: Manual / Amended / Provisioned Provenance (Muted Violet) */
+  --puma-violet: #5A3685;               /* 8.01:1 on #F3EEFA */
+  --puma-violet-bg: rgba(90, 54, 133, 0.10);
+  --puma-violet-pill-bg: #F3EEFA;
+  --puma-violet-border: #C3B0DC;
 
-  /* Typography & Radii */
+  /* Semantic: Neutral / Skipped / Not Attempted (Slate) */
+  --puma-slate: #42546D;
+  --puma-slate-bg: rgba(66, 84, 109, 0.09);
+  --puma-slate-pill-bg: #ECF2F9;
+  --puma-slate-border: #B8C7DC;
+
+  /* Epistemic 12-State Token Colours (Light) */
+  --puma-ep-verified-bg: #E6F4EC;
+  --puma-ep-verified-border: #1F7A4C;
+  --puma-ep-verified-ink: #1F7A4C;
+  --puma-ep-succeeded-bg: #E6F4EC;
+  --puma-ep-succeeded-border: #9AD1B3;
+  --puma-ep-succeeded-ink: #1F7A4C;
+  --puma-ep-failed-bg: #FDECE9;
+  --puma-ep-failed-border: #DD4027;
+  --puma-ep-failed-ink: #B32B16;
+  --puma-ep-discrepancy-bg: #FDECE9;
+  --puma-ep-discrepancy-border: #B32B16;
+  --puma-ep-discrepancy-ink: #B32B16;
+  --puma-ep-partial-bg: #FEF4E2;
+  --puma-ep-partial-border: #DF9A4E;
+  --puma-ep-partial-ink: #8A4F08;
+  --puma-ep-inconclusive-bg: #FEF4E2;
+  --puma-ep-inconclusive-border: #8A4F08;
+  --puma-ep-inconclusive-ink: #8A4F08;
+  --puma-ep-running-bg: #E9F0FA;
+  --puma-ep-running-border: #1C4286;
+  --puma-ep-running-ink: #1C4286;
+  --puma-ep-unreviewed-bg: #E9F0FA;
+  --puma-ep-unreviewed-border: #8AA9D6;
+  --puma-ep-unreviewed-ink: #1C4286;
+  --puma-ep-synthetic-bg: #FEF4E2;
+  --puma-ep-synthetic-border: #C98234;
+  --puma-ep-synthetic-ink: #7A4608;
+  --puma-ep-manual-bg: #F3EEFA;
+  --puma-ep-manual-border: #C3B0DC;
+  --puma-ep-manual-ink: #5A3685;
+  --puma-ep-not-attempted-bg: #ECF2F9;
+  --puma-ep-not-attempted-border: #B8C7DC;
+  --puma-ep-not-attempted-ink: #42546D;
+  --puma-ep-retracted-bg: #FDECE9;
+  --puma-ep-retracted-border: #B8C7DC;
+  --puma-ep-retracted-ink: #5E6F87;
+
+  /* Flat Swiss Elevation (Zero Card Shadow Bloat; Popovers & Modals Only) */
+  --puma-shadow-none: none;
+  --puma-shadow-sm: 0 1px 2px rgba(20, 36, 59, 0.05);
+  --puma-shadow-md: 0 6px 18px rgba(20, 36, 59, 0.10);
+  --puma-shadow-lg: 0 14px 36px rgba(20, 36, 59, 0.16);
+
+  /* Typography, Spatial Scale & Crisp Geometry */
   --puma-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --puma-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-
+  --puma-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --puma-text-display: 24px;
+  --puma-text-h2: 17px;
+  --puma-text-h3: 15px;
   --puma-text-base: 13px;
   --puma-text-sm: 12px;
   --puma-text-xs: 11.5px;
   --puma-text-badge: 11px;
 
-  --puma-radius-pill: 999px;
-  --puma-radius-panel: 10px;
+  --puma-sp-1: 4px;
+  --puma-sp-2: 8px;
+  --puma-sp-3: 12px;
+  --puma-sp-4: 16px;
+  --puma-sp-5: 20px;
+  --puma-sp-6: 24px;
+
+  --puma-radius-xs: 4px;
+  --puma-radius-sm: 6px;
   --puma-radius-card: 8px;
-  --puma-radius-xs: 5px;
-  --puma-radius-sm: 7px;
   --puma-radius-md: 9px;
+  --puma-radius-panel: 10px;
   --puma-radius-lg: 12px;
+  --puma-radius-pill: 999px;
+  --puma-switcher-h: 42px;
 }
 
-/* ---- Dark Theme (OS Preference, guarded against explicit light) ---- */
+/* ---- Dark Lab Companion (OS Preference, guarded against explicit light) ---- */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    /* IDE-neutral charcoal surfaces */
-    --puma-bg-base: #181a1f;
-    --puma-bg-surface: #1e2127;
-    --puma-bg-elevated: #252931;
-    --puma-bg-subtle: #1b1e24;
-    --puma-bg-hover: #2c313b;
-    --puma-bg-active: #343a46;
-    --puma-bg-selected: #0d2b52;
-    --puma-bg-input: #17191e;
-    --puma-bg-paper: #20242b;
-    --puma-bg-scrim: rgba(10, 12, 16, 0.72);
+    --puma-bg-base: #0E1522;
+    --puma-bg-canvas: #0E1522;
+    --puma-bg-surface: #152033;
+    --puma-bg-elevated: #1C2B42;
+    --puma-bg-subtle: #111A2B;
+    --puma-bg-hover: #223450;
+    --puma-bg-active: #2A4062;
+    --puma-bg-selected: #2E2519;
+    --puma-bg-selected-strong: #3B2E1C;
+    --puma-bg-input: #0F1726;
+    --puma-bg-paper: #152033;
+    --puma-bg-scrim: rgba(7, 11, 18, 0.74);
 
-    /* Borders, canvas dots & Olympic Blue focus */
-    --puma-border: #323741;
-    --puma-border-strong: #464e5b;
-    --puma-border-control: #6b7687;
-    --puma-dots: #383e4a;
-    --puma-focus-ring: #4f8fe6;
-    --puma-neutral-border: #417777;
-    --puma-mineral-border: #9fc2b2;
+    --puma-surface: #152033;
+    --puma-surface-subtle: #111A2B;
+    --puma-surface-bar: #111A2B;
+    --puma-surface-hover: #223450;
+    --puma-on-accent: #FFFFFF;
+    --puma-focus: #F3A257;
 
-    /* Typography inks */
-    --puma-text-primary: #e5e9f0;
-    --puma-text-secondary: #c5cdd8;
-    --puma-text-muted: #9aa3af;
-    --puma-text-muted-selected: #c5d7ec;
-    --puma-text-disabled: #8590a0;
+    --puma-nav-bg: #122B59;
+    --puma-nav-ink: #EAF0F8;
+    --puma-nav-ink-muted: rgba(234, 240, 248, 0.84);
+    --puma-nav-hover: rgba(255, 255, 255, 0.10);
+    --puma-nav-active-bg: #F3A257;
+    --puma-nav-active-ink: #14243B;
+    --puma-lane-header-bg: #1C4286;
+    --puma-lane-header-ink: #FFFFFF;
+    --puma-playhead: #F3A257;
+    --puma-playhead-ink: #14243B;
 
-    /* Primary / Accent (Helvetia Blue button, Salvia Blue text, Olympic Blue ring) */
-    --puma-primary: #0057ba;
-    --puma-primary-hover: #0064d6;
-    --puma-accent: #96bfe6;
-    --puma-accent-strong: #4f8fe6;
-    --puma-accent-btn-bg: #0057ba;
-    --puma-accent-btn-hover: #0064d6;
-    --puma-accent-ink: #ffffff;
-    --puma-accent-soft: rgba(150, 191, 230, 0.14);
-    --puma-accent-pill-bg: #0d2b52;
-    --puma-accent-border: #4f8fe6;
+    --puma-border: #283A54;
+    --puma-border-strong: #3B5274;
+    --puma-border-control: #5E7494;
+    --puma-border-active: #8BB8F8;
+    --puma-dots: #283B57;
+    --puma-focus-ring: #F3A257;
+    --puma-focus-ring-on-dark: #F3A257;
+    --puma-neutral-border: #3B5274;
+    --puma-mineral-border: #2F7D57;
 
-    /* Semantic: Good (Mineral Gray ink / Deep Slate Green bg / Dark Medici Blue border) */
-    --puma-good: #9fc2b2;
-    --puma-good-bg: rgba(65, 119, 119, 0.18);
-    --puma-good-pill-bg: #0f261f;
-    --puma-good-border: #417777;
+    --puma-text-primary: #EAF0F8;
+    --puma-text-secondary: #B7C6DC;
+    --puma-text-muted: #8DA2BF;
+    --puma-text-muted-selected: #F7D8AE;
+    --puma-text-disabled: #768AA6;
 
-    /* Semantic: Warning (calm ochre) */
-    --puma-warn: #e5be78;
-    --puma-warn-bg: rgba(229, 190, 120, 0.14);
-    --puma-warn-pill-bg: #2a2112;
-    --puma-warn-border: #8b6930;
+    --puma-primary: #2555A8;
+    --puma-primary-hover: #2E66C6;
+    --puma-accent: #8BB8F8;
+    --puma-accent-hover: #2E66C6;
+    --puma-accent-strong: #6BA3F5;
+    --puma-accent-btn-bg: #2555A8;
+    --puma-accent-btn-hover: #2E66C6;
+    --puma-accent-ink: #FFFFFF;
+    --puma-accent-soft: rgba(139, 184, 248, 0.14);
+    --puma-accent-pill-bg: #162E57;
+    --puma-accent-border: #4C7DC4;
 
-    /* Semantic: Bad / Danger (calm muted rose) */
-    --puma-bad: #f29b9b;
-    --puma-bad-bg: rgba(242, 155, 155, 0.14);
-    --puma-bad-pill-bg: #2d181b;
-    --puma-bad-border: #8e4449;
+    --puma-good: #6EE0A8;
+    --puma-good-solid: #1F7A4C;
+    --puma-good-soft: #122B20;
+    --puma-good-bg: rgba(110, 224, 168, 0.14);
+    --puma-good-pill-bg: #122B20;
+    --puma-good-border: #2F7D57;
 
-    /* Semantic: Violet / Amendment (muted dusky wisteria — no neon) */
-    --puma-violet: #c8b6df;
-    --puma-violet-bg: rgba(200, 182, 223, 0.14);
-    --puma-violet-pill-bg: #241f2e;
-    --puma-violet-border: #6b5b82;
+    --puma-warn: #F5B36E;
+    --puma-warn-graphic: #F3A257;
+    --puma-warn-soft: #2E2212;
+    --puma-warn-bg: rgba(243, 162, 87, 0.16);
+    --puma-warn-pill-bg: #2E2212;
+    --puma-warn-border: #A87030;
 
-    /* Semantic: Neutral / Slate */
-    --puma-slate: #c5cdd8;
-    --puma-slate-bg: rgba(197, 205, 216, 0.10);
-    --puma-slate-pill-bg: #22262e;
-    --puma-slate-border: #464e5b;
+    --puma-bad: #FF9988;
+    --puma-bad-graphic: #EB5A42;
+    --puma-bad-solid: #C4321B;
+    --puma-bad-solid-hover: #DD4027;
+    --puma-bad-soft: #361715;
+    --puma-bad-bg: rgba(235, 90, 66, 0.18);
+    --puma-bad-pill-bg: #361715;
+    --puma-bad-border: #A84030;
 
-    /* Shadows */
-    --puma-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
-    --puma-shadow-md: 0 10px 26px rgba(0, 0, 0, 0.44);
-    --puma-shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.58);
+    --puma-violet: #CBB2F0;
+    --puma-violet-bg: rgba(203, 178, 240, 0.14);
+    --puma-violet-pill-bg: #231A33;
+    --puma-violet-border: #6F5399;
+
+    --puma-slate: #B7C6DC;
+    --puma-slate-bg: rgba(183, 198, 220, 0.10);
+    --puma-slate-pill-bg: #1D2B40;
+    --puma-slate-border: #3B5274;
+
+    /* Epistemic 12-State Token Colours (Dark Lab) */
+    --puma-ep-verified-bg: #122B20;
+    --puma-ep-verified-border: #6EE0A8;
+    --puma-ep-verified-ink: #6EE0A8;
+    --puma-ep-succeeded-bg: #122B20;
+    --puma-ep-succeeded-border: #2F7D57;
+    --puma-ep-succeeded-ink: #6EE0A8;
+    --puma-ep-failed-bg: #361715;
+    --puma-ep-failed-border: #EB5A42;
+    --puma-ep-failed-ink: #FF9988;
+    --puma-ep-discrepancy-bg: #361715;
+    --puma-ep-discrepancy-border: #FF9988;
+    --puma-ep-discrepancy-ink: #FF9988;
+    --puma-ep-partial-bg: #2E2212;
+    --puma-ep-partial-border: #A87030;
+    --puma-ep-partial-ink: #F5B36E;
+    --puma-ep-inconclusive-bg: #2E2212;
+    --puma-ep-inconclusive-border: #F5B36E;
+    --puma-ep-inconclusive-ink: #F5B36E;
+    --puma-ep-running-bg: #162E57;
+    --puma-ep-running-border: #8BB8F8;
+    --puma-ep-running-ink: #8BB8F8;
+    --puma-ep-unreviewed-bg: #162E57;
+    --puma-ep-unreviewed-border: #4C7DC4;
+    --puma-ep-unreviewed-ink: #8BB8F8;
+    --puma-ep-synthetic-bg: #2E2212;
+    --puma-ep-synthetic-border: #D48E44;
+    --puma-ep-synthetic-ink: #F5B36E;
+    --puma-ep-manual-bg: #231A33;
+    --puma-ep-manual-border: #6F5399;
+    --puma-ep-manual-ink: #CBB2F0;
+    --puma-ep-not-attempted-bg: #1D2B40;
+    --puma-ep-not-attempted-border: #3B5274;
+    --puma-ep-not-attempted-ink: #B7C6DC;
+    --puma-ep-retracted-bg: #26191D;
+    --puma-ep-retracted-border: #5E7494;
+    --puma-ep-retracted-ink: #9FB0C7;
+
+    --puma-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.32);
+    --puma-shadow-md: 0 8px 22px rgba(0, 0, 0, 0.48);
+    --puma-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.62);
   }
 }
 
 /* ---- Explicit Light Theme Override (beats OS dark preference) ---- */
 [data-theme="light"],
-[data-journal-theme="light"],
-[data-farm-theme="light"] {
+[data-home-theme="light"],
+[data-farm-theme="light"],
+[data-library-theme="light"],
+[data-journal-theme="light"] {
   color-scheme: light;
 
-  --puma-bg-base: #f4f6f8;
-  --puma-bg-surface: #ffffff;
-  --puma-bg-elevated: #f8f9fb;
-  --puma-bg-subtle: #edf0f3;
-  --puma-bg-hover: #e5eaef;
-  --puma-bg-active: #dce3ea;
-  --puma-bg-selected: #e8f1fb;
-  --puma-bg-input: #ffffff;
-  --puma-bg-paper: #ffffff;
-  --puma-bg-scrim: rgba(26, 36, 43, 0.50);
+  --puma-bg-base: #F5F8FC;
+  --puma-bg-canvas: #F5F8FC;
+  --puma-bg-surface: #FFFFFF;
+  --puma-bg-elevated: #F9FBFD;
+  --puma-bg-subtle: #ECF2F9;
+  --puma-bg-hover: #E4EDF7;
+  --puma-bg-active: #D8E4F3;
+  --puma-bg-selected: #FEF4E2;
+  --puma-bg-selected-strong: #FDECC8;
+  --puma-bg-input: #FFFFFF;
+  --puma-bg-paper: #FFFFFF;
+  --puma-bg-scrim: rgba(20, 36, 59, 0.48);
 
-  --puma-border: #d2dae1;
-  --puma-border-strong: #aebbc6;
-  --puma-border-control: #75828c;
-  --puma-dots: #c0cdd6;
-  --puma-focus-ring: #0057ba;
-  --puma-neutral-border: #b5d1cc;
-  --puma-mineral-border: #9fc2b2;
+  --puma-surface: #FFFFFF;
+  --puma-surface-subtle: #ECF2F9;
+  --puma-surface-bar: #ECF2F9;
+  --puma-surface-hover: #E4EDF7;
+  --puma-on-accent: #FFFFFF;
+  --puma-focus: #1C4286;
 
-  --puma-text-primary: #1a242b;
-  --puma-text-secondary: #34454c;
-  --puma-text-muted: #4d5f66;
-  --puma-text-muted-selected: #223d5a;
-  --puma-text-disabled: #52636b;
+  --puma-nav-bg: #1C4286;
+  --puma-nav-ink: #FFFFFF;
+  --puma-nav-ink-muted: rgba(255, 255, 255, 0.86);
+  --puma-nav-hover: rgba(255, 255, 255, 0.12);
+  --puma-nav-active-bg: #F3A257;
+  --puma-nav-active-ink: #14243B;
+  --puma-lane-header-bg: #1C4286;
+  --puma-lane-header-ink: #FFFFFF;
+  --puma-playhead: #F3A257;
+  --puma-playhead-ink: #14243B;
 
-  --puma-primary: #0057ba;
-  --puma-primary-hover: #004596;
-  --puma-accent: #0057ba;
-  --puma-accent-strong: #0057ba;
-  --puma-accent-btn-bg: #0057ba;
-  --puma-accent-btn-hover: #004596;
-  --puma-accent-ink: #ffffff;
-  --puma-accent-soft: rgba(0, 87, 186, 0.11);
-  --puma-accent-pill-bg: #edf4fc;
-  --puma-accent-border: #96bfe6;
+  --puma-border: #D4DFEE;
+  --puma-border-strong: #B8C7DC;
+  --puma-border-control: #7389A8;
+  --puma-border-active: #1C4286;
+  --puma-dots: #C7D6EA;
+  --puma-focus-ring: #1C4286;
+  --puma-focus-ring-on-dark: #F3A257;
+  --puma-neutral-border: #B8C7DC;
+  --puma-mineral-border: #9AD1B3;
 
-  --puma-good: #184e3d;
-  --puma-good-bg: rgba(65, 119, 119, 0.12);
-  --puma-good-pill-bg: #edf5f1;
-  --puma-good-border: #9fc2b2;
+  --puma-text-primary: #14243B;
+  --puma-text-secondary: #42546D;
+  --puma-text-muted: #5E6F87;
+  --puma-text-muted-selected: #2B3F5C;
+  --puma-text-disabled: #64758C;
 
-  --puma-warn: #7a4a06;
-  --puma-warn-bg: rgba(122, 74, 6, 0.10);
-  --puma-warn-pill-bg: #fdf5e6;
-  --puma-warn-border: #d9b06a;
+  --puma-primary: #1C4286;
+  --puma-primary-hover: #153369;
+  --puma-accent: #1C4286;
+  --puma-accent-hover: #153369;
+  --puma-accent-strong: #1C4286;
+  --puma-accent-btn-bg: #1C4286;
+  --puma-accent-btn-hover: #153369;
+  --puma-accent-ink: #FFFFFF;
+  --puma-accent-soft: #E9F0FA;
+  --puma-accent-pill-bg: #E9F0FA;
+  --puma-accent-border: #8AA9D6;
 
-  --puma-bad: #9b1c26;
-  --puma-bad-bg: rgba(155, 28, 38, 0.10);
-  --puma-bad-pill-bg: #fdf0f0;
-  --puma-bad-border: #dba0a4;
+  --puma-good: #1F7A4C;
+  --puma-good-solid: #1F7A4C;
+  --puma-good-soft: #E6F4EC;
+  --puma-good-bg: rgba(31, 122, 76, 0.12);
+  --puma-good-pill-bg: #E6F4EC;
+  --puma-good-border: #9AD1B3;
 
-  --puma-violet: #5a3a7a;
-  --puma-violet-bg: rgba(90, 58, 122, 0.10);
-  --puma-violet-pill-bg: #f4f0f8;
-  --puma-violet-border: #c2b2d4;
+  --puma-warn: #8A4F08;
+  --puma-warn-graphic: #F3A257;
+  --puma-warn-soft: #FEF4E2;
+  --puma-warn-bg: rgba(243, 162, 87, 0.18);
+  --puma-warn-pill-bg: #FEF4E2;
+  --puma-warn-border: #DF9A4E;
 
-  --puma-slate: #34454c;
-  --puma-slate-bg: rgba(52, 69, 76, 0.08);
-  --puma-slate-pill-bg: #edf0f3;
-  --puma-slate-border: #b5d1cc;
+  --puma-bad: #B32B16;
+  --puma-bad-graphic: #DD4027;
+  --puma-bad-solid: #C4321B;
+  --puma-bad-solid-hover: #A82814;
+  --puma-bad-soft: #FDECE9;
+  --puma-bad-bg: rgba(221, 64, 39, 0.12);
+  --puma-bad-pill-bg: #FDECE9;
+  --puma-bad-border: #E8998B;
 
-  --puma-shadow-sm: 0 2px 6px rgba(26, 36, 43, 0.07);
-  --puma-shadow-md: 0 10px 26px rgba(26, 36, 43, 0.12);
-  --puma-shadow-lg: 0 18px 46px rgba(26, 36, 43, 0.18);
+  --puma-violet: #5A3685;
+  --puma-violet-bg: rgba(90, 54, 133, 0.10);
+  --puma-violet-pill-bg: #F3EEFA;
+  --puma-violet-border: #C3B0DC;
+
+  --puma-slate: #42546D;
+  --puma-slate-bg: rgba(66, 84, 109, 0.09);
+  --puma-slate-pill-bg: #ECF2F9;
+  --puma-slate-border: #B8C7DC;
+
+  --puma-ep-verified-bg: #E6F4EC;
+  --puma-ep-verified-border: #1F7A4C;
+  --puma-ep-verified-ink: #1F7A4C;
+  --puma-ep-succeeded-bg: #E6F4EC;
+  --puma-ep-succeeded-border: #9AD1B3;
+  --puma-ep-succeeded-ink: #1F7A4C;
+  --puma-ep-failed-bg: #FDECE9;
+  --puma-ep-failed-border: #DD4027;
+  --puma-ep-failed-ink: #B32B16;
+  --puma-ep-discrepancy-bg: #FDECE9;
+  --puma-ep-discrepancy-border: #B32B16;
+  --puma-ep-discrepancy-ink: #B32B16;
+  --puma-ep-partial-bg: #FEF4E2;
+  --puma-ep-partial-border: #DF9A4E;
+  --puma-ep-partial-ink: #8A4F08;
+  --puma-ep-inconclusive-bg: #FEF4E2;
+  --puma-ep-inconclusive-border: #8A4F08;
+  --puma-ep-inconclusive-ink: #8A4F08;
+  --puma-ep-running-bg: #E9F0FA;
+  --puma-ep-running-border: #1C4286;
+  --puma-ep-running-ink: #1C4286;
+  --puma-ep-unreviewed-bg: #E9F0FA;
+  --puma-ep-unreviewed-border: #8AA9D6;
+  --puma-ep-unreviewed-ink: #1C4286;
+  --puma-ep-synthetic-bg: #FEF4E2;
+  --puma-ep-synthetic-border: #C98234;
+  --puma-ep-synthetic-ink: #7A4608;
+  --puma-ep-manual-bg: #F3EEFA;
+  --puma-ep-manual-border: #C3B0DC;
+  --puma-ep-manual-ink: #5A3685;
+  --puma-ep-not-attempted-bg: #ECF2F9;
+  --puma-ep-not-attempted-border: #B8C7DC;
+  --puma-ep-not-attempted-ink: #42546D;
+  --puma-ep-retracted-bg: #FDECE9;
+  --puma-ep-retracted-border: #B8C7DC;
+  --puma-ep-retracted-ink: #5E6F87;
+
+  --puma-shadow-sm: 0 1px 2px rgba(20, 36, 59, 0.05);
+  --puma-shadow-md: 0 6px 18px rgba(20, 36, 59, 0.10);
+  --puma-shadow-lg: 0 14px 36px rgba(20, 36, 59, 0.16);
 }
 
-/* ---- Explicit Dark Theme Override ---- */
+/* ---- Explicit Dark Lab Theme Override ---- */
 [data-theme="dark"],
-[data-journal-theme="dark"],
-[data-farm-theme="dark"] {
+[data-home-theme="dark"],
+[data-farm-theme="dark"],
+[data-library-theme="dark"],
+[data-journal-theme="dark"] {
   color-scheme: dark;
 
-  --puma-bg-base: #181a1f;
-  --puma-bg-surface: #1e2127;
-  --puma-bg-elevated: #252931;
-  --puma-bg-subtle: #1b1e24;
-  --puma-bg-hover: #2c313b;
-  --puma-bg-active: #343a46;
-  --puma-bg-selected: #0d2b52;
-  --puma-bg-input: #17191e;
-  --puma-bg-paper: #20242b;
-  --puma-bg-scrim: rgba(10, 12, 16, 0.72);
+  --puma-bg-base: #0E1522;
+  --puma-bg-canvas: #0E1522;
+  --puma-bg-surface: #152033;
+  --puma-bg-elevated: #1C2B42;
+  --puma-bg-subtle: #111A2B;
+  --puma-bg-hover: #223450;
+  --puma-bg-active: #2A4062;
+  --puma-bg-selected: #2E2519;
+  --puma-bg-selected-strong: #3B2E1C;
+  --puma-bg-input: #0F1726;
+  --puma-bg-paper: #152033;
+  --puma-bg-scrim: rgba(7, 11, 18, 0.74);
 
-  --puma-border: #323741;
-  --puma-border-strong: #464e5b;
-  --puma-border-control: #6b7687;
-  --puma-dots: #383e4a;
-  --puma-focus-ring: #4f8fe6;
-  --puma-neutral-border: #417777;
-  --puma-mineral-border: #9fc2b2;
+  --puma-surface: #152033;
+  --puma-surface-subtle: #111A2B;
+  --puma-surface-bar: #111A2B;
+  --puma-surface-hover: #223450;
+  --puma-on-accent: #FFFFFF;
+  --puma-focus: #F3A257;
 
-  --puma-text-primary: #e5e9f0;
-  --puma-text-secondary: #c5cdd8;
-  --puma-text-muted: #9aa3af;
-  --puma-text-muted-selected: #c5d7ec;
-  --puma-text-disabled: #8590a0;
+  --puma-nav-bg: #122B59;
+  --puma-nav-ink: #EAF0F8;
+  --puma-nav-ink-muted: rgba(234, 240, 248, 0.84);
+  --puma-nav-hover: rgba(255, 255, 255, 0.10);
+  --puma-nav-active-bg: #F3A257;
+  --puma-nav-active-ink: #14243B;
+  --puma-lane-header-bg: #1C4286;
+  --puma-lane-header-ink: #FFFFFF;
+  --puma-playhead: #F3A257;
+  --puma-playhead-ink: #14243B;
 
-  --puma-primary: #0057ba;
-  --puma-primary-hover: #0064d6;
-  --puma-accent: #96bfe6;
-  --puma-accent-strong: #4f8fe6;
-  --puma-accent-btn-bg: #0057ba;
-  --puma-accent-btn-hover: #0064d6;
-  --puma-accent-ink: #ffffff;
-  --puma-accent-soft: rgba(150, 191, 230, 0.14);
-  --puma-accent-pill-bg: #0d2b52;
-  --puma-accent-border: #4f8fe6;
+  --puma-border: #283A54;
+  --puma-border-strong: #3B5274;
+  --puma-border-control: #5E7494;
+  --puma-border-active: #8BB8F8;
+  --puma-dots: #283B57;
+  --puma-focus-ring: #F3A257;
+  --puma-focus-ring-on-dark: #F3A257;
+  --puma-neutral-border: #3B5274;
+  --puma-mineral-border: #2F7D57;
 
-  --puma-good: #9fc2b2;
-  --puma-good-bg: rgba(65, 119, 119, 0.18);
-  --puma-good-pill-bg: #0f261f;
-  --puma-good-border: #417777;
+  --puma-text-primary: #EAF0F8;
+  --puma-text-secondary: #B7C6DC;
+  --puma-text-muted: #8DA2BF;
+  --puma-text-muted-selected: #F7D8AE;
+  --puma-text-disabled: #768AA6;
 
-  --puma-warn: #e5be78;
-  --puma-warn-bg: rgba(229, 190, 120, 0.14);
-  --puma-warn-pill-bg: #2a2112;
-  --puma-warn-border: #8b6930;
+  --puma-primary: #2555A8;
+  --puma-primary-hover: #2E66C6;
+  --puma-accent: #8BB8F8;
+  --puma-accent-hover: #2E66C6;
+  --puma-accent-strong: #6BA3F5;
+  --puma-accent-btn-bg: #2555A8;
+  --puma-accent-btn-hover: #2E66C6;
+  --puma-accent-ink: #FFFFFF;
+  --puma-accent-soft: rgba(139, 184, 248, 0.14);
+  --puma-accent-pill-bg: #162E57;
+  --puma-accent-border: #4C7DC4;
 
-  --puma-bad: #f29b9b;
-  --puma-bad-bg: rgba(242, 155, 155, 0.14);
-  --puma-bad-pill-bg: #2d181b;
-  --puma-bad-border: #8e4449;
+  --puma-good: #6EE0A8;
+  --puma-good-solid: #1F7A4C;
+  --puma-good-soft: #122B20;
+  --puma-good-bg: rgba(110, 224, 168, 0.14);
+  --puma-good-pill-bg: #122B20;
+  --puma-good-border: #2F7D57;
 
-  --puma-violet: #c8b6df;
-  --puma-violet-bg: rgba(200, 182, 223, 0.14);
-  --puma-violet-pill-bg: #241f2e;
-  --puma-violet-border: #6b5b82;
+  --puma-warn: #F5B36E;
+  --puma-warn-graphic: #F3A257;
+  --puma-warn-soft: #2E2212;
+  --puma-warn-bg: rgba(243, 162, 87, 0.16);
+  --puma-warn-pill-bg: #2E2212;
+  --puma-warn-border: #A87030;
 
-  --puma-slate: #c5cdd8;
-  --puma-slate-bg: rgba(197, 205, 216, 0.10);
-  --puma-slate-pill-bg: #22262e;
-  --puma-slate-border: #464e5b;
+  --puma-bad: #FF9988;
+  --puma-bad-graphic: #EB5A42;
+  --puma-bad-solid: #C4321B;
+  --puma-bad-solid-hover: #DD4027;
+  --puma-bad-soft: #361715;
+  --puma-bad-bg: rgba(235, 90, 66, 0.18);
+  --puma-bad-pill-bg: #361715;
+  --puma-bad-border: #A84030;
 
-  --puma-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
-  --puma-shadow-md: 0 10px 26px rgba(0, 0, 0, 0.44);
-  --puma-shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.58);
+  --puma-violet: #CBB2F0;
+  --puma-violet-bg: rgba(203, 178, 240, 0.14);
+  --puma-violet-pill-bg: #231A33;
+  --puma-violet-border: #6F5399;
+
+  --puma-slate: #B7C6DC;
+  --puma-slate-bg: rgba(183, 198, 220, 0.10);
+  --puma-slate-pill-bg: #1D2B40;
+  --puma-slate-border: #3B5274;
+
+  --puma-ep-verified-bg: #122B20;
+  --puma-ep-verified-border: #6EE0A8;
+  --puma-ep-verified-ink: #6EE0A8;
+  --puma-ep-succeeded-bg: #122B20;
+  --puma-ep-succeeded-border: #2F7D57;
+  --puma-ep-succeeded-ink: #6EE0A8;
+  --puma-ep-failed-bg: #361715;
+  --puma-ep-failed-border: #EB5A42;
+  --puma-ep-failed-ink: #FF9988;
+  --puma-ep-discrepancy-bg: #361715;
+  --puma-ep-discrepancy-border: #FF9988;
+  --puma-ep-discrepancy-ink: #FF9988;
+  --puma-ep-partial-bg: #2E2212;
+  --puma-ep-partial-border: #A87030;
+  --puma-ep-partial-ink: #F5B36E;
+  --puma-ep-inconclusive-bg: #2E2212;
+  --puma-ep-inconclusive-border: #F5B36E;
+  --puma-ep-inconclusive-ink: #F5B36E;
+  --puma-ep-running-bg: #162E57;
+  --puma-ep-running-border: #8BB8F8;
+  --puma-ep-running-ink: #8BB8F8;
+  --puma-ep-unreviewed-bg: #162E57;
+  --puma-ep-unreviewed-border: #4C7DC4;
+  --puma-ep-unreviewed-ink: #8BB8F8;
+  --puma-ep-synthetic-bg: #2E2212;
+  --puma-ep-synthetic-border: #D48E44;
+  --puma-ep-synthetic-ink: #F5B36E;
+  --puma-ep-manual-bg: #231A33;
+  --puma-ep-manual-border: #6F5399;
+  --puma-ep-manual-ink: #CBB2F0;
+  --puma-ep-not-attempted-bg: #1D2B40;
+  --puma-ep-not-attempted-border: #3B5274;
+  --puma-ep-not-attempted-ink: #B7C6DC;
+  --puma-ep-retracted-bg: #26191D;
+  --puma-ep-retracted-border: #5E7494;
+  --puma-ep-retracted-ink: #9FB0C7;
+
+  --puma-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.32);
+  --puma-shadow-md: 0 8px 22px rgba(0, 0, 0, 0.48);
+  --puma-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.62);
 }
 
 /* ==========================================================================
-   Uniform Reusable Component Primitives
-   Shared across Build, Journal, Farm, and Home.
+   Swiss / Bringhurst Numeric & Forensic Monospace Utilities
    ========================================================================== */
 
-.puma-btn {
+.puma-num,
+time,
+[data-col="time"],
+[data-col="entry_id"],
+.hm-updated,
+.fm-metric-val,
+.ov-time-cell {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.puma-mono,
+code,
+pre,
+.puma-hash,
+.puma-serial,
+.ov-where-input {
+  font-family: var(--puma-font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
+}
+
+/* ==========================================================================
+   12-State Epistemic Badge System (Triple-Redundant Forensic Grammar)
+   Encodes certainty via: (1) Prefix Glyph, (2) Border Geometry, (3) Colour Pair.
+   ========================================================================== */
+
+.puma-ep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 2px 8px;
+  border-radius: var(--puma-radius-pill);
+  border: 1px solid var(--puma-slate-border);
+  background: var(--puma-slate-pill-bg);
+  color: var(--puma-slate);
+  font: 600 var(--puma-text-badge)/1.1 var(--puma-font-sans);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.puma-ep-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.puma-ep-badge:not(:has(.puma-ep-glyph))::before {
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* 1. Verified / Observed */
+.puma-ep-badge[data-epistemic="verified_observed"],
+[data-epistemic="verified_observed"].puma-pill {
+  background: var(--puma-ep-verified-bg);
+  border: 1px solid var(--puma-ep-verified-border);
+  color: var(--puma-ep-verified-ink);
+}
+.puma-ep-badge[data-epistemic="verified_observed"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2713";
+}
+
+/* 2. Succeeded / Passed */
+.puma-ep-badge[data-epistemic="succeeded"],
+[data-epistemic="succeeded"].puma-pill {
+  background: var(--puma-ep-succeeded-bg);
+  border: 1px solid var(--puma-ep-succeeded-border);
+  color: var(--puma-ep-succeeded-ink);
+}
+.puma-ep-badge[data-epistemic="succeeded"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2713";
+}
+
+/* 3. Failed */
+.puma-ep-badge[data-epistemic="failed"],
+[data-epistemic="failed"].puma-pill {
+  background: var(--puma-ep-failed-bg);
+  border: 1.5px solid var(--puma-ep-failed-border);
+  color: var(--puma-ep-failed-ink);
+}
+.puma-ep-badge[data-epistemic="failed"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2715";
+}
+
+/* 4. Discrepancy */
+.puma-ep-badge[data-epistemic="discrepancy"],
+[data-epistemic="discrepancy"].puma-pill {
+  background: var(--puma-ep-discrepancy-bg);
+  border: 3px double var(--puma-ep-discrepancy-border);
+  color: var(--puma-ep-discrepancy-ink);
+}
+.puma-ep-badge[data-epistemic="discrepancy"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2260";
+}
+
+/* 5. Partial */
+.puma-ep-badge[data-epistemic="partial"],
+[data-epistemic="partial"].puma-pill {
+  background: var(--puma-ep-partial-bg);
+  border: 1px dashed var(--puma-ep-partial-border);
+  color: var(--puma-ep-partial-ink);
+}
+.puma-ep-badge[data-epistemic="partial"]:not(:has(.puma-ep-glyph))::before {
+  content: "\25D0";
+}
+
+/* 6. Inconclusive */
+.puma-ep-badge[data-epistemic="inconclusive"],
+[data-epistemic="inconclusive"].puma-pill {
+  background: var(--puma-ep-inconclusive-bg);
+  border: 1px dotted var(--puma-ep-inconclusive-border);
+  color: var(--puma-ep-inconclusive-ink);
+}
+.puma-ep-badge[data-epistemic="inconclusive"]:not(:has(.puma-ep-glyph))::before {
+  content: "?";
+}
+
+/* 7. Running */
+.puma-ep-badge[data-epistemic="running"],
+[data-epistemic="running"].puma-pill {
+  background: var(--puma-ep-running-bg);
+  border: 1.5px solid var(--puma-ep-running-border);
+  color: var(--puma-ep-running-ink);
+}
+.puma-ep-badge[data-epistemic="running"]:not(:has(.puma-ep-glyph))::before {
+  content: "\25C9";
+}
+
+/* 8. Unreviewed */
+.puma-ep-badge[data-epistemic="unreviewed"],
+[data-epistemic="unreviewed"].puma-pill {
+  background: var(--puma-ep-unreviewed-bg);
+  border: 1px dashed var(--puma-ep-unreviewed-border);
+  color: var(--puma-ep-unreviewed-ink);
+}
+.puma-ep-badge[data-epistemic="unreviewed"]:not(:has(.puma-ep-glyph))::before {
+  content: "\25CB";
+}
+
+/* 9. Synthetic / Generated */
+.puma-ep-badge[data-epistemic="synthetic_generated"],
+[data-epistemic="synthetic_generated"].puma-pill {
+  background: var(--puma-ep-synthetic-bg);
+  border: 1px dashed var(--puma-ep-synthetic-border);
+  color: var(--puma-ep-synthetic-ink);
+}
+.puma-ep-badge[data-epistemic="synthetic_generated"]:not(:has(.puma-ep-glyph))::before {
+  content: "\25C7";
+}
+
+/* 10. Manual User Entry */
+.puma-ep-badge[data-epistemic="manual_user"],
+[data-epistemic="manual_user"].puma-pill {
+  background: var(--puma-ep-manual-bg);
+  border: 1px solid var(--puma-ep-manual-border);
+  color: var(--puma-ep-manual-ink);
+}
+.puma-ep-badge[data-epistemic="manual_user"]:not(:has(.puma-ep-glyph))::before {
+  content: "\270E";
+}
+
+/* 11. Not Attempted / Skipped / Planned */
+.puma-ep-badge[data-epistemic="not_attempted"],
+[data-epistemic="not_attempted"].puma-pill {
+  background: var(--puma-ep-not-attempted-bg);
+  border: 1px dotted var(--puma-ep-not-attempted-border);
+  color: var(--puma-ep-not-attempted-ink);
+}
+.puma-ep-badge[data-epistemic="not_attempted"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2014";
+}
+
+/* 12. Retracted / Superseded */
+.puma-ep-badge[data-epistemic="retracted"],
+[data-epistemic="retracted"].puma-pill {
+  background: var(--puma-ep-retracted-bg);
+  border: 1px dashed var(--puma-ep-retracted-border);
+  color: var(--puma-ep-retracted-ink);
+  text-decoration: line-through;
+}
+.puma-ep-badge[data-epistemic="retracted"]:not(:has(.puma-ep-glyph))::before {
+  content: "\2298";
+  text-decoration: none;
+}
+.puma-ep-badge[data-epistemic="retracted"] .puma-ep-glyph {
+  text-decoration: none;
+}
+
+/* ==========================================================================
+   Uniform Reusable Button & Pill Primitives
+   Shared across Home, Device Manager, Library, Build, and Journal.
+   ========================================================================== */
+
+.puma-btn,
+.puma-btn-primary,
+.puma-btn-secondary,
+.puma-btn-danger,
+.puma-btn-danger-solid,
+.puma-btn-ghost {
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--puma-radius-pill);
-  border: 1px solid var(--puma-border);
-  background: var(--puma-bg-elevated);
+  gap: 6px;
+  min-height: 28px;
+  min-width: 24px;
+  padding: 4px 12px;
+  border-radius: var(--puma-radius-sm);
+  border: 1px solid var(--puma-border-strong);
+  background: var(--puma-bg-surface);
   color: var(--puma-text-primary);
-  font: 600 var(--puma-text-sm)/1 var(--puma-font-sans);
+  font: 600 var(--puma-text-sm)/1.2 var(--puma-font-sans);
+  text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.puma-btn:hover:not(:disabled) {
+.puma-btn:hover:not(:disabled),
+.puma-btn-secondary:hover:not(:disabled) {
   background: var(--puma-bg-hover);
-  border-color: var(--puma-border-strong);
+  border-color: var(--puma-border-control);
 }
 
-.puma-btn:disabled {
+.puma-btn:disabled,
+.puma-btn-primary:disabled,
+.puma-btn-secondary:disabled,
+.puma-btn-danger:disabled,
+.puma-btn-danger-solid:disabled,
+.puma-btn-ghost:disabled {
   opacity: 1;
   color: var(--puma-text-disabled);
   background: var(--puma-bg-subtle);
@@ -378,16 +882,23 @@
   cursor: not-allowed;
 }
 
-.puma-btn:focus-visible {
+.puma-btn:focus-visible,
+.puma-btn-primary:focus-visible,
+.puma-btn-secondary:focus-visible,
+.puma-btn-danger:focus-visible,
+.puma-btn-danger-solid:focus-visible,
+.puma-btn-ghost:focus-visible {
   outline: 2px solid var(--puma-focus-ring);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .puma-btn.is-active,
-.puma-btn[aria-pressed="true"] {
-  background: var(--puma-accent-pill-bg);
-  border-color: var(--puma-accent-border);
-  color: var(--puma-accent);
+.puma-btn[aria-pressed="true"],
+.puma-btn-secondary.is-active,
+.puma-btn-secondary[aria-pressed="true"] {
+  background: var(--puma-bg-selected);
+  border-color: var(--puma-border-active);
+  color: var(--puma-text-primary);
 }
 
 .puma-btn-primary {
@@ -401,6 +912,12 @@
   border-color: var(--puma-accent-btn-hover);
 }
 
+.puma-btn-secondary {
+  background: var(--puma-bg-surface);
+  border-color: var(--puma-border-strong);
+  color: var(--puma-text-primary);
+}
+
 .puma-btn-danger {
   background: var(--puma-bad-pill-bg);
   border-color: var(--puma-bad-border);
@@ -409,7 +926,18 @@
 
 .puma-btn-danger:hover:not(:disabled) {
   background: var(--puma-bad-bg);
-  border-color: var(--puma-bad);
+  border-color: var(--puma-bad-graphic);
+}
+
+.puma-btn-danger-solid {
+  background: var(--puma-bad-solid);
+  border-color: var(--puma-bad-solid);
+  color: #FFFFFF;
+}
+
+.puma-btn-danger-solid:hover:not(:disabled) {
+  background: var(--puma-bad-solid-hover);
+  border-color: var(--puma-bad-solid-hover);
 }
 
 .puma-btn-ghost {
@@ -425,8 +953,8 @@
 }
 
 .puma-btn-xs {
-  height: 24px;
-  padding: 0 9px;
+  min-height: 24px;
+  padding: 2px 9px;
   font-size: var(--puma-text-xs);
 }
 
@@ -434,13 +962,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
-  padding: 0 8px;
+  min-height: 20px;
+  padding: 2px 8px;
   border-radius: var(--puma-radius-pill);
   border: 1px solid var(--puma-slate-border);
   background: var(--puma-slate-pill-bg);
   color: var(--puma-slate);
-  font: 600 var(--puma-text-badge)/1 var(--puma-font-sans);
+  font: 600 var(--puma-text-badge)/1.1 var(--puma-font-sans);
   letter-spacing: 0.01em;
   white-space: nowrap;
   flex-shrink: 0;
@@ -484,12 +1012,438 @@
   color: var(--puma-slate);
 }
 
-.puma-pop {
-  background: var(--puma-bg-elevated);
+.puma-pill-selected,
+.puma-pill.is-selected {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 2px 8px;
+  border-radius: var(--puma-radius-pill);
+  border: 1px solid var(--puma-wada-golden-border);
+  background: var(--puma-bg-selected-strong);
+  color: var(--puma-text-primary);
+  font: 700 var(--puma-text-badge)/1.1 var(--puma-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* === WADA 179 DIALOGUE & TRANSIENT UI PRIMITIVES === */
+
+/* Native <dialog> Modals (#aux-dialog, #export-run-dialog, #picker-dialog,
+   #device-config-modal, #overwrite-confirm-dialog, & any .puma-dialog) */
+dialog.puma-dialog,
+#aux-dialog,
+#export-run-dialog,
+#picker-dialog,
+#device-config-modal,
+#overwrite-confirm-dialog {
+  padding: 0;
+  color: var(--puma-text-primary);
+  background: var(--puma-bg-surface);
+  border: 1px solid var(--puma-border-strong);
+  border-radius: var(--puma-radius-lg);
+  box-shadow: var(--puma-shadow-lg);
+  font-family: var(--puma-font-sans);
+  max-width: calc(100vw - 32px);
+  max-height: min(calc(100dvh - 56px), 680px);
+  overflow: hidden;
+}
+
+dialog.puma-dialog[open],
+#aux-dialog[open],
+#export-run-dialog[open],
+#picker-dialog[open],
+#device-config-modal[open],
+#overwrite-confirm-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.puma-dialog::backdrop,
+#aux-dialog::backdrop,
+#export-run-dialog::backdrop,
+#picker-dialog::backdrop,
+#device-config-modal::backdrop,
+#overwrite-confirm-dialog::backdrop {
+  background: var(--puma-bg-scrim);
+}
+
+.puma-dialog-head,
+#aux-dialog .ic-dialog-head,
+#export-run-dialog .ic-dialog-head,
+#picker-dialog .ic-dialog-head,
+#overwrite-confirm-dialog .ic-dialog-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--puma-sp-3);
+  padding: var(--puma-sp-3) var(--puma-sp-5);
+  background: var(--puma-bg-subtle);
+  border-bottom: 1px solid var(--puma-border);
+  color: var(--puma-text-primary);
+}
+
+.puma-dialog-head h2,
+#aux-dialog .ic-dialog-head h2,
+#export-run-dialog .ic-dialog-head h2,
+#picker-dialog .ic-dialog-head h2,
+#overwrite-confirm-dialog .ic-dialog-head h2 {
+  margin: 0;
+  font-size: var(--puma-text-h3);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--puma-text-primary);
+}
+
+.puma-dialog-close,
+#aux-dialog .ic-dialog-x,
+#export-run-dialog .ic-dialog-x,
+#picker-dialog .ic-dialog-x,
+#overwrite-confirm-dialog .ic-dialog-x {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: var(--puma-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--puma-text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.puma-dialog-close:hover,
+#aux-dialog .ic-dialog-x:hover,
+#export-run-dialog .ic-dialog-x:hover,
+#picker-dialog .ic-dialog-x:hover,
+#overwrite-confirm-dialog .ic-dialog-x:hover {
+  background: var(--puma-bg-hover);
+  border-color: var(--puma-border);
+  color: var(--puma-text-primary);
+}
+
+.puma-dialog-close:focus-visible,
+#aux-dialog .ic-dialog-x:focus-visible,
+#export-run-dialog .ic-dialog-x:focus-visible,
+#picker-dialog .ic-dialog-x:focus-visible,
+#overwrite-confirm-dialog .ic-dialog-x:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+}
+
+.puma-dialog-body,
+#aux-dialog .ic-dialog-body,
+#export-run-dialog .ic-dialog-body,
+#picker-dialog .ic-dialog-body,
+#overwrite-confirm-dialog .ic-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--puma-sp-4) var(--puma-sp-5);
+  background: var(--puma-bg-surface);
+  color: var(--puma-text-primary);
+  font-size: var(--puma-text-base);
+  line-height: 1.5;
+}
+
+.puma-dialog-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--puma-sp-2);
+  padding: var(--puma-sp-3) var(--puma-sp-5);
+  background: var(--puma-bg-subtle);
+  border-top: 1px solid var(--puma-border);
+}
+
+/* Overwrite confirmation modal: Red Orange destructive Cancel + Deep Lyons Blue Confirm */
+#overwrite-confirm-dialog #overwrite-cancel-btn {
+  background: var(--puma-bad-solid);
+  border: 1px solid var(--puma-bad-solid);
+  color: #FFFFFF;
+  min-height: 30px;
+  padding: 5px 14px;
+  font-weight: 700;
+}
+
+#overwrite-confirm-dialog #overwrite-cancel-btn:hover:not(:disabled) {
+  background: var(--puma-bad-solid-hover);
+  border-color: var(--puma-bad-solid-hover);
+}
+
+#overwrite-confirm-dialog #overwrite-cancel-btn:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 3px;
+}
+
+#overwrite-confirm-dialog #overwrite-yes-btn {
+  background: var(--puma-accent-btn-bg);
+  border: 1px solid var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+  min-height: 30px;
+  padding: 5px 14px;
+  font-weight: 700;
+}
+
+#overwrite-confirm-dialog #overwrite-yes-btn:hover:not(:disabled) {
+  background: var(--puma-accent-btn-hover);
+  border-color: var(--puma-accent-btn-hover);
+}
+
+/* Floating Popovers & Context Menus */
+.puma-pop,
+.puma-ctx-menu {
+  background: var(--puma-bg-surface);
   color: var(--puma-text-primary);
   border: 1px solid var(--puma-border-strong);
   border-radius: var(--puma-radius-panel);
   box-shadow: var(--puma-shadow-lg);
   font-family: var(--puma-font-sans);
   font-size: var(--puma-text-sm);
+}
+
+.puma-ctx-menu {
+  min-width: 184px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: var(--puma-sp-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.puma-ctx-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--puma-sp-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--puma-radius-sm);
+  background: transparent;
+  color: var(--puma-text-primary);
+  font: 500 var(--puma-text-sm)/1.3 var(--puma-font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.puma-ctx-item:hover:not(:disabled) {
+  background: var(--puma-bg-hover);
+}
+
+.puma-ctx-item.is-selected,
+.puma-ctx-item[aria-checked="true"] {
+  background: var(--puma-bg-selected);
+  border-color: var(--puma-border-active);
+  font-weight: 600;
+}
+
+.puma-ctx-item.is-danger {
+  color: var(--puma-bad);
+}
+
+.puma-ctx-item.is-danger:hover:not(:disabled) {
+  background: var(--puma-bad-pill-bg);
+  border-color: var(--puma-bad-border);
+}
+
+.puma-ctx-item:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: -2px;
+}
+
+.puma-ctx-sep {
+  height: 1px;
+  margin: var(--puma-sp-1) var(--puma-sp-2);
+  background: var(--puma-border);
+  border: 0;
+}
+
+/* Transient Toast Notification */
+.puma-toast {
+  background: var(--puma-bg-surface);
+  color: var(--puma-text-primary);
+  border: 1px solid var(--puma-border-strong);
+  border-left: 3px solid var(--puma-accent-btn-bg);
+  border-radius: var(--puma-radius-card);
+  box-shadow: var(--puma-shadow-md);
+  padding: 9px 14px;
+  font: 500 var(--puma-text-sm)/1.4 var(--puma-font-sans);
+}
+
+.puma-toast.is-good {
+  border-left-color: var(--puma-good-solid);
+}
+
+.puma-toast.is-warn {
+  border-left-color: var(--puma-warn-graphic);
+}
+
+.puma-toast.is-bad {
+  border-left-color: var(--puma-bad-graphic);
+  background: var(--puma-bad-pill-bg);
+  color: var(--puma-bad);
+  border-color: var(--puma-bad-border);
+  border-left-width: 3px;
+}
+
+/* Contextual Callout & Alert Banners */
+.puma-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--puma-sp-3);
+  padding: 9px 12px;
+  border-radius: var(--puma-radius-card);
+  border: 1px solid var(--puma-accent-border);
+  border-left: 3px solid var(--puma-accent-btn-bg);
+  background: var(--puma-accent-pill-bg);
+  color: var(--puma-text-primary);
+  font: 500 var(--puma-text-sm)/1.45 var(--puma-font-sans);
+}
+
+.puma-banner.is-good {
+  border-color: var(--puma-good-border);
+  border-left-color: var(--puma-good-solid);
+  background: var(--puma-good-pill-bg);
+  color: var(--puma-good);
+}
+
+.puma-banner.is-warn {
+  border-color: var(--puma-warn-border);
+  border-left-color: var(--puma-warn-graphic);
+  background: var(--puma-warn-pill-bg);
+  color: var(--puma-warn);
+}
+
+.puma-banner.is-bad {
+  border-color: var(--puma-bad-border);
+  border-left-color: var(--puma-bad-graphic);
+  background: var(--puma-bad-pill-bg);
+  color: var(--puma-bad);
+}
+
+/* Empty & Loading States */
+.puma-empty-state,
+.puma-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--puma-sp-2);
+  padding: var(--puma-sp-6) var(--puma-sp-4);
+  text-align: center;
+  border: 1px dashed var(--puma-border-strong);
+  border-radius: var(--puma-radius-panel);
+  background: var(--puma-bg-surface);
+  color: var(--puma-text-secondary);
+  font-size: var(--puma-text-base);
+}
+
+.puma-empty-state h3,
+.puma-empty-state strong {
+  margin: 0;
+  color: var(--puma-text-primary);
+  font-weight: 700;
+}
+
+.puma-empty-state p,
+.puma-loading-state p {
+  margin: 0;
+  max-width: 48ch;
+  color: var(--puma-text-muted);
+  font-size: var(--puma-text-sm);
+}
+
+.puma-spinner {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--puma-border);
+  border-top-color: var(--puma-accent-btn-bg);
+  animation: puma-spin 0.8s linear infinite;
+}
+
+@keyframes puma-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Uniform Form Controls (>= 24x24px hit targets, WCAG 2.2 focus rings) */
+.puma-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--puma-sp-1);
+  min-width: 0;
+}
+
+.puma-label {
+  font: 600 var(--puma-text-sm)/1.25 var(--puma-font-sans);
+  color: var(--puma-text-secondary);
+}
+
+.puma-input,
+.puma-select,
+.puma-textarea {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-radius: var(--puma-radius-sm);
+  border: 1px solid var(--puma-border-control);
+  background: var(--puma-bg-input);
+  color: var(--puma-text-primary);
+  font: 400 var(--puma-text-base)/1.35 var(--puma-font-sans);
+}
+
+.puma-textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.puma-input::placeholder,
+.puma-textarea::placeholder {
+  color: var(--puma-text-muted);
+}
+
+.puma-input:focus-visible,
+.puma-select:focus-visible,
+.puma-textarea:focus-visible,
+.puma-checkbox:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 1px;
+  border-color: var(--puma-border-active);
+}
+
+.puma-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--puma-accent-btn-bg);
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .puma-btn,
+  .puma-btn-primary,
+  .puma-btn-secondary,
+  .puma-btn-danger,
+  .puma-btn-danger-solid,
+  .puma-btn-ghost {
+    transition: none;
+  }
+  .puma-spinner {
+    animation: none;
+  }
 }

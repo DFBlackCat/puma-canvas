@@ -8,96 +8,109 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f6f8fb;
-      --surface: #ffffff;
-      --surface-alt: #f0f4f9;
-      --text: #182230;
-      --text-muted: #4b5a6e;
-      --heading: #0f2744;
-      --border: #d7e0eb;
-      --accent: #1d4ed8;
-      --accent-soft: #e8f0fe;
-      --code-bg: #eef2f7;
-      --code-text: #132238;
-      --mark-bg: #fef08a;
-      --mark-text: #1f2937;
-      --note-accent: #1d4ed8;
-      --note-bg: #eff6ff;
-      --tip-accent: #15803d;
-      --tip-bg: #f0fdf4;
-      --important-accent: #b45309;
-      --important-bg: #fffbeb;
-      --caution-accent: #c2410c;
-      --caution-bg: #fff7ed;
-      --stop-accent: #991b1b;
-      --stop-bg: #fef2f2;
-      --record-accent: #334155;
-      --record-bg: #f1f5f9;
-      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
+      /* Sanzo Wada Combination No. 179 — Mist Blue, Paper White, Deep Lyons Blue, Golden Yellow, Red Orange */
+      --bg: #F5F8FC;
+      --surface: #FFFFFF;
+      --surface-alt: #ECF2F9;
+      --text: #14243B;
+      --text-muted: #5E6F87;
+      --heading: #14243B;
+      --border: #D4DFEE;
+      --border-strong: #B8C7DC;
+      --accent: #1C4286;
+      --accent-hover: #153369;
+      --accent-soft: #E9F0FA;
+      --selected-bg: #FEF4E2;
+      --selected-accent: #F3A257;
+      --code-bg: #ECF2F9;
+      --code-text: #14243B;
+      --mark-bg: #FDECC8;
+      --mark-text: #14243B;
+      --note-accent: #1C4286;
+      --note-bg: #E9F0FA;
+      --tip-accent: #1F7A4C;
+      --tip-bg: #E6F4EC;
+      --important-accent: #8A4F08;
+      --important-bg: #FEF4E2;
+      --caution-accent: #DD4027;
+      --caution-bg: #FDECE9;
+      --stop-accent: #B32B16;
+      --stop-bg: #FDECE9;
+      --record-accent: #42546D;
+      --record-bg: #ECF2F9;
+      --shadow: none;
       --radius: 10px;
       --sidebar-w: 280px;
-      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+      --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
-        --bg: #0d131c;
-        --surface: #141c28;
-        --surface-alt: #1a2433;
-        --text: #e2e8f0;
-        --text-muted: #9fb0c6;
-        --heading: #e8f0fa;
-        --border: #2a394e;
-        --accent: #60a5fa;
-        --accent-soft: rgba(96, 165, 250, 0.14);
-        --code-bg: #0b1018;
-        --code-text: #dbeafe;
-        --mark-bg: #854d0e;
-        --mark-text: #fef9c3;
-        --note-accent: #60a5fa;
-        --note-bg: rgba(59, 130, 246, 0.12);
-        --tip-accent: #4ade80;
-        --tip-bg: rgba(34, 197, 94, 0.11);
-        --important-accent: #fbbf24;
-        --important-bg: rgba(245, 158, 11, 0.12);
-        --caution-accent: #fb923c;
-        --caution-bg: rgba(249, 115, 22, 0.12);
-        --stop-accent: #f87171;
-        --stop-bg: rgba(239, 68, 68, 0.14);
-        --record-accent: #94a3b8;
-        --record-bg: rgba(148, 163, 184, 0.12);
-        --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+        --bg: #0E1522;
+        --surface: #152033;
+        --surface-alt: #1C2B42;
+        --text: #EAF0F8;
+        --text-muted: #8DA2BF;
+        --heading: #EAF0F8;
+        --border: #283A54;
+        --border-strong: #3B5274;
+        --accent: #8BB8F8;
+        --accent-hover: #2E66C6;
+        --accent-soft: #162E57;
+        --selected-bg: #2E2519;
+        --selected-accent: #F3A257;
+        --code-bg: #0F1726;
+        --code-text: #EAF0F8;
+        --mark-bg: #F3A257;
+        --mark-text: #14243B;
+        --note-accent: #8BB8F8;
+        --note-bg: #162E57;
+        --tip-accent: #6EE0A8;
+        --tip-bg: #122B20;
+        --important-accent: #F5B36E;
+        --important-bg: #2E2212;
+        --caution-accent: #EB5A42;
+        --caution-bg: #361715;
+        --stop-accent: #FF9988;
+        --stop-bg: #361715;
+        --record-accent: #B7C6DC;
+        --record-bg: #1D2B40;
+        --shadow: none;
       }
     }
 
     :root[data-theme="dark"] {
-      --bg: #0d131c;
-      --surface: #141c28;
-      --surface-alt: #1a2433;
-      --text: #e2e8f0;
-      --text-muted: #9fb0c6;
-      --heading: #e8f0fa;
-      --border: #2a394e;
-      --accent: #60a5fa;
-      --accent-soft: rgba(96, 165, 250, 0.14);
-      --code-bg: #0b1018;
-      --code-text: #dbeafe;
-      --mark-bg: #854d0e;
-      --mark-text: #fef9c3;
-      --note-accent: #60a5fa;
-      --note-bg: rgba(59, 130, 246, 0.12);
-      --tip-accent: #4ade80;
-      --tip-bg: rgba(34, 197, 94, 0.11);
-      --important-accent: #fbbf24;
-      --important-bg: rgba(245, 158, 11, 0.12);
-      --caution-accent: #fb923c;
-      --caution-bg: rgba(249, 115, 22, 0.12);
-      --stop-accent: #f87171;
-      --stop-bg: rgba(239, 68, 68, 0.14);
-      --record-accent: #94a3b8;
-      --record-bg: rgba(148, 163, 184, 0.12);
-      --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      --bg: #0E1522;
+      --surface: #152033;
+      --surface-alt: #1C2B42;
+      --text: #EAF0F8;
+      --text-muted: #8DA2BF;
+      --heading: #EAF0F8;
+      --border: #283A54;
+      --border-strong: #3B5274;
+      --accent: #8BB8F8;
+      --accent-hover: #2E66C6;
+      --accent-soft: #162E57;
+      --selected-bg: #2E2519;
+      --selected-accent: #F3A257;
+      --code-bg: #0F1726;
+      --code-text: #EAF0F8;
+      --mark-bg: #F3A257;
+      --mark-text: #14243B;
+      --note-accent: #8BB8F8;
+      --note-bg: #162E57;
+      --tip-accent: #6EE0A8;
+      --tip-bg: #122B20;
+      --important-accent: #F5B36E;
+      --important-bg: #2E2212;
+      --caution-accent: #EB5A42;
+      --caution-bg: #361715;
+      --stop-accent: #FF9988;
+      --stop-bg: #361715;
+      --record-accent: #B7C6DC;
+      --record-bg: #1D2B40;
+      --shadow: none;
     }
 
     :root[data-theme="light"] {
@@ -136,12 +149,17 @@
       left: -9999px;
       top: 0;
       z-index: 1000;
-      background: var(--accent);
-      color: #ffffff;
+      background: #1C4286;
+      color: #FFFFFF;
       padding: 10px 16px;
       border-radius: 0 0 8px 0;
       font-weight: 600;
       text-decoration: none;
+    }
+
+    :root[data-theme="dark"] .skip-link {
+      background: #F3A257;
+      color: #14243B;
     }
 
     .skip-link:focus {
@@ -235,15 +253,36 @@
     }
 
     .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
+      background: #1C4286;
+      border-color: #1C4286;
+      color: #FFFFFF;
     }
 
     .btn-primary:hover {
-      opacity: 0.92;
-      background: var(--accent);
-      color: #ffffff;
+      background: #153369;
+      border-color: #153369;
+      color: #FFFFFF;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .btn-primary {
+        background: #2555A8;
+        border-color: #2555A8;
+      }
+      :root:not([data-theme="light"]) .btn-primary:hover {
+        background: #2E66C6;
+        border-color: #2E66C6;
+      }
+    }
+
+    :root[data-theme="dark"] .btn-primary {
+      background: #2555A8;
+      border-color: #2555A8;
+    }
+
+    :root[data-theme="dark"] .btn-primary:hover {
+      background: #2E66C6;
+      border-color: #2E66C6;
     }
 
     .layout {
@@ -356,10 +395,10 @@
     }
 
     .nav-link.active {
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-weight: 600;
-      border-left-color: var(--accent);
+      background: var(--selected-bg);
+      color: var(--text);
+      font-weight: 700;
+      border-left-color: var(--selected-accent);
     }
 
     .nav-link.sub {
@@ -433,18 +472,25 @@
       background: var(--surface-alt);
     }
 
-    .route-num {
+    .route-card .route-num {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border-radius: 999px;
-      background: var(--accent);
-      color: #ffffff;
+      background: #1C4286;
+      color: #FFFFFF;
       font-size: 12px;
       font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums lining-nums;
       margin-bottom: 6px;
+    }
+
+    :root[data-theme="dark"] .route-card .route-num {
+      background: #2555A8;
+      color: #FFFFFF;
     }
 
     .route-card strong {
@@ -454,7 +500,7 @@
       margin-bottom: 2px;
     }
 
-    .route-card span {
+    .route-card span:not(.route-num) {
       display: block;
       font-size: 12px;
       color: var(--text-muted);
@@ -538,16 +584,23 @@
       position: absolute;
       left: 12px;
       top: 10px;
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border-radius: 999px;
-      background: var(--heading);
-      color: var(--surface);
+      background: #1C4286;
+      color: #FFFFFF;
       font-size: 12px;
       font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+
+    :root[data-theme="dark"] .steps > li::before {
+      background: #2555A8;
+      color: #FFFFFF;
     }
 
     .check-line {
@@ -599,6 +652,9 @@
 
     code {
       font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums lining-nums;
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
       font-size: 0.9em;
       background: var(--code-bg);
       color: var(--code-text);
@@ -622,6 +678,9 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums lining-nums;
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
       font-size: 13px;
       line-height: 1.5;
       overflow-x: auto;
@@ -808,7 +867,7 @@
 
       .doc-section, .hero {
         box-shadow: none;
-        border: 1px solid #cbd5e1;
+        border: 1px solid #D4DFEE;
         break-inside: avoid;
         margin-bottom: 14px;
       }
@@ -840,7 +899,7 @@
     <aside class="sidebar" aria-label="Help guide navigation">
       <label class="search-label" for="help-search">Filter this guide</label>
       <div class="search-wrap">
-        <input id="help-search" type="search" placeholder="Search errors, ADB, Appium, Journal…" autocomplete="off">
+        <input id="help-search" type="search" placeholder="Search ADB, Appium, Journal…" autocomplete="off">
       </div>
       <div class="search-meta">
         <span id="search-status" role="status" aria-live="polite">All 9 sections shown</span>
@@ -857,7 +916,7 @@
           <li><a class="nav-link" href="#running-plans" data-target="running-plans">5. Running plans &amp; receipt checks</a></li>
           <li><a class="nav-link sub" href="#strict-bench" data-target="strict-bench">Optional: strict bench profiles</a></li>
           <li><a class="nav-link" href="#interruptions" data-target="interruptions">6. Interruptions &amp; operator notes</a></li>
-          <li><a class="nav-link" href="#journal" data-target="journal">7. Clean Sheet Journal &amp; clocks</a></li>
+          <li><a class="nav-link" href="#journal" data-target="journal">7. Journal &amp; clocks</a></li>
           <li><a class="nav-link" href="#evidence" data-target="evidence">8. Evidence &amp; Export Hub</a></li>
           <li><a class="nav-link" href="#troubleshooting" data-target="troubleshooting">9. Troubleshooting &amp; error lookup</a></li>
         </ul>
@@ -1680,11 +1739,17 @@ appium --address 127.0.0.1 --port 4725</code></pre>
 
       try {
         var savedTheme = window.localStorage.getItem(THEME_KEY);
+        if (savedTheme !== "dark" && savedTheme !== "light") {
+          var appAppearance = window.localStorage.getItem("puma_canvas_appearance") || window.localStorage.getItem("puma-appearance") || "";
+          if (appAppearance === "dark" || appAppearance === "light") savedTheme = appAppearance;
+        }
         if (savedTheme === "dark" || savedTheme === "light") {
           root.setAttribute("data-theme", savedTheme);
+        } else {
+          root.setAttribute("data-theme", "light");
         }
       } catch (_err) {
-        // Ignore restricted storage.
+        root.setAttribute("data-theme", "light");
       }
       updateThemeLabel();
 
