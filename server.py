@@ -1039,6 +1039,62 @@ class Handler(BaseHTTPRequestHandler):
             self._json(farm_domain.overview_summary())
             return
 
+        if route == "/api/ecosystem/summary":
+            from puma_canvas.ecosystem import build_capability_maturity_matrix
+            from puma_canvas.ecosystem.blueprint_library import summarize_blueprint_library
+            from puma_canvas.interop import CANVAS_INTEROP_CAPABILITIES
+            self._json({
+                "app_maturity_matrix": build_capability_maturity_matrix(),
+                "blueprint_library": summarize_blueprint_library(),
+                "quest_v3_interop": CANVAS_INTEROP_CAPABILITIES,
+            })
+            return
+
+        if route == "/api/ecosystem/apps":
+            from puma_canvas.ecosystem import list_application_audits, list_candidate_integrations
+            self._json({
+                "applications": list_application_audits(
+                    category=str(query.get("category") or "") or None,
+                    tier=str(query.get("tier") or "") or None,
+                ),
+                "candidate_integrations": list_candidate_integrations(),
+            })
+            return
+
+        if route == "/api/ecosystem/blueprints":
+            from puma_canvas.ecosystem.blueprint_library import list_research_blueprints, summarize_blueprint_library
+            self._json({
+                "summary": summarize_blueprint_library(),
+                "blueprints": list_research_blueprints(
+                    domain=str(query.get("domain") or "") or None,
+                    maturity_state=str(query.get("maturity_state") or "") or None,
+                ),
+            })
+            return
+
+        m_diag_trace = re.fullmatch(r"/api/runs/([^/]+)/diagnostics-trace", route)
+        if m_diag_trace:
+            from puma_canvas.engine.diagnostics_bundle import build_execution_diagnostics_trace
+            run_id = unquote(m_diag_trace.group(1))
+            srun = scenario_engine.get_scenario_run(run_id)
+            if not srun:
+                raise LookupError(f"Scenario run '{run_id}' not found.")
+            je_res = journal_store.list_entries(scenario_run_id=run_id, limit=500)
+            self._json(build_execution_diagnostics_trace(srun, journal_entries=je_res.get("entries") or []))
+            return
+
+        m_fail_bundle = re.fullmatch(r"/api/runs/([^/]+)/failure-bundle", route)
+        if m_fail_bundle:
+            from puma_canvas.engine.diagnostics_bundle import export_reproducible_failure_bundle
+            run_id = unquote(m_fail_bundle.group(1))
+            srun = scenario_engine.get_scenario_run(run_id)
+            if not srun:
+                raise LookupError(f"Scenario run '{run_id}' not found.")
+            je_res = journal_store.list_entries(scenario_run_id=run_id, limit=500)
+            fname, zbytes = export_reproducible_failure_bundle(srun, journal_entries=je_res.get("entries") or [])
+            self._send(zbytes, "application/zip", filename=fname)
+            return
+
         if route == "/api/farm/summary":
             self._json(farm_service.get_summary())
             return
@@ -3363,6 +3419,22 @@ class Handler(BaseHTTPRequestHandler):
                         details={"avd_name": avd_name, "avd_home": str(avd_home), "port": verified_port},
                         allow_missing=True,
                     )
+        elif route == "/api/scenarios/rehearse":
+            from puma_canvas.engine.authoring_advanced import rehearse_scenario
+            scn_in = body.get("scenario") if isinstance(body.get("scenario"), dict) else body
+            devs = {d["id"]: d for d in wb.devices()}
+            self._json(rehearse_scenario(
+                scn_in,
+                param_values=body.get("param_values") if isinstance(body.get("param_values"), dict) else None,
+                device_map=devs,
+            ))
+        elif route == "/api/scenarios/diff":
+            from puma_canvas.engine.authoring_advanced import diff_scenario_revisions
+            rev_a = body.get("from_revision") if isinstance(body.get("from_revision"), dict) else body.get("rev_a")
+            rev_b = body.get("to_revision") if isinstance(body.get("to_revision"), dict) else body.get("rev_b")
+            if not isinstance(rev_a, dict) or not isinstance(rev_b, dict):
+                raise ValueError("Provide both 'from_revision' and 'to_revision' scenario objects.")
+            self._json(diff_scenario_revisions(rev_a, rev_b))
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
             self._require_live("Manage AVD snapshot")
             avd_name = unquote(route.split("/")[4])

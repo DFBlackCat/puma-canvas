@@ -764,7 +764,41 @@ export function createExecutionDiagnostics({
     }
   }
 
+  function renderDiagnosticsTraceSummaryHtml(trace) {
+    if (!trace || !Array.isArray(trace.steps)) return "";
+    const summary = trace.failure_summary_three_way || {};
+    const maxMs = Math.max(1, ...trace.steps.map((s) => Number(s?.timing_waterfall_ms?.total_ms || 0)));
+    const rows = trace.steps.map((st) => {
+      const cat = String(st?.failure_classification?.category || "none");
+      const badgeTone = cat === "automation_failure"
+        ? "ic-tone-bad"
+        : (cat === "application_behaviour" ? "ic-tone-warn" : (cat === "forensic_interpretation" ? "ic-tone-violet" : "ic-tone-good"));
+      const catLabel = cat === "automation_failure"
+        ? "Automation failure"
+        : (cat === "application_behaviour" ? "App behaviour" : (cat === "forensic_interpretation" ? "Forensic interpretation" : "No fault"));
+      const ms = Number(st?.timing_waterfall_ms?.total_ms || 0);
+      const pct = Math.max(4, Math.min(100, Math.round((ms / maxMs) * 100)));
+      const selHint = st?.selector_diagnostics?.recommendations?.[0] || "";
+      return `<div class="ic-trace-row">` +
+        `<div class="ic-trace-head"><strong>${esc(st.label || st.node_id)}</strong> ` +
+        `<span class="ic-pill ${badgeTone}">${esc(catLabel)}</span> ` +
+        `<span class="ic-muted">${esc(ms.toFixed(0))} ms</span></div>` +
+        `<div class="ic-trace-bar-track"><div class="ic-trace-bar-fill" style="width:${pct}%"></div></div>` +
+        (selHint ? `<div class="ic-muted" style="font-size:11.5px;">Selector hint: ${esc(selHint)}</div>` : "") +
+        `</div>`;
+    }).join("");
+    const bundleUrl = trace.run_id ? `/api/runs/${encodeURIComponent(trace.run_id)}/failure-bundle` : "";
+    return `<section class="ic-trace-panel" aria-label="Execution diagnostics trace">` +
+      `<div class="ic-trace-summary">` +
+      `<span>Automation faults: <strong>${Number(summary.automation_failure || 0)}</strong></span> · ` +
+      `<span>App behaviour: <strong>${Number(summary.application_behaviour || 0)}</strong></span> · ` +
+      `<span>Forensic interpretation: <strong>${Number(summary.forensic_interpretation || 0)}</strong></span>` +
+      (bundleUrl ? ` · <a href="${esc(bundleUrl)}" download>Download reproducible failure bundle (.zip)</a>` : "") +
+      `</div>${rows}</section>`;
+  }
+
   return { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderTimingGridHtml,
     buildConciseDiagnosticText, copyDiagnosticSummary, renderConfigSnapshotHtml, renderStepReviewFormHtml,
-    submitStepReview, execToneClassForBadge, openExecNodePopover, openExecStepContextMenu, closeExecStepContextMenu };
+    submitStepReview, execToneClassForBadge, openExecNodePopover, openExecStepContextMenu, closeExecStepContextMenu,
+    renderDiagnosticsTraceSummaryHtml };
 }
