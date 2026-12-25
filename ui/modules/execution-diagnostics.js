@@ -445,35 +445,28 @@ export function createExecutionDiagnostics({
     if (!menu) {
       menu = document.createElement("div");
       menu.id = "exec-step-ctx-menu";
-      menu.className = "exec-step-ctx-menu";
+      menu.className = "puma-ctx-menu exec-step-ctx-menu";
       menu.setAttribute("role", "menu");
       document.body.append(menu);
-    } else if (menu.parentElement !== document.body) {
-      document.body.append(menu);
+    } else {
+      menu.classList.add("puma-ctx-menu", "exec-step-ctx-menu");
+      if (menu.parentElement !== document.body) {
+        document.body.append(menu);
+      }
     }
     menu.hidden = false;
     menu.setAttribute("aria-label", `Actions for ${actionLabel}`);
-    menu.style.cssText = "position:fixed;z-index:9900;min-width:min(220px, calc(100vw - 16px));max-width:min(320px, calc(100vw - 16px));max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:var(--puma-radius-panel,10px);background:var(--puma-bg-elevated,var(--ic-surface,#1e2127));color:var(--puma-text-primary,var(--ic-ink,#e5e9f0));border:1px solid var(--puma-border-strong,var(--ic-border,#464e5b));box-shadow:var(--puma-shadow-md,0 10px 26px rgba(0,0,0,0.34));font:500 12.5px/1.35 var(--puma-font-sans,system-ui,sans-serif);";
 
     const actionMap = new Map();
     menu.innerHTML = items.map((item) => {
       actionMap.set(item.id, item.action);
-      const toneStyle = item.tone === "bad"
-        ? "color:var(--puma-bad,var(--ic-bad-ink,#9b1c26));font-weight:600;"
-        : (item.tone === "warn" ? "color:var(--puma-warn,var(--ic-warn-ink,#7a4a06));font-weight:600;" : "");
-      return `<button type="button" class="exec-step-ctx-item" role="menuitem" data-exec-ctx-item="${esc(item.id)}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:6px 10px;border:0;border-radius:var(--puma-radius-xs,5px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;${toneStyle}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.label)}</span></button>`;
+      const toneClass = item.tone === "bad" ? " is-danger" : (item.tone === "warn" ? " is-warn" : "");
+      return `<button type="button" class="puma-ctx-item exec-step-ctx-item${toneClass}" role="menuitem" data-exec-ctx-item="${esc(item.id)}"><span>${esc(item.label)}</span></button>`;
     }).join("");
     menu._execStepCtxActions = actionMap;
 
     if (createdFresh || !menu.dataset.execCtxBound) {
       menu.dataset.execCtxBound = "1";
-      menu.addEventListener("pointerover", (ev) => {
-        const btn = ev.target.closest?.(".exec-step-ctx-item");
-        if (!btn) return;
-        for (const b of menu.querySelectorAll(".exec-step-ctx-item")) {
-          b.style.background = b === btn ? "var(--puma-bg-hover,rgba(128,128,128,0.14))" : "transparent";
-        }
-      });
       menu.addEventListener("click", (ev) => {
         const btn = ev.target.closest?.("[data-exec-ctx-item]");
         if (!btn) return;

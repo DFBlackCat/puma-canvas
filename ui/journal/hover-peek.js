@@ -188,7 +188,7 @@ function injectPeekStylesOnce() {
 .ov-peek-popover {
   pointer-events: auto;
   z-index: 9400;
-  font-family: var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  font-family: var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
 }
 :where(.ov-peek-popover) {
   position: fixed;
@@ -200,21 +200,21 @@ function injectPeekStylesOnce() {
   flex-direction: column;
   gap: 8px;
   padding: 11px 12px;
-  border-radius: 10px;
-  background: var(--ov-bg-elevated, var(--ov-bg-surface, #1c2430));
-  color: var(--ov-text-primary, #f0f4f8);
-  border: 1px solid var(--ov-border-strong, var(--ov-border, #435066));
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
+  border-radius: var(--puma-radius-panel, 10px);
+  background: var(--ov-bg-surface, var(--puma-bg-surface, #FFFFFF));
+  color: var(--ov-text-primary, var(--puma-text-primary, #14243B));
+  border: 1px solid var(--ov-border-strong, var(--puma-border-strong, #B8C7DC));
+  box-shadow: var(--ov-shadow-lg, var(--puma-shadow-lg, 0 14px 36px rgba(20, 36, 59, 0.16)));
   cursor: pointer;
   overflow: hidden;
-  font: 12px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  font: 12px/1.4 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
   box-sizing: border-box;
 }
-:where(.ov-peek-popover[data-journal-theme="light"]) {
-  background: var(--ov-bg-surface, #ffffff);
-  color: var(--ov-text-primary, #17202a);
-  border-color: var(--ov-border-strong, #9aa5b4);
-  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.22);
+:where(.ov-peek-popover[data-journal-theme="dark"]) {
+  background: var(--ov-bg-elevated, var(--puma-bg-elevated, #1C2B42));
+  color: var(--ov-text-primary, var(--puma-text-primary, #EAF0F8));
+  border-color: var(--ov-border-strong, var(--puma-border-strong, #3B5274));
+  box-shadow: var(--ov-shadow-lg, var(--puma-shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.62)));
 }
 :where(.ov-peek-popover[hidden]) { display: none !important; }
 :where(.ov-peek-head) {
@@ -225,7 +225,7 @@ function injectPeekStylesOnce() {
   min-width: 0;
 }
 :where(.ov-peek-title) {
-  font: 600 12px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  font: 600 12px/1.3 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -233,35 +233,37 @@ function injectPeekStylesOnce() {
 :where(.ov-peek-dims) {
   flex: 0 0 auto;
   padding: 1px 7px;
-  border-radius: 999px;
-  font: 600 11px/1.25 var(--ov-font-mono, monospace);
+  border-radius: var(--puma-radius-pill, 999px);
+  font: 600 11px/1.25 var(--ov-font-mono, var(--puma-font-mono, monospace));
+  font-variant-numeric: tabular-nums lining-nums;
   white-space: nowrap;
-  background: var(--ov-bg-subtle, rgba(148, 163, 184, 0.16));
-  color: var(--ov-text-secondary, #c3cedc);
-  border: 1px solid var(--ov-border, rgba(148, 163, 184, 0.25));
+  background: var(--ov-bg-subtle, var(--puma-bg-subtle, #ECF2F9));
+  color: var(--ov-text-secondary, var(--puma-text-secondary, #42546D));
+  border: 1px solid var(--ov-border, var(--puma-border, #D4DFEE));
 }
 :where(.ov-peek-meta) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
-  font: 500 11.5px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
-  color: var(--ov-text-muted, #9aa8ba);
+  font: 500 11.5px/1.3 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
+  color: var(--ov-text-muted, var(--puma-text-muted, #5E6F87));
 }
 :where(.ov-peek-pill) {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
-  border-radius: 999px;
-  font: 600 11px/1.3 var(--ov-font-mono, monospace);
+  border-radius: var(--puma-radius-pill, 999px);
+  font: 600 11px/1.3 var(--ov-font-mono, var(--puma-font-mono, monospace));
+  font-variant-numeric: tabular-nums lining-nums;
   white-space: nowrap;
-  background: var(--ov-bg-subtle, rgba(121, 184, 255, 0.12));
-  color: var(--ov-accent, #79b8ff);
-  border: 1px solid var(--ov-border, rgba(121, 184, 255, 0.24));
+  background: var(--ov-accent-pill-bg, var(--puma-accent-pill-bg, #E9F0FA));
+  color: var(--ov-accent, var(--puma-accent, #1C4286));
+  border: 1px solid var(--ov-accent-border, var(--puma-accent-border, #8AA9D6));
 }
 :where(.ov-peek-caption) {
-  font: 600 12px/1.35 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
-  color: var(--ov-text-primary, #f0f4f8);
+  font: 600 12px/1.35 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
+  color: var(--ov-text-primary, var(--puma-text-primary, #14243B));
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -275,33 +277,29 @@ function injectPeekStylesOnce() {
   min-height: 96px;
   max-height: min(454px, calc(100vh - 126px));
   overflow: auto;
-  border-radius: 8px;
-  background: var(--ov-bg-base, #0d1117);
-  border: 1px solid var(--ov-border, #2d3748);
-}
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-body) {
-  background: var(--ov-bg-subtle, #eef2f6);
-  border-color: var(--ov-border, #d0d7de);
+  border-radius: var(--puma-radius-card, 8px);
+  background: var(--ov-bg-subtle, var(--puma-bg-subtle, #ECF2F9));
+  border: 1px solid var(--ov-border, var(--puma-border, #D4DFEE));
 }
 .ov-peek-popover .ov-peek-body.is-image,
 .ov-peek-popover[data-journal-theme="light"] .ov-peek-body.is-image {
-  background: #0f172a;
-  border-color: #1e293b;
+  background: var(--puma-wada-lyons-blue-deep, #112A58);
+  border-color: var(--puma-border-strong, #B8C7DC);
   padding: 6px;
 }
 .ov-peek-popover .ov-peek-body.is-image .ov-peek-img {
-  background: #0f172a;
-  border-color: rgba(148, 163, 184, 0.22);
+  background: var(--puma-wada-lyons-blue-deep, #112A58);
+  border-color: var(--puma-border, #D4DFEE);
 }
 .ov-peek-popover .ov-peek-body.is-image .ov-peek-status {
-  color: #cbd5e1;
+  color: var(--puma-nav-ink-muted, rgba(255, 255, 255, 0.86));
 }
 :where(.ov-peek-img) {
   display: block;
   max-width: 100%;
   max-height: min(440px, calc(100vh - 140px));
   object-fit: contain;
-  border-radius: 6px;
+  border-radius: var(--puma-radius-sm, 6px);
 }
 :where(.ov-peek-code) {
   margin: 0;
@@ -311,17 +309,15 @@ function injectPeekStylesOnce() {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  font: 11.5px/1.45 var(--ov-font-mono, monospace);
-  color: var(--ov-text-primary, #f0f4f8);
+  font: 11.5px/1.45 var(--ov-font-mono, var(--puma-font-mono, monospace));
+  font-variant-ligatures: none;
+  color: var(--ov-text-primary, var(--puma-text-primary, #14243B));
   box-sizing: border-box;
-}
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-code) {
-  color: var(--ov-text-primary, #17202a);
 }
 :where(.ov-peek-status) {
   padding: 18px 12px;
-  color: var(--ov-text-muted, #9aa8ba);
-  font: 500 12px/1.4 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  color: var(--ov-text-muted, var(--puma-text-muted, #5E6F87));
+  font: 500 12px/1.4 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
   text-align: center;
 }
 :where(.ov-peek-foot) {
@@ -329,14 +325,10 @@ function injectPeekStylesOnce() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font: 500 11px/1.3 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
-  color: var(--ov-text-muted, #9aa8ba);
-  border-top: 1px solid var(--ov-border, #2d3748);
+  font: 500 11px/1.3 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
+  color: var(--ov-text-muted, var(--puma-text-muted, #5E6F87));
+  border-top: 1px solid var(--ov-border, var(--puma-border, #D4DFEE));
   padding-top: 6px;
-}
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-foot) {
-  color: var(--ov-text-muted, #4f5d70);
-  border-top-color: var(--ov-border, #d0d7de);
 }
 :where(.ov-peek-verdicts) {
   display: inline-flex;
@@ -351,19 +343,28 @@ function injectPeekStylesOnce() {
   justify-content: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--ov-border-strong, #435066);
-  background: var(--ov-bg-surface, #151b23);
-  color: var(--ov-text-primary, #f0f4f8);
-  font: 600 11px/1 var(--ov-font-sans, system-ui, -apple-system, sans-serif);
+  border-radius: var(--puma-radius-pill, 999px);
+  border: 1px solid var(--ov-border-strong, var(--puma-border-strong, #B8C7DC));
+  background: var(--ov-bg-surface, var(--puma-bg-surface, #FFFFFF));
+  color: var(--ov-text-primary, var(--puma-text-primary, #14243B));
+  font: 600 11px/1 var(--ov-font-sans, var(--puma-font-sans, system-ui, -apple-system, sans-serif));
   cursor: pointer;
 }
-:where(.ov-peek-vbtn[data-tone="good"]) { border-color: var(--ov-green-border, #2e7d46); color: var(--ov-good, #56d364); background: var(--ov-green-pill-bg, #10261a); }
-:where(.ov-peek-vbtn[data-tone="warn"]) { border-color: var(--ov-amber-border, #8c6d23); color: var(--ov-warn, #e3b341); background: var(--ov-amber-pill-bg, #281f0e); }
-:where(.ov-peek-vbtn[data-tone="bad"]) { border-color: var(--ov-red-border, #9e3f3b); color: var(--ov-bad, #ff7b72); background: var(--ov-red-pill-bg, #2c1518); }
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="good"]) { background: #dcfce7; border-color: #16a34a; color: #166534; }
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="warn"]) { background: #fef3c7; border-color: #d97706; color: #92400e; }
-:where(.ov-peek-popover[data-journal-theme="light"] .ov-peek-vbtn[data-tone="bad"]) { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
+:where(.ov-peek-vbtn[data-tone="good"]) {
+  border-color: var(--ov-green-border, var(--puma-good-border, #9AD1B3));
+  color: var(--ov-good, var(--puma-good, #1F7A4C));
+  background: var(--ov-green-pill-bg, var(--puma-good-pill-bg, #E6F4EC));
+}
+:where(.ov-peek-vbtn[data-tone="warn"]) {
+  border-color: var(--ov-amber-border, var(--puma-warn-border, #DF9A4E));
+  color: var(--ov-warn, var(--puma-warn, #8A4F08));
+  background: var(--ov-amber-pill-bg, var(--puma-warn-pill-bg, #FEF4E2));
+}
+:where(.ov-peek-vbtn[data-tone="bad"]) {
+  border-color: var(--ov-red-border, var(--puma-bad-border, #E8998B));
+  color: var(--ov-bad, var(--puma-bad, #B32B16));
+  background: var(--ov-red-pill-bg, var(--puma-bad-pill-bg, #FDECE9));
+}
 :where(.ov-peek-hint) {
   white-space: nowrap;
   overflow: hidden;

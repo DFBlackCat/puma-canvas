@@ -684,10 +684,23 @@ export function createRunControls({
       toast(review.reason, true);
       return null;
     }
-    const identity = [review.platform, review.package, review.integration_version].filter(Boolean).join(" · ");
-    const files = (review.files || []).join(", ");
-    if (!window.confirm([review.reason, identity, files,
-      "Custom code runs locally when selected. Register only code you trust."].filter(Boolean).join("\n\n"))) return null;
+    const details = [
+      ...(review.platform ? [{ label: "Platform", value: review.platform }] : []),
+      ...(review.package ? [{ label: "Package", value: review.package, mono: true }] : []),
+      ...(review.integration_version ? [{ label: "Version", value: review.integration_version, mono: true }] : []),
+    ];
+    const files = Array.isArray(review.files) ? review.files : [];
+    const confirmed = await window.pumaConfirmDialog({
+      title: "Trust custom integration bundle?",
+      message: review.reason || "Review this custom integration before registering it locally.",
+      details,
+      files,
+      warnings: ["Custom code runs locally when selected. Register only code you trust."],
+      confirmLabel: "Trust & register",
+      cancelLabel: "Cancel",
+      destructive: true,
+    });
+    if (!confirmed) return null;
     return api("integrations/import", { bundle, review_digest: review.review_digest });
   }
 

@@ -30,6 +30,8 @@ import {
   renderSettingsPopover as renderSettingsPopoverBody,
   renderPaginationBar as renderPaginationBarView,
   renderStatusBar as renderStatusBarView,
+  renderTimelinePanel,
+  renderJournalSectionBar,
 } from "/journal/shell.js";
 import { renderBarOne, renderBarTwo, renderFiltersPopoverHtml } from "/journal/toolbar.js";
 import {
@@ -527,6 +529,12 @@ export function createJournalWorkspace({
 
   const jState = {
     viewMode: "ledger", // "ledger" | "runs" | "apps"
+    subView: "timeline", // "timeline" | "steps" | "messages" | "artifacts"
+    timelineZoom: 1,
+    timelineCollapsed: false,
+    timelineLinked: true,
+    playheadMs: null,
+    quickResultFilter: "",
     exportOpen: false,
     quickRecordOpen: false,
     quickRecord: {
@@ -2893,6 +2901,7 @@ export function createJournalWorkspace({
       renderExportHub();
     } else {
       renderTree();
+      renderTimeline();
       renderGrid();
       renderBatchBar();
       renderPaginationBar();
@@ -3096,10 +3105,89 @@ export function createJournalWorkspace({
     };
   }
 
+  function entriesForSubView() {
+    let list = Array.isArray(jState.entries) ? jState.entries : [];
+    if (jState.subView === "steps") {
+      list = list.filter((e) => Boolean(e?.scenario_run_id || e?.run_id || e?.entry_kind === "automated_action"));
+    } else if (jState.subView === "messages") {
+      list = list.filter((e) => {
+        const dir = String(e?.data_direction || "").toLowerCase();
+        if (dir === "outbound" || dir === "inbound" || dir === "bidirectional") return true;
+        const txt = `${e?.app_name || ""} ${e?.action_label || ""} ${e?.intended_activity || ""}`.toLowerCase();
+        return /messag|whatsapp|signal|telegram|sms|chat|mail|email|call|notif/.test(txt);
+      });
+    } else if (jState.subView === "artifacts") {
+      list = list.filter((e) => Array.isArray(e?.evidence_refs) && e.evidence_refs.length > 0);
+    }
+    const qRes = String(jState.quickResultFilter || "").trim().toLowerCase();
+    if (qRes) {
+      list = list.filter((e) => {
+        const ro = String(e?.run_outcome || e?.execution_outcome || "").trim().toLowerCase();
+        const po = String(effOutcome(e) || "").trim().toLowerCase();
+        if (qRes === "passed") return ro === "passed" || ro === "completed" || ro === "succeeded" || ro === "ok" || po === "confirmed";
+        if (qRes === "failed") return ro === "failed" || ro === "error" || ro === "timeout" || po === "failed";
+        if (qRes === "partial") return ro === "partial" || ro === "uncertain" || ro === "inconclusive" || po === "partial" || po === "unable_to_confirm";
+        if (qRes === "manual") return e?.entry_kind === "manual_activity" || ro === "manual";
+        if (qRes === "skipped") return ro === "skipped" || ro === "not_attempted" || ro === "not_executed" || ro === "cancelled";
+        return true;
+      });
+    }
+    return list;
+  }
+
+  function snapPlayheadToEntry(entry) {
+    if (!entry) return;
+    const raw = entry.started_at || entry.recorded_at || "";
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (Number.isFinite(ms)) {
+      jState.playheadMs = ms;
+    }
+  }
+
+  function renderTimeline() {
+    const mount = getMount();
+    if (!mount) return;
+    const tlEl = queryOne("#ov-timeline-shell", mount);
+    const secEl = queryOne("#ov-journal-section-bar", mount);
+    const displayed = entriesForSubView();
+    const activeRun = jState.filters.scenario_run_id
+      ? jState.runs.find((r) => r.id === jState.filters.scenario_run_id)
+      : null;
+    if (tlEl) {
+      renderTimelinePanel({
+        esc,
+        el: tlEl,
+        entries: jState.entries,
+        allEntriesCount: jState.filteredTotal || jState.entries.length,
+        activeRun,
+        activeSession: resolveActiveSession(),
+        focusedEntryId: jState.focusedEntryId,
+        subView: jState.subView,
+        zoom: jState.timelineZoom,
+        collapsed: jState.timelineCollapsed,
+        playheadMs: jState.playheadMs,
+        timezone: getDisplayTimezone(),
+        deviceLabelById: buildDeviceLabelByIdMap(),
+      });
+    }
+    if (secEl) {
+      renderJournalSectionBar({
+        esc,
+        el: secEl,
+        shownCount: displayed.length,
+        totalCount: jState.filteredTotal || jState.entries.length,
+        linkedToTimeline: jState.timelineLinked,
+        resultFilter: jState.quickResultFilter,
+        subView: jState.subView,
+      });
+    }
+  }
+
   function renderGrid() {
     const mount = getMount();
     const scroll = mount ? queryOne("#ov-grid-scroll", mount) : null;
     if (!scroll) return;
+    const displayedEntries = entriesForSubView();
     const cols = visibleColumns();
     const orderedCols = normalizeColumnOrder(jState.prefs.column_order);
     const colWidths = currentColumnWidths();
@@ -3107,13 +3195,13 @@ export function createJournalWorkspace({
     renderGridView({
       esc,
       el: scroll,
-      entries: jState.entries,
+      entries: displayedEntries,
       cols,
       columnOrder: orderedCols,
       columnWidths: colWidths,
       pinnedColumns,
       activeColFilters: getActiveColFiltersMap(),
-      activeFilterCount: countActiveFilters(),
+      activeFilterCount: countActiveFilters() + (jState.subView !== "timeline" || jState.quickResultFilter ? 1 : 0),
       viewMode: jState.viewMode,
       density: jState.prefs.density,
       selectedIds: jState.selectedIds,
@@ -3292,96 +3380,102 @@ export function createJournalWorkspace({
     const sessions = mergeSessionOptions();
     el.innerHTML = `
       <div class="ov-export-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div>
-            <h2 style="margin:0;font-size:var(--ov-text-lg);">Export Hub</h2>
+        <div class="ov-export-head">
+          <div class="ov-export-head-titles">
+            <h2 class="ov-export-title">Export Hub</h2>
             <div class="ov-muted-cell">Export secret-scrubbed ground-truth reports, standalone HTML dossiers, and CASE/UCO JSON-LD provenance bundles.</div>
           </div>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <span id="ov-export-count" class="ov-pill is-accent">${ec.counting ? "Counting…" : `${ec.matchingCount ?? 0} matching entries`}</span>
-            <button type="button" class="ov-btn" data-ov-action="toggle-export">Back to Grid</button>
+          <div class="ov-export-head-actions">
+            <span id="ov-export-count" class="ov-pill is-accent puma-num">${ec.counting ? "Counting…" : `${ec.matchingCount ?? 0} matching entries`}</span>
+            <button type="button" class="ov-btn" data-ov-action="toggle-export">Back to Journal</button>
           </div>
         </div>
-        <div class="ov-settings-sec">
-          <div class="ov-settings-title">1 · Scope</div>
-          <div class="ic-j-scopes" role="radiogroup" aria-label="Export scope">
-            ${EXPORT_SCOPES.map((sc) => `
-              <button type="button" class="ic-j-scope-card${ec.scope === sc.id ? " is-selected" : ""}" data-ov-exp-scope="${esc(sc.id)}" role="radio" aria-checked="${ec.scope === sc.id ? "true" : "false"}">
-                <strong>${esc(sc.title)}</strong>
-                <span class="ov-muted-cell" style="font-size:0.7rem;">${esc(sc.desc)}</span>
-              </button>
-            `).join("")}
+        <div class="ov-export-body">
+          <div class="ov-export-grid-2col">
+            <section class="ov-export-col">
+              <div class="ov-settings-sec">
+                <div class="ov-settings-title">1 · Scope</div>
+                <div class="ic-j-scopes" role="radiogroup" aria-label="Export scope">
+                  ${EXPORT_SCOPES.map((sc) => `
+                    <button type="button" class="ic-j-scope-card${ec.scope === sc.id ? " is-selected" : ""}" data-ov-exp-scope="${esc(sc.id)}" role="radio" aria-checked="${ec.scope === sc.id ? "true" : "false"}">
+                      <strong>${esc(sc.title)}</strong>
+                      <span class="ov-muted-cell ov-export-card-desc">${esc(sc.desc)}</span>
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="ov-form-field">
+                <div class="ov-filters-group-head">
+                  <label>Phones (select one or more)</label>
+                  <span class="ov-filters-group-count puma-num">${ec.device_ids.size} / ${devices.length}</span>
+                </div>
+                <div class="ov-filters-checklist" id="ov-exp-phones">
+                  <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-dev-all="1"${devices.length && ec.device_ids.size === devices.length ? " checked" : ""}><span class="ov-filters-opt-label">All phones</span></label>
+                  ${devices.map((d) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-dev="${esc(d.id)}"${ec.device_ids.has(d.id) ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(d.id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(d.label)}</span></label>`).join("") || `<div class="ov-tree-empty">No phones recorded yet.</div>`}
+                </div>
+                <div class="ov-muted-cell ov-export-phone-caption">Selected phones always include phone details, OS, primary account, installed apps, state records, and audit logs.</div>
+              </div>
+              ${ec.scope === "run" ? `
+                <div class="ov-form-field">
+                  <div class="ov-filters-group-head">
+                    <label>Scenario runs (select one or more)</label>
+                    <span class="ov-filters-group-count puma-num">${ec.scenario_run_ids.size} / ${jState.runs.length}</span>
+                  </div>
+                  <div class="ov-filters-checklist" id="ov-exp-runs">
+                    <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-run-all="1"${jState.runs.length && ec.scenario_run_ids.size === jState.runs.length ? " checked" : ""}><span class="ov-filters-opt-label">All runs</span></label>
+                    ${jState.runs.map((r) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-run="${esc(r.id)}"${ec.scenario_run_ids.has(r.id) ? " checked" : ""}><span class="ov-filters-opt-label">${esc(`${r.scenario_name || r.id} · ${String(r.id).slice(0, 12)}${r.started_at ? " · " + formatPractitionerTimestamp(r.started_at, getDisplayTimezone()) : ""}`)}</span></label>`).join("") || `<div class="ov-tree-empty">No scenario runs yet.</div>`}
+                  </div>
+                </div>
+              ` : ec.scope === "session" ? `
+                <div class="ov-form-field">
+                  <label for="ov-exp-session">Recording session</label>
+                  <select class="ov-select" id="ov-exp-session">
+                    <option value="">Choose a recording session…</option>
+                    ${sessions.map((s) => `<option value="${esc(s.id)}"${s.id === ec.session_id ? " selected" : ""}>${esc(s.name || s.id)}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ec.scope === "filtered" ? `
+                <div class="ov-form-field">
+                  <label>Active filters applied</label>
+                  <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active — exports all entries in current record scope.")}</div>
+                </div>
+              ` : ec.scope === "date_range" ? `
+                <div class="ov-form-grid">
+                  <div class="ov-form-field">
+                    <label for="ov-exp-from">From (local)</label>
+                    <input class="ov-input" id="ov-exp-from" type="datetime-local" value="${esc(ec.from)}">
+                  </div>
+                  <div class="ov-form-field">
+                    <label for="ov-exp-to">To (local)</label>
+                    <input class="ov-input" id="ov-exp-to" type="datetime-local" value="${esc(ec.to)}">
+                  </div>
+                </div>
+              ` : ""}
+            </section>
+            <section class="ov-export-col">
+              <div class="ov-settings-sec">
+                <div class="ov-settings-title">2 · Formats</div>
+                <div class="ic-j-formats">
+                  ${EXPORT_FORMATS.map((fmt) => `
+                    <label class="ic-j-format-opt">
+                      <input type="checkbox" data-ov-exp-fmt="${esc(fmt.id)}"${ec.formats.has(fmt.id) ? " checked" : ""}>
+                      <span><strong>${esc(fmt.label)}</strong><br><span class="ov-muted-cell ov-export-card-desc">${esc(fmt.desc)}</span></span>
+                    </label>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="ov-export-tz-grid">
+                <div class="ov-form-field">
+                  <label for="ov-exp-tz">Display timezone</label>
+                  <select class="ov-select" id="ov-exp-tz">${renderTimezoneOptionsHtml(ec.tz_name)}</select>
+                </div>
+                <label class="ov-check-row"><input type="checkbox" id="ov-exp-save-tz"${ec.save_default ? " checked" : ""}> Remember as default display timezone</label>
+              </div>
+            </section>
           </div>
+          ${ec.error ? `<div class="ov-form-error" role="alert">${esc(ec.error)}</div>` : ""}
         </div>
-        <div class="ov-form-field">
-          <div class="ov-filters-group-head">
-            <label>Phones (select one or more)</label>
-            <span class="ov-filters-group-count">${ec.device_ids.size} / ${devices.length}</span>
-          </div>
-          <div class="ov-filters-checklist" id="ov-exp-phones">
-            <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-dev-all="1"${devices.length && ec.device_ids.size === devices.length ? " checked" : ""}><span class="ov-filters-opt-label">All phones</span></label>
-            ${devices.map((d) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-dev="${esc(d.id)}"${ec.device_ids.has(d.id) ? " checked" : ""}><span class="ov-dev-dot" style="background:${esc(devColorFor(d.id))};" aria-hidden="true"></span><span class="ov-filters-opt-label">${esc(d.label)}</span></label>`).join("") || `<div class="ov-tree-empty">No phones recorded yet.</div>`}
-          </div>
-          <div class="ov-muted-cell" style="font-size:0.7rem;margin-top:4px;">Selected phones always include phone details, OS, primary account, installed apps, state records, and audit logs.</div>
-        </div>
-        ${ec.scope === "run" ? `
-          <div class="ov-form-field">
-            <div class="ov-filters-group-head">
-              <label>Scenario runs (select one or more)</label>
-              <span class="ov-filters-group-count">${ec.scenario_run_ids.size} / ${jState.runs.length}</span>
-            </div>
-            <div class="ov-filters-checklist" id="ov-exp-runs">
-              <label class="ov-filters-opt is-all"><input type="checkbox" data-ov-exp-run-all="1"${jState.runs.length && ec.scenario_run_ids.size === jState.runs.length ? " checked" : ""}><span class="ov-filters-opt-label">All runs</span></label>
-              ${jState.runs.map((r) => `<label class="ov-filters-opt"><input type="checkbox" data-ov-exp-run="${esc(r.id)}"${ec.scenario_run_ids.has(r.id) ? " checked" : ""}><span class="ov-filters-opt-label">${esc(`${r.scenario_name || r.id} · ${String(r.id).slice(0, 12)}${r.started_at ? " · " + formatPractitionerTimestamp(r.started_at, getDisplayTimezone()) : ""}`)}</span></label>`).join("") || `<div class="ov-tree-empty">No scenario runs yet.</div>`}
-            </div>
-          </div>
-        ` : ec.scope === "session" ? `
-          <div class="ov-form-field">
-            <label for="ov-exp-session">Recording session</label>
-            <select class="ov-select" id="ov-exp-session">
-              <option value="">Choose a recording session…</option>
-              ${sessions.map((s) => `<option value="${esc(s.id)}"${s.id === ec.session_id ? " selected" : ""}>${esc(s.name || s.id)}</option>`).join("")}
-            </select>
-          </div>
-        ` : ec.scope === "filtered" ? `
-          <div class="ov-form-field">
-            <label>Active filters applied</label>
-            <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active — exports all entries in current record scope.")}</div>
-          </div>
-        ` : ec.scope === "date_range" ? `
-          <div class="ov-form-grid">
-            <div class="ov-form-field">
-              <label for="ov-exp-from">From (local)</label>
-              <input class="ov-input" id="ov-exp-from" type="datetime-local" value="${esc(ec.from)}">
-            </div>
-            <div class="ov-form-field">
-              <label for="ov-exp-to">To (local)</label>
-              <input class="ov-input" id="ov-exp-to" type="datetime-local" value="${esc(ec.to)}">
-            </div>
-          </div>
-        ` : ""}
-        <div class="ov-settings-sec">
-          <div class="ov-settings-title">2 · Formats</div>
-          <div class="ic-j-formats">
-            ${EXPORT_FORMATS.map((fmt) => `
-              <label class="ic-j-format-opt">
-                <input type="checkbox" data-ov-exp-fmt="${esc(fmt.id)}"${ec.formats.has(fmt.id) ? " checked" : ""}>
-                <span><strong>${esc(fmt.label)}</strong><br><span class="ov-muted-cell" style="font-size:0.69rem;">${esc(fmt.desc)}</span></span>
-              </label>
-            `).join("")}
-          </div>
-        </div>
-        <div class="ov-form-grid">
-          <div class="ov-form-field">
-            <label for="ov-exp-tz">Display Timezone</label>
-            <select class="ov-select" id="ov-exp-tz">${renderTimezoneOptionsHtml(ec.tz_name)}</select>
-          </div>
-          <div class="ov-form-field" style="justify-content:flex-end;">
-            <label class="ov-check-row"><input type="checkbox" id="ov-exp-save-tz"${ec.save_default ? " checked" : ""}> Remember as default display timezone</label>
-          </div>
-        </div>
-        ${ec.error ? `<div class="ov-form-error" role="alert">${esc(ec.error)}</div>` : ""}
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <div class="ov-export-footer">
           <button type="button" class="ov-btn" data-ov-action="toggle-export">Cancel</button>
           <button type="button" class="ov-btn ov-btn-primary" id="ov-export-submit" data-ov-action="run-export">Download export</button>
         </div>
@@ -3747,7 +3841,7 @@ export function createJournalWorkspace({
       const logContent = m.loading ? "Loading runner logs…" : (m.error ? `Error: ${m.error}` : (m.logText || "No console logs recorded for this run."));
       body = `
         <div class="ov-muted-cell" style="margin-bottom:8px;">${esc(m.summary || "")}</div>
-        <pre id="ov-run-logs-pre" style="max-height:58vh;overflow:auto;padding:12px;border-radius:8px;background:#0f172a;color:#e2e8f0;font:12px/1.5 var(--ov-font-mono, monospace);white-space:pre-wrap;overflow-wrap:anywhere;">${esc(logContent)}</pre>
+        <pre id="ov-run-logs-pre" class="ov-run-logs-pre puma-mono">${esc(logContent)}</pre>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
           <button type="button" class="ov-btn" data-ov-copy-run-logs="1">Copy logs</button>
           <button type="button" class="ov-btn ov-btn-primary" data-ov-modal-close="1">Close</button>
@@ -4345,12 +4439,14 @@ export function createJournalWorkspace({
     if (entry.id !== jState.focusedEntryId) void inspAutoSave?.flush?.();
     jState.focusedEntryId = entry.id;
     jState.focusedEntry = entry;
+    if (jState.timelineLinked) snapPlayheadToEntry(entry);
     jState.inspectorOpen = true;
     jState.inspMoreOpen = false;
     if (focusNote) jState.inspectorTab = "record";
     schedulePersistPrefs();
     renderShellVisibility();
     renderCtxBar();
+    renderTimeline();
     const mount = getMount();
     if (mount) {
       mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
@@ -4727,38 +4823,34 @@ export function createJournalWorkspace({
     if (!menu) {
       menu = document.createElement("div");
       menu.id = "ov-ctx-menu";
-      menu.className = "ov-ctx-menu";
+      menu.className = "ov-ctx-menu puma-ctx-menu";
       menu.setAttribute("role", "menu");
       document.body.append(menu);
-    } else if (menu.parentElement !== document.body) {
-      document.body.append(menu);
+    } else {
+      menu.className = "ov-ctx-menu puma-ctx-menu";
+      if (menu.parentElement !== document.body) {
+        document.body.append(menu);
+      }
     }
     menu.hidden = false;
     menu.setAttribute("aria-label", `Actions for ${displayId(entry)}`);
     menu.dataset.journalTheme = resolveEffectiveTheme();
-    menu.style.cssText = "position:fixed;z-index:9900;min-width:236px;max-width:340px;max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:10px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-border-strong,#435066);box-shadow:0 16px 40px rgba(0,0,0,0.36);font:500 12.5px/1.35 var(--ov-font-sans,system-ui,sans-serif);";
+    menu.removeAttribute("style");
 
     const actionMap = new Map();
     menu.innerHTML = items.map((item) => {
       if (item.sep) {
-        return `<div class="ov-ctx-sep" role="separator" style="height:1px;margin:4px 6px;background:var(--ov-border,#2d3748);"></div>`;
+        return `<div class="ov-ctx-sep puma-ctx-sep" role="separator"></div>`;
       }
       actionMap.set(item.id, item.action);
       const dis = item.disabled ? " disabled" : "";
-      const opacity = item.disabled ? "opacity:0.45;cursor:not-allowed;" : "cursor:pointer;";
-      return `<button type="button" class="ov-ctx-item" role="menuitem" data-ov-ctx-item="${esc(item.id)}"${dis} style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;${opacity}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.label)}</span>${item.hint ? `<span class="ov-kbd" style="flex-shrink:0;opacity:0.7;">${esc(item.hint)}</span>` : ""}</button>`;
+      const dangerCls = item.danger ? " is-danger" : "";
+      return `<button type="button" class="ov-ctx-item puma-ctx-item${dangerCls}" role="menuitem" data-ov-ctx-item="${esc(item.id)}"${dis}><span class="ov-ctx-item-label">${esc(item.label)}</span>${item.hint ? `<span class="ov-kbd ov-ctx-item-hint">${esc(item.hint)}</span>` : ""}</button>`;
     }).join("");
     menu._ovCtxActions = actionMap;
 
     if (createdFresh || !menu.dataset.ovCtxBound) {
       menu.dataset.ovCtxBound = "1";
-      menu.addEventListener("pointerover", (ev) => {
-        const btn = ev.target.closest?.(".ov-ctx-item:not([disabled])");
-        if (!btn) return;
-        for (const b of menu.querySelectorAll(".ov-ctx-item")) {
-          b.style.background = b === btn ? "var(--ov-bg-hover,#232d3b)" : "transparent";
-        }
-      });
       menu.addEventListener("click", (ev) => {
         const btn = ev.target.closest?.("[data-ov-ctx-item]");
         if (!btn || btn.disabled) return;
@@ -5087,6 +5179,8 @@ export function createJournalWorkspace({
       clockSkewOnly: false,
     };
     jState.exportConfig.device_id = "";
+    jState.quickResultFilter = "";
+    jState.subView = "timeline";
     jState.whereText = "";
     jState.whereApplied = "";
     jState.whereError = null;
@@ -5208,8 +5302,9 @@ export function createJournalWorkspace({
     let pop = overlayNodes.colFilter;
     if (!pop) {
       pop = document.createElement("div");
-      pop.className = "ov-col-filter-pop";
+      pop.className = "ov-col-filter-pop puma-pop";
       pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "Filter column");
       pop.addEventListener("input", (e) => {
         const t = e.target;
         const cid = jState.colFilterOpen === "ts" ? "timestamp" : jState.colFilterOpen;
@@ -5412,6 +5507,9 @@ export function createJournalWorkspace({
     const nextEntry = findEntryById(nextId);
     if (!nextEntry) return;
     jState.focusedEntryId = nextEntry.id;
+    jState.focusedEntry = nextEntry;
+    if (jState.timelineLinked) snapPlayheadToEntry(nextEntry);
+    renderTimeline();
     renderGrid();
     renderInspector();
     const rowEl = mount.querySelector(`[data-ov-row="${CSS.escape(nextEntry.id)}"]`);
@@ -5444,6 +5542,94 @@ export function createJournalWorkspace({
       if (jState.inspMoreOpen && !target.closest('.ov-insp-more-wrap')) {
         jState.inspMoreOpen = false;
         renderInspector();
+      }
+
+      const subViewBtn = target.closest("[data-ov-subview]");
+      if (subViewBtn) {
+        const nextSv = String(subViewBtn.dataset.ovSubview || "timeline");
+        if (["timeline", "steps", "messages", "artifacts"].includes(nextSv)) {
+          jState.subView = nextSv;
+          renderTimeline();
+          renderGrid();
+        }
+        return;
+      }
+
+      const tlZoomBtn = target.closest("[data-ov-tl-zoom]");
+      if (tlZoomBtn) {
+        const mode = tlZoomBtn.dataset.ovTlZoom;
+        if (mode === "in") jState.timelineZoom = Math.min(4, +(jState.timelineZoom + 0.5).toFixed(1));
+        else if (mode === "out") jState.timelineZoom = Math.max(0.5, +(jState.timelineZoom - 0.5).toFixed(1));
+        else if (mode === "fit") {
+          jState.timelineZoom = 1;
+          jState.timelineCollapsed = false;
+        }
+        renderTimeline();
+        return;
+      }
+
+      const tlToggleBtn = target.closest("[data-ov-tl-toggle]");
+      if (tlToggleBtn) {
+        jState.timelineCollapsed = !jState.timelineCollapsed;
+        renderTimeline();
+        return;
+      }
+
+      const tlEntryBtn = target.closest("[data-ov-tl-entry]");
+      if (tlEntryBtn) {
+        const eid = tlEntryBtn.dataset.ovTlEntry;
+        const tsNum = Number(tlEntryBtn.dataset.ovTlTs);
+        if (Number.isFinite(tsNum)) jState.playheadMs = tsNum;
+        if (eid) {
+          const entry = findEntryById(eid);
+          if (entry) {
+            jState.focusedEntryId = entry.id;
+            jState.focusedEntry = entry;
+            renderTimeline();
+            renderGrid();
+            if (jState.inspectorOpen) renderInspector();
+            const rowEl = mount.querySelector(`[data-ov-row="${CSS.escape(entry.id)}"]`);
+            rowEl?.scrollIntoView?.({ block: "nearest" });
+          }
+        }
+        return;
+      }
+
+      const tlScrubEl = target.closest("[data-ov-tl-scrub]");
+      if (tlScrubEl && !target.closest("[data-ov-tl-entry]")) {
+        const rect = tlScrubEl.getBoundingClientRect();
+        const dStart = Number(tlScrubEl.dataset.domainStart);
+        const dEnd = Number(tlScrubEl.dataset.domainEnd);
+        if (rect.width > 0 && Number.isFinite(dStart) && Number.isFinite(dEnd) && dEnd > dStart) {
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const targetMs = dStart + ratio * (dEnd - dStart);
+          jState.playheadMs = targetMs;
+          if (jState.timelineLinked && jState.entries.length) {
+            let bestEntry = null;
+            let bestDist = Infinity;
+            for (const ent of jState.entries) {
+              const t = Date.parse(ent?.started_at || ent?.recorded_at || "");
+              if (!Number.isFinite(t)) continue;
+              const d = Math.abs(t - targetMs);
+              if (d < bestDist) {
+                bestDist = d;
+                bestEntry = ent;
+              }
+            }
+            if (bestEntry) {
+              jState.focusedEntryId = bestEntry.id;
+              jState.focusedEntry = bestEntry;
+              renderTimeline();
+              renderGrid();
+              if (jState.inspectorOpen) renderInspector();
+              const rowEl = mount.querySelector(`[data-ov-row="${CSS.escape(bestEntry.id)}"]`);
+              rowEl?.scrollIntoView?.({ block: "nearest" });
+              return;
+            }
+          }
+          renderTimeline();
+        }
+        return;
       }
 
       const colFltBtn = target.closest("[data-ov-col-filter-btn]");
@@ -5494,6 +5680,21 @@ export function createJournalWorkspace({
         } else if (act === "dismiss-live-pill") {
           jState.pendingNewEntries = 0;
           renderLiveNewEntriesPill();
+          return;
+        } else if (act === "insp-prev") {
+          moveGridFocus(-1);
+          return;
+        } else if (act === "insp-next") {
+          moveGridFocus(1);
+          return;
+        } else if (act === "toggle-timeline-link") {
+          jState.timelineLinked = !jState.timelineLinked;
+          renderTimeline();
+          return;
+        } else if (act === "filter-failed-checks") {
+          jState.quickResultFilter = jState.quickResultFilter === "failed" ? "" : "failed";
+          renderTimeline();
+          renderGrid();
           return;
         } else if (act === "toggle-insp-more") {
           jState.inspMoreOpen = !jState.inspMoreOpen;
@@ -5902,6 +6103,11 @@ export function createJournalWorkspace({
         const nextId = row.dataset.ovRow;
         if (nextId !== jState.focusedEntryId) void inspAutoSave?.flush?.();
         jState.focusedEntryId = nextId;
+        const nextEntry = findEntryById(nextId);
+        if (nextEntry) {
+          jState.focusedEntry = nextEntry;
+          if (jState.timelineLinked) snapPlayheadToEntry(nextEntry);
+        }
         jState.inspMoreOpen = false;
         mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
           const isMatch = tr.dataset.ovRow === nextId;
@@ -5910,6 +6116,7 @@ export function createJournalWorkspace({
           tr.setAttribute("aria-selected", isMatch ? "true" : "false");
         });
         row.focus?.({ preventScroll: true });
+        renderTimeline();
         if (jState.inspectorOpen) renderInspector();
       }
     });
@@ -5965,6 +6172,12 @@ export function createJournalWorkspace({
 
     mount.addEventListener("change", (e) => {
       const t = e.target;
+      if (t.id === "ov-jsb-result-select") {
+        jState.quickResultFilter = t.value || "";
+        renderTimeline();
+        renderGrid();
+        return;
+      }
       if (t.id === "ov-qr-session") {
         jState.quickRecord.session_id = t.value || "";
         saveQuickRecordPrefs({

@@ -199,7 +199,7 @@ export function renderFiltersPopoverHtml({
   outcome = "",
   savedFilters = [],
   recentFilters,
-  devColorFor = () => "#3b82f6",
+  devColorFor = () => "#1C4286",
 } = {}) {
   const flt = filters || {};
   const activeTri = String(triage || flt.triage || "").trim();

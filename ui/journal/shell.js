@@ -418,7 +418,9 @@ export function renderShellSkeleton(mount) {
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
       <aside class="ov-tree-pane" id="ov-tree-pane" aria-label="Runs and sessions"></aside>
-      <section class="ov-grid-pane" id="ov-grid-pane" aria-label="Activity journal grid">
+      <section class="ov-grid-pane" id="ov-grid-pane" aria-label="Activity journal">
+        <div class="ov-timeline-shell" id="ov-timeline-shell" hidden role="region" aria-label="Synchronized multi-track run timeline"></div>
+        <div class="ov-journal-section-bar" id="ov-journal-section-bar" hidden role="region" aria-label="Journal list controls"></div>
         <div class="ov-grid-scroll" id="ov-grid-scroll"></div>
         <div class="ov-batch-bar" id="ov-batch-bar" hidden role="region" aria-label="Batch actions"></div>
         <nav class="ov-pagination-bar" id="ov-pagination-bar" hidden aria-label="Journal pagination"></nav>
@@ -780,10 +782,10 @@ export function renderSettingsPopover({
     </div>
 
     <div class="ov-settings-sec">
-      <div class="ov-settings-title">Sheet mode</div>
-      <div class="ov-seg ov-seg-full" role="group" aria-label="Sheet mode">
+      <div class="ov-settings-title">Row density</div>
+      <div class="ov-seg ov-seg-full" role="group" aria-label="Row density">
         ${[
-          { id: "clean", label: "Clean" },
+          { id: "clean", label: "Compact" },
           { id: "detailed", label: "Detailed" },
           { id: "technical", label: "Technical" },
         ].map((d) => `
@@ -999,13 +1001,400 @@ export function renderStatusBar({
       <span>Showing: ${esc(scopeText)}</span>
       <span class="ov-status-sep" aria-hidden="true">·</span>
       <span>${esc(tzDisplay)}</span>
-      <span id="ov-live-clock" class="ov-live-clock" title="Current Journal reference time">${esc(liveClock)}</span>
+      <span id="ov-live-clock" class="ov-live-clock puma-num" title="Current Journal reference time">${esc(liveClock)}</span>
       ${showAudit ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-flag">System events visible</span>` : ""}
       ${clockN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-warn">⚠ ${clockN} clock mismatch</span>` : ""}
-      ${selN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-accent">Selected: <strong>${selN}</strong></span>` : ""}
+      ${selN > 0 ? `<span class="ov-status-sep" aria-hidden="true">·</span><span class="ov-status-accent">Selected: <strong class="puma-num">${selN}</strong></span>` : ""}
     </div>
     <div class="ov-status-right">
       <span class="ov-status-hint">Keys: <kbd class="ov-kbd">j</kbd>/<kbd class="ov-kbd">k</kbd> step · <kbd class="ov-kbd">Space</kbd> select · <kbd class="ov-kbd">\\</kbd> inspector · <kbd class="ov-kbd">Ctrl+K</kbd> palette</span>
+    </div>
+  `;
+}
+
+function parseEntryTimeMs(entry) {
+  const raw = entry?.started_at || entry?.recorded_at || "";
+  if (!raw) return NaN;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function formatRulerClock(ms, tz) {
+  if (!Number.isFinite(ms)) return "—";
+  try {
+    const d = new Date(ms);
+    const opts = { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false };
+    if (tz && tz !== "local") opts.timeZone = tz;
+    const str = new Intl.DateTimeFormat("en-GB", opts).format(d);
+    return str.replace(/^24:/, "00:");
+  } catch {
+    return new Date(ms).toISOString().slice(11, 19);
+  }
+}
+
+function formatSpanRange(minMs, maxMs, tz) {
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) return "";
+  const shortTz = !tz || tz === "UTC" ? "UTC" : (tz === "Europe/London" ? "UK" : tz.split("/").pop().replace(/_/g, " "));
+  const a = formatRulerClock(minMs, tz).slice(0, 5);
+  const b = formatRulerClock(maxMs, tz).slice(0, 5);
+  return `${a} – ${b} (${shortTz})`;
+}
+
+function classifyTimelineBarTone(entry) {
+  if (entry?.effective_retracted || entry?.retracted) return "retracted";
+  const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
+  const po = String(entry?.effective_practitioner_outcome || entry?.practitioner_outcome || "").trim().toLowerCase();
+  if (ro === "failed" || ro === "error" || ro === "timeout" || po === "failed") return "failed";
+  if (ro === "running" || ro === "pending") return "running";
+  if (ro === "partial" || ro === "uncertain" || ro === "inconclusive" || po === "partial") return "partial";
+  if (entry?.entry_kind === "manual_activity" || ro === "manual") return "manual";
+  if (ro === "skipped" || ro === "not_attempted" || ro === "not_executed" || ro === "cancelled") return "skipped";
+  return "passed";
+}
+
+function timelineBarLabel(entry) {
+  return String(
+    entry?.effective_action_label
+    || entry?.effective_intended_activity
+    || entry?.action_label
+    || entry?.intended_activity
+    || entry?.action_id
+    || "Activity",
+  ).trim();
+}
+
+function timelineNoteText(entry) {
+  const err = String(entry?.error || entry?.error_message || entry?.failure_reason || "").trim();
+  if (err) return err;
+  const note = String(entry?.effective_note ?? entry?.practitioner_note ?? "").trim();
+  if (note) return note;
+  const params = entry?.effective_parameters ?? entry?.parameters;
+  if (params && typeof params === "object") {
+    const msg = params.message || params.message_text || params.text || params.body || params.url || params.recipient;
+    if (msg) return String(msg).trim();
+  }
+  return "";
+}
+
+const PHONE_SVG_ICON = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="1.5" width="8" height="13" rx="1.6"/><path d="M7.2 12h1.6"/></svg>`;
+const DOC_SVG_ICON = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 1.75H4a1.25 1.25 0 0 0-1.25 1.25v10A1.25 1.25 0 0 0 4 14.25h8a1.25 1.25 0 0 0 1.25-1.25V5.5L9.5 1.75Z"/><path d="M9.5 1.75V5.5h3.75M5.5 8.25h5M5.5 11h3.5"/></svg>`;
+const LINK_SVG_ICON = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 9.2a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1.1 1.1"/><path d="M9.2 6.8a3 3 0 0 0-4.24 0l-2 2a3 3 0 1 0 4.24 4.24l1.1-1.1"/></svg>`;
+
+/**
+ * Render the Run/Scope Header Bar, Sub-view Tabs (Timeline | Steps | Messages | Artifacts),
+ * Zoom controls, and Synchronized Multi-Track Device Swimlane Timeline with Golden Yellow
+ * playhead scrubber.
+ */
+export function renderTimelinePanel({
+  esc = defaultEsc,
+  el,
+  entries = [],
+  allEntriesCount = 0,
+  activeRun = null,
+  activeSession = null,
+  focusedEntryId = "",
+  subView = "timeline",
+  zoom = 1,
+  collapsed = false,
+  playheadMs = null,
+  timezone = "UTC",
+  deviceLabelById = null,
+} = {}) {
+  if (!el) return;
+  const rows = asArray(entries);
+  const totalCount = Math.max(rows.length, Number(allEntriesCount || 0));
+
+  // Derive scope title
+  let scopeTitle = "Journal · All activity";
+  if (activeRun) {
+    const rName = activeRun.scenario_name || activeRun.name || activeRun.id || "Run";
+    const rNum = activeRun.run_number || activeRun.seq || "";
+    scopeTitle = rNum ? `Run ${String(rNum).padStart(3, "0")} · ${rName}` : String(rName);
+  } else if (activeSession) {
+    scopeTitle = activeSession.name || activeSession.id || "Recording session";
+  } else if (rows.length && rows[0]?.scenario_name) {
+    const uniqueScenarios = new Set(rows.map((r) => r?.scenario_name).filter(Boolean));
+    if (uniqueScenarios.size === 1) {
+      scopeTitle = Array.from(uniqueScenarios)[0];
+    }
+  }
+
+  // Count failed checks & unique devices & time span
+  let failedCount = 0;
+  const laneMap = new Map();
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  const timedRows = [];
+
+  for (const row of rows) {
+    const tone = classifyTimelineBarTone(row);
+    if (tone === "failed") failedCount += 1;
+    const tMs = parseEntryTimeMs(row);
+    const durMs = Math.max(0, Number(row?.duration_ms || 0));
+    if (Number.isFinite(tMs)) {
+      if (tMs < minMs) minMs = tMs;
+      if (tMs + durMs > maxMs) maxMs = tMs + durMs;
+      timedRows.push({ row, tMs, durMs, tone });
+    }
+    const devId = String(row?.device_id || "__host__").trim() || "__host__";
+    const resolvedLabel = (deviceLabelById && typeof deviceLabelById.get === "function" ? deviceLabelById.get(devId) : "")
+      || row?.device_display_label
+      || row?.device_label
+      || (devId === "__host__" ? "Workbench" : devId);
+    if (!laneMap.has(devId)) {
+      laneMap.set(devId, { id: devId, label: String(resolvedLabel), items: [] });
+    }
+    if (Number.isFinite(tMs)) {
+      laneMap.get(devId).items.push({ row, tMs, durMs, tone });
+    }
+  }
+
+  const deviceCount = laneMap.size;
+  const spanLabel = Number.isFinite(minMs) && Number.isFinite(maxMs) ? formatSpanRange(minMs, maxMs, timezone) : "";
+  const shortTz = !timezone || timezone === "UTC"
+    ? "UTC"
+    : (timezone === "Europe/London" ? "UK" : timezone.split("/").pop().replace(/_/g, " "));
+
+  const subTabs = [
+    { id: "timeline", label: "Timeline" },
+    { id: "steps", label: "Steps" },
+    { id: "messages", label: "Messages" },
+    { id: "artifacts", label: "Artifacts" },
+  ];
+
+  const zoomSafe = Math.max(0.5, Math.min(4, Number(zoom) || 1));
+  const zoomLabel = `${Number.isInteger(zoomSafe) ? zoomSafe : zoomSafe.toFixed(1)}x`;
+
+  // Compute time domain for swimlanes
+  let timelineTrackHtml = "";
+  const showTracks = subView === "timeline" && !collapsed && timedRows.length > 0;
+  if (showTracks) {
+    const rawSpan = Math.max(1000, maxMs - minMs);
+    const padMs = Math.max(1000, Math.round(rawSpan * 0.04));
+    const domainStart = minMs - padMs;
+    const domainEnd = maxMs + padMs;
+    const domainSpan = Math.max(1000, domainEnd - domainStart);
+
+    // Determine active playhead timestamp
+    const hasExplicitPlayhead = playheadMs !== null && playheadMs !== undefined && playheadMs !== "" && Number.isFinite(Number(playheadMs));
+    let activePlayMs = hasExplicitPlayhead ? Number(playheadMs) : NaN;
+    if (!Number.isFinite(activePlayMs) && focusedEntryId) {
+      const focused = timedRows.find((t) => String(t.row?.id) === String(focusedEntryId));
+      if (focused) activePlayMs = focused.tMs;
+    }
+    if (!Number.isFinite(activePlayMs)) {
+      const firstFailed = timedRows.find((t) => t.tone === "failed");
+      activePlayMs = firstFailed ? firstFailed.tMs : timedRows[0].tMs;
+    }
+    const playPct = Math.max(1, Math.min(99, ((activePlayMs - domainStart) / domainSpan) * 100));
+    const playClock = formatRulerClock(activePlayMs, timezone);
+
+    // Build 6 evenly spaced ruler ticks
+    const tickCount = 6;
+    const ticks = [];
+    for (let i = 0; i < tickCount; i += 1) {
+      const pct = (i / (tickCount - 1)) * 100;
+      const tickMs = domainStart + (domainSpan * i) / (tickCount - 1);
+      ticks.push({ pct, label: formatRulerClock(tickMs, timezone) });
+    }
+
+    const lanes = Array.from(laneMap.values()).filter((l) => l.items.length > 0);
+    const trackMinWidthPct = Math.round(zoomSafe * 100);
+
+    const gridLinesHtml = ticks.map((t) => `<span class="ov-tl-gridline" style="left:${t.pct.toFixed(2)}%;"></span>`).join("");
+
+    const MAX_SUB_ROWS = 3;
+    const SUB_ROW_GAP_PCT = 0.6;
+    const lanesHtml = lanes.map((lane) => {
+      lane.items.sort((a, b) => a.tMs - b.tMs);
+      const subRowEnds = [];
+      const packedBars = lane.items.map((item) => {
+        const leftPct = Math.max(0.4, Math.min(96, ((item.tMs - domainStart) / domainSpan) * 100));
+        const rawWidthPct = item.durMs > 0 ? (item.durMs / domainSpan) * 100 : 12;
+        const widthPct = Math.max(8, Math.min(100 - leftPct - 0.4, rawWidthPct));
+        const endPct = leftPct + widthPct;
+        let subRow = -1;
+        for (let r = 0; r < subRowEnds.length; r += 1) {
+          if (leftPct >= subRowEnds[r] + SUB_ROW_GAP_PCT) {
+            subRow = r;
+            break;
+          }
+        }
+        if (subRow === -1) {
+          if (subRowEnds.length < MAX_SUB_ROWS) {
+            subRow = subRowEnds.length;
+            subRowEnds.push(endPct);
+          } else {
+            subRow = 0;
+            for (let r = 1; r < subRowEnds.length; r += 1) {
+              if (subRowEnds[r] < subRowEnds[subRow]) subRow = r;
+            }
+            subRowEnds[subRow] = Math.max(subRowEnds[subRow], endPct);
+          }
+        } else {
+          subRowEnds[subRow] = Math.max(subRowEnds[subRow], endPct);
+        }
+        return { item, leftPct, widthPct, subRow };
+      });
+      const subRowCount = Math.max(1, subRowEnds.length);
+      const trackHeightPx = 4 + subRowCount * 26;
+      const barsHtml = packedBars.map(({ item, leftPct, widthPct, subRow }) => {
+        const isSelected = String(item.row?.id || "") === String(focusedEntryId || "");
+        const label = timelineBarLabel(item.row);
+        const prefix = item.tone === "failed" ? '<span class="ov-tl-bar-ico" aria-hidden="true">✕</span>' : "";
+        const titleStr = `${label} · ${formatRulerClock(item.tMs, timezone)} (${shortTz})`;
+        return `<button type="button" class="ov-tl-bar is-${esc(item.tone)}${isSelected ? " is-selected" : ""}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;top:${4 + subRow * 26}px;--ov-tl-subrow:${subRow};" data-ov-tl-entry="${esc(item.row.id)}" data-ov-tl-ts="${Math.round(item.tMs)}" data-ov-tl-subrow="${subRow}" title="${esc(titleStr)}" aria-pressed="${isSelected ? "true" : "false"}">${prefix}<span class="ov-tl-bar-text">${esc(label)}</span></button>`;
+      }).join("");
+
+      // Collect up to 2 salient annotations per lane for the Notes sub-row
+      const noteItems = [];
+      for (const item of lane.items) {
+        const txt = timelineNoteText(item.row);
+        if (!txt) continue;
+        noteItems.push({
+          id: item.row.id,
+          tMs: item.tMs,
+          tone: item.tone,
+          text: txt.length > 48 ? `${txt.slice(0, 47)}…` : txt,
+          leftPct: Math.max(1, Math.min(72, ((item.tMs - domainStart) / domainSpan) * 100)),
+        });
+        if (noteItems.length >= 2) break;
+      }
+
+      const notesHtml = noteItems.map((n) => `
+        <button type="button" class="ov-tl-note-chip is-${esc(n.tone)}" style="left:${n.leftPct.toFixed(2)}%;" data-ov-tl-entry="${esc(n.id)}" data-ov-tl-ts="${Math.round(n.tMs)}" title="${esc(n.text)}">
+          <span class="ov-tl-note-dot" aria-hidden="true"></span>
+          <span class="ov-tl-note-text">${esc(n.text)}</span>
+        </button>
+      `).join("");
+
+      return `
+        <div class="ov-tl-lane">
+          <div class="ov-tl-lane-head" title="${esc(lane.label)}">
+            <span class="ov-tl-lane-icon">${PHONE_SVG_ICON}</span>
+            <span class="ov-tl-lane-name">${esc(lane.label)}</span>
+          </div>
+          <div class="ov-tl-lane-body">
+            <div class="ov-tl-track" style="--ov-tl-subrows:${subRowCount};height:${trackHeightPx}px;" data-ov-tl-scrub="1" data-ov-tl-subrows="${subRowCount}" data-domain-start="${Math.round(domainStart)}" data-domain-end="${Math.round(domainEnd)}">
+              ${gridLinesHtml}
+              ${barsHtml}
+            </div>
+            <div class="ov-tl-notes-row">
+              <span class="ov-tl-notes-label">Notes</span>
+              <div class="ov-tl-notes-track">
+                ${gridLinesHtml}
+                ${notesHtml || `<span class="ov-tl-notes-empty">—</span>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    timelineTrackHtml = `
+      <div class="ov-tl-canvas-scroll">
+        <div class="ov-tl-canvas" style="min-width:${trackMinWidthPct}%;" data-domain-start="${Math.round(domainStart)}" data-domain-end="${Math.round(domainEnd)}">
+          <div class="ov-tl-ruler-row">
+            <div class="ov-tl-ruler-spacer"></div>
+            <div class="ov-tl-ruler" data-ov-tl-scrub="1" data-domain-start="${Math.round(domainStart)}" data-domain-end="${Math.round(domainEnd)}">
+              ${ticks.map((t) => `<span class="ov-tl-tick puma-num" style="left:${t.pct.toFixed(2)}%;"><span>${esc(t.label)}</span><span class="ov-tl-tick-tz">(${esc(shortTz)})</span></span>`).join("")}
+            </div>
+          </div>
+          <div class="ov-tl-lanes-wrap">
+            ${lanesHtml}
+            <div class="ov-tl-playhead-overlay" aria-hidden="true">
+              <div class="ov-tl-playhead" data-ov-tl-playhead="1" data-playhead-pct="${playPct.toFixed(2)}">
+                <div class="ov-tl-playhead-pill puma-num" style="left:clamp(42px, ${playPct.toFixed(2)}%, calc(100% - 42px));">
+                  <span>${esc(playClock)}</span>
+                  <span class="ov-tl-playhead-tz">(${esc(shortTz)})</span>
+                </div>
+                <div class="ov-tl-playhead-line" style="left:${playPct.toFixed(2)}%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="ov-run-header">
+      <div class="ov-run-header-left">
+        <span class="ov-run-doc-icon" aria-hidden="true">${DOC_SVG_ICON}</span>
+        <h2 class="ov-run-title puma-num" title="${esc(scopeTitle)}">${esc(scopeTitle)}</h2>
+        ${failedCount > 0 ? `<button type="button" class="ov-run-fail-pill" data-ov-action="filter-failed-checks" title="Filter to failed checks"><span aria-hidden="true">✕</span> ${failedCount} ${failedCount === 1 ? "failed check" : "failed checks"}</button>` : ""}
+      </div>
+      <div class="ov-run-header-meta puma-num">
+        <span>${deviceCount} ${deviceCount === 1 ? "phone" : "phones"}</span>
+        <span class="ov-run-meta-sep" aria-hidden="true">|</span>
+        <span>${totalCount} ${totalCount === 1 ? "entry" : "entries"}</span>
+        ${spanLabel ? `<span class="ov-run-meta-sep" aria-hidden="true">|</span><span>${esc(spanLabel)}</span>` : ""}
+      </div>
+    </div>
+    <div class="ov-subview-bar">
+      <div class="ov-subview-tabs" role="tablist" aria-label="Journal views">
+        ${subTabs.map((t) => `<button type="button" class="ov-subview-tab${subView === t.id ? " is-active" : ""}" role="tab" aria-selected="${subView === t.id ? "true" : "false"}" data-ov-subview="${esc(t.id)}">${esc(t.label)}</button>`).join("")}
+      </div>
+      <div class="ov-subview-right">
+        ${subView === "timeline" ? `
+          <span class="ov-tl-zoom-label">Zoom</span>
+          <div class="ov-tl-zoom-group" role="group" aria-label="Timeline zoom">
+            <button type="button" class="ov-tl-zoom-btn" data-ov-tl-zoom="out" aria-label="Zoom out timeline" title="Zoom out">−</button>
+            <span class="ov-tl-zoom-val puma-num">${esc(zoomLabel)}</span>
+            <button type="button" class="ov-tl-zoom-btn" data-ov-tl-zoom="in" aria-label="Zoom in timeline" title="Zoom in">+</button>
+          </div>
+          <button type="button" class="ov-tl-fit-btn" data-ov-tl-zoom="fit" aria-label="${collapsed ? "Show timeline tracks" : "Reset timeline zoom"}" title="${collapsed ? "Show timeline tracks" : "Reset zoom to 1x"}">⛶</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-tl-toggle="1" aria-pressed="${collapsed ? "true" : "false"}" title="${collapsed ? "Expand timeline" : "Collapse timeline"}">${collapsed ? "Show tracks ▾" : "Hide ▴"}</button>
+        ` : ""}
+      </div>
+    </div>
+    ${timelineTrackHtml}
+  `;
+}
+
+/**
+ * Render the Linked Journal Section Strip directly above the entries table.
+ */
+export function renderJournalSectionBar({
+  esc = defaultEsc,
+  el,
+  shownCount = 0,
+  totalCount = 0,
+  linkedToTimeline = true,
+  resultFilter = "",
+  subView = "timeline",
+} = {}) {
+  if (!el) return;
+  const countNum = Math.max(0, Number(shownCount || 0));
+  const totalNum = Math.max(countNum, Number(totalCount || 0));
+  const countLabel = countNum === totalNum
+    ? `${totalNum} ${totalNum === 1 ? "entry" : "entries"}`
+    : `${countNum} of ${totalNum} entries`;
+  const activeRes = String(resultFilter || "").trim().toLowerCase();
+
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="ov-jsb-left">
+      <span class="ov-jsb-title">Journal</span>
+      <span class="ov-jsb-dot" aria-hidden="true">·</span>
+      <span class="ov-jsb-count puma-num">${esc(countLabel)}</span>
+    </div>
+    <div class="ov-jsb-right">
+      ${subView === "timeline" ? `
+        <button type="button" class="ov-jsb-link-btn${linkedToTimeline ? " is-active" : ""}" data-ov-action="toggle-timeline-link" aria-pressed="${linkedToTimeline ? "true" : "false"}" title="Keep table selection synchronized with timeline playhead">
+          ${LINK_SVG_ICON}
+          <span>Linked to timeline</span>
+        </button>
+      ` : ""}
+      <select class="ov-select ov-jsb-result-select" id="ov-jsb-result-select" aria-label="Filter by result">
+        <option value=""${activeRes === "" ? " selected" : ""}>All results</option>
+        <option value="passed"${activeRes === "passed" ? " selected" : ""}>Passed</option>
+        <option value="failed"${activeRes === "failed" ? " selected" : ""}>Failed</option>
+        <option value="partial"${activeRes === "partial" ? " selected" : ""}>Partial / Inconclusive</option>
+        <option value="manual"${activeRes === "manual" ? " selected" : ""}>Manual</option>
+        <option value="skipped"${activeRes === "skipped" ? " selected" : ""}>Skipped</option>
+      </select>
     </div>
   `;
 }

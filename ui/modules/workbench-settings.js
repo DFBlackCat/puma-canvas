@@ -49,7 +49,7 @@ function fileIssue(file, description, max) {
   return !file.size || file.size > max * 1024 ? "Choose a non-empty JSON file no larger than " + max + " KiB." : "";
 }
 
-const JSON_FILE = '<input type="file" accept=".json,application/json" ATTRS>';
+const JSON_FILE = '<input class="puma-file-input" type="file" accept=".json,application/json" ATTRS>';
 const HASH_INPUT = '<input type="text" maxlength="64" autocomplete="off" spellcheck="false" ATTRS>';
 const RETAINED_DIGEST = "Paste the 64-character SHA-256 saved separately when this file was collected.";
 
@@ -92,8 +92,8 @@ function describeCleanupFileCheck(report) {
 }
 
 function guidedEvidenceField(id, label, help, isFile = false) {
-  return `<div class="ic-field"><label for="${id}">${esc(label)}</label>
-    <input id="${id}" ${isFile ? 'type="file" accept=".json,application/json"' :
+  return `<div class="${isFile ? "puma-file-row" : "ic-field"}"><label for="${id}">${esc(label)}</label>
+    <input id="${id}" ${isFile ? 'class="puma-file-input" type="file" accept=".json,application/json"' :
       'type="text" maxlength="64" autocomplete="off" spellcheck="false"'}
       aria-describedby="${id}-hint ${id}-error">
     <small class="ic-muted" id="${id}-hint">${esc(help)}</small>
@@ -272,6 +272,7 @@ export function createWorkbenchSettings({
 
   function showAuxModal(dlg = $("#aux-dialog")) {
     if (!dlg) return;
+    dlg.classList.add("puma-dialog");
     dlg.classList.remove("ic-dialog-wide-exec", "ic-dialog-wide-runs");
     if (!dlg.open) dlg.showModal();
   }
@@ -788,6 +789,14 @@ export function createWorkbenchSettings({
         <div class="ic-settings-section-grid">
           <section class="ic-layer-card" data-settings-card="runtime" aria-labelledby="settings-section-runtime">
             <h3 id="settings-section-runtime" tabindex="-1">Runtime &amp; versions</h3>
+            ${(() => {
+              const pre = cfg.runtime_preflight;
+              const needsReview = Boolean(pre && (["missing", "differs"].includes(pre.puma_comparison) ||
+                pre.python_matches_windows_requirement === false || ["differs", "unavailable"].includes(pre.windows_lock?.status)));
+              return needsReview
+                ? `<div class="puma-banner is-warn puma-settings-runtime-alert" role="status"><span><strong>Version check recommended:</strong> One or more installed packages differ from expected versions.</span></div>`
+                : "";
+            })()}
             <dl class="ic-settings-facts">
               <dt>Mode</dt><dd><strong>${esc(modeLabel)}</strong></dd>
               <dt>Canvas version</dt><dd><code>${esc(versionLabel)}</code>${esc(stageLabel)}</dd>
@@ -841,9 +850,9 @@ export function createWorkbenchSettings({
           <section class="ic-layer-card" data-settings-card="cleanup" aria-labelledby="settings-section-cleanup">
             <h3 id="settings-section-cleanup" tabindex="-1">Strict bench cleanup checks</h3>
             <p class="ic-muted">Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active.</p>
-            ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field" style="margin-bottom:8px;">
+            ${(!hasStrictBench() && registeredChoices) ? `<div class="ic-field puma-settings-direct-hold">
               <label for="settings-direct-hold-device">Reset previous-run check (Quick Run)</label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <div class="puma-settings-inline-row">
                 <select id="settings-direct-hold-device">${registeredChoices}</select>
                 <button type="button" class="ic-btn-xs" id="settings-clear-direct-hold-btn">Mark phone idle &amp; clear check</button>
               </div>
@@ -870,8 +879,8 @@ export function createWorkbenchSettings({
             <h3 id="settings-section-help" tabindex="-1">About Canvas &amp; help</h3>
             <p class="ic-muted">Canvas is an independent tool for building test plans and recording runs. It runs on top of the Netherlands Forensic Institute's PUMA runtime.</p>
             <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
-            <p class="ic-muted" style="margin:4px 0 0;"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
-            <p class="ic-muted" style="margin:4px 0 0;">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce — never attach live case data, serial numbers, or credentials.</p>
+            <p class="ic-muted puma-settings-note"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
+            <p class="ic-muted puma-settings-note">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce — never attach live case data, serial numbers, or credentials.</p>
           </section>
         </div>
       </section>
@@ -1416,7 +1425,7 @@ export function createWorkbenchSettings({
           <button type="button" id="int-import-btn" class="ic-pill ic-pill-run">Import &amp; register</button>
         </div>
       </div>
-      ${nativeOnly ? `<div class="ic-layer-card"><div class="ic-layer-head"><span>Custom integration import &amp; removal restricted</span></div><p class="ic-muted" style="margin:6px 0 0;">This Native-only profile runs pinned NFI PUMA integrations exclusively. Importing third-party bundles or removing Native integrations is disabled here.</p></div>` : ""}
+      ${nativeOnly ? `<div class="ic-layer-card"><div class="ic-layer-head"><span>Custom integration import &amp; removal restricted</span></div><p class="ic-muted puma-settings-note">This Native-only profile runs pinned NFI PUMA integrations exclusively. Importing third-party bundles or removing Native integrations is disabled here.</p></div>` : ""}
     `;
 
     const renderRegression = () => {

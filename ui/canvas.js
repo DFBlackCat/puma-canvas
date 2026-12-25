@@ -401,43 +401,753 @@ function loadRecoverableDraft() {
   }
 }
 
+function injectTransientUiStyles() {
+  if (typeof document === "undefined" || document.getElementById("puma-transient-ui-styles")) return;
+  const style = document.createElement("style");
+  style.id = "puma-transient-ui-styles";
+  style.textContent = `
+/* ==========================================================================
+   PUMA Canvas — Stream 7 Wada 179 Transient UI, Palette, Confirm & Settings
+   Tokens strictly reference --puma-* from design-tokens.css (Light + Dark Lab)
+   ========================================================================== */
+
+/* P0: Centered Top-Layer Command Palette & Keyboard Shortcuts Dialog */
+dialog.puma-cmd-palette {
+  box-sizing: border-box;
+  margin: auto;
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(680px, calc(100dvh - 48px));
+  padding: 0;
+  border: 1px solid var(--puma-border-strong);
+  border-radius: var(--puma-radius-lg);
+  background: var(--puma-bg-surface);
+  color: var(--puma-text-primary);
+  box-shadow: var(--puma-shadow-lg);
+  overflow: hidden;
+}
+dialog.puma-cmd-palette[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.puma-cmd-palette::backdrop {
+  background: var(--puma-bg-scrim);
+}
+.puma-cmd-palette .puma-cmd-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  min-height: 0;
+  max-height: inherit;
+  color: var(--puma-text-primary);
+}
+.puma-cmd-input-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--puma-bg-subtle);
+  border-bottom: 1px solid var(--puma-border);
+}
+.puma-cmd-search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--puma-text-muted);
+  flex-shrink: 0;
+}
+.puma-cmd-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--puma-border-control);
+  border-radius: var(--puma-radius-sm);
+  background: var(--puma-bg-input);
+  color: var(--puma-text-primary);
+  font: 500 13.5px/1.35 var(--puma-font-sans);
+}
+.puma-cmd-input::placeholder {
+  color: var(--puma-text-muted);
+}
+input.puma-cmd-input::-webkit-search-cancel-button,
+input.puma-cmd-input::-webkit-search-decoration,
+input.puma-cmd-input::-webkit-search-results-button,
+input.puma-cmd-input::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.puma-cmd-input:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 1px;
+  border-color: var(--puma-border-active);
+}
+.puma-cmd-mode-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--puma-bg-surface);
+  border-bottom: 1px solid var(--puma-border);
+}
+.puma-cmd-tablist {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--puma-radius-sm);
+  background: var(--puma-bg-subtle);
+  border: 1px solid var(--puma-border);
+}
+.puma-cmd-tab {
+  appearance: none;
+  min-height: 26px;
+  padding: 3px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--puma-radius-xs);
+  background: transparent;
+  color: var(--puma-text-secondary);
+  font: 600 12px/1.2 var(--puma-font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.puma-cmd-tab:hover:not([aria-selected="true"]) {
+  background: var(--puma-bg-hover);
+  color: var(--puma-text-primary);
+}
+.puma-cmd-tab[aria-selected="true"] {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+}
+.puma-cmd-tab:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+}
+.puma-cmd-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.puma-cmd-list {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.puma-cmd-list[hidden],
+#puma-cmd-shortcuts-host[hidden] {
+  display: none !important;
+}
+#puma-cmd-shortcuts-host {
+  flex: 0 0 auto;
+}
+.puma-cmd-sec {
+  padding: 8px 8px 4px;
+  font: 700 11px/1.2 var(--puma-font-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--puma-text-muted);
+}
+.puma-cmd-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  border-radius: var(--puma-radius-sm);
+  background: transparent;
+  color: var(--puma-text-primary);
+  text-align: left;
+  font-family: var(--puma-font-sans);
+  cursor: pointer;
+}
+.puma-cmd-item:hover {
+  background: var(--puma-bg-hover);
+}
+.puma-cmd-item.is-active {
+  background: var(--puma-bg-selected);
+  border-color: var(--puma-border-active);
+  border-left: 3px solid var(--puma-wada-golden-yellow);
+  color: var(--puma-text-primary);
+}
+.puma-cmd-item:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: -2px;
+}
+.puma-cmd-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.puma-cmd-item-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--puma-text-primary);
+}
+.puma-cmd-item-sub {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--puma-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.puma-cmd-item.is-active .puma-cmd-item-sub {
+  color: var(--puma-text-muted-selected);
+}
+.puma-cmd-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding: 2px 7px;
+  border-radius: var(--puma-radius-xs);
+  border: 1px solid var(--puma-border-strong);
+  background: var(--puma-bg-elevated);
+  color: var(--puma-text-secondary);
+  font: 600 11px/1.1 var(--puma-font-mono);
+  font-variant-ligatures: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.puma-cmd-empty {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--puma-text-muted);
+  font-size: 13px;
+  border: 1px dashed var(--puma-border-strong);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+}
+.puma-cmd-shortcuts {
+  border-top: 1px solid var(--puma-border);
+  padding: 10px 4px 2px;
+}
+.puma-cmd-shortcuts.is-solo {
+  border-top: 0;
+  padding-top: 2px;
+}
+.puma-cmd-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 620px) {
+  .puma-cmd-shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.puma-cmd-sc-group {
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+  padding: 10px 12px;
+}
+.puma-cmd-sc-group h3 {
+  margin: 0 0 8px;
+  font: 700 11px/1.2 var(--puma-font-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--puma-text-secondary);
+}
+.puma-cmd-sc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.puma-cmd-sc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--puma-text-primary);
+}
+.puma-cmd-sc-desc {
+  color: var(--puma-text-secondary);
+  min-width: 0;
+}
+.puma-cmd-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--puma-bg-subtle);
+  border-top: 1px solid var(--puma-border);
+  color: var(--puma-text-muted);
+  font-size: 11.5px;
+}
+
+/* Reusable Wada 179 Confirmation & Security Review Dialog */
+dialog.puma-confirm-dialog {
+  margin: auto;
+  width: min(500px, calc(100vw - 32px));
+}
+.puma-confirm-message {
+  margin: 0 0 12px;
+  color: var(--puma-text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.puma-confirm-details {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+  font-size: 12px;
+}
+.puma-confirm-details dt {
+  font-weight: 600;
+  color: var(--puma-text-secondary);
+}
+.puma-confirm-details dd {
+  margin: 0;
+  color: var(--puma-text-primary);
+  overflow-wrap: anywhere;
+}
+.puma-confirm-files {
+  margin: 0 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.puma-confirm-files-title {
+  font: 700 11px/1.2 var(--puma-font-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--puma-text-muted);
+}
+.puma-confirm-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.puma-confirm-file-chip {
+  padding: 2px 8px;
+  border-radius: var(--puma-radius-xs);
+  border: 1px solid var(--puma-border-strong);
+  background: var(--puma-bg-subtle);
+  color: var(--puma-text-primary);
+  font: 500 11.5px/1.3 var(--puma-font-mono);
+  overflow-wrap: anywhere;
+}
+.puma-confirm-warning {
+  margin: 0;
+}
+.puma-confirm-warning ul {
+  margin: 0;
+  padding-inline-start: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Draft Recovery Banner (replaces inline style.cssText hardcoded hexes) */
+#draft-recovery-banner.puma-draft-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: min(680px, calc(100% - 24px));
+  box-shadow: var(--puma-shadow-md);
+}
+#draft-recovery-banner.puma-draft-banner.is-global-fixed {
+  position: fixed;
+  top: 56px;
+}
+.puma-draft-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Execution Step Context Menu Positioning (styled via .puma-ctx-menu) */
+#exec-step-ctx-menu.puma-ctx-menu {
+  position: fixed;
+  z-index: 9900;
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
+}
+#exec-step-ctx-menu.puma-ctx-menu[hidden] {
+  display: none !important;
+}
+.puma-ctx-item.is-warn {
+  color: var(--puma-warn);
+  font-weight: 600;
+}
+.puma-ctx-item.is-warn:hover:not(:disabled) {
+  background: var(--puma-warn-pill-bg);
+  border-color: var(--puma-warn-border);
+}
+.puma-ctx-item.is-danger {
+  font-weight: 600;
+}
+
+/* DLG-120: Visible Runtime Review Warning Badge on #about-btn */
+#about-btn[data-runtime-review="true"] {
+  position: relative;
+  padding-inline-end: 20px;
+  background: var(--puma-warn-pill-bg);
+  border-color: var(--puma-warn-border);
+  color: var(--puma-warn);
+  box-shadow: none;
+}
+#about-btn[data-runtime-review="true"]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: var(--puma-bad-graphic);
+  border: 1px solid var(--puma-bg-surface);
+}
+
+/* Settings Modal Wada 179 Uniformity (Fixes black vs blue controls & [Show] clutter) */
+#aux-dialog.ic-settings-dock .ic-settings-tabs {
+  background: var(--puma-bg-subtle);
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  padding: 4px;
+  gap: 4px;
+}
+#aux-dialog.ic-settings-dock .ic-settings-tab[aria-selected="true"] {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+  box-shadow: none;
+}
+#aux-dialog.ic-settings-dock .ic-settings-tab:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+}
+#aux-dialog.ic-settings-dock .ic-switch:has(input:checked) .ic-switch-ui,
+.puma-dialog .ic-switch:has(input:checked) .ic-switch-ui {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+}
+#aux-dialog.ic-settings-dock .ic-switch:has(input:focus-visible) .ic-switch-ui,
+.puma-dialog .ic-switch:has(input:focus-visible) .ic-switch-ui {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+#aux-dialog.ic-settings-dock input[type="range"] {
+  accent-color: var(--puma-accent-btn-bg);
+}
+#aux-dialog.ic-settings-dock .ic-sound-preset-btn[aria-pressed="true"],
+#aux-dialog.ic-settings-dock .ic-sound-preset-btn.is-active {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+}
+#aux-dialog.ic-settings-dock .ic-layer-card {
+  background: var(--puma-bg-surface);
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-panel);
+}
+#aux-dialog .ic-tab-btn[aria-pressed="true"] {
+  background: var(--puma-accent-btn-bg);
+  border-color: var(--puma-accent-btn-bg);
+  color: var(--puma-accent-ink);
+}
+.puma-settings-direct-hold {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+}
+.puma-settings-inline-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.puma-settings-note {
+  margin: 6px 0 0;
+}
+.puma-settings-runtime-alert {
+  margin-bottom: 10px;
+}
+
+/* Clean Swiss Disclosures inside dialogs (replaces underlined label + [Show] pill) */
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details {
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+  padding: 6px 10px;
+  margin: 8px 0;
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  text-decoration: none;
+  font: 600 12.5px/1.35 var(--puma-font-sans);
+  color: var(--puma-text-primary);
+  padding: 3px 2px;
+  cursor: pointer;
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary::-webkit-details-marker {
+  display: none;
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary::before {
+  content: "\\25B8";
+  display: inline-flex;
+  width: 12px;
+  justify-content: center;
+  color: var(--puma-accent);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details[open] > summary::before {
+  content: "\\25BE";
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary::after {
+  content: none;
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary:hover {
+  color: var(--puma-accent);
+}
+:is(#aux-dialog, #export-run-dialog, #picker-dialog, .puma-dialog) details > summary:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--puma-radius-xs);
+}
+
+/* Styled Native File Input Rows (Settings, Verify & Compare, etc.) */
+.puma-file-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-card);
+  background: var(--puma-bg-elevated);
+}
+.puma-file-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.puma-file-meta {
+  font: 500 11px/1.2 var(--puma-font-mono);
+  color: var(--puma-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 55%;
+}
+.puma-file-meta.is-selected {
+  color: var(--puma-good);
+}
+.puma-file-input,
+:is(#aux-dialog, #export-run-dialog, .puma-dialog) input[type="file"] {
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 1px dashed var(--puma-border-control);
+  border-radius: var(--puma-radius-sm);
+  background: var(--puma-bg-input);
+  color: var(--puma-text-secondary);
+  font: 500 12px/1.3 var(--puma-font-sans);
+  cursor: pointer;
+}
+.puma-file-input::file-selector-button,
+:is(#aux-dialog, #export-run-dialog, .puma-dialog) input[type="file"]::file-selector-button {
+  appearance: none;
+  margin-inline-end: 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--puma-border-strong);
+  border-radius: var(--puma-radius-xs);
+  background: var(--puma-bg-subtle);
+  color: var(--puma-text-primary);
+  font: 600 11.5px/1.2 var(--puma-font-sans);
+  cursor: pointer;
+}
+.puma-file-input:hover::file-selector-button,
+:is(#aux-dialog, #export-run-dialog, .puma-dialog) input[type="file"]::file-selector-button:hover {
+  background: var(--puma-bg-hover);
+  border-color: var(--puma-border-active);
+}
+.puma-file-input:focus-visible,
+:is(#aux-dialog, #export-run-dialog, .puma-dialog) input[type="file"]:focus-visible {
+  outline: 2px solid var(--puma-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Verify Workspace Structured Layout & Result Cards */
+.puma-verify-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.puma-verify-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--puma-border);
+  border-radius: var(--puma-radius-panel);
+  background: var(--puma-bg-surface);
+}
+.puma-verify-card h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--puma-text-primary);
+}
+.puma-verify-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .puma-verify-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.puma-verify-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.puma-verify-summary-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.puma-verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.puma-verify-pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--puma-radius-sm);
+  border: 1px solid var(--puma-border);
+  background: var(--puma-bg-subtle);
+  color: var(--puma-text-primary);
+  font: 500 11.5px/1.4 var(--puma-font-mono);
+  overflow-x: auto;
+}
+
+/* Readiness Panel Badges & Teardown Notice */
+.puma-readiness-count-pill {
+  margin-inline-start: 6px;
+}
+.puma-readiness-teardown {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 8px 0;
+}
+.puma-readiness-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.puma-status-banner {
+  margin-top: 10px;
+}
+.puma-status-banner:empty {
+  display: none;
+}
+
+/* Integrations Modal Spacing Helpers */
+.puma-int-note {
+  margin: 6px 0 8px;
+}
+.puma-int-list-scroll {
+  margin-top: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.ic-lp-status {
+  padding: 6px 8px;
+}
+`;
+  document.head.appendChild(style);
+}
+
 function hideDraftRecoveryBanner() {
   $("#draft-recovery-banner")?.remove();
 }
 
 function showDraftRecoveryBanner(draft) {
+  injectTransientUiStyles();
   hideDraftRecoveryBanner();
   const host = $("#canvas-viewport") || document.body;
   if (!host) return;
+  const isGlobal = host === document.body;
   const banner = document.createElement("div");
   banner.id = "draft-recovery-banner";
+  banner.className = `puma-banner is-warn puma-draft-banner${isGlobal ? " is-global-fixed" : ""}`;
   banner.setAttribute("role", "status");
   banner.setAttribute("aria-live", "polite");
-  banner.style.cssText = [
-    "position:absolute",
-    "top:12px",
-    "left:50%",
-    "transform:translateX(-50%)",
-    "z-index:45",
-    "display:flex",
-    "align-items:center",
-    "gap:10px",
-    "flex-wrap:wrap",
-    "max-width:min(680px,calc(100% - 24px))",
-    "padding:8px 12px",
-    "border-radius:10px",
-    "border:1px solid var(--ic-border,#cbd5e1)",
-    "background:var(--ic-surface,#ffffff)",
-    "color:var(--ic-text,#0f172a)",
-    "box-shadow:0 8px 24px rgba(15,23,42,0.12)",
-    "font-size:13px",
-  ].join(";");
   const name = String(draft.scenario?.name || "Untitled scenario");
   const savedLabel = draft.saved_at ? formatShortTimestamp(draft.saved_at) : "earlier";
   banner.innerHTML =
     `<span>Unsaved draft found for <strong>${esc(name)}</strong> (saved ${esc(savedLabel)}).</span>` +
-    `<button type="button" class="ic-pill ic-pill-run" data-draft-recover>Recover unsaved draft</button>` +
-    `<button type="button" class="ic-pill" data-draft-discard>Discard</button>`;
+    `<span class="puma-draft-banner-actions">` +
+    `<button type="button" class="puma-btn-primary puma-btn-xs" data-draft-recover>Recover unsaved draft</button>` +
+    `<button type="button" class="puma-btn-secondary puma-btn-xs" data-draft-discard>Discard</button>` +
+    `</span>`;
   banner.querySelector("[data-draft-recover]")?.addEventListener("click", () => {
     hideDraftRecoveryBanner();
     const scn = draft.scenario;
@@ -1742,7 +2452,7 @@ function renderDeviceControl() {
     dotEl.classList.toggle("is-disconnected", onlineCount === 0);
     dotEl.classList.toggle("is-connected", onlineCount >= 1);
     if (pendingRecs.length) {
-      dotEl.style.backgroundColor = "#d97706";
+      dotEl.style.backgroundColor = "var(--puma-warn-graphic)";
     } else {
       dotEl.style.backgroundColor = "";
     }
@@ -2278,12 +2988,107 @@ function autoArrange() {
   renderCanvas();
 }
 
+function pumaConfirmDialog({
+  title = "Confirm action",
+  message = "",
+  details = null,
+  files = null,
+  warnings = null,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  destructive = false,
+} = {}) {
+  injectTransientUiStyles();
+  const returnFocus = document.activeElement;
+  const dlg = document.createElement("dialog");
+  const uid = `puma-confirm-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  dlg.className = "puma-dialog puma-confirm-dialog";
+  dlg.setAttribute("role", destructive ? "alertdialog" : "dialog");
+  dlg.setAttribute("aria-modal", "true");
+  dlg.setAttribute("aria-labelledby", `${uid}-title`);
+  if (message) dlg.setAttribute("aria-describedby", `${uid}-msg`);
+
+  const detailRows = Array.isArray(details)
+    ? details.filter((d) => d && d.label && d.value !== undefined && d.value !== null && String(d.value).trim() !== "")
+    : [];
+  const fileItems = Array.isArray(files) ? files.map((f) => String(f || "").trim()).filter(Boolean) : [];
+  const warningItems = Array.isArray(warnings) ? warnings.map((w) => String(w || "").trim()).filter(Boolean) : [];
+
+  const detailsHtml = detailRows.length
+    ? `<dl class="puma-confirm-details">${detailRows.map((d) => `<dt>${esc(String(d.label))}</dt><dd class="${d.mono ? "puma-mono" : ""}">${esc(String(d.value))}</dd>`).join("")}</dl>`
+    : "";
+  const filesHtml = fileItems.length
+    ? `<div class="puma-confirm-files"><div class="puma-confirm-files-title">Included files (${fileItems.length})</div><ul class="puma-confirm-file-list">${fileItems.map((f) => `<li class="puma-confirm-file-chip">${esc(f)}</li>`).join("")}</ul></div>`
+    : "";
+  const warningsHtml = warningItems.length
+    ? `<div class="puma-banner ${destructive ? "is-bad" : "is-warn"} puma-confirm-warning" role="alert"><ul>${warningItems.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
+    : "";
+
+  const confirmCls = destructive ? "puma-btn-danger-solid" : "puma-btn-primary";
+  dlg.innerHTML = `
+    <div class="puma-dialog-head">
+      <h2 id="${uid}-title">${esc(title)}</h2>
+      <button type="button" class="puma-dialog-close" data-confirm-close aria-label="Close">×</button>
+    </div>
+    <div class="puma-dialog-body">
+      ${message ? `<p id="${uid}-msg" class="puma-confirm-message">${esc(message)}</p>` : ""}
+      ${detailsHtml}
+      ${filesHtml}
+      ${warningsHtml}
+    </div>
+    <div class="puma-dialog-foot">
+      <button type="button" class="puma-btn-secondary" data-confirm-cancel>${esc(cancelLabel)}</button>
+      <button type="button" class="${confirmCls}" data-confirm-ok>${esc(confirmLabel)}</button>
+    </div>
+  `;
+  document.body.appendChild(dlg);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      dlg.removeEventListener("cancel", onCancel);
+      dlg.removeEventListener("close", onClose);
+      if (dlg.open) dlg.close();
+      dlg.remove();
+      if (returnFocus && returnFocus.isConnected && typeof returnFocus.focus === "function") {
+        try { returnFocus.focus(); } catch { /* ignore */ }
+      }
+      resolve(Boolean(accepted));
+    };
+    const onCancel = (ev) => {
+      ev.preventDefault();
+      finish(false);
+    };
+    const onClose = () => finish(false);
+    dlg.addEventListener("cancel", onCancel);
+    dlg.addEventListener("close", onClose);
+    dlg.addEventListener("click", (ev) => {
+      if (ev.target === dlg) finish(false);
+    });
+    dlg.querySelector("[data-confirm-close]")?.addEventListener("click", () => finish(false));
+    dlg.querySelector("[data-confirm-cancel]")?.addEventListener("click", () => finish(false));
+    dlg.querySelector("[data-confirm-ok]")?.addEventListener("click", () => finish(true));
+    dlg.showModal();
+    const initialFocus = destructive
+      ? dlg.querySelector("[data-confirm-cancel]")
+      : dlg.querySelector("[data-confirm-ok]");
+    initialFocus?.focus();
+  });
+}
+
+if (typeof window !== "undefined") {
+  window.pumaConfirmDialog = pumaConfirmDialog;
+}
+
 function confirmOverwriteCollision({ kind = "scenario", name = "", existing = null } = {}) {
+  injectTransientUiStyles();
   let dlg = $("#overwrite-confirm-dialog");
   if (!dlg) {
     dlg = document.createElement("dialog");
     dlg.id = "overwrite-confirm-dialog";
-    dlg.className = "ic-dialog";
+    dlg.className = "ic-dialog puma-dialog";
     dlg.setAttribute("aria-labelledby", "overwrite-confirm-title");
     dlg.innerHTML = `
       <div class="ic-dialog-head">
@@ -2293,6 +3098,8 @@ function confirmOverwriteCollision({ kind = "scenario", name = "", existing = nu
       <div id="overwrite-confirm-body" class="ic-dialog-body"></div>
     `;
     document.body.appendChild(dlg);
+  } else {
+    dlg.classList.add("puma-dialog");
   }
   const label = kind === "blueprint" ? "blueprint" : "scenario";
   const displayName = existing?.name || name || `Untitled ${label}`;
@@ -2664,7 +3471,13 @@ async function ensureFarmWorkspace() {
       farmWorkspace = createFarmWorkspace({
         $, state, api, esc, toast,
         getActiveRun: () => state.activeRun || null,
-        onOpenCanvas: () => openWorkspaceMode("build"),
+        onOpenCanvas: async (opts) => {
+    const scnId = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.scenarioId || opts.id || "" : "");
+    if (scnId) {
+      try { await loadScenarioByIdIfNeeded(scnId); } catch (_err) {}
+    }
+    return openWorkspaceMode("build");
+  },
         onJumpToCanvasRun: (runId) => void jumpToCanvasStep({ runId }),
         onUseInCanvas: async (deviceId) => {
           setWorkspaceMode("build");
@@ -2851,7 +3664,13 @@ homeLaunchpad = createHomeLaunchpad({
   onOpenWorkspace: (mode, opts) => openWorkspaceMode(mode, opts),
   onOpenLibrary: (opts) => openWorkspaceMode("library", opts),
   onOpenFarmTab: (tab) => openWorkspaceMode("farm", tab ? { tab } : {}),
-  onOpenCanvas: () => openWorkspaceMode("build"),
+  onOpenCanvas: async (opts) => {
+    const scnId = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.scenarioId || opts.id || "" : "");
+    if (scnId) {
+      try { await loadScenarioByIdIfNeeded(scnId); } catch (_err) {}
+    }
+    return openWorkspaceMode("build");
+  },
   onOpenJournal: (opts) => openWorkspaceMode("journal", opts),
   onOpenSettings: () => openAboutModal(),
 });
@@ -3157,23 +3976,23 @@ function openQuickDevicePicker(nodeId, anchorEl, opts = {}) {
     const roleDev = role.device_id && deviceById(role.device_id);
     const roleDesc = roleDev ? phoneDisplayName(roleDev, state.devices) : "No assigned phone";
     const isRoleActive = currentRoleId && role.role_id === currentRoleId;
-    return `<button type="button" class="ic-menu-item" data-qd-pick="" data-qd-role="${esc(role.role_id)}">` +
+    return `<button type="button" class="ic-menu-item" role="menuitem" data-qd-pick="" data-qd-role="${esc(role.role_id)}">` +
       `<span>${esc(role.label)} · ${esc(roleDesc)}</span>` +
       (isRoleActive ? `<span class="ic-muted">active</span>` : "") +
       `</button>`;
   }).join("");
   const devicesHtml = state.devices.length
     ? state.devices.map((d) =>
-        `<button type="button" class="ic-menu-item" data-qd-pick="${esc(d.id)}">` +
+        `<button type="button" class="ic-menu-item" role="menuitem" data-qd-pick="${esc(d.id)}">` +
         `<span><span class="ic-dot" style="background-color:${esc(d.color)}"></span> ${esc(phoneDisplayName(d, state.devices))}</span>` +
         `<span class="ic-muted">${d.id === currentDeviceId && !currentRoleId ? "active" : (d.state === "device" ? "online" : "offline")}</span></button>`
       ).join("")
-    : `<div class="ic-muted">No phones registered.</div>` +
-      `<button type="button" class="ic-menu-item" data-qd-open-phones="1"><span>Find or register phones…</span></button>`;
+    : `<div class="ic-muted" role="presentation">No phones registered.</div>` +
+      `<button type="button" class="ic-menu-item" role="menuitem" data-qd-open-phones="1"><span>Find or register phones…</span></button>`;
   const clearHtml = (currentDeviceId || currentRoleId)
-    ? `<button type="button" class="ic-menu-item" data-qd-clear="1"><span>Unassign phone</span></button>`
+    ? `<button type="button" class="ic-menu-item" role="menuitem" data-qd-clear="1"><span>Unassign phone</span></button>`
     : "";
-  pop.innerHTML = `<div class="ic-pop-head"><strong>${esc(headerTitle)}</strong></div>` +
+  pop.innerHTML = `<div class="ic-pop-head" role="presentation"><strong>${esc(headerTitle)}</strong></div>` +
     rolesHtml +
     devicesHtml +
     clearHtml;
@@ -3225,10 +4044,42 @@ function openEvolutionModal() {
   $("#aux-dialog").showModal();
 }
 
-// --- Global Ctrl+K Quick Jump Palette (Home, Library, Device Manager, Build; Journal keeps its own Ctrl+K) ---
+// --- Global Ctrl+K Command Palette & Keyboard Shortcuts (Home, Library, Device Manager, Build; Journal keeps its own Ctrl+K) ---
+const GLOBAL_SHORTCUT_GROUPS = [
+  {
+    title: "Global & Build Canvas",
+    items: [
+      { keys: "Ctrl+K", desc: "Command palette & quick jump" },
+      { keys: "?", desc: "Keyboard shortcuts & commands" },
+      { keys: "Escape", desc: "Close dialog, menu, or panel" },
+      { keys: "Ctrl+S", desc: "Save current scenario" },
+      { keys: "Ctrl+Enter", desc: "Apply step or run plan" },
+      { keys: "Ctrl+Z / Ctrl+Y", desc: "Undo / Redo edit" },
+      { keys: "Ctrl+D", desc: "Duplicate selected step" },
+      { keys: "Ctrl+G", desc: "Group selected / Select group" },
+      { keys: "Ctrl+C / Ctrl+V", desc: "Copy / Paste selected steps" },
+      { keys: "/", desc: "Focus Actions catalogue search" },
+    ],
+  },
+  {
+    title: "Journal & Execution",
+    items: [
+      { keys: "j / k", desc: "Next / Previous Journal entry" },
+      { keys: "Space", desc: "Toggle row selection" },
+      { keys: "Enter", desc: "Inspect selected entry or step" },
+      { keys: "Ctrl+L", desc: "Toggle Journal WHERE query drawer" },
+      { keys: "\\", desc: "Toggle Entry Inspector pane" },
+      { keys: "Shift+M", desc: "Toggle Quick Record bar" },
+      { keys: "Delete", desc: "Delete selected step(s)" },
+      { keys: "Shift+Delete", desc: "Ripple delete step(s) on lanes" },
+    ],
+  },
+];
+
 const globalPalette = {
   open: false,
   query: "",
+  mode: "all",
   activeIdx: 0,
   el: null,
   returnFocus: null,
@@ -3237,10 +4088,15 @@ const globalPalette = {
 function closeGlobalPalette() {
   globalPalette.open = false;
   globalPalette.query = "";
+  globalPalette.mode = "all";
   globalPalette.activeIdx = 0;
   if (globalPalette.el) {
-    globalPalette.el.remove();
+    const dlg = globalPalette.el;
     globalPalette.el = null;
+    if (dlg.open) {
+      try { dlg.close(); } catch { /* ignore */ }
+    }
+    dlg.remove();
   }
   const ret = globalPalette.returnFocus;
   globalPalette.returnFocus = null;
@@ -3414,6 +4270,28 @@ function buildGlobalPaletteItems(rawQuery) {
       search: "save scenario",
       run: () => void saveCurrentScenario().catch((err) => toast(err.message, true)),
     });
+    const runBtn = $("#run-btn");
+    if (runBtn && !runBtn.hidden && !runBtn.disabled) {
+      actions.push({
+        section: "Actions",
+        label: "Run current plan",
+        sub: state.scenario?.name || "Untitled scenario",
+        hint: "Ctrl+Enter",
+        search: "run execute start plan scenario",
+        run: () => runBtn.click(),
+      });
+    }
+    const expBtn = $("#plan-export-btn");
+    if (expBtn && !expBtn.hidden && !expBtn.disabled) {
+      actions.push({
+        section: "Actions",
+        label: "Export current plan",
+        sub: "Draft JSON, portable plan, or Python source",
+        hint: "Export",
+        search: "export plan json portable python download",
+        run: () => expBtn.click(),
+      });
+    }
   }
   actions.push({
     section: "Actions",
@@ -3422,6 +4300,26 @@ function buildGlobalPaletteItems(rawQuery) {
     hint: "Settings",
     search: "settings about theme appearance version",
     run: () => openAboutModal(),
+  });
+  actions.push({
+    section: "Actions",
+    label: "Help guide",
+    sub: "Quick start walkthrough and workspace overview",
+    hint: "Help",
+    search: "help guide quick start docs tutorial walkthrough",
+    run: () => openQuickGuide(),
+  });
+  const nextTheme = state.effectiveTheme === "dark" ? "light" : "dark";
+  actions.push({
+    section: "Appearance",
+    label: `Switch to ${nextTheme === "dark" ? "Dark Lab" : "Light"} theme`,
+    sub: `Current theme: ${state.effectiveTheme === "dark" ? "Dark Lab" : "Light"} (Sanzo Wada 179)`,
+    hint: "Theme",
+    search: "theme appearance toggle dark light lab wada colour color",
+    run: () => {
+      applyAppearancePreference(nextTheme, { persist: true, syncJournal: true });
+      toast(`Switched to ${nextTheme === "dark" ? "Dark Lab" : "Light"} theme.`);
+    },
   });
 
   if (q) {
@@ -3464,58 +4362,137 @@ function buildGlobalPaletteItems(rawQuery) {
   ];
 }
 
+function renderGlobalShortcutsHtml(rawQuery = "", solo = false) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const groups = GLOBAL_SHORTCUT_GROUPS.map((g) => ({
+    title: g.title,
+    items: q
+      ? g.items.filter((it) => `${it.keys} ${it.desc} ${g.title}`.toLowerCase().includes(q))
+      : g.items,
+  })).filter((g) => g.items.length > 0);
+  if (!groups.length) return "";
+  return `<section class="puma-cmd-shortcuts${solo ? " is-solo" : ""}" aria-label="Keyboard shortcuts reference">
+    ${solo ? "" : `<div class="puma-cmd-sec">Keyboard shortcuts</div>`}
+    <div class="puma-cmd-shortcuts-grid">
+      ${groups.map((g) => `<div class="puma-cmd-sc-group">
+        <h3>${esc(g.title)}</h3>
+        <ul class="puma-cmd-sc-list">
+          ${g.items.map((it) => `<li class="puma-cmd-sc-row">
+            <span class="puma-cmd-sc-desc">${esc(it.desc)}</span>
+            <kbd class="puma-cmd-kbd">${esc(it.keys)}</kbd>
+          </li>`).join("")}
+        </ul>
+      </div>`).join("")}
+    </div>
+  </section>`;
+}
+
 function renderGlobalPaletteList() {
   const list = globalPalette.el?.querySelector("#puma-cmd-list");
+  const scHost = globalPalette.el?.querySelector("#puma-cmd-shortcuts-host");
   if (!list) return;
+  const q = String(globalPalette.query || "").trim();
+  const showShortcutsOnly = globalPalette.mode === "shortcuts";
+  for (const tabBtn of globalPalette.el.querySelectorAll("[data-puma-cmd-mode]")) {
+    const isSel = tabBtn.dataset.pumaCmdMode === globalPalette.mode;
+    tabBtn.setAttribute("aria-selected", String(isSel));
+    tabBtn.tabIndex = isSel ? 0 : -1;
+  }
+  if (showShortcutsOnly) {
+    list.hidden = true;
+    list.innerHTML = "";
+    if (scHost) {
+      const html = renderGlobalShortcutsHtml(q, true);
+      scHost.hidden = false;
+      scHost.innerHTML = html || `<div class="puma-cmd-empty">No matching keyboard shortcuts.</div>`;
+    }
+    return;
+  }
+  list.hidden = false;
   const items = buildGlobalPaletteItems(globalPalette.query);
   if (!items.length) {
     list.innerHTML = `<div class="puma-cmd-empty">No matching workspaces, devices, scenarios, or blueprints.</div>`;
-    return;
+  } else {
+    if (globalPalette.activeIdx >= items.length) globalPalette.activeIdx = 0;
+    let lastSec = "";
+    list.innerHTML = items.map((item, idx) => {
+      const secHead = item.section !== lastSec ? `<div class="puma-cmd-sec">${esc(item.section)}</div>` : "";
+      lastSec = item.section;
+      return `${secHead}<button type="button" class="puma-cmd-item${idx === globalPalette.activeIdx ? " is-active" : ""}" data-puma-cmd-idx="${idx}">
+        <span class="puma-cmd-item-copy">
+          <span class="puma-cmd-item-label">${esc(item.label)}</span>
+          ${item.sub ? `<span class="puma-cmd-item-sub">${esc(item.sub)}</span>` : ""}
+        </span>
+        ${item.hint ? `<span class="puma-cmd-kbd">${esc(item.hint)}</span>` : ""}
+      </button>`;
+    }).join("");
+    const activeEl = list.querySelector(".puma-cmd-item.is-active");
+    activeEl?.scrollIntoView?.({ block: "nearest" });
   }
-  if (globalPalette.activeIdx >= items.length) globalPalette.activeIdx = 0;
-  let lastSec = "";
-  list.innerHTML = items.map((item, idx) => {
-    const secHead = item.section !== lastSec ? `<div class="puma-cmd-sec">${esc(item.section)}</div>` : "";
-    lastSec = item.section;
-    return `${secHead}<button type="button" class="puma-cmd-item${idx === globalPalette.activeIdx ? " is-active" : ""}" data-puma-cmd-idx="${idx}">
-      <span class="puma-cmd-item-copy">
-        <span class="puma-cmd-item-label">${esc(item.label)}</span>
-        ${item.sub ? `<span class="puma-cmd-item-sub">${esc(item.sub)}</span>` : ""}
-      </span>
-      ${item.hint ? `<span class="puma-cmd-kbd">${esc(item.hint)}</span>` : ""}
-    </button>`;
-  }).join("");
-  const activeEl = list.querySelector(".puma-cmd-item.is-active");
-  activeEl?.scrollIntoView?.({ block: "nearest" });
+  if (scHost) {
+    scHost.hidden = true;
+    scHost.innerHTML = "";
+  }
 }
 
-function openGlobalPalette() {
-  if (globalPalette.open) return;
+function openGlobalPalette({ mode = "all" } = {}) {
+  injectTransientUiStyles();
+  if (globalPalette.open) {
+    if (mode && globalPalette.mode !== mode) {
+      globalPalette.mode = mode;
+      renderGlobalPaletteList();
+    }
+    globalPalette.el?.querySelector("#puma-cmd-input")?.focus();
+    return;
+  }
   globalPalette.returnFocus = document.activeElement;
   globalPalette.open = true;
   globalPalette.query = "";
+  globalPalette.mode = mode === "shortcuts" ? "shortcuts" : "all";
   globalPalette.activeIdx = 0;
-  const bd = document.createElement("div");
-  bd.id = "puma-cmd-backdrop";
-  bd.className = "puma-cmd-backdrop";
-  bd.setAttribute("role", "dialog");
-  bd.setAttribute("aria-modal", "true");
-  bd.setAttribute("aria-label", "Quick command and search palette");
-  bd.innerHTML = `
+  const dlg = document.createElement("dialog");
+  dlg.id = "puma-cmd-backdrop";
+  dlg.className = "puma-dialog puma-cmd-palette";
+  dlg.setAttribute("aria-modal", "true");
+  dlg.setAttribute("aria-label", "Command palette and keyboard shortcuts");
+  dlg.innerHTML = `
     <div class="puma-cmd-dialog">
       <div class="puma-cmd-input-row">
-        <input id="puma-cmd-input" class="puma-cmd-input" type="search" aria-label="Jump to workspace, device, scenario, blueprint, or search Journal" placeholder="Jump to workspace, device, scenario, blueprint, or search Journal…">
-        <span class="puma-cmd-kbd" aria-hidden="true">Esc</span>
+        <span class="puma-cmd-search-icon" aria-hidden="true">⌕</span>
+        <input id="puma-cmd-input" class="puma-cmd-input" type="search" aria-label="Jump to workspace, device, scenario, blueprint, shortcut, or search Journal" placeholder="Jump to workspace, device, scenario, command, or shortcut…">
+        <button type="button" class="puma-dialog-close" data-puma-cmd-close aria-label="Close">×</button>
       </div>
-      <div id="puma-cmd-list" class="puma-cmd-list"></div>
+      <div class="puma-cmd-mode-tabs">
+        <div class="puma-cmd-tablist" role="tablist" aria-label="Palette view">
+          <button type="button" role="tab" class="puma-cmd-tab" data-puma-cmd-mode="all" aria-selected="${globalPalette.mode === "all"}">Commands</button>
+          <button type="button" role="tab" class="puma-cmd-tab" data-puma-cmd-mode="shortcuts" aria-selected="${globalPalette.mode === "shortcuts"}">Keyboard shortcuts</button>
+        </div>
+        <span class="puma-cmd-kbd" aria-hidden="true">Esc to close</span>
+      </div>
+      <div class="puma-cmd-body">
+        <div id="puma-cmd-list" class="puma-cmd-list"></div>
+        <div id="puma-cmd-shortcuts-host"></div>
+      </div>
       <div class="puma-cmd-foot">
-        <span>Use arrow keys to select and Enter to open</span>
+        <span>Use ↑/↓ to select, Enter to open, Tab to switch controls</span>
         <span class="puma-cmd-kbd" aria-hidden="true">Ctrl+K</span>
       </div>
     </div>`;
-  bd.addEventListener("click", (ev) => {
-    if (ev.target === bd) {
+  dlg.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeGlobalPalette();
+  });
+  dlg.addEventListener("click", (ev) => {
+    if (ev.target === dlg || ev.target.closest("[data-puma-cmd-close]")) {
       closeGlobalPalette();
+      return;
+    }
+    const modeBtn = ev.target.closest("[data-puma-cmd-mode]");
+    if (modeBtn) {
+      globalPalette.mode = modeBtn.dataset.pumaCmdMode === "shortcuts" ? "shortcuts" : "all";
+      globalPalette.activeIdx = 0;
+      renderGlobalPaletteList();
+      dlg.querySelector("#puma-cmd-input")?.focus();
       return;
     }
     const btn = ev.target.closest("[data-puma-cmd-idx]");
@@ -3526,13 +4503,32 @@ function openGlobalPalette() {
       void chosen?.run?.();
     }
   });
-  const input = bd.querySelector("#puma-cmd-input");
-  input?.addEventListener("input", (ev) => {
-    globalPalette.query = ev.target.value || "";
-    globalPalette.activeIdx = 0;
-    renderGlobalPaletteList();
-  });
-  input?.addEventListener("keydown", (ev) => {
+  dlg.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeGlobalPalette();
+      return;
+    }
+    if (ev.key === "Tab") {
+      const focusables = Array.from(
+        dlg.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex="0"]:not([hidden])')
+      ).filter((el) => el.getClientRects().length > 0);
+      if (focusables.length) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
+    if (globalPalette.mode === "shortcuts") return;
+    if (ev.target?.id !== "puma-cmd-input") return;
     const items = buildGlobalPaletteItems(globalPalette.query);
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
@@ -3542,20 +4538,31 @@ function openGlobalPalette() {
       ev.preventDefault();
       globalPalette.activeIdx = items.length ? (globalPalette.activeIdx - 1 + items.length) % items.length : 0;
       renderGlobalPaletteList();
+    } else if (ev.key === "Home" && items.length) {
+      ev.preventDefault();
+      globalPalette.activeIdx = 0;
+      renderGlobalPaletteList();
+    } else if (ev.key === "End" && items.length) {
+      ev.preventDefault();
+      globalPalette.activeIdx = items.length - 1;
+      renderGlobalPaletteList();
     } else if (ev.key === "Enter" && items[globalPalette.activeIdx]) {
       ev.preventDefault();
       const chosen = items[globalPalette.activeIdx];
       closeGlobalPalette();
       void chosen.run?.();
-    } else if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeGlobalPalette();
     }
   });
-  document.body.append(bd);
-  globalPalette.el = bd;
+  const input = dlg.querySelector("#puma-cmd-input");
+  input?.addEventListener("input", (ev) => {
+    globalPalette.query = ev.target.value || "";
+    globalPalette.activeIdx = 0;
+    renderGlobalPaletteList();
+  });
+  document.body.append(dlg);
+  globalPalette.el = dlg;
   renderGlobalPaletteList();
+  dlg.showModal();
   requestAnimationFrame(() => input?.focus());
 }
 
@@ -3863,8 +4870,22 @@ function setupEvents() {
       );
       return;
     }
-    openGlobalPalette();
+    openGlobalPalette({ mode: "shortcuts" });
   });
+  // Ensure #card-more-pop items always carry menuitem/separator ARIA roles (DLG-099)
+  const cardMorePop = $("#card-more-pop");
+  if (cardMorePop && typeof MutationObserver === "function") {
+    const syncCardMoreAria = () => {
+      for (const btn of cardMorePop.querySelectorAll("button")) {
+        if (!btn.hasAttribute("role")) btn.setAttribute("role", "menuitem");
+      }
+      for (const sep of cardMorePop.querySelectorAll(".ic-menu-sep")) {
+        if (!sep.hasAttribute("role")) sep.setAttribute("role", "separator");
+      }
+    };
+    new MutationObserver(syncCardMoreAria).observe(cardMorePop, { childList: true });
+    syncCardMoreAria();
+  }
   $("#build-rec-chip")?.addEventListener("click", () => {
     openWorkspaceMode("journal", { tab: "sessions" });
   });
@@ -4264,6 +5285,7 @@ async function boot() {
       });
     }
     renderDeviceControl();
+    injectTransientUiStyles();
     renderInventory();
     renderCanvas();
     renderRecorderPanel();

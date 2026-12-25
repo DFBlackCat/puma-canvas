@@ -1,13 +1,12 @@
 /* ==========================================================================
-   PUMA Canvas × OpenVAL Journal — Helium Design Tokens & Complete Stylesheet
-   Release target: 0.7.0-beta.2
-   Visual grammar: Airy rounded pills (999px), soft panels (8–10px),
-   subtle 1px hairline dividers, zero rigid spreadsheet boxiness.
-   WCAG 2.1 AA >= 4.5:1 verified for primary, secondary, muted & pill colours.
-   Chrome budget: #ov-bar-1 (46px); #ov-bar-2 hidden (0px).
+   PUMA Canvas Journal — Sanzo Wada Combination No. 179 Design Tokens & Styles
+   Palette: Deep Lyons Blue (#1C4286), Golden Yellow (#F3A257),
+            Red Orange (#DD4027/#C4321B/#B32B16), Mist Blue (#F5F8FC) &
+            Paper White (#FFFFFF) + Dark Lab Companion (#0E1522/#152033).
+   WCAG 2.2 AA/AAA >= 4.5:1 verified for primary, secondary, muted & pill ink.
    ========================================================================== */
 
-/* ---- Light Theme Tokens (Default / [data-journal-theme="light"]) ---- */
+/* ---- Sanzo Wada 179 Light Theme Tokens (Default / [data-journal-theme="light"]) ---- */
 :root,
 #journal-workspace,
 #journal-workspace[data-journal-theme="light"],
@@ -45,79 +44,93 @@ dialog.ov-modal,
 dialog.ov-modal[data-journal-theme="light"] {
   color-scheme: light;
 
-  /* Core Surfaces (harmonised with --puma-* Sanzo Wada + IDE-neutral tokens) */
-  --ov-bg-base: var(--puma-bg-base, #f4f6f8);
-  --ov-bg-surface: var(--puma-bg-surface, #ffffff);
-  --ov-bg-elevated: var(--puma-bg-elevated, #f8f9fb);
-  --ov-bg-subtle: var(--puma-bg-subtle, #edf0f3);
-  --ov-bg-hover: var(--puma-bg-hover, #e5eaef);
-  --ov-bg-active: var(--puma-bg-active, #dce3ea);
-  --ov-bg-selected: var(--puma-bg-selected, #e8f1fb);
-  --ov-bg-input: var(--puma-bg-input, #ffffff);
-  --ov-bg-scrim: var(--puma-bg-scrim, rgba(26, 36, 43, 0.50));
-  --ov-bg-paper: var(--puma-bg-paper, #ffffff);
+  /* Core Surfaces (Sanzo Wada 179 Mist Blue Canvas + Paper White Panels) */
+  --ov-bg-base: var(--puma-bg-base, #F5F8FC);
+  --ov-bg-surface: var(--puma-bg-surface, #FFFFFF);
+  --ov-bg-elevated: var(--puma-bg-elevated, #F9FBFD);
+  --ov-bg-subtle: var(--puma-bg-subtle, #ECF2F9);
+  --ov-bg-hover: var(--puma-bg-hover, #E4EDF7);
+  --ov-bg-active: var(--puma-bg-active, #D8E4F3);
+  --ov-bg-selected: var(--puma-bg-selected, #FEF4E2);
+  --ov-bg-selected-strong: var(--puma-bg-selected-strong, #FDECC8);
+  --ov-bg-input: var(--puma-bg-input, #FFFFFF);
+  --ov-bg-scrim: var(--puma-bg-scrim, rgba(20, 36, 59, 0.48));
+  --ov-bg-paper: var(--puma-bg-paper, #FFFFFF);
 
-  /* Borders */
-  --ov-border: var(--puma-border, #d2dae1);
-  --ov-border-strong: var(--puma-border-strong, #aebbc6);
-  --ov-border-control: var(--puma-border-control, #75828c);
-  --ov-focus-ring: var(--puma-focus-ring, #0057ba);
+  /* Hairline Borders & Active Selection Ring */
+  --ov-border: var(--puma-border, #D4DFEE);
+  --ov-border-strong: var(--puma-border-strong, #B8C7DC);
+  --ov-border-control: var(--puma-border-control, #7389A8);
+  --ov-border-active: var(--puma-border-active, #1C4286);
+  --ov-focus-ring: var(--puma-focus-ring, #1C4286);
 
-  /* Typography Ink (WCAG AA >= 4.5:1 on #ffffff / #f8f9fb) */
-  --ov-text-primary: var(--puma-text-primary, #1a242b);
-  --ov-text-secondary: var(--puma-text-secondary, #34454c);
-  --ov-text-muted: var(--puma-text-muted, #4d5f66);
-  --ov-text-muted-selected: var(--puma-text-muted-selected, #223d5a);
-  --ov-text-disabled: var(--puma-text-disabled, #52636b);
+  /* Typography Ink (WCAG 2.2 AA/AAA >= 4.5:1) */
+  --ov-text-primary: var(--puma-text-primary, #14243B);
+  --ov-text-secondary: var(--puma-text-secondary, #42546D);
+  --ov-text-muted: var(--puma-text-muted, #5E6F87);
+  --ov-text-muted-selected: var(--puma-text-muted-selected, #2B3F5C);
+  --ov-text-disabled: var(--puma-text-disabled, #64758C);
 
-  /* Semantic Accents (Sanzo Wada Helvetia Blue + Salvia Blue) */
-  --ov-accent: var(--puma-accent, #0057ba);
-  --ov-accent-strong: var(--puma-accent-strong, #0057ba);
-  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #0057ba);
-  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #004596);
-  --ov-accent-ink: var(--puma-accent-ink, #ffffff);
-  --ov-accent-soft: var(--puma-accent-soft, rgba(0, 87, 186, 0.11));
-  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #edf4fc);
-  --ov-accent-border: var(--puma-accent-border, #96bfe6);
+  /* Primary Structural Anchor (Deep Lyons Blue) */
+  --ov-accent: var(--puma-accent, #1C4286);
+  --ov-accent-strong: var(--puma-accent-strong, #1C4286);
+  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #1C4286);
+  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #153369);
+  --ov-accent-ink: var(--puma-accent-ink, #FFFFFF);
+  --ov-accent-soft: var(--puma-accent-soft, #E9F0FA);
+  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #E9F0FA);
+  --ov-accent-border: var(--puma-accent-border, #8AA9D6);
 
-  --ov-good: var(--puma-good, #184e3d);
-  --ov-green: var(--puma-good, #184e3d);
-  --ov-green-bg: var(--puma-good-bg, rgba(65, 119, 119, 0.12));
-  --ov-green-pill-bg: var(--puma-good-pill-bg, #edf5f1);
-  --ov-green-border: var(--puma-good-border, #9fc2b2);
+  /* Spatial Beacon (Golden Yellow) */
+  --ov-playhead: var(--puma-playhead, #F3A257);
+  --ov-playhead-ink: var(--puma-playhead-ink, #14243B);
 
-  --ov-warn: var(--puma-warn, #7a4a06);
-  --ov-amber: var(--puma-warn, #7a4a06);
-  --ov-amber-bg: var(--puma-warn-bg, rgba(122, 74, 6, 0.10));
-  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #fdf5e6);
-  --ov-amber-border: var(--puma-warn-border, #d9b06a);
+  /* Verified Pass / Connected (Restrained Green) */
+  --ov-good: var(--puma-good, #1F7A4C);
+  --ov-green: var(--puma-good, #1F7A4C);
+  --ov-green-bg: var(--puma-good-bg, rgba(31, 122, 76, 0.12));
+  --ov-green-pill-bg: var(--puma-good-pill-bg, #E6F4EC);
+  --ov-green-border: var(--puma-good-border, #9AD1B3);
 
-  --ov-bad: var(--puma-bad, #9b1c26);
-  --ov-red: var(--puma-bad, #9b1c26);
-  --ov-red-bg: var(--puma-bad-bg, rgba(155, 28, 38, 0.10));
-  --ov-red-pill-bg: var(--puma-bad-pill-bg, #fdf0f0);
-  --ov-red-border: var(--puma-bad-border, #dba0a4);
+  /* Caution / Partial / Attention (Golden Ochre) */
+  --ov-warn: var(--puma-warn, #8A4F08);
+  --ov-amber: var(--puma-warn, #8A4F08);
+  --ov-amber-bg: var(--puma-warn-bg, rgba(243, 162, 87, 0.18));
+  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #FEF4E2);
+  --ov-amber-border: var(--puma-warn-border, #DF9A4E);
 
-  --ov-violet: var(--puma-violet, #5a3a7a);
-  --ov-violet-bg: var(--puma-violet-bg, rgba(90, 58, 122, 0.10));
-  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #f4f0f8);
-  --ov-violet-border: var(--puma-violet-border, #c2b2d4);
+  /* Failure / Intervention (Red Orange) */
+  --ov-bad: var(--puma-bad, #B32B16);
+  --ov-bad-graphic: var(--puma-bad-graphic, #DD4027);
+  --ov-bad-solid: var(--puma-bad-solid, #C4321B);
+  --ov-bad-solid-hover: var(--puma-bad-solid-hover, #A82814);
+  --ov-red: var(--puma-bad, #B32B16);
+  --ov-red-bg: var(--puma-bad-bg, rgba(221, 64, 39, 0.12));
+  --ov-red-pill-bg: var(--puma-bad-pill-bg, #FDECE9);
+  --ov-red-border: var(--puma-bad-border, #E8998B);
 
-  --ov-slate: var(--puma-slate, #34454c);
-  --ov-slate-bg: var(--puma-slate-bg, rgba(52, 69, 76, 0.08));
-  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #edf0f3);
-  --ov-slate-border: var(--puma-slate-border, #b5d1cc);
+  /* Manual / Amended Provenance (Muted Violet) */
+  --ov-violet: var(--puma-violet, #5A3685);
+  --ov-violet-bg: var(--puma-violet-bg, rgba(90, 54, 133, 0.10));
+  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #F3EEFA);
+  --ov-violet-border: var(--puma-violet-border, #C3B0DC);
 
-  /* Shadows */
-  --ov-shadow-sm: var(--puma-shadow-sm, 0 2px 6px rgba(26, 36, 43, 0.07));
-  --ov-shadow-md: var(--puma-shadow-md, 0 10px 26px rgba(26, 36, 43, 0.12));
-  --ov-shadow-lg: var(--puma-shadow-lg, 0 18px 46px rgba(26, 36, 43, 0.18));
+  /* Neutral / Skipped */
+  --ov-slate: var(--puma-slate, #42546D);
+  --ov-slate-bg: var(--puma-slate-bg, rgba(66, 84, 109, 0.09));
+  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #ECF2F9);
+  --ov-slate-border: var(--puma-slate-border, #B8C7DC);
+
+  /* Flat Swiss Elevation (Popovers & Modals Only) */
+  --ov-shadow-sm: var(--puma-shadow-sm, 0 1px 2px rgba(20, 36, 59, 0.05));
+  --ov-shadow-md: var(--puma-shadow-md, 0 6px 18px rgba(20, 36, 59, 0.10));
+  --ov-shadow-lg: var(--puma-shadow-lg, 0 14px 36px rgba(20, 36, 59, 0.16));
 
   /* Fonts */
   --ov-font-sans: var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
   --ov-font-mono: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
 
-  /* Bumped Readable Typography Scale */
+  /* Swiss Typography Scale */
   --ov-text-base: 13px;
   --ov-text-sm: 12px;
   --ov-text-xs: 11.5px;
@@ -127,19 +140,19 @@ dialog.ov-modal[data-journal-theme="light"] {
   --ov-text-md: 14px;
   --ov-text-lg: 16px;
 
-  /* Airy Rounded Radii */
+  /* Crisp Radii */
   --ov-radius-pill: 999px;
   --ov-radius-panel: 10px;
   --ov-radius-card: 8px;
-  --ov-radius-xs: 5px;
-  --ov-radius-sm: 7px;
+  --ov-radius-xs: 4px;
+  --ov-radius-sm: 6px;
   --ov-radius-md: 9px;
   --ov-radius-lg: 12px;
 
   /* Layout Metrics */
-  --ov-bar-1-h: 46px;
+  --ov-bar-1-h: 44px;
   --ov-bar-2-h: 0px;
-  --ov-row-h: 48px;
+  --ov-row-h: 32px;
 }
 
 /* Explicit bright surface overrides for Light theme (prevent dark bleed) */
@@ -161,7 +174,7 @@ dialog.ov-modal[data-journal-theme="light"] {
   color: var(--ov-text-primary);
 }
 
-/* ---- Dark Theme Tokens ([data-journal-theme="dark"]) ---- */
+/* ---- Dark Lab Companion Tokens ([data-journal-theme="dark"]) ---- */
 #journal-workspace[data-journal-theme="dark"],
 #journal-workspace[data-journal-theme="dark"] .ov-journal-root,
 .ov-journal-root[data-journal-theme="dark"],
@@ -187,72 +200,80 @@ dialog.ov-modal[data-journal-theme="light"] {
 dialog.ov-modal[data-journal-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Surfaces (harmonised with --puma-* IDE-neutral charcoal + Sanzo Wada) */
-  --ov-bg-base: var(--puma-bg-base, #181a1f);
-  --ov-bg-surface: var(--puma-bg-surface, #1e2127);
-  --ov-bg-elevated: var(--puma-bg-elevated, #252931);
-  --ov-bg-subtle: var(--puma-bg-subtle, #1b1e24);
-  --ov-bg-hover: var(--puma-bg-hover, #2c313b);
-  --ov-bg-active: var(--puma-bg-active, #343a46);
-  --ov-bg-selected: var(--puma-bg-selected, #0d2b52);
-  --ov-bg-input: var(--puma-bg-input, #17191e);
-  --ov-bg-scrim: var(--puma-bg-scrim, rgba(10, 12, 16, 0.72));
-  --ov-bg-paper: var(--puma-bg-paper, #20242b);
+  /* Core Surfaces (Wada 179 Dark Lab Deep Navy-Slate) */
+  --ov-bg-base: var(--puma-bg-base, #0E1522);
+  --ov-bg-surface: var(--puma-bg-surface, #152033);
+  --ov-bg-elevated: var(--puma-bg-elevated, #1C2B42);
+  --ov-bg-subtle: var(--puma-bg-subtle, #111A2B);
+  --ov-bg-hover: var(--puma-bg-hover, #223450);
+  --ov-bg-active: var(--puma-bg-active, #2A4062);
+  --ov-bg-selected: var(--puma-bg-selected, #2E2519);
+  --ov-bg-selected-strong: var(--puma-bg-selected-strong, #3B2E1C);
+  --ov-bg-input: var(--puma-bg-input, #0F1726);
+  --ov-bg-scrim: var(--puma-bg-scrim, rgba(7, 11, 18, 0.74));
+  --ov-bg-paper: var(--puma-bg-paper, #152033);
 
   /* Borders */
-  --ov-border: var(--puma-border, #323741);
-  --ov-border-strong: var(--puma-border-strong, #464e5b);
-  --ov-border-control: var(--puma-border-control, #6b7687);
-  --ov-focus-ring: var(--puma-focus-ring, #4f8fe6);
+  --ov-border: var(--puma-border, #283A54);
+  --ov-border-strong: var(--puma-border-strong, #3B5274);
+  --ov-border-control: var(--puma-border-control, #5E7494);
+  --ov-border-active: var(--puma-border-active, #8BB8F8);
+  --ov-focus-ring: var(--puma-focus-ring, #F3A257);
 
-  /* Typography Ink (WCAG AA >= 4.5:1 on #1e2127 / #252931) */
-  --ov-text-primary: var(--puma-text-primary, #e5e9f0);
-  --ov-text-secondary: var(--puma-text-secondary, #c5cdd8);
-  --ov-text-muted: var(--puma-text-muted, #9aa3af);
-  --ov-text-muted-selected: var(--puma-text-muted-selected, #c5d7ec);
-  --ov-text-disabled: var(--puma-text-disabled, #8590a0);
+  /* Typography Ink (WCAG 2.2 AA/AAA >= 4.5:1) */
+  --ov-text-primary: var(--puma-text-primary, #EAF0F8);
+  --ov-text-secondary: var(--puma-text-secondary, #B7C6DC);
+  --ov-text-muted: var(--puma-text-muted, #8DA2BF);
+  --ov-text-muted-selected: var(--puma-text-muted-selected, #F7D8AE);
+  --ov-text-disabled: var(--puma-text-disabled, #768AA6);
 
-  /* Semantic Accents (Sanzo Wada Helvetia / Olympic / Salvia Blue + Deep Slate Green) */
-  --ov-accent: var(--puma-accent, #96bfe6);
-  --ov-accent-strong: var(--puma-accent-strong, #4f8fe6);
-  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #0057ba);
-  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #0064d6);
-  --ov-accent-ink: var(--puma-accent-ink, #ffffff);
-  --ov-accent-soft: var(--puma-accent-soft, rgba(150, 191, 230, 0.14));
-  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #0d2b52);
-  --ov-accent-border: var(--puma-accent-border, #4f8fe6);
+  /* Semantic Accents (Wada 179 Dark Lab) */
+  --ov-accent: var(--puma-accent, #8BB8F8);
+  --ov-accent-strong: var(--puma-accent-strong, #6BA3F5);
+  --ov-accent-btn-bg: var(--puma-accent-btn-bg, #2555A8);
+  --ov-accent-strong-hover: var(--puma-accent-btn-hover, #2E66C6);
+  --ov-accent-ink: var(--puma-accent-ink, #FFFFFF);
+  --ov-accent-soft: var(--puma-accent-soft, rgba(139, 184, 248, 0.14));
+  --ov-accent-pill-bg: var(--puma-accent-pill-bg, #162E57);
+  --ov-accent-border: var(--puma-accent-border, #4C7DC4);
 
-  --ov-good: var(--puma-good, #9fc2b2);
-  --ov-green: var(--puma-good, #9fc2b2);
-  --ov-green-bg: var(--puma-good-bg, rgba(65, 119, 119, 0.18));
-  --ov-green-pill-bg: var(--puma-good-pill-bg, #0f261f);
-  --ov-green-border: var(--puma-good-border, #417777);
+  --ov-playhead: var(--puma-playhead, #F3A257);
+  --ov-playhead-ink: var(--puma-playhead-ink, #14243B);
 
-  --ov-warn: var(--puma-warn, #e5be78);
-  --ov-amber: var(--puma-warn, #e5be78);
-  --ov-amber-bg: var(--puma-warn-bg, rgba(229, 190, 120, 0.14));
-  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #2a2112);
-  --ov-amber-border: var(--puma-warn-border, #8b6930);
+  --ov-good: var(--puma-good, #6EE0A8);
+  --ov-green: var(--puma-good, #6EE0A8);
+  --ov-green-bg: var(--puma-good-bg, rgba(110, 224, 168, 0.14));
+  --ov-green-pill-bg: var(--puma-good-pill-bg, #122B20);
+  --ov-green-border: var(--puma-good-border, #2F7D57);
 
-  --ov-bad: var(--puma-bad, #f29b9b);
-  --ov-red: var(--puma-bad, #f29b9b);
-  --ov-red-bg: var(--puma-bad-bg, rgba(242, 155, 155, 0.14));
-  --ov-red-pill-bg: var(--puma-bad-pill-bg, #2d181b);
-  --ov-red-border: var(--puma-bad-border, #8e4449);
+  --ov-warn: var(--puma-warn, #F5B36E);
+  --ov-amber: var(--puma-warn, #F5B36E);
+  --ov-amber-bg: var(--puma-warn-bg, rgba(243, 162, 87, 0.16));
+  --ov-amber-pill-bg: var(--puma-warn-pill-bg, #2E2212);
+  --ov-amber-border: var(--puma-warn-border, #A87030);
 
-  --ov-violet: var(--puma-violet, #c8b6df);
-  --ov-violet-bg: var(--puma-violet-bg, rgba(200, 182, 223, 0.14));
-  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #241f2e);
-  --ov-violet-border: var(--puma-violet-border, #6b5b82);
+  --ov-bad: var(--puma-bad, #FF9988);
+  --ov-bad-graphic: var(--puma-bad-graphic, #EB5A42);
+  --ov-bad-solid: var(--puma-bad-solid, #C4321B);
+  --ov-bad-solid-hover: var(--puma-bad-solid-hover, #DD4027);
+  --ov-red: var(--puma-bad, #FF9988);
+  --ov-red-bg: var(--puma-bad-bg, rgba(235, 90, 66, 0.18));
+  --ov-red-pill-bg: var(--puma-bad-pill-bg, #361715);
+  --ov-red-border: var(--puma-bad-border, #A84030);
 
-  --ov-slate: var(--puma-slate, #c5cdd8);
-  --ov-slate-bg: var(--puma-slate-bg, rgba(197, 205, 216, 0.10));
-  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #22262e);
-  --ov-slate-border: var(--puma-slate-border, #464e5b);
+  --ov-violet: var(--puma-violet, #CBB2F0);
+  --ov-violet-bg: var(--puma-violet-bg, rgba(203, 178, 240, 0.14));
+  --ov-violet-pill-bg: var(--puma-violet-pill-bg, #231A33);
+  --ov-violet-border: var(--puma-violet-border, #6F5399);
 
-  --ov-shadow-sm: var(--puma-shadow-sm, 0 2px 6px rgba(0, 0, 0, 0.28));
-  --ov-shadow-md: var(--puma-shadow-md, 0 10px 26px rgba(0, 0, 0, 0.44));
-  --ov-shadow-lg: var(--puma-shadow-lg, 0 18px 46px rgba(0, 0, 0, 0.58));
+  --ov-slate: var(--puma-slate, #B7C6DC);
+  --ov-slate-bg: var(--puma-slate-bg, rgba(183, 198, 220, 0.10));
+  --ov-slate-pill-bg: var(--puma-slate-pill-bg, #1D2B40);
+  --ov-slate-border: var(--puma-slate-border, #3B5274);
+
+  --ov-shadow-sm: var(--puma-shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.32));
+  --ov-shadow-md: var(--puma-shadow-md, 0 8px 22px rgba(0, 0, 0, 0.48));
+  --ov-shadow-lg: var(--puma-shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.62));
 }
 
 /* Explicit dark surface overrides (always beat default light rules even without duplicate attribute) */
@@ -791,7 +812,7 @@ dialog.ov-modal * {
   flex: 0 0 auto;
 }
 
-/* Bar 2: Permanently hidden in single-bar Clean Sheet mode */
+/* Bar 2: Permanently hidden in single-bar Journal mode */
 #ov-bar-2,
 .ov-bar-2 {
   width: 100%;
@@ -2683,17 +2704,20 @@ dialog.ov-modal * {
   background: var(--ov-bg-surface);
 }
 .ov-insp-body {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0;
+  padding: 0 0 12px 0;
   background: var(--ov-bg-surface);
   display: flex;
   flex-direction: column;
   gap: 0;
   box-sizing: border-box;
+}
+.ov-insp-body > * {
+  flex: 0 0 auto;
 }
 .ov-json-pre {
   margin: 0;
@@ -3409,7 +3433,7 @@ dialog.ov-modal {
 }
 
 /* ==========================================================================
-   Cycle 7 — "Easier Than Excel" Clean Sheet Overhaul
+   Journal Overhaul — Calm Analytical Table & Editorial Chrome
    ========================================================================== */
 
 /* Unified Single-Bar Chrome */
@@ -3564,7 +3588,7 @@ dialog.ov-modal {
   background: var(--ov-bg-elevated);
 }
 
-/* Calm Clean Sheet Grid Styles (Zero vertical lines, zero pill fatigue) */
+/* Calm Journal Grid Styles (Zero vertical lines, zero pill fatigue) */
 .ov-grid-table.is-clean th,
 [data-journal-density="clean"] .ov-grid-table th {
   padding: 0 12px;
@@ -3657,6 +3681,7 @@ dialog.ov-modal {
   flex: 0 0 320px;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   min-width: 0;
   overflow-y: hidden;
   overflow-x: hidden;
@@ -3664,8 +3689,8 @@ dialog.ov-modal {
 }
 .ov-insp-footer {
   flex: 0 0 auto;
-  position: sticky;
-  bottom: 0;
+  position: relative;
+  z-index: 2;
   padding: 10px 12px;
   border-top: 1px solid var(--ov-border);
   background: var(--ov-bg-surface);
@@ -4396,6 +4421,15 @@ dialog.ov-modal textarea {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ov-grid-table.is-clean:not(.has-col-widths) col[data-ov-col="app"] {
+  width: 128px !important;
+}
+.ov-grid-table th[data-ov-col="app"],
+.ov-grid-table th[data-col-id="app"],
+.ov-grid-table td.is-app,
+.ov-grid-table td[data-col-id="app"] {
+  min-width: 118px;
+}
 .ov-grid-table.is-clean td.is-evidence {
   overflow: hidden;
   text-overflow: clip;
@@ -4902,5 +4936,817 @@ dialog.ov-modal textarea {
 @media (prefers-reduced-motion: reduce) {
   .ov-refresh-live-dot {
     animation: none;
+  }
+}
+
+/* ==========================================================================
+   Sanzo Wada Combination No. 179 — Journal Timeline, Selection, Inspector &
+   Export Hub Transformation
+   ========================================================================== */
+
+/* ---- Run / Scope Header Bar & Sub-View Strip ---- */
+.ov-timeline-shell {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--ov-bg-surface);
+  border-bottom: 1px solid var(--ov-border);
+}
+.ov-timeline-shell[hidden] {
+  display: none !important;
+}
+.ov-run-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px 8px;
+  flex-wrap: wrap;
+}
+.ov-run-header-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ov-run-doc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ov-accent);
+  flex: 0 0 auto;
+}
+.ov-run-title {
+  margin: 0;
+  font: 700 17px/1.25 var(--ov-font-sans);
+  letter-spacing: -0.015em;
+  color: var(--ov-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ov-run-fail-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-bad-solid, #C4321B);
+  background: var(--ov-bad-solid, #C4321B);
+  color: #FFFFFF;
+  font: 700 11.5px/1 var(--ov-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.ov-run-fail-pill:hover {
+  background: var(--ov-bad-solid-hover, #A82814);
+  border-color: var(--ov-bad-solid-hover, #A82814);
+}
+.ov-run-header-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 12px/1.2 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ov-run-meta-sep {
+  color: var(--ov-border-strong);
+}
+
+/* ---- Sub-View Tabs (Timeline | Steps | Messages | Artifacts) + Zoom ---- */
+.ov-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 14px 8px;
+  flex-wrap: wrap;
+}
+.ov-subview-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ov-subview-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  color: var(--ov-text-secondary);
+  font: 600 12px/1 var(--ov-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ov-subview-tab:hover {
+  background: var(--ov-bg-hover);
+  border-color: var(--ov-border-strong);
+  color: var(--ov-text-primary);
+}
+.ov-subview-tab.is-active,
+.ov-subview-tab[aria-selected="true"] {
+  background: var(--ov-accent-btn-bg);
+  border-color: var(--ov-accent-btn-bg);
+  color: var(--ov-accent-ink);
+}
+.ov-subview-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ov-tl-zoom-label {
+  font: 600 11.5px/1 var(--ov-font-sans);
+  color: var(--ov-text-muted);
+}
+.ov-tl-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+  overflow: hidden;
+}
+.ov-tl-zoom-btn,
+.ov-tl-fit-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ov-text-primary);
+  font: 600 13px/1 var(--ov-font-sans);
+  cursor: pointer;
+}
+.ov-tl-fit-btn {
+  border: 1px solid var(--ov-border);
+  border-radius: var(--ov-radius-sm);
+  background: var(--ov-bg-surface);
+  font-size: 12px;
+}
+.ov-tl-zoom-btn:hover,
+.ov-tl-fit-btn:hover {
+  background: var(--ov-bg-hover);
+}
+.ov-tl-zoom-val {
+  padding: 0 7px;
+  font: 600 11.5px/1 var(--ov-font-sans);
+  color: var(--ov-text-primary);
+  border-inline: 1px solid var(--ov-border);
+  line-height: 22px;
+}
+
+/* ---- Synchronized Multi-Track Device Swimlane Timeline ---- */
+.ov-tl-canvas-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 14px 10px;
+  background: var(--ov-bg-base);
+  border-top: 1px solid var(--ov-border);
+}
+.ov-tl-canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 100%;
+}
+.ov-tl-ruler-row {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+  padding-top: 28px;
+  height: auto;
+}
+.ov-tl-ruler-spacer {
+  min-width: 0;
+}
+.ov-tl-ruler {
+  position: relative;
+  height: 28px;
+  border-bottom: 1px solid var(--ov-border);
+  cursor: ew-resize;
+}
+.ov-tl-tick {
+  position: absolute;
+  bottom: 3px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font: 600 10.5px/1.15 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ov-tl-tick:first-child {
+  transform: translateX(0);
+  align-items: flex-start;
+}
+.ov-tl-tick:last-child {
+  transform: translateX(-100%);
+  align-items: flex-end;
+}
+.ov-tl-tick-tz {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--ov-text-muted);
+}
+.ov-tl-lanes-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-tl-lane {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.ov-tl-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+  color: var(--ov-text-primary);
+  font: 600 12px/1.25 var(--ov-font-sans);
+  min-width: 0;
+}
+.ov-tl-lane-icon {
+  display: inline-flex;
+  color: var(--ov-accent);
+  flex: 0 0 auto;
+}
+.ov-tl-lane-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ov-tl-lane-body {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  overflow: hidden;
+}
+.ov-tl-track {
+  position: relative;
+  height: calc(4px + var(--ov-tl-subrows, 1) * 26px);
+  min-height: 30px;
+  cursor: pointer;
+}
+.ov-tl-gridline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ov-border);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.ov-tl-bar {
+  appearance: none;
+  position: absolute;
+  top: calc(4px + var(--ov-tl-subrow, 0) * 26px);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--ov-green-border);
+  background: #CBE8D6;
+  color: #143D28;
+  font: 600 11px/20px var(--ov-font-sans);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 2;
+}
+#journal-workspace[data-journal-theme="dark"] .ov-tl-bar {
+  background: #1B4230;
+  border-color: #2F7D57;
+  color: #D7F5E5;
+}
+.ov-tl-bar.is-failed,
+#journal-workspace[data-journal-theme="dark"] .ov-tl-bar.is-failed {
+  background: var(--puma-bad-solid, #C4321B);
+  border-color: var(--puma-bad-solid, #C4321B);
+  color: #FFFFFF;
+}
+.ov-tl-bar.is-running {
+  background: var(--ov-accent-btn-bg);
+  border-color: var(--ov-accent-btn-bg);
+  color: #FFFFFF;
+}
+.ov-tl-bar.is-partial {
+  background: var(--ov-amber-pill-bg);
+  border-color: var(--ov-amber-border);
+  color: var(--ov-warn);
+}
+.ov-tl-bar.is-manual {
+  background: var(--ov-violet-pill-bg);
+  border-color: var(--ov-violet-border);
+  color: var(--ov-violet);
+}
+.ov-tl-bar.is-skipped,
+.ov-tl-bar.is-retracted {
+  background: var(--ov-slate-pill-bg);
+  border-color: var(--ov-slate-border);
+  color: var(--ov-slate);
+}
+.ov-tl-bar.is-selected {
+  outline: 2px solid var(--ov-border-active, #1C4286);
+  outline-offset: 1px;
+  z-index: 3;
+}
+.ov-tl-bar-ico {
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+.ov-tl-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-tl-notes-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  height: 22px;
+  border-top: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+}
+.ov-tl-notes-label {
+  padding: 0 6px;
+  font: 600 10.5px/1 var(--ov-font-sans);
+  color: var(--ov-text-muted);
+  border-right: 1px solid var(--ov-border);
+}
+.ov-tl-notes-track {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+.ov-tl-note-chip {
+  appearance: none;
+  position: absolute;
+  top: 2px;
+  height: 18px;
+  max-width: 44%;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--ov-radius-pill);
+  background: transparent;
+  color: var(--ov-text-secondary);
+  font: 500 11px/18px var(--ov-font-sans);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  z-index: 2;
+}
+.ov-tl-note-chip:hover {
+  background: var(--ov-bg-hover);
+  color: var(--ov-text-primary);
+}
+.ov-tl-note-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--ov-good);
+}
+.ov-tl-note-chip.is-failed .ov-tl-note-dot {
+  background: var(--ov-bad-graphic, #DD4027);
+}
+.ov-tl-note-chip.is-partial .ov-tl-note-dot {
+  background: var(--ov-playhead, #F3A257);
+}
+.ov-tl-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-tl-notes-empty {
+  padding-left: 8px;
+  font-size: 11px;
+  color: var(--ov-text-muted);
+}
+
+/* ---- Golden Yellow (#F3A257) Synchronized Playhead Scrubber ---- */
+.ov-tl-playhead-overlay {
+  position: absolute;
+  top: -62px;
+  bottom: 0;
+  left: 132px;
+  right: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.ov-tl-playhead {
+  position: absolute;
+  inset: 0;
+}
+.ov-tl-playhead-pill {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--ov-playhead, #F3A257);
+  color: var(--ov-playhead-ink, #14243B);
+  font: 700 10.5px/1 var(--ov-font-sans);
+  white-space: nowrap;
+  box-shadow: var(--ov-shadow-sm);
+  z-index: 6;
+}
+.ov-tl-playhead-tz {
+  font-size: 9px;
+  font-weight: 600;
+}
+.ov-tl-playhead-line {
+  position: absolute;
+  top: 22px;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--ov-playhead, #F3A257);
+  z-index: 4;
+}
+
+/* ---- Linked Journal Section Strip ---- */
+.ov-journal-section-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--ov-bg-surface);
+  border-bottom: 1px solid var(--ov-border);
+}
+.ov-journal-section-bar[hidden] {
+  display: none !important;
+}
+.ov-jsb-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ov-jsb-title {
+  font: 700 14.5px/1.2 var(--ov-font-sans);
+  color: var(--ov-text-primary);
+}
+.ov-jsb-dot {
+  color: var(--ov-border-strong);
+}
+.ov-jsb-count {
+  font: 500 12.5px/1.2 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+}
+.ov-jsb-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-jsb-link-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--ov-radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ov-text-secondary);
+  font: 600 12px/1 var(--ov-font-sans);
+  cursor: pointer;
+}
+.ov-jsb-link-btn:hover {
+  background: var(--ov-bg-hover);
+  color: var(--ov-text-primary);
+}
+.ov-jsb-link-btn.is-active {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+  color: var(--ov-accent);
+}
+.ov-jsb-result-select {
+  height: 26px;
+  font-size: 12px;
+}
+
+/* ---- Golden Yellow Selected / Focused Row Highlight (#FEF4E2 + #1C4286) ---- */
+.ov-grid-table tr.ov-grid-row.is-selected,
+.ov-grid-table tr.ov-grid-row.is-focused,
+.ov-grid-table.is-clean tr.ov-grid-row.is-selected,
+.ov-grid-table.is-clean tr.ov-grid-row.is-focused {
+  background: var(--ov-bg-selected);
+}
+.ov-grid-table tr.ov-grid-row.is-focused td,
+.ov-grid-table tr.ov-grid-row.is-selected td {
+  border-top: 1.5px solid var(--ov-border-active);
+  border-bottom: 1.5px solid var(--ov-border-active);
+}
+.ov-grid-table tr.ov-grid-row.is-focused td:first-child,
+.ov-grid-table tr.ov-grid-row.is-selected td:first-child {
+  border-left: 3px solid var(--ov-border-active);
+}
+.ov-grid-table tr.ov-grid-row.is-focused td:last-child,
+.ov-grid-table tr.ov-grid-row.is-selected td:last-child {
+  border-right: 1.5px solid var(--ov-border-active);
+}
+.ov-grid-table tr.ov-grid-row.is-focused .ov-activity-title,
+.ov-grid-table tr.ov-grid-row.is-selected .ov-activity-title {
+  font-weight: 700;
+  color: var(--ov-text-primary);
+}
+
+/* ---- Editorial Right Entry Inspector Enhancements + 768px Anti-Cramp ---- */
+.ov-insp-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--ov-border);
+  border-radius: var(--ov-radius-pill);
+  background: var(--ov-bg-elevated);
+  overflow: hidden;
+}
+.ov-insp-step-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 0;
+  border: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+.ov-insp-step-btn + .ov-insp-step-btn {
+  border-left: 1px solid var(--ov-border);
+}
+.ov-insp-fail-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 12px 4px;
+  padding: 8px 10px;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-red-border);
+  background: var(--ov-red-pill-bg);
+  color: var(--ov-bad);
+  font: 700 12.5px/1.35 var(--ov-font-sans);
+}
+.ov-insp-fail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--puma-bad-solid, #C4321B);
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 800;
+  flex: 0 0 18px;
+  margin-top: 1px;
+}
+.ov-insp-fail-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.ov-insp-shot-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-insp-shot-frame {
+  width: 100%;
+  padding: 6px;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-base);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.ov-insp-shot-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: var(--ov-radius-sm);
+}
+.ov-insp-shot-frame:hover {
+  border-color: var(--ov-border-active);
+}
+.ov-insp-build-cta-wrap {
+  padding-top: 6px;
+  border-top: 1px solid var(--ov-border);
+}
+.ov-insp-build-cta {
+  width: 100%;
+  height: 32px;
+  border-radius: var(--ov-radius-sm);
+  font-weight: 700;
+  justify-content: center;
+}
+
+/* ---- DLG-068: Tokenized Runner Logs Pre ---- */
+.ov-run-logs-pre {
+  max-height: 58vh;
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+  color: var(--ov-text-primary);
+  font: 12px/1.5 var(--ov-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+/* ---- P1 Fix: Export Hub Clean 2-Column Layout + Sticky Footer at 768px ---- */
+.ov-export-hub {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px;
+  background: var(--ov-bg-base);
+  overflow: hidden;
+}
+.ov-export-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
+  border-radius: var(--ov-radius-panel);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-surface);
+  overflow: hidden;
+}
+.ov-export-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+}
+.ov-export-title {
+  margin: 0;
+  font: 700 16px/1.25 var(--ov-font-sans);
+  color: var(--ov-text-primary);
+}
+.ov-export-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-export-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ov-export-grid-2col {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+.ov-export-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ov-export-col > .ov-settings-sec {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ov-export-card-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.ov-export-phone-caption {
+  font-size: 11.5px;
+  margin-top: 4px;
+}
+.ov-export-tz-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--ov-radius-card);
+  border: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+}
+.ov-export-footer {
+  flex: 0 0 auto;
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ov-border);
+  background: var(--ov-bg-elevated);
+}
+
+@media (max-width: 980px) {
+  .ov-export-grid-2col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- P1 Fix: Zero Inspector / Timeline Cramp at 1366x768 & Short Viewports ---- */
+@media (max-height: 820px) {
+  .ov-run-header {
+    padding: 7px 12px 5px;
+  }
+  .ov-run-title {
+    font-size: 15px;
+  }
+  .ov-subview-bar {
+    padding: 0 12px 6px;
+  }
+  .ov-tl-canvas-scroll {
+    padding: 4px 12px 7px;
+  }
+  .ov-tl-bar {
+    height: 20px;
+    line-height: 18px;
+  }
+  .ov-insp-shot-frame img {
+    max-height: 150px;
+  }
+  .ov-insp-footer {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .ov-insp-review-note {
+    min-height: 36px !important;
+  }
+  .ov-export-hub {
+    padding: 10px 14px;
+  }
+  .ov-export-head {
+    padding: 9px 14px;
+  }
+  .ov-export-body {
+    padding: 10px 14px;
+  }
+}
+
+@media (max-width: 1380px) {
+  #ov-inspector-pane,
+  .ov-inspector-pane {
+    width: 304px;
+    flex: 0 0 304px;
+  }
+  .ov-kv-row {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 6px;
   }
 }
