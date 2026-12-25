@@ -7628,6 +7628,12 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
   --cb-ink:#142640; --cb-dim:#405573; --cb-accent:#136482; --cb-focus:#a43905;
   --cb-dots:rgba(42,85,123,.22);
 }
+:root[data-theme="dark"] #app[data-board-skin="blueprint"],
+#app[data-theme="dark"][data-board-skin="blueprint"] {
+  --cb-board:#0E1522; --cb-card:#152033; --cb-hover:#223450; --cb-line:#3B5274;
+  --cb-ink:#EAF0F8; --cb-dim:#B7C6DC; --cb-accent:#8BB8F8; --cb-focus:#F3A257;
+  --cb-dots:#283B57;
+}
 @media (prefers-color-scheme:dark) {
   :root:not([data-theme="light"]) #app[data-board-skin="blueprint"] {
     --cb-board:#0E1522; --cb-card:#152033; --cb-hover:#223450; --cb-line:#3B5274;

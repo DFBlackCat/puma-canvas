@@ -953,6 +953,10 @@ export function createJournalWorkspace({
   }
 
   function resolveEffectiveTheme() {
+    if (typeof document !== "undefined") {
+      const rootTheme = document.documentElement?.getAttribute("data-theme");
+      if (rootTheme === "dark" || rootTheme === "light") return rootTheme;
+    }
     if (jState.prefs.theme === "dark") return "dark";
     if (jState.prefs.theme === "light") return "light";
     return resolveOsDark() ? "dark" : "light";
@@ -3541,7 +3545,15 @@ export function createJournalWorkspace({
       pop.addEventListener("click", (e) => {
         const themeBtn = e.target.closest("[data-ov-set-theme]");
         if (themeBtn) {
-          jState.prefs.theme = normalizePrefTheme(themeBtn.dataset.ovSetTheme);
+          const nextPref = normalizePrefTheme(themeBtn.dataset.ovSetTheme);
+          jState.prefs.theme = nextPref;
+          if (typeof document !== "undefined") {
+            const nextEff = nextPref === "auto" ? (resolveOsDark() ? "dark" : "light") : nextPref;
+            document.documentElement.dataset.theme = nextEff;
+            document.documentElement.dataset.appearance = nextPref;
+            const appEl = document.getElementById("app");
+            if (appEl) { appEl.dataset.theme = nextEff; appEl.dataset.appearance = nextPref; }
+          }
           schedulePersistPrefs();
           syncThemeAndDensity();
           renderSettingsPopover();
@@ -3698,19 +3710,30 @@ export function createJournalWorkspace({
       ] : []),
       { id: "bind", section: "Actions", label: "Add selected entries to session…", hint: `${jState.selectedIds.size} selected`, run: () => openModal({ type: "bind", entryIds: Array.from(jState.selectedIds) }) },
       { id: "reset-flt", section: "Actions", label: "Reset all filters", hint: `${countActiveFilters()} active`, run: () => resetAllFilters() },
-      { id: "reset-cols", section: "Layout", label: "Reset column order & widths", run: () => resetColumns() },
       { id: "sort", section: "Actions", label: "Switch time order / linked order", hint: jState.prefs.sort_mode === "causal" ? "Linked order" : "Time order", run: () => toggleSortMode() },
-      { id: "view-ledger", section: "Views", label: "Switch to Ledger view", run: () => switchViewMode("ledger") },
-      { id: "view-runs", section: "Views", label: "Switch to Run-Step outline", run: () => switchViewMode("runs") },
-      { id: "view-apps", section: "Views", label: "Switch to App-Grouped view", run: () => switchViewMode("apps") },
       { id: "quick-record", section: "Actions", label: "Toggle quick record bar", hint: "Shift+M", run: () => toggleQuickRecord() },
       { id: "copy-tsv", section: "Actions", label: "Copy selected rows as TSV", hint: "Ctrl+C", run: () => copySelectedRowsAsTsv() },
       { id: "manual", section: "Actions", label: "Add manual note…", run: () => openModal({ type: "manual" }) },
+      { id: "export", section: "Actions", label: "Open export hub…", run: () => { jState.exportOpen = true; renderAll(); void refreshExportCount(); } },
+      { id: "view-ledger", section: "Views", label: "Switch to Ledger view", run: () => switchViewMode("ledger") },
+      { id: "view-runs", section: "Views", label: "Switch to Run-Step outline", run: () => switchViewMode("runs") },
+      { id: "view-apps", section: "Views", label: "Switch to App-Grouped view", run: () => switchViewMode("apps") },
+      { id: "reset-cols", section: "Layout", label: "Reset column order & widths", run: () => resetColumns() },
       { id: "insp", section: "Layout", label: "Toggle entry inspector", hint: "\\", run: () => toggleInspector() },
       { id: "where", section: "Layout", label: "Toggle filter query box", hint: "Ctrl+L", run: () => toggleWhereDrawer() },
       { id: "shortcuts", section: "Layout", label: "Keyboard shortcuts", run: () => openModal({ type: "shortcuts" }) },
-      { id: "theme", section: "Layout", label: "Switch light / dark theme", hint: resolveEffectiveTheme(), run: () => { jState.prefs.theme = resolveEffectiveTheme() === "dark" ? "light" : "dark"; schedulePersistPrefs(); syncThemeAndDensity(); } },
-      { id: "export", section: "Actions", label: "Open export hub…", run: () => { jState.exportOpen = true; renderAll(); void refreshExportCount(); } },
+      { id: "theme", section: "Layout", label: "Switch light / dark theme", hint: resolveEffectiveTheme(), run: () => {
+        const nextEff = resolveEffectiveTheme() === "dark" ? "light" : "dark";
+        jState.prefs.theme = nextEff;
+        if (typeof document !== "undefined") {
+          document.documentElement.dataset.theme = nextEff;
+          document.documentElement.dataset.appearance = nextEff;
+          const appEl = document.getElementById("app");
+          if (appEl) { appEl.dataset.theme = nextEff; appEl.dataset.appearance = nextEff; }
+        }
+        schedulePersistPrefs();
+        syncThemeAndDensity();
+      } },
     ];
     const trimmedRaw = String(qRaw || "").trim();
     const whereDirect = (trimmedRaw && /[=<>~]|\b(?:CONTAINS|LIKE|ILIKE|IN|IS\s+NULL|IS\s+NOT\s+NULL)\b/i.test(trimmedRaw) && parseWhereClient(trimmedRaw)?.ok)

@@ -138,6 +138,11 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/ui/design-tokens.css','canvas/ui/modules/home-launchpad.js',(@('canvas','ui','home','home.css') -join '/'),
         'canvas/ui/modules/farm-workspace.js','canvas/ui/farm/farm.css',
         'canvas/puma_canvas/library_service.py','canvas/ui/modules/library-workspace.js','canvas/ui/library/library.css',
+        'canvas/puma_canvas/ecosystem/__init__.py','canvas/puma_canvas/ecosystem/app_catalogue.py',
+        'canvas/puma_canvas/ecosystem/blueprint_library.py','canvas/puma_canvas/ecosystem/candidate_integrations.py',
+        'canvas/puma_canvas/interop/__init__.py','canvas/puma_canvas/interop/quest_v3.py',
+        'canvas/puma_canvas/engine/authoring_advanced.py','canvas/puma_canvas/engine/diagnostics_bundle.py',
+        'canvas/puma_canvas/platform_boundaries.py','canvas/puma_canvas/scientific_integrity.py',
         'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 if ($evidence.canvas_source_receipt_scope -ceq 'source_manifest_all_canvas_files') {

@@ -10,11 +10,11 @@
   <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
-# PUMA Canvas `0.8.0-beta.7`
+# PUMA Canvas `0.8.0-rc.1`
 
 Local visual scenario workbench, device manager, synthetic dataset generator, and persistent activity journal for mobile ground-truth and training data generation on pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) (`pumapy==7.1.0`).
 
-![Version](https://img.shields.io/badge/version-0.8.0--beta.7-2563eb)
+![Version](https://img.shields.io/badge/version-0.8.0--rc.1-1c4286)
 ![Licence](https://img.shields.io/badge/licence-EUPL--1.2-0f766e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Android-334155)
 ![Python](https://img.shields.io/badge/python-3.12-3776ab)
@@ -53,7 +53,7 @@ PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture 
 </p>
 
 <p align="center">
-  <img src="docs/media/02_phone_lanes_stages.png" alt="Phone Lanes multi-phone timeline in 0.8.0-beta.7 displaying concurrent stages, cross-track connectors, and updated application icons" width="900" />
+  <img src="docs/media/02_phone_lanes_stages.png" alt="Phone Lanes multi-phone timeline displaying concurrent stages, cross-track connectors, and updated application icons" width="900" />
 </p>
 
 <p align="center">
@@ -178,7 +178,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 
 ## Platform support and status
 
-| Area | Status in `0.8.0-beta.7` |
+| Area | Status in `0.8.0-rc.1` |
 | --- | --- |
 | Windows x64 authoring, **Home**, **Library**, **Datasets & Packs**, **Device Manager**, **Journal**, and online/offline installer | Operational (pinned NFI PUMA `7.1.0`) |
 | Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed) |
@@ -206,7 +206,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 ### Install and launch
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-beta.7'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-rc.1'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -229,7 +229,7 @@ See [Installation and configuration](docs/installation-and-configuration.md) and
 
 ## Known limitations
 
-Key boundaries in `0.8.0-beta.7` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
+Key boundaries in `0.8.0-rc.1` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
 
 - Physical iOS execution and `whatsapp_business` Android execution are unavailable on Windows x64 / NFI PUMA `7.1.0`.
 - Unscoped physical transport fails closed; live runs use Quick Run or strict reviewed bench profiles.

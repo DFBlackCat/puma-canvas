@@ -34,7 +34,7 @@ function Test-ExcludedPath {
         '.venv', 'venv', 'node_modules',
         '.pytest_cache', '.mypy_cache', '.ruff_cache',
         'scratch', 'tmp', 'temp',
-        'research_prototypes'
+        'research_prototypes', 'convergence'
     )
     $segments = $RelativePosixPath -split '/'
     foreach ($seg in $segments) {
@@ -43,7 +43,7 @@ function Test-ExcludedPath {
         }
     }
     $leaf = $segments[$segments.Length - 1].ToLowerInvariant()
-    if ($leaf -in @('.ds_store', 'thumbs.db')) {
+    if ($leaf -in @('.ds_store', 'thumbs.db', 'convergence_start_here.html', 'start_here.html')) {
         return $true
     }
     if ($leaf -match '(\.pyc|\.pyo|\.tmp|\.temp|\.bak|\.swp|\.orig|\.rej|\.log|\.zip|\.manifest\.json)$') {

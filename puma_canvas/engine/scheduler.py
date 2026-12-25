@@ -1216,6 +1216,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         try:
                             fut.result()
                         except BaseException as exc:
+                            cancel_event.set()
                             if first_error is None:
                                 first_error = exc
             if first_error is not None:

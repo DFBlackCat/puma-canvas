@@ -1,8 +1,18 @@
 # Release notes
 
-The current release of PUMA Canvas is **`0.8.0-beta.7`** (`21 December 2026`, tag `v0.8.0-beta.7`). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
+The current release candidate of PUMA Canvas is **`0.8.0-rc.1`** (`25 December 2026`, branch `rc/puma-canvas-0.8.0-rc1`, stage `preliminary_v1_candidate`). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
 
-## Current release: `0.8.0-beta.7` (`public_beta`)
+## Current release candidate: `0.8.0-rc.1` (`preliminary_v1_candidate`)
+
+### Highlights
+
+- **Sanzo Wada No. 179 design system across all five workspaces:** Unified visual language, semantic colour tokens, high-contrast typography, and consistent shell navigation across **Home**, **Library**, **Build**, **Journal**, and **Device Manager**.
+- **Final maturation reliability & concurrency hardening:** Enforced single active lease per device (`idx_farm_leases_one_active`), reclaimed non-busy `external` Appium pool ports (`4725–4799`), prevented stale `reconnect_device` overwrites, ensured `FarmDeviceProvider.release_reservation()` finishes releasing peer leases after an error, cancelled unstarted peer nodes on first scheduler failure, hardened Windows/POSIX `process_exists()` permission checks, added `SIGTERM`/`SIGBREAK` bounded shutdown with passive WAL checkpointing, and closed `cli.py` smoke subprocesses cleanly after timeout.
+- **Blueprint & packaging integrity:** Guarded `maps-calculated-route.yaml` behind `search_place` + `calculate_route` (eliminating the `bp-builtin-maps-route` collision on NFI PUMA `7.1.0`), fixed `compute_content_hash()` edge sorting and numeric `0` default handling, ignored whitespace-only `new_book_name`, added `puma_canvas.ecosystem` and `puma_canvas.interop` to `pyproject.toml`, and synchronized all 10 live `puma_canvas/` modules across `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1`.
+- **UX, theme & accessibility fixes:** Synced Journal `Ctrl+K` Command Palette and overlays to the active root `data-theme`, grouped `ACTIONS` contiguously in the Command Palette, added explicit dark-theme selectors for the Blueprint board skin, aligned **Settings** (`0.8.0-rc.1`, `· RC`, 5-workspace copy) and **Help** (`Settings → Audio & Sound`), corrected the blueprint import placeholder (`"format": "puma-blueprint-v1"`), cleared stale `#imp-bp-warn` banners on retry, and added `for=` labels to blueprint modal controls.
+- **Readiness status:** Ready for authorized physical handset acceptance (currently deferred under the Christmas handset freeze) before final `0.8.0` promotion and transition to maintenance mode. See [Release-readiness report](RELEASE_READINESS_REPORT_0.8.0_RC1.md).
+
+## Prior milestone: `0.8.0-beta.7` (`public_beta`)
 
 ### Highlights
 
@@ -15,6 +25,7 @@ The current release of PUMA Canvas is **`0.8.0-beta.7`** (`21 December 2026`, ta
 
 | Tag / version | Date | Summary |
 | --- | --- | --- |
+| `0.8.0-rc.1` (RC branch) | 25 December 2026 | Final maturation RC: Wada 179 UI, lease/port/reconnect/scheduler/shutdown hardening, blueprint fixes, packaging allowlist sync, UX & a11y fixes |
 | `v0.8.0-beta.7` | 21 December 2026 | Library, Datasets & Packs, Device Manager states & Reset Readiness, inline GTL viewer, halted-run failure jumps, Cycle 7 hardening |
 | `0.8.0-beta.6` (branch) | 21 December 2026 | ADB refresh coalescing, Journal verdict/inspector/peek/`WHERE` fixes, context-menu clamping, Windows RAM headroom checks |
 | `0.8.0-beta.5` (branch) | 21 December 2026 | Unified design tokens, Home launchpad, Farm profile/audit/live-ops rework, Journal polish |

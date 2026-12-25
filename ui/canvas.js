@@ -2287,7 +2287,7 @@ function installCatalog(config) {
   const versionCue = $("#canvas-build-label");
   if (build && versionCue) {
     const candidate = /\+candidate\.(\d+)$/.exec(build);
-    const label = candidate ? "Candidate " + candidate[1] : (config.release_stage === "preliminary_v1_candidate" ? build + " · Preliminary" : config.release_stage === "offline_v1" ? build + " · Offline" : build);
+    const label = candidate ? "Candidate " + candidate[1] : (config.release_stage === "preliminary_v1_candidate" ? build + " · RC" : config.release_stage === "offline_v1" ? build + " · Offline" : build);
     const mode = config.preview ? "Demo" : "Normal";
     versionCue.textContent = label;
     versionCue.dataset.canvasBuild = build;

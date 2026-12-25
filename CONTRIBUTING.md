@@ -2,7 +2,7 @@
 
 **PUMA Canvas** is an independent open-source visual workbench for mobile ground-truth and training data generation built on the Netherlands Forensic Institute [PUMA framework](https://github.com/NetherlandsForensicInstitute/puma). It is not an official NFI product.
 
-PUMA Canvas (`0.8.0-beta.7`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. All contributors must follow the [Code of Conduct](CODE_OF_CONDUCT.md) and the documentation rules in [`AGENTS.md`](AGENTS.md). Schemas and interfaces may evolve before `1.0.0`.
+PUMA Canvas (`0.8.0-rc.1`) is licensed under [`EUPL-1.2`](LICENSE) for compatibility with NFI PUMA. All contributors must follow the [Code of Conduct](CODE_OF_CONDUCT.md) and the documentation rules in [`AGENTS.md`](AGENTS.md). Schemas and interfaces may evolve before `1.0.0`.
 
 ## 1. Where changes belong
 

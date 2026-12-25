@@ -275,6 +275,9 @@ CREATE TABLE IF NOT EXISTS farm_leases (
 CREATE INDEX IF NOT EXISTS idx_farm_leases_device_status
     ON farm_leases (device_id, status);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_farm_leases_one_active
+    ON farm_leases (device_id) WHERE status = 'active';
+
 CREATE TABLE IF NOT EXISTS farm_appium_pool (
     port INTEGER PRIMARY KEY,
     state TEXT NOT NULL DEFAULT 'free'
@@ -3659,14 +3662,21 @@ def _allocate_appium_port_locked(
 
     for port in candidates:
         row = existing_rows.get(port)
+        busy: bool | None = None
         if row is not None and row["state"] in {"allocated", "managed", "external"}:
             if row["lease_id"] and row["lease_id"] != lease_id:
                 continue
-            if row["state"] == "external" or (row["state"] == "allocated" and row["lease_id"]):
+            if row["state"] == "allocated" and row["lease_id"]:
                 continue
             if row["state"] == "managed" and row["device_id"] and row["device_id"] != device_id:
                 continue
-        if _is_port_busy(port):
+            if row["state"] == "external":
+                busy = _is_port_busy(port)
+                if busy:
+                    continue
+        if busy is None:
+            busy = _is_port_busy(port)
+        if busy:
             status = _probe_appium_http(port)
             db.execute(
                 """INSERT INTO farm_appium_pool
@@ -3688,6 +3698,8 @@ def _allocate_appium_port_locked(
                  state = 'allocated',
                  device_id = excluded.device_id,
                  lease_id = excluded.lease_id,
+                 managed_pid = NULL,
+                 last_status_json = '{}',
                  updated_at = excluded.updated_at""",
             (port, device_id, lease_id, f"http://127.0.0.1:{port}", ts),
         )
@@ -5590,38 +5602,38 @@ def reconnect_device(device_id: str, *, actor: str = "practitioner") -> dict[str
         adb_state = "offline"
 
     online = adb_state == "device"
-    prev_avail = device["availability"]
-    if online:
-        new_avail = "busy" if device["active_lease_id"] else "ready"
-    else:
-        new_avail = "busy" if device["active_lease_id"] else "offline"
-
-    new_details = {**device["details"], "last_state": adb_state}
     with wb.transaction() as db:
         ensure_schema(db)
+        fresh = _row_to_device(_require_device_row(db, device_id))
+        prev_avail = fresh["availability"]
+        if online:
+            new_avail = "busy" if fresh["active_lease_id"] else "ready"
+        else:
+            new_avail = "busy" if fresh["active_lease_id"] else "offline"
+        new_details = {**fresh["details"], "last_state": adb_state}
         if online:
             db.execute(
                 """UPDATE farm_devices
                       SET availability = ?, last_seen_at = ?, details_json = ?, updated_at = ?
                     WHERE id = ?""",
-                (new_avail, ts, _canonical_json(new_details), ts, device["id"]),
+                (new_avail, ts, _canonical_json(new_details), ts, fresh["id"]),
             )
         else:
             db.execute(
                 """UPDATE farm_devices
                       SET availability = ?, details_json = ?, updated_at = ?
                     WHERE id = ?""",
-                (new_avail, _canonical_json(new_details), ts, device["id"]),
+                (new_avail, _canonical_json(new_details), ts, fresh["id"]),
             )
         evt_type = "device_reconnected" if online else "device_reconnect_failed"
         summary = (
-            f"Reconnected {device['friendly_name'] or serial} ({serial}): state={adb_state}."
+            f"Reconnected {fresh['friendly_name'] or serial} ({serial}): state={adb_state}."
             if online
-            else f"Reconnect attempt for {device['friendly_name'] or serial} ({serial}) ended in state={adb_state}."
+            else f"Reconnect attempt for {fresh['friendly_name'] or serial} ({serial}) ended in state={adb_state}."
         )
         _record_event_locked(
             db,
-            device["id"],
+            fresh["id"],
             evt_type,
             summary=summary,
             details={
@@ -5639,7 +5651,7 @@ def reconnect_device(device_id: str, *, actor: str = "practitioner") -> dict[str
         if prev_avail != new_avail:
             _record_event_locked(
                 db,
-                device["id"],
+                fresh["id"],
                 "readiness_changed",
                 summary=f"Availability changed from {prev_avail} to {new_avail} after reconnect.",
                 details={"from": prev_avail, "to": new_avail, "source": "reconnect"},
@@ -5648,7 +5660,7 @@ def reconnect_device(device_id: str, *, actor: str = "practitioner") -> dict[str
             )
 
     return {
-        "device_id": device["id"],
+        "device_id": fresh["id"],
         "serial": serial,
         "reconnected": online,
         "adb_state": adb_state,

@@ -706,11 +706,11 @@ export function createWorkbenchSettings({
       : native.revision
         ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
-    const versionLabel = cfg.app_version || "0.6.0-beta.1";
+    const versionLabel = cfg.app_version || "0.8.0-rc.1";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
       ? " · Beta"
       : cfg.release_stage === "preliminary_v1_candidate"
-        ? " · Preliminary"
+        ? " · RC"
         : cfg.release_stage === "offline_v1"
           ? " · Offline"
           : "";
@@ -747,7 +747,7 @@ export function createWorkbenchSettings({
               <option value="light">Light</option>
               <option value="dark">Dark</option>
             </select>
-            <small class="ic-muted">Applies across Build, Journal, and Farm. Saves locally and syncs with Journal view options.</small>
+            <small class="ic-muted">Applies across Home, Device Manager, Library, Build, and Journal. Saves locally and syncs with Journal view options.</small>
           </div>
           <div class="ic-field">
             <label for="settings-board-skin">Board colours</label>

@@ -255,11 +255,17 @@ class FarmDeviceProvider(dp.DeviceProvider):
             )
             farm_ids = extracted or (str(lease.lease_id),)
 
+        first_err: Exception | None = None
         for flid in farm_ids:
             try:
                 self._service.release_lease(flid, reason="provider_release")
             except LookupError:
                 continue
+            except Exception as exc:
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     def capture_environment_snapshot(self, device_id: str) -> dict[str, Any]:
         resolved = self.resolve_identity(device_id)

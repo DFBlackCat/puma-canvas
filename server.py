@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -3660,17 +3661,51 @@ def main() -> None:
                 opened = False
             if not opened:
                 print("Browser did not open. Copy the new address above into your browser.", flush=True)
+        prev_handlers = {}
+        shutdown_started = threading.Event()
+
+        def _handle_shutdown_signal(_signum, _frame):
+            if not shutdown_started.is_set():
+                shutdown_started.set()
+                threading.Thread(target=server.shutdown, name="canvas-signal-shutdown", daemon=True).start()
+
+        for sig_name in ("SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None and threading.current_thread() is threading.main_thread():
+                try:
+                    prev_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, _handle_shutdown_signal)
+                except (ValueError, OSError):
+                    pass
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
             wb.STOP.set()
             wb.WAKE.set()
+            worker_finished = True
             if worker:
                 if worker.is_alive():
                     print("Closing PUMA Canvas. Active scripts finish cleanup before shutdown.", flush=True)
-                worker.join()
+                worker.join(timeout=15)
+                if worker.is_alive():
+                    worker_finished = False
+                    print("Shutdown wait elapsed (15s); background worker is still finishing cleanup.", flush=True)
+            if not args.preview and worker_finished:
+                try:
+                    conn = wb.connect()
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    finally:
+                        conn.close()
+                except (sqlite3.Error, OSError):
+                    pass
 
 
 if __name__ == "__main__":

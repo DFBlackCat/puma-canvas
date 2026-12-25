@@ -1,6 +1,6 @@
 # Platform support and known limitations
 
-This page records the verified platform scope, upstream runtime constraints, gated paths, and documented code quirks of PUMA Canvas `0.8.0-beta.7` (pinned to NFI PUMA `7.1.0`).
+This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.8.0-rc.1` (pinned to NFI PUMA `7.1.0`).
 
 ## Platform support
 
@@ -39,14 +39,13 @@ This page records the verified platform scope, upstream runtime constraints, gat
 - **Install isolation:** Each release installs into a fresh empty folder; data directories are bound to one build and mode.
 - **Pinned transitive dependencies:** Locked packages retain strict compatibility with `pumapy==7.1.0` (`~=`) bounds. See [Security policy](SECURITY.md) for advisory reachability analysis.
 
-## Documented `0.8.0-beta.7` code quirks
+## Resolved in `0.8.0-rc.1` and remaining minor quirks
 
-The following minor defects exist in the `0.8.0-beta.7` codebase and are documented here without altering application code:
+Resolved in `0.8.0-rc.1`: `maps-calculated-route.yaml` ID collision (`blueprints.py`), Journal `Ctrl+K` / overlay Light-theme sync (`ui/modules/journal-workspace.js`), duplicate Command Palette `ACTIONS` header, explicit dark-theme Blueprint board CSS (`ui/canvas.css`), stale `ui/help.html` Audio & Sound reference, stale `ui/modules/workbench-settings.js` fallback version and 3-workspace label, stale `synthetic_studio.STUDIO_VERSION`, missing `puma_canvas.ecosystem` / `puma_canvas.interop` in `pyproject.toml`, and missing 10 live `puma_canvas/` entries in `Install-PUMA-Canvas-Native.ps1` / `Review-PUMA-Canvas-Install.ps1`.
 
-- **Blueprint ID collision (`blueprints.py:702-720`):** `maps-calculated-route.yaml` seeds whenever `"google_maps" in defs` without verifying that `calculate_route` exists. On NFI PUMA `7.1.0` (which has no `calculate_route`), both `maps-calculated-route.yaml` and `maps-route.yaml` emit ID `bp-builtin-maps-route`.
-- **Device Manager live-theme sync (`ui/modules/farm-workspace.js`):** Switching between Light and Dark mode updates Home, Library, Build, and Journal immediately, but Device Manager updates `data-farm-theme` only when re-rendered.
-- **Stale Help Guide audio reference (`ui/help.html:1330`):** Directs readers to a top-right **Sound** button that moved to **Settings** > **Audio & sound**.
-- **Stale Settings fallback text (`ui/modules/workbench-settings.js`):** Theme helper text mentions only Build, Journal, and Farm (omitting Home and Library), and the version fallback string reads `"0.6.0-beta.1"` when server version metadata is absent.
-- **Stale component version constant (`puma_canvas/synthetic_studio.py:70`):** `STUDIO_VERSION` reports `"0.8.0-b4"` instead of `"0.8.0-beta.7"`.
-- **Directory-install `$runtimeFiles` coverage (`Install-PUMA-Canvas-Native.ps1`):** Full non-UI Python coverage relies on installing from a paired archive with `canvas-native-source-manifest-v1`; the fallback `$runtimeFiles` list omits 30 of the 34 root `.py` modules.
+Remaining non-blocking quirks in `0.8.0-rc.1`:
+
+- **Physical handset acceptance pending:** Live USB/Wireless handset qualification remains gated by the Christmas handset freeze; see [Release-readiness report](docs/RELEASE_READINESS_REPORT_0.8.0_RC1.md).
+- **Directory-install `$runtimeFiles` coverage (`Install-PUMA-Canvas-Native.ps1`):** Full non-UI Python coverage relies on installing from a paired archive with `canvas-native-source-manifest-v1`; the fallback `$runtimeFiles` list omits older root `.py` modules (all 10 live `puma_canvas/` ecosystem/interop/engine modules are now synchronized in both installer and review allowlists).
 - **Legacy `ui/index.html` and `synthetic-drawer.js`:** `ui/index.html` is unserved; `ui/modules/synthetic-drawer.js` is deprecated (replaced by **Library** > **Datasets & Packs**) though still imported in `ui/canvas.js`.
+- **Deferred minor hardening items:** `farm_service.py` `executescript()` inside transactions and 15-minute lease TTL heartbeat (`DEFAULT_LEASE_TTL_SECONDS = 900`), `library_service.py` collection validation/race, asymmetric blueprint export sanitization, silent exception swallowing in `server.py`/`workbench.py`, raw hex token drift in secondary CSS files, and staging-dir atomic rename in `Install-PUMA-Canvas-Native.ps1` (tracked in the release-readiness report).
