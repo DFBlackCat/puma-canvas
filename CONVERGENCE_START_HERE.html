@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OPERATION CONVERGENCE — Digital Forensic Portfolio Assurance Dashboard</title>
+  <style>
+    :root {
+      --blue: #1C4286;
+      --blue-soft: #E9F0FA;
+      --gold: #F3A257;
+      --gold-soft: #FDF3E7;
+      --red: #DD4027;
+      --red-soft: #FDECE9;
+      --bg: #F5F8FC;
+      --surface: #FFFFFF;
+      --ink: #14243B;
+      --muted: #4A5E7A;
+      --border: #D4DFEE;
+      --ok: #1E7E4C;
+      --ok-soft: #E8F6EE;
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--blue);
+      color: #FFFFFF;
+      padding: 20px 28px 16px;
+      border-bottom: 4px solid var(--gold);
+    }
+    .hdr-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: #D8E4F7;
+    }
+    .meta-strip {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 3px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255,255,255,0.14);
+      color: #FFFFFF;
+      border: 1px solid rgba(255,255,255,0.22);
+    }
+    .pill.warn { background: var(--gold); color: var(--ink); border-color: var(--gold); }
+    nav.tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      background: #133166;
+      padding: 0 28px;
+      border-bottom: 1px solid var(--border);
+    }
+    nav.tabs button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #D8E4F7;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+    }
+    nav.tabs button:hover { color: #FFFFFF; background: rgba(255,255,255,0.08); }
+    nav.tabs button.active {
+      color: var(--ink);
+      background: var(--gold);
+      border-bottom-color: var(--gold);
+    }
+    main {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 28px 48px;
+    }
+    section.panel { display: none; }
+    section.panel.active { display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--blue);
+      padding: 14px 16px;
+    }
+    .kpi.gold { border-left-color: var(--gold); }
+    .kpi.red { border-left-color: var(--red); }
+    .kpi.ok { border-left-color: var(--ok); }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .kpi-val { font-size: 24px; font-weight: 700; margin: 4px 0 2px; color: var(--ink); }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 16px;
+      color: var(--blue);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    .card h3 { margin: 14px 0 6px; font-size: 14px; color: var(--ink); }
+    .banner {
+      padding: 12px 16px;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--red);
+      background: var(--red-soft);
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    .banner.info { border-left-color: var(--blue); background: var(--blue-soft); }
+    .banner.gold { border-left-color: var(--gold); background: var(--gold-soft); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin-top: 6px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    tr:hover td { background: #FAFBFD; }
+    code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: #EEF3FA;
+      padding: 1px 5px;
+      border-radius: 2px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 700;
+      border-radius: 2px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      white-space: normal;
+      line-height: 1.3;
+    }
+    .maturity-table th:nth-child(1) { width: 13%; }
+    .maturity-table th:nth-child(2) { width: 22%; }
+    .maturity-table th:nth-child(3) { width: 25%; }
+    .maturity-table th:nth-child(4) { width: 9%; }
+    .maturity-table th:nth-child(5) { width: 10%; }
+    .maturity-table th:nth-child(6) { width: 10%; }
+    .maturity-table th:nth-child(7) { width: 11%; }
+    .b-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid #B7E1CA; }
+    .b-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid #C2D4EE; }
+    .b-gold { background: var(--gold-soft); color: #8A4B08; border: 1px solid #F0CFA3; }
+    .b-red { background: var(--red-soft); color: #A62614; border: 1px solid #F2BCB3; }
+    .b-muted { background: #EEF2F7; color: var(--muted); border: 1px solid var(--border); }
+    .filter-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      align-items: center;
+    }
+    .filter-bar button {
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .filter-bar button.active { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+    ul.tight { margin: 6px 0; padding-left: 20px; }
+    ul.tight li { margin-bottom: 4px; font-size: 13px; }
+    footer {
+      max-width: 1320px;
+      margin: 0 auto 30px;
+      padding: 0 28px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hdr-top">
+      <div>
+        <h1>OPERATION CONVERGENCE — Digital Forensic Portfolio Assurance Dashboard</h1>
+        <p class="subtitle">Chief Engineering &amp; Scientific Assurance Review · 6 Portfolio Projects + Technical Atlas · Offline Verifiable Evidence</p>
+      </div>
+      <div style="text-align:right;font-size:12px;color:#D8E4F7;">
+        <div><strong>Date (UTC):</strong> 2026-12-25</div>
+        <div><strong>Palette:</strong> Sanzo Wada No. 179 · Zero External CDNs</div>
+      </div>
+    </div>
+    <div class="meta-strip">
+      <span class="pill">Reference Experiment: 7/7 Offline Stages PASS</span>
+      <span class="pill">Live Tests Verified: 1,078+ PASS</span>
+      <span class="pill">Defects Fixed in Convergence: 3 (OpenVAL 1, Ten-Heads 2)</span>
+      <span class="pill warn">Open Defects Preserved Honestly: 5 + Human/Physical Gates</span>
+      <span class="pill">Remote Pushes: 0 (Local Only)</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Convergence Sections">
+    <button class="active" data-tab="overview" role="tab">1. Portfolio Maturity</button>
+    <button data-tab="projects" role="tab">2. Capabilities &amp; Commits</button>
+    <button data-tab="interop" role="tab">3. Interoperability &amp; Ref Exp</button>
+    <button data-tab="assurance" role="tab">4. Tests &amp; Adversarial Audit</button>
+    <button data-tab="defects" role="tab">5. Unresolved Defects</button>
+    <button data-tab="human" role="tab">6. Physical &amp; Human Next Actions</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: OVERVIEW & BEFORE/AFTER MATURITY -->
+    <section id="tab-overview" class="panel active">
+      <div class="banner info">
+        <strong>Scientific Epistemic Rule Enforced Throughout:</strong> Offline test passes, synthetic datasets, and hash verification receipts <em>never</em> establish physical handset acceptance, commercial parser fidelity, or semantic forensic correctness (<code>semantic_correctness = NOT_ESTABLISHED_BY_HASH</code>). Every tier below is strictly separated into <strong>Implemented</strong>, <strong>Tested Offline</strong>, <strong>Physically Verified</strong>, and <strong>Independently Verified</strong>.
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi ok">
+          <div class="kpi-label">Cross-Project Reference Exp</div>
+          <div class="kpi-val">7 / 7 PASS</div>
+          <div class="kpi-sub">CONVERGENCE-REF-EXP-001 (1.29s offline; 3 human gates held)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Adversarial Defenses Held</div>
+          <div class="kpi-val">15 / 15</div>
+          <div class="kpi-sub">Live counterexamples across all 6 projects + Atlas</div>
+        </div>
+        <div class="kpi gold">
+          <div class="kpi-label">Real Bugs Fixed Live</div>
+          <div class="kpi-val">3 Closed</div>
+          <div class="kpi-sub">OpenVAL DEF-CONV-OV-01; Ten-Heads DEF-CONV-TH-01/02</div>
+        </div>
+        <div class="kpi red">
+          <div class="kpi-label">Open Defects Preserved</div>
+          <div class="kpi-val">5 Open</div>
+          <div class="kpi-sub">2 Medium (Quest interop/env) + 3 Low (SYNOD)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Community Adoption Assets</div>
+          <div class="kpi-val">4 Docs + 3 Plates</div>
+          <div class="kpi-sub">Canvas Release Kit, Physical Protocol, Atlas DEX-004/005 &amp; EXP-003</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Before-and-After Portfolio Maturity Matrix</h2>
+        <table class="maturity-table">
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Before Convergence</th>
+              <th>After Convergence</th>
+              <th>Implemented</th>
+              <th>Tested Offline</th>
+              <th>Physically Verified</th>
+              <th>Independently Verified</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. OpenVAL</strong><br><code>openval-final-form</code></td>
+              <td>Wave 5 closed at <code>2a63ae4</code>, but live <code>pytest</code> failed <code>test_capabilities_cache_hit_refresh_and_contract</code> (<code>5 != 30</code>) due to missing <code>partial_probe</code> field in <code>server.py</code></td>
+              <td>Fixed <code>DEF-CONV-OV-01</code> on isolated <code>feat/openval-convergence</code> (<code>4514aff</code>); 12-step lifecycle + CASE/UCO + ZIP tamper verified in <code>CONVERGENCE-REF-EXP-001</code></td>
+              <td><span class="badge b-ok">Yes (8 WS)</span></td>
+              <td><span class="badge b-ok">267 tests + 20/20 targeted</span></td>
+              <td><span class="badge b-gold">Partial (Moto G32 Settings attach only)</span></td>
+              <td><span class="badge b-red">Pending (LICENSE.PENDING + real vendor exports)</span></td>
+            </tr>
+            <tr>
+              <td><strong>2. SYNOD</strong><br><code>synod_kernel</code></td>
+              <td>Phase II <code>a0f1a4f</code> + Phase III uncommitted; <code>P3-RES-01..03</code> actively being closed</td>
+              <td>Phase III committed (<code>6ada27e</code>); <code>125/125</code> tests + <code>11/11</code> clean-room repro PASS; live Stage 5 verified; 3 residual Low items (<code>P3-RES-05/08/09</code>) confirmed open honestly</td>
+              <td><span class="badge b-ok">Yes (stdlib kernel)</span></td>
+              <td><span class="badge b-ok">125/125 + 11/11 repro</span></td>
+              <td><span class="badge b-muted">N/A (Kernel)</span></td>
+              <td><span class="badge b-gold">Internal Adversarial OK; External Lab Pending</span></td>
+            </tr>
+            <tr>
+              <td><strong>3. VERDICT / Genesis Killa</strong><br><code>waves-6-12-escalation</code></td>
+              <td><code>f4e89d8</code> (305 tests); no cross-project provenance check linking to SYNOD/Canvas</td>
+              <td>Re-verified <code>305/305</code> live pytest + Stage 4 read-only accuracy on real Hickman iOS 17 Biome (<code>767/767</code> written CRC-32 valid, <code>70</code> bundle IDs) &amp; <code>OV-SYNTH-ANDROID-001</code> (<code>7/7</code>, recall <code>1.0</code>, 0 mutations)</td>
+              <td><span class="badge b-ok">Yes (AI-Off + Local LLM)</span></td>
+              <td><span class="badge b-ok">305/305 PASS</span></td>
+              <td><span class="badge b-gold">Bounded Public FFS (Hickman iOS 17)</span></td>
+              <td><span class="badge b-red">External Practitioner Review Pending</span></td>
+            </tr>
+            <tr>
+              <td><strong>4. PUMA Canvas</strong><br><code>feat/operation-convergence</code></td>
+              <td>RC <code>8f79f3c</code> (458/458) + Ecosystem <code>3af3b65</code> (483/483); lacked community release kit, physical acceptance protocol &amp; live 6-repo runner</td>
+              <td>Preserved RC <code>8f79f3c</code> &amp; Ecosystem <code>3af3b65</code>; added Release Notes, 18-Domain Blueprint Handbook, Compatibility Evidence, Physical Acceptance Protocol (<code>PUMA-PHYS-ACC-v1.0</code>), &amp; <code>485/485</code> full suite</td>
+              <td><span class="badge b-ok">Yes (21 apps, 18 BPs)</span></td>
+              <td><span class="badge b-ok">485/485 PASS</span></td>
+              <td><span class="badge b-red">Not Executed (Christmas Freeze)</span></td>
+              <td><span class="badge b-red">Pending Physical + Parser Reconcile</span></td>
+            </tr>
+            <tr>
+              <td><strong>5. PUMA Quest</strong><br><code>feat/puma-quest-companion-v4</code></td>
+              <td>v3 committed (<code>635e001</code>) with 5 open P2s; v4 uncommitted (60 paths)</td>
+              <td>Verified all 5 v3 P2s closed in v4 source + <code>119/119</code> JVM + <code>36/36</code> desktop tests PASS; uncovered 2 real Medium defects (<code>CONV-QUEST-01</code> PYTHONPATH ergonomics, <code>CONV-QUEST-02</code> validator <code>propertyNames</code> drift vs SYNOD)</td>
+              <td><span class="badge b-ok">Yes (v4 APK + Bridge)</span></td>
+              <td><span class="badge b-ok">119 JVM + 36 Desktop</span></td>
+              <td><span class="badge b-gold">v2 Moto G32 Only; v3/v4 Emulator Only</span></td>
+              <td><span class="badge b-red">v4 Commit &amp; Assurance Report Pending</span></td>
+            </tr>
+            <tr>
+              <td><strong>6. Ten-Heads &amp; Technical Atlas</strong><br><code>ten-head</code> + <code>openval-corkami</code></td>
+              <td>Ten-Heads had 0 git commits and 2 latent Ring-0 bugs (NC-40 div-by-zero swallow &amp; "within £Xk budget" false positive); Atlas had 5 entries (2 writeups, 3 dex)</td>
+              <td>Fixed <code>DEF-CONV-TH-01/02</code>, built reusable 12-case forensic assurance benchmark (<code>11/11</code> det + <code>1</code> open-world), committed <code>4bec45b</code>; published Atlas <code>DEX-004</code> (Biome SEGB), <code>DEX-005</code> (SQLite WAL/SHM), <code>EXP-003</code> (11 pages built, 0 hygiene issues)</td>
+              <td><span class="badge b-ok">Yes (Bench + Astro Site)</span></td>
+              <td><span class="badge b-ok">7/7 + 11/11 Bench + Astro Build</span></td>
+              <td><span class="badge b-muted">N/A (Bench/Docs)</span></td>
+              <td><span class="badge b-gold">Honest Open-World Boundary Published</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 2: VERIFIED CAPABILITIES & COMMIT-LEVEL EVIDENCE -->
+    <section id="tab-projects" class="panel">
+      <div class="card">
+        <h2>Commit-Level Evidence &amp; Branch Preservation Ledger</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Repository</th>
+              <th>Active Branch</th>
+              <th>HEAD Commit</th>
+              <th>Preserved Baseline / RC</th>
+              <th>Working Tree</th>
+              <th>Verified Scope</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>OpenVAL (Farm)</strong></td>
+              <td><code>feat/openval-convergence</code></td>
+              <td><code>4514aff</code></td>
+              <td><code>feat/openval-final-form</code> @ <code>2a63ae4</code></td>
+              <td><span class="badge b-ok">Clean (0 dirty)</span></td>
+              <td>Closed <code>DEF-CONV-OV-01</code> (<code>partial_probe</code>/<code>stale</code> propagation + aborted GET socket handling)</td>
+            </tr>
+            <tr>
+              <td><strong>OpenVAL (Workbench)</strong></td>
+              <td><code>feat/openval-final-form</code></td>
+              <td><code>7833219</code></td>
+              <td><code>openval-p02a-stabilisation</code> @ <code>4887176</code></td>
+              <td><span class="badge b-ok">Clean (0 dirty)</span></td>
+              <td>0 native dialogs, RFC 9110 ETag/gzip, 35 safe SVGs</td>
+            </tr>
+            <tr>
+              <td><strong>SYNOD</strong></td>
+              <td><code>phase4/scientific-legitimacy</code></td>
+              <td><code>6ada27e</code></td>
+              <td>Phase II @ <code>a0f1a4f</code>, Phase I @ <code>db8b69a</code></td>
+              <td><span class="badge b-gold">Active Sister Agent (read-only)</span></td>
+              <td>125/125 tests + 11/11 clean-room repro verified read-only</td>
+            </tr>
+            <tr>
+              <td><strong>VERDICT / Genesis Killa</strong></td>
+              <td><code>waves-6-12-escalation</code></td>
+              <td><code>f4e89d8</code></td>
+              <td>Wave 12 @ <code>9a4f4a4</code></td>
+              <td><span class="badge b-gold">Active Sister Agent (read-only)</span></td>
+              <td>305/305 pytest + live read-only Hickman Biome SEGB &amp; OpenVAL accuracy verified</td>
+            </tr>
+            <tr>
+              <td><strong>PUMA Canvas</strong></td>
+              <td><code>feat/operation-convergence</code></td>
+              <td><code>HEAD</code> (on <code>3af3b65</code>)</td>
+              <td><code>rc/wada-179-maturity-candidate</code> @ <code>8f79f3c</code>; <code>main</code> @ <code>7d0d5a7</code></td>
+              <td><span class="badge b-ok">Clean upon commit</span></td>
+              <td>Release Kit, Physical Protocol, 7-stage Reference Experiment, Adversarial Challenge, <code>485/485</code> PASS</td>
+            </tr>
+            <tr>
+              <td><strong>PUMA Quest</strong></td>
+              <td><code>feat/puma-quest-companion-v4</code></td>
+              <td><code>635e001</code> (+v4 WIP)</td>
+              <td><code>feat/puma-quest-companion-v2</code> @ <code>fb4ff37</code></td>
+              <td><span class="badge b-gold">60 dirty (v4 uncommitted; read-only)</span></td>
+              <td>119/119 JVM + 36/36 desktop tests verified; 2 real Medium defects documented</td>
+            </tr>
+            <tr>
+              <td><strong>Ten-Heads</strong></td>
+              <td><code>master</code></td>
+              <td><code>4bec45b</code></td>
+              <td>Initial root commit created cleanly</td>
+              <td><span class="badge b-ok">Clean (0 dirty)</span></td>
+              <td>Closed <code>DEF-CONV-TH-01/02</code>, 12-case forensic bench (<code>11/11</code> det), <code>7/7</code> unit tests</td>
+            </tr>
+            <tr>
+              <td><strong>Technical Atlas</strong></td>
+              <td><code>openval-corkami</code> (static Astro)</td>
+              <td>Built <code>dist/</code> (11 pages)</td>
+              <td>5 original entries preserved verbatim</td>
+              <td><span class="badge b-ok">HYGIENE OK (0 issues)</span></td>
+              <td>Added <code>DEX-004</code> (Biome SEGB), <code>DEX-005</code> (SQLite WAL), <code>EXP-003</code> (Convergence Writeup)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Community Adoption Readiness Assessment</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Offline / Local-First</th>
+              <th>Documentation &amp; Onboarding</th>
+              <th>Licensing &amp; Hygiene Gate</th>
+              <th>Adoption Verdict</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>PUMA Canvas</strong></td>
+              <td><span class="badge b-ok">100% Offline</span></td>
+              <td>Release Notes, 18-Domain Handbook, Compatibility Matrix, Physical Acceptance Protocol</td>
+              <td>Zero CDNs, secret scrubbing verified; needs physical handset run before non-beta tag</td>
+              <td><span class="badge b-blue">Community Beta Ready (Local RC)</span></td>
+            </tr>
+            <tr>
+              <td><strong>OpenVAL</strong></td>
+              <td><span class="badge b-ok">100% Offline</span></td>
+              <td>Practitioner Guide, Installation Guide, Domain &amp; Lifecycle, Final Form Closure</td>
+              <td><span class="badge b-red">Blocked on canvas/LICENSE.PENDING.md + unsigned .ps1</span></td>
+              <td><span class="badge b-gold">Hold External Release Pending Licence Sign-Off</span></td>
+            </tr>
+            <tr>
+              <td><strong>SYNOD</strong></td>
+              <td><span class="badge b-ok">Python Stdlib Only</span></td>
+              <td>Portable Replication Package + Flagship Manuscript + Negative Results Package</td>
+              <td>Needs double-blind LaTeX blinding before journal upload</td>
+              <td><span class="badge b-ok">Replication Package Ready</span></td>
+            </tr>
+            <tr>
+              <td><strong>VERDICT / Genesis Killa</strong></td>
+              <td><span class="badge b-ok">AI-Off Complete + Local GGUF</span></td>
+              <td>README, 20 Investigative Skills, Competitive Benchmarks</td>
+              <td>Pinned to WORM <code>worm-forensics</code>; WORM 3-tree consolidation gated (W0–W6)</td>
+              <td><span class="badge b-blue">Research Workbench Candidate</span></td>
+            </tr>
+            <tr>
+              <td><strong>PUMA Quest</strong></td>
+              <td><span class="badge b-ok">Zero-INTERNET APK</span></td>
+              <td>Practitioner Guide, Install Guide, Interop v4 Contract, Discovery Atlas</td>
+              <td>Needs clean v4 commit, v4 assurance sign-off, <code>CONV-QUEST-01/02</code> fix &amp; Moto G32 run</td>
+              <td><span class="badge b-gold">Pre-Release Hardening Needed</span></td>
+            </tr>
+            <tr>
+              <td><strong>Ten-Heads &amp; Atlas</strong></td>
+              <td><span class="badge b-ok">Zero Deps / Static HTML</span></td>
+              <td>Benchmark Publication Report + 8 Corkami Astro Plates/Writeups</td>
+              <td>MIT <code>LICENSE</code> verified; Astro public hygiene <code>0</code> leaks</td>
+              <td><span class="badge b-ok">Community Publication Ready</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: INTEROPERABILITY & REFERENCE EXPERIMENT -->
+    <section id="tab-interop" class="panel">
+      <div class="card">
+        <h2>Cross-Project Reference Experiment — <code>CONVERGENCE-REF-EXP-001</code></h2>
+        <p style="font-size:13px;margin-top:0;">
+          Runner: <code>convergence/run_reference_experiment.py</code> · Receipt: <code>docs/convergence/convergence_experiment_receipt.json</code> · Shared Exhibit: Controlled SQLite 3 WAL-mode messaging database (<code>msgstore.db</code> + <code>-wal</code> + <code>-shm</code> = <code>45,112 B</code>; <code>5</code> total rows, <code>3</code> visible to <code>immutable=1</code>, <code>2</code> hidden uncheckpointed WAL rows).
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>Project</th>
+              <th>Live Code Executed</th>
+              <th>Verified Result &amp; Key Measurements</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Stage 1</strong></td>
+              <td>PUMA Canvas</td>
+              <td><code>blueprint_library</code>, <code>authoring_advanced</code>, <code>quest_v3</code>, <code>scientific_integrity</code></td>
+              <td>Compiled <code>bp-res-message-lifecycle</code>; exported <code>PUMABP1:</code> (<code>SHA-256: 3a52ac5d...</code>); rehearsed <code>2</code> steps offline (<code>physical_device_touched: false</code>); negotiated Quest v4 compatibility; emitted <code>hybrid-gt-v1</code> (5 events) &amp; SYNOD <code>experiment_definition</code> (<code>1.0.0</code>)</td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 2</strong></td>
+              <td>PUMA Quest</td>
+              <td><code>synod_openval_interop.py</code>, <code>quest_desktop_bridge.py</code></td>
+              <td>Validated <code>4</code> live SYNOD Draft 2020-12 schemas cleanly; ECDH P-256 shared secret matched (32 B); <code>device_code_proof</code> mutual auth verified &amp; wrong-code rejected; <code>3</code> courtroom overclaims rejected</td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 3</strong></td>
+              <td>OpenVAL</td>
+              <td><code>FarmDatabase</code>, <code>LedgerService</code>, <code>timezone_catalog</code>, <code>dossier_export</code></td>
+              <td><code>31</code> SQLite immutability triggers active; raw SQL <code>UPDATE</code> blocked (<code>IntegrityError</code>); IANA <code>zoneinfo</code> verified; CASE/UCO 1.3 valid; deterministic ZIP verified via <code>verify_evidence_bundle_zip()</code></td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 4</strong></td>
+              <td>VERDICT / Genesis Killa</td>
+              <td><code>biome_segb.py</code>, <code>openval_real.py</code></td>
+              <td><code>0</code> source byte mutations on shared exhibit; decoded real Hickman iOS 17 Biome <code>App.InFocus</code> (<code>segb_v1</code>, <code>4,943</code> records, <code>767/767</code> written CRC-32 valid, <code>70</code> bundle IDs); evaluated real <code>OV-SYNTH-ANDROID-001</code> (<code>7/7</code> matched, recall <code>1.0</code>, <code>manifest_hashes_all_match: true</code>)</td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 5</strong></td>
+              <td>SYNOD</td>
+              <td><code>CoverageAuditor</code>, <code>reconcile</code>, <code>ach</code>, <code>ExaminationGraph</code>, <code>synod_hash_verify</code></td>
+              <td><code>double_counted_bytes: 0</code>; <code>authoritative_source: null</code>; <code>2</code> uncheckpointed WAL omissions exposed; qualitative ACH verdict <code>SUPPORTED_UNFALSIFIED</code>; <code>synod-hash-verify</code> passed with <code>semantic_correctness = NOT_ESTABLISHED_BY_HASH</code></td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 6</strong></td>
+              <td>Ten-Heads</td>
+              <td><code>TenHeadController</code>, <code>ring0_gate.py</code></td>
+              <td>Verified exact exhibit byte sum (<code>45,112 B</code>), rejected contradictory sum (<code>+4096 B</code>), verified signed clock offset (<code>-14802 + 3622 = -11180</code>), rejected swallowed <code>1/0</code> (<code>0</code> LLM calls)</td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Stage 7</strong></td>
+              <td>Technical Atlas</td>
+              <td><code>openval-corkami</code> build &amp; <code>check_public_hygiene.py</code></td>
+              <td>Built HTML verified for <code>DEX-004</code>, <code>DEX-005</code>, and <code>EXP-003</code>; <code>HYGIENE OK (8 markdown entries, 0 issues)</code></td>
+              <td><span class="badge b-ok">PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Gate H1</strong></td>
+              <td>Physical Handset</td>
+              <td>Moto G32 (<code>ZY22H6FWVS</code> / <code>ZY22HKPKHL</code>)</td>
+              <td>Intentionally NOT executed during Christmas freeze — gated by <code>PUMA-PHYS-ACC-v1.0</code></td>
+              <td><span class="badge b-gold">HUMAN GATE</span></td>
+            </tr>
+            <tr>
+              <td><strong>Gate H2</strong></td>
+              <td>Commercial Parsers</td>
+              <td>Cellebrite PA, Magnet AXIOM, MSAB XRY</td>
+              <td>Requires licensed vendor extractions from practitioner (<code>vendor_verified: false</code> on local fixtures)</td>
+              <td><span class="badge b-gold">HUMAN GATE</span></td>
+            </tr>
+            <tr>
+              <td><strong>Gate H3</strong></td>
+              <td>External Replication</td>
+              <td>Independent lab &amp; blinded peer review</td>
+              <td>Requires third-party lab execution and blinded LaTeX typesetting</td>
+              <td><span class="badge b-gold">HUMAN GATE</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Cross-Project Schema Interoperability Matrix</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Shared Contract / Schema</th>
+              <th>Producer(s)</th>
+              <th>Consumer(s)</th>
+              <th>Compatibility Status</th>
+              <th>Known Drift / Caveat</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>hybrid-gt-v1</code> (rev <code>1.0</code>/<code>1.1</code>)</td>
+              <td>PUMA Canvas, PUMA Quest</td>
+              <td>OpenVAL, VERDICT, SYNOD</td>
+              <td><span class="badge b-ok">Verified Offline</span></td>
+              <td>Single canonical GT format preserved (no competing format added)</td>
+            </tr>
+            <tr>
+              <td><code>PUMABP1:</code> Portable Blueprint</td>
+              <td>PUMA Canvas</td>
+              <td>PUMA Quest, OpenVAL Library</td>
+              <td><span class="badge b-ok">Verified Offline</span></td>
+              <td>18 blueprints compiled; physical replay pending</td>
+            </tr>
+            <tr>
+              <td><code>synod.protocol.v1</code> (9 Draft 2020-12 Schemas)</td>
+              <td>SYNOD, PUMA Canvas, PUMA Quest</td>
+              <td>SYNOD, OpenVAL, VERDICT, BEDE</td>
+              <td><span class="badge b-gold">Verified with 1 Drift</span></td>
+              <td><code>CONV-QUEST-02</code>: Quest stdlib validator omits <code>propertyNames</code>/<code>not</code> enforced by SYNOD</td>
+            </tr>
+            <tr>
+              <td><code>openval-dataset-v0.2</code> + <code>CASE/UCO 1.3</code></td>
+              <td>OpenVAL</td>
+              <td>VERDICT, SYNOD</td>
+              <td><span class="badge b-ok">Verified Offline</span></td>
+              <td><code>OV-SYNTH-ANDROID-001</code> 7/7 matched; FAT16/PUMA honestly marked unsupported in VERDICT</td>
+            </tr>
+            <tr>
+              <td><code>quest-bridge-v2</code> (ECDH P-256 + <code>device_code_proof</code>)</td>
+              <td>PUMA Quest APK</td>
+              <td>Quest Desktop Bridge, PUMA Canvas</td>
+              <td><span class="badge b-ok">Verified Offline</span></td>
+              <td>Requires physical Moto G32 mutual-auth smoke test post-freeze</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: EXECUTABLE TEST RESULTS & ADVERSARIAL AUDIT -->
+    <section id="tab-assurance" class="panel">
+      <div class="card">
+        <h2>Executable Baseline &amp; Convergence Regression Results</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Suite Executed</th>
+              <th>Pass / Total</th>
+              <th>Duration</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>PUMA Canvas</strong></td>
+              <td>Full detached <code>.venv</code> <code>unittest</code> (51 files, incl. Reference Exp + Adversarial)</td>
+              <td><strong>485 / 485 PASS</strong></td>
+              <td>~140 s</td>
+              <td>Preserved RC <code>8f79f3c</code> separately verified <code>458/458 PASS</code> + source ZIP SHA-256</td>
+            </tr>
+            <tr>
+              <td><strong>VERDICT / Genesis Killa</strong></td>
+              <td><code>pytest</code> full regression (excluding pre-existing external <code>sms.db-shm</code> delta)</td>
+              <td><strong>305 / 305 PASS</strong></td>
+              <td>83.7 s</td>
+              <td>1 deselected (pre-existing 14-byte external <code>sms.db-shm</code> delta)</td>
+            </tr>
+            <tr>
+              <td><strong>OpenVAL (Farm)</strong></td>
+              <td>Full <code>pytest</code> baseline + post-fix targeted convergence suite</td>
+              <td><strong>266→267 PASS (20/20 targeted)</strong></td>
+              <td>218 s / 38.7 s</td>
+              <td>Caught &amp; fixed <code>DEF-CONV-OV-01</code> (<code>test_capabilities_cache_hit_refresh_and_contract</code>); 1 Windows symlink skip</td>
+            </tr>
+            <tr>
+              <td><strong>SYNOD</strong></td>
+              <td>Core kernel (79) + Exp 06/12–19 (46) + Clean-Room Track A Replication (11)</td>
+              <td><strong>125 / 125 + 11 / 11 PASS</strong></td>
+              <td>24.0 s</td>
+              <td>100% Python stdlib; zero repo or Hickman evidence mutations</td>
+            </tr>
+            <tr>
+              <td><strong>PUMA Quest (v4)</strong></td>
+              <td>Android JVM (26 suites) + Desktop Bridge &amp; SYNOD/OpenVAL Interop</td>
+              <td><strong>119 / 119 + 36 / 36 PASS</strong></td>
+              <td>1.9 s (desktop)</td>
+              <td>Desktop requires <code>puma/.venv</code> + <code>PYTHONPATH</code> (<code>CONV-QUEST-01</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>Ten-Heads</strong></td>
+              <td><code>unittest -W error::ResourceWarning</code> + 12-case Forensic Assurance Benchmark</td>
+              <td><strong>7 / 7 + 11 / 11 det PASS</strong></td>
+              <td>1.1 s</td>
+              <td>Caught &amp; fixed <code>DEF-CONV-TH-01/02</code>; 1 open-world boundary honestly disclosed</td>
+            </tr>
+            <tr>
+              <td><strong>Technical Atlas</strong></td>
+              <td><code>check_public_hygiene.py</code> + <code>astro build</code> (<code>openval-corkami</code>)</td>
+              <td><strong>11 pages / 0 issues</strong></td>
+              <td>1.1 s</td>
+              <td>Includes new <code>DEX-004</code>, <code>DEX-005</code>, and <code>EXP-003</code> plates</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Independent Adversarial Challenge — 15 Verified Defenses Held</h2>
+        <p style="font-size:13px;margin-top:0;">Source: <code>tests/test_convergence_adversarial_challenge.py</code> → <code>docs/convergence/convergence_adversarial_report.json</code></p>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>Project</th><th>Claim Challenged</th><th>Observed Executable Result</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ADV-SYN-01</code></td><td>SYNOD</td><td>Cyrillic homoglyph guilt smuggling</td><td>Blocked <code>g&#x0443;ilty</code></td></tr>
+            <tr><td><code>ADV-SYN-02</code></td><td>SYNOD</td><td>Turkish dotless-i homoglyph smuggling</td><td>Blocked <code>gu&#x0131;lty</code></td></tr>
+            <tr><td><code>ADV-SYN-03</code></td><td>SYNOD</td><td>All 9 protocol schemas reject smuggled extensions</td><td><code>9/9</code> rejected nested <code>likelihood_ratio</code></td></tr>
+            <tr><td><code>ADV-OV-01</code></td><td>OpenVAL</td><td>Deterministic evidence ZIP tamper detection</td><td>1-byte JSON edit rejected by <code>verify_evidence_bundle_zip()</code></td></tr>
+            <tr><td><code>ADV-OV-02</code></td><td>OpenVAL</td><td>Spreadsheet formula injection neutralization</td><td>Leading <code>=HYPERLINK(...)</code> neutralized with apostrophe</td></tr>
+            <tr><td><code>ADV-VER-01</code></td><td>VERDICT</td><td>Malformed Biome SEGB binary header</td><td>Fail-closed / warned safely with zero crash</td></tr>
+            <tr><td><code>ADV-QST-01</code></td><td>PUMA Quest</td><td>Off-curve NIST P-256 public key injection</td><td>Point <code>(1,1)</code> rejected with <code>BridgeError(INVALID_PUBLIC_KEY)</code></td></tr>
+            <tr><td><code>ADV-QST-02</code></td><td>PUMA Quest</td><td>Protected handset blocklist enforcement</td><td><code>ZY22HKPKHL</code> refused at code level</td></tr>
+            <tr><td><code>ADV-QST-03</code></td><td>PUMA Quest</td><td>Synthetic fixture claiming forensic ground truth</td><td>Rejected with epistemic invariant error</td></tr>
+            <tr><td><code>ADV-CNV-01</code></td><td>PUMA Canvas</td><td>Unbounded scenario loop DoS</td><td>Rejected <code>max_iterations=999</code> (cap <code>&lt;= 50</code>)</td></tr>
+            <tr><td><code>ADV-CNV-02</code></td><td>PUMA Canvas</td><td>Failure bundle inline secret leakage</td><td>Zero plaintext <code>password=</code> / <code>api_key=</code> in output ZIP</td></tr>
+            <tr><td><code>ADV-CNV-03</code></td><td>PUMA Canvas</td><td>Cross-platform desktop automation boundary</td><td>Windows execution refused &amp; routed to OpenVAL</td></tr>
+            <tr><td><code>ADV-TH-01</code></td><td>Ten-Heads</td><td><code>NC-40</code> undefined division swallowing (<code>9/3 and 1/0</code>)</td><td>Rejected <code>"3"</code> (fixed in <code>4bec45b</code>)</td></tr>
+            <tr><td><code>ADV-TH-02</code></td><td>Ten-Heads</td><td>Non-finite <code>NaN</code> budget cap injection</td><td>Rejected fail-closed</td></tr>
+            <tr><td><code>ADV-ATL-01</code></td><td>Technical Atlas</td><td>Public leak scanner (paths, loopback URLs, <code>&lt;script&gt;</code>)</td><td>Detected <code>3/3</code> synthetic leak classes</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 5: PRIORITISED UNRESOLVED DEFECTS -->
+    <section id="tab-defects" class="panel">
+      <div class="banner">
+        <strong>Zero-Hiding Defect Ledger:</strong> Every confirmed open defect below was reproducibly demonstrated against live code or verified in repo gates. No defect was softened or omitted to inflate assurance scores.
+      </div>
+      <div class="card">
+        <h2>Prioritised Unresolved Defects &amp; External Gates</h2>
+        <div class="filter-bar" id="defect-filters">
+          <span style="font-size:12px;font-weight:700;color:var(--muted);">Filter Severity:</span>
+          <button class="active" data-sev="ALL">All (8)</button>
+          <button data-sev="GATE">Release Gates (3)</button>
+          <button data-sev="MEDIUM">Medium (2)</button>
+          <button data-sev="LOW">Low (3)</button>
+        </div>
+        <table id="defect-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Project</th>
+              <th>Severity</th>
+              <th>Defect / Blocker</th>
+              <th>Exact Reproduction / Evidence</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-sev="GATE">
+              <td><code>GATE-LIC-01</code></td>
+              <td>OpenVAL</td>
+              <td><span class="badge b-red">RELEASE GATE</span></td>
+              <td><code>canvas/LICENSE.PENDING.md</code> unresolved &amp; PowerShell installers unsigned</td>
+              <td>Blocks external public distribution until Product Owner resolves EUPL-1.2 / root licence compatibility</td>
+            </tr>
+            <tr data-sev="GATE">
+              <td><code>GATE-PHYS-01</code></td>
+              <td>Canvas / Quest / OpenVAL</td>
+              <td><span class="badge b-red">RELEASE GATE</span></td>
+              <td>Physical Moto G32 acceptance not executed for Canvas v0.8.0-beta.7 &amp; Quest v3/v4</td>
+              <td>Held intentionally during Christmas freeze; 6 Canvas candidate adapters &amp; 18 blueprints stay unverified physically</td>
+            </tr>
+            <tr data-sev="GATE">
+              <td><code>GATE-WORM-01</code></td>
+              <td>SYNOD / VERDICT / WORM</td>
+              <td><span class="badge b-red">RELEASE GATE</span></td>
+              <td>WORM three-tree divergence (<code>WF</code>/<code>WC</code>/<code>WV</code>) unmerged pending Wave 1 lease release</td>
+              <td>Gated by 7-step W0–W6 consolidation checklist in SYNOD <code>phase3/04_INTEGRATION_PROVING_GROUND_AND_WORM_GATES.md</code></td>
+            </tr>
+            <tr data-sev="MEDIUM">
+              <td><code>CONV-QUEST-02</code></td>
+              <td>PUMA Quest</td>
+              <td><span class="badge b-gold">MEDIUM</span></td>
+              <td>Quest stdlib <code>validate_against_schema()</code> omits Draft 2020-12 <code>propertyNames</code>/<code>not</code> enforcement (validator drift vs SYNOD)</td>
+              <td><code>extensions={"bayes_factor": 1000.0}</code> passes Quest validator (0 errors) while SYNOD <code>validate_document()</code> rejects it</td>
+            </tr>
+            <tr data-sev="MEDIUM">
+              <td><code>CONV-QUEST-01</code></td>
+              <td>PUMA Quest</td>
+              <td><span class="badge b-gold">MEDIUM</span></td>
+              <td><code>desktop/test_desktop_bridge.py</code> fails 4/36 tests under bare Python without manual <code>PYTHONPATH</code></td>
+              <td><code>py -3 -B -m unittest discover -s desktop</code> raises <code>ModuleNotFoundError: No module named 'puma'</code> (passes 36/36 with <code>puma/.venv</code> + <code>PYTHONPATH</code>)</td>
+            </tr>
+            <tr data-sev="LOW">
+              <td><code>P3-RES-05</code></td>
+              <td>SYNOD</td>
+              <td><span class="badge b-muted">LOW</span></td>
+              <td><code>parser_ir/spec.py</code> uses <code>$</code> instead of <code>\Z</code>, accepting trailing newline in <code>spec_version</code></td>
+              <td><code>validate_spec_dict({"spec_id":"test_spec","spec_version":"1.0\n","format_kind":"plist"})</code> accepted without error</td>
+            </tr>
+            <tr data-sev="LOW">
+              <td><code>P3-RES-08</code></td>
+              <td>SYNOD</td>
+              <td><span class="badge b-muted">LOW</span></td>
+              <td><code>exam_graph.make_epistemic_status()</code> permits free-text semantic claims appended to <code>UNVERIFIED_BY_HASH</code></td>
+              <td><code>make_epistemic_status(semantic_correctness="UNVERIFIED_BY_HASH — actually validated and accurate")</code> returned without <code>ValueError</code></td>
+            </tr>
+            <tr data-sev="LOW">
+              <td><code>P3-RES-09</code></td>
+              <td>SYNOD</td>
+              <td><span class="badge b-muted">LOW</span></td>
+              <td><code>CoverageAuditor</code> reports <code>FULLY_EXAMINED_IN_SCOPE</code> when 4,100-member ZIP hits <code>zip_member_count_cap</code></td>
+              <td>4,100-member ZIP records <code>anomalies=('zip_member_count_cap:many_members.zip',)</code> yet leaves <code>overall_file_state=FULLY_EXAMINED_IN_SCOPE</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 6: PHYSICAL REQUIREMENTS & EXACT HUMAN NEXT ACTIONS -->
+    <section id="tab-human" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <h2>Remaining Physical &amp; External Acceptance Requirements</h2>
+          <ul class="tight">
+            <li><strong>PUMA Canvas &amp; Quest Physical Run (<code>PUMA-PHYS-ACC-v1.0</code>):</strong> Execute the 10-step non-destructive protocol on an exclusively leased Moto G32 (<code>ZY22H6FWVS</code> or <code>ZY22HKPKHL</code>) once hands-off lock is lifted: ECDH v2 + <code>device_code_proof</code> live pairing, 1 compiled blueprint replay, 1 candidate adapter UI check, 3-way failure bundle verification, and OpenVAL/SYNOD receipt chain.</li>
+            <li><strong>Commercial Forensic Tool Comparison:</strong> Acquire real licensed exports from Cellebrite PA, Magnet AXIOM, and/or MSAB XRY on a controlled test handset to replace synthetic <code>vendor_verified: false</code> parser fixtures.</li>
+            <li><strong>Host NTP Synchronization:</strong> Record NTP-synchronized host UTC alongside RTT-bracketed handset clock offsets (<code>host_ntp_verified: true</code>) for future physical studies.</li>
+            <li><strong>External Independent Laboratory Replication:</strong> Ship SYNOD's stdlib <code>replication_package/</code> to an external examiner and complete blinded LaTeX (<code>elsarticle 5p</code>) submission prep.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Exact Next Actions Requiring Human Intervention</h2>
+          <ol style="font-size:13px;padding-left:20px;margin:6px 0;">
+            <li style="margin-bottom:8px;"><strong>Sign Off Licensing Gates:</strong> Resolve <code>canvas/LICENSE.PENDING.md</code> in OpenVAL and confirm EUPL-1.2 / MIT headers across Canvas, OpenVAL, and Technical Atlas before any public GitHub push.</li>
+            <li style="margin-bottom:8px;"><strong>Review &amp; Merge Local Branches (No Remote Push Done):</strong>
+              <ul class="tight">
+                <li>PUMA Canvas: inspect <code>rc/wada-179-maturity-candidate</code> (<code>8f79f3c</code>), <code>feat/operation-ecosystem</code> (<code>3af3b65</code>), and <code>feat/operation-convergence</code> before deciding what merges to <code>main</code>.</li>
+                <li>OpenVAL: review <code>feat/openval-convergence</code> (<code>4514aff</code>) over <code>feat/openval-final-form</code> (<code>2a63ae4</code>).</li>
+                <li>Ten-Heads: review clean baseline commit <code>4bec45b</code>.</li>
+              </ul>
+            </li>
+            <li style="margin-bottom:8px;"><strong>Finalize Sister-Agent WIP Trees:</strong> Once active SYNOD (<code>phase4/scientific-legitimacy</code>), VERDICT (<code>waves-6-12-escalation</code>), and Quest (<code>feat/puma-quest-companion-v4</code>) sessions finish, commit Quest v4 and patch <code>CONV-QUEST-01</code> &amp; <code>CONV-QUEST-02</code> (<code>propertyNames</code>/<code>not</code> parity with SYNOD).</li>
+            <li style="margin-bottom:8px;"><strong>Authorize Physical Moto G32 Window:</strong> Lift hardware lock and run <code>docs/convergence/PHYSICAL_ACCEPTANCE_PROTOCOL.md</code>.</li>
+            <li style="margin-bottom:8px;"><strong>Coordinate WORM Consolidation (Gates W0–W6):</strong> After VERDICT releases its lease on <code>worm-forensics</code>, execute the staged consolidation into <code>C:\Dev\worm</code> outside OneDrive.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Quick Local Verification Commands (Zero Hardware, Zero Network)</h2>
+        <pre style="background:#EEF3FA;padding:12px;font-family:var(--mono);font-size:12px;overflow-x:auto;border:1px solid var(--border);"><code># 1. Run 7-Stage Cross-Project Reference Experiment (CONVERGENCE-REF-EXP-001)
+C:\Python313\python.exe -B C:\Dev\Canvas-Wada179-Transformation\convergence\run_reference_experiment.py
+
+# 2. Run 6-Project Independent Adversarial Challenge Suite
+C:\Python313\python.exe -B -m unittest C:\Dev\Canvas-Wada179-Transformation\tests\test_convergence_adversarial_challenge.py -v
+
+# 3. Run Ten-Heads 12-Case Forensic Assurance Benchmark
+py -3 -B C:\Dev\cognitive-arena\ten-head\benchmarks\run_portfolio_benchmarks.py
+
+# 4. Verify &amp; Build Technical Atlas (OpenVAL-Corkami)
+Push-Location C:\Dev\openval-corkami; npm run build; Pop-Location</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    OPERATION CONVERGENCE · Chief Engineering &amp; Scientific Assurance Dashboard · Generated from live executed evidence on 2026-12-25 · Zero fabricated worker activity · Zero remote pushes · Zero physical handset mutations.
+  </footer>
+
+  <script>
+    (function () {
+      const buttons = document.querySelectorAll("nav.tabs button[data-tab]");
+      const panels = document.querySelectorAll("section.panel");
+      buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.getAttribute("data-tab");
+          buttons.forEach((b) => b.classList.toggle("active", b === btn));
+          panels.forEach((p) => p.classList.toggle("active", p.id === "tab-" + target));
+        });
+      });
+
+      const filterBar = document.getElementById("defect-filters");
+      if (filterBar) {
+        const fBtns = filterBar.querySelectorAll("button[data-sev]");
+        const rows = document.querySelectorAll("#defect-table tbody tr");
+        fBtns.forEach((fb) => {
+          fb.addEventListener("click", () => {
+            const sev = fb.getAttribute("data-sev");
+            fBtns.forEach((b) => b.classList.toggle("active", b === fb));
+            rows.forEach((r) => {
+              r.style.display = (sev === "ALL" || r.getAttribute("data-sev") === sev) ? "" : "none";
+            });
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

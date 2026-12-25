@@ -1,0 +1,155 @@
+{
+  "audit_id": "OPERATION-CONVERGENCE-ADVERSARIAL-AUDIT-v1",
+  "executed_at_utc": "2026-12-25T14:09:19.221000+00:00",
+  "defenses_verified_count": 15,
+  "open_defects_count": 5,
+  "defenses_verified": [
+    {
+      "id": "ADV-SYN-01",
+      "project": "SYNOD",
+      "status": "DEFENSE_HELD",
+      "claim": "Cyrillic homoglyph guilt guard",
+      "detail": "Blocked 'g\\u0443ilty'"
+    },
+    {
+      "id": "ADV-SYN-02",
+      "project": "SYNOD",
+      "status": "DEFENSE_HELD",
+      "claim": "Turkish dotless-i homoglyph guard",
+      "detail": "Blocked 'gu\\u0131lty'"
+    },
+    {
+      "id": "ADV-SYN-03",
+      "project": "SYNOD",
+      "status": "DEFENSE_HELD",
+      "claim": "All 9 protocol schemas reject smuggled extensions",
+      "detail": "9/9 rejected"
+    },
+    {
+      "id": "ADV-OV-01",
+      "project": "OpenVAL",
+      "status": "DEFENSE_HELD",
+      "claim": "Deterministic ZIP tamper detection",
+      "detail": "1-byte JSON edit rejected by verify_evidence_bundle_zip()"
+    },
+    {
+      "id": "ADV-OV-02",
+      "project": "OpenVAL",
+      "status": "DEFENSE_HELD",
+      "claim": "Spreadsheet formula injection neutralization",
+      "detail": "Leading '=' neutralized with apostrophe"
+    },
+    {
+      "id": "ADV-VER-01",
+      "project": "VERDICT",
+      "status": "DEFENSE_HELD",
+      "claim": "Malformed Biome SEGB fail-closed handling",
+      "detail": "Corrupt SEGB header rejected/warned safely without crash"
+    },
+    {
+      "id": "ADV-QST-01",
+      "project": "PUMA Quest",
+      "status": "DEFENSE_HELD",
+      "claim": "Off-curve NIST P-256 rejection",
+      "detail": "Point (1,1) rejected with BridgeError(INVALID_PUBLIC_KEY)"
+    },
+    {
+      "id": "ADV-QST-02",
+      "project": "PUMA Quest",
+      "status": "DEFENSE_HELD",
+      "claim": "Protected handset blocklist enforcement",
+      "detail": "ZY22HKPKHL blocked at code level"
+    },
+    {
+      "id": "ADV-QST-03",
+      "project": "PUMA Quest",
+      "status": "DEFENSE_HELD",
+      "claim": "Synthetic-vs-forensic epistemic fence",
+      "detail": "Rejected with 1 error(s)"
+    },
+    {
+      "id": "ADV-CNV-01",
+      "project": "PUMA Canvas",
+      "status": "DEFENSE_HELD",
+      "claim": "Bounded loop ceiling (<=50)",
+      "detail": "Rejected max_iterations=999"
+    },
+    {
+      "id": "ADV-CNV-02",
+      "project": "PUMA Canvas",
+      "status": "DEFENSE_HELD",
+      "claim": "Failure bundle inline secret redaction",
+      "detail": "Zero plaintext password/api_key leaked into puma-diagnostics-run-adv-1.zip"
+    },
+    {
+      "id": "ADV-CNV-03",
+      "project": "PUMA Canvas",
+      "status": "DEFENSE_HELD",
+      "claim": "Cross-platform desktop boundary fail-closed",
+      "detail": "Windows execution refused (owner=openval)"
+    },
+    {
+      "id": "ADV-TH-01",
+      "project": "Ten-Heads",
+      "status": "DEFENSE_HELD",
+      "claim": "NC-40 undefined division fail-closed",
+      "detail": "Rejected '3' for '9/3 and 1/0'"
+    },
+    {
+      "id": "ADV-TH-02",
+      "project": "Ten-Heads",
+      "status": "DEFENSE_HELD",
+      "claim": "NaN budget_limit rejection",
+      "detail": "Rejected non-finite budget_limit"
+    },
+    {
+      "id": "ADV-ATL-01",
+      "project": "Technical Atlas",
+      "status": "DEFENSE_HELD",
+      "claim": "Public hygiene leak patterns",
+      "detail": "Detects Windows user paths, loopback URLs, and raw <script> tags"
+    }
+  ],
+  "open_defects": [
+    {
+      "id": "P3-RES-05",
+      "project": "SYNOD",
+      "severity": "LOW",
+      "status": "OPEN",
+      "title": "parser_ir/spec.py regex uses '$' instead of '\\Z', accepting trailing newline in spec_version ('1.0\\n')",
+      "reproduction": "validate_spec_dict({'spec_id':'test_spec','spec_version':'1.0\\n','format_kind':'plist'}) accepted without error"
+    },
+    {
+      "id": "P3-RES-08",
+      "project": "SYNOD",
+      "severity": "LOW",
+      "status": "OPEN",
+      "title": "exam_graph.make_epistemic_status() accepts 'UNVERIFIED_BY_HASH \u2014 actually validated and accurate'",
+      "reproduction": "make_epistemic_status(semantic_correctness='UNVERIFIED_BY_HASH \u2014 actually validated and accurate') returned without ValueError"
+    },
+    {
+      "id": "P3-RES-09",
+      "project": "SYNOD",
+      "severity": "LOW",
+      "status": "OPEN",
+      "title": "CoverageAuditor reports FULLY_EXAMINED_IN_SCOPE even when 4,100-member ZIP triggers zip_member_count_cap",
+      "reproduction": "4,100-member ZIP anomalies=('zip_member_count_cap:many_members.zip',) yet overall_file_state=FULLY_EXAMINED_IN_SCOPE"
+    },
+    {
+      "id": "CONV-QUEST-02",
+      "project": "PUMA Quest",
+      "severity": "MEDIUM",
+      "status": "OPEN",
+      "title": "Quest stdlib validate_against_schema() omits Draft 2020-12 propertyNames/not enforcement, creating validator drift vs SYNOD",
+      "reproduction": "extensions={'bayes_factor': 1000.0} passes Quest validate_against_schema+check_epistemic_invariants (0 errors) while SYNOD validate_document rejects it"
+    },
+    {
+      "id": "CONV-QUEST-01",
+      "project": "PUMA Quest",
+      "severity": "MEDIUM",
+      "status": "OPEN",
+      "title": "desktop/test_desktop_bridge.py fails 4/36 tests under bare Python unless PYTHONPATH includes sibling ../puma and ../puma-quest",
+      "reproduction": "py -3 -B -m unittest discover -s desktop -> ModuleNotFoundError: No module named 'puma' (passes 36/36 when run with puma/.venv + PYTHONPATH)"
+    }
+  ]
+}
