@@ -7,6 +7,88 @@ export function createBlueprintLibrary({
   renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
   snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast
 }) {
+  function confirmDestructiveDialog({
+    title = "Confirm deletion",
+    message = "",
+    detail = "",
+    confirmLabel = "Delete",
+    cancelLabel = "Cancel",
+  } = {}) {
+    let dlg = $("#bp-confirm-dialog");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "bp-confirm-dialog";
+      dlg.className = "puma-dialog";
+      dlg.setAttribute("role", "alertdialog");
+      dlg.setAttribute("aria-modal", "true");
+      dlg.setAttribute("aria-labelledby", "bp-confirm-title");
+      dlg.setAttribute("aria-describedby", "bp-confirm-desc");
+      dlg.innerHTML = `
+        <div class="puma-dialog-head">
+          <h2 id="bp-confirm-title"></h2>
+          <button id="bp-confirm-close" type="button" class="puma-dialog-close" aria-label="Close">×</button>
+        </div>
+        <div class="puma-dialog-body">
+          <p id="bp-confirm-desc" style="margin:0"></p>
+          <p id="bp-confirm-detail" style="margin:8px 0 0;color:var(--puma-text-secondary);font-size:var(--puma-text-sm)"></p>
+        </div>
+        <div class="puma-dialog-foot">
+          <button id="bp-confirm-cancel" type="button" class="puma-btn-secondary"></button>
+          <button id="bp-confirm-ok" type="button" class="puma-btn-danger-solid"></button>
+        </div>
+      `;
+      document.body.appendChild(dlg);
+    }
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dlg.style.width = "min(440px, calc(100vw - 32px))";
+    const titleEl = $("#bp-confirm-title", dlg);
+    const descEl = $("#bp-confirm-desc", dlg);
+    const detailEl = $("#bp-confirm-detail", dlg);
+    const closeBtn = $("#bp-confirm-close", dlg);
+    const cancelBtn = $("#bp-confirm-cancel", dlg);
+    const okBtn = $("#bp-confirm-ok", dlg);
+    if (titleEl) titleEl.textContent = title;
+    if (descEl) descEl.textContent = message;
+    if (detailEl) {
+      detailEl.textContent = detail;
+      detailEl.hidden = !detail;
+    }
+    if (cancelBtn) cancelBtn.textContent = cancelLabel;
+    if (okBtn) okBtn.textContent = confirmLabel;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (confirmed) => {
+        if (settled) return;
+        settled = true;
+        dlg.removeEventListener("cancel", onCancel);
+        dlg.removeEventListener("close", onClose);
+        dlg.removeEventListener("click", onBackdrop);
+        if (dlg.open) dlg.close();
+        if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+          try { prevFocus.focus(); } catch { /* ignore */ }
+        }
+        resolve(Boolean(confirmed));
+      };
+      const onCancel = (ev) => {
+        ev.preventDefault();
+        finish(false);
+      };
+      const onClose = () => finish(false);
+      const onBackdrop = (ev) => {
+        if (ev.target === dlg) finish(false);
+      };
+      dlg.addEventListener("cancel", onCancel);
+      dlg.addEventListener("close", onClose);
+      dlg.addEventListener("click", onBackdrop);
+      if (closeBtn) closeBtn.onclick = () => finish(false);
+      if (cancelBtn) cancelBtn.onclick = () => finish(false);
+      if (okBtn) okBtn.onclick = () => finish(true);
+      if (!dlg.open) dlg.showModal();
+      cancelBtn?.focus();
+    });
+  }
+
   function showAuxDialog() {
     const dlg = $("#aux-dialog");
     if (!dlg) return null;
@@ -485,8 +567,14 @@ export function createBlueprintLibrary({
         } catch (err) { toast(err.message, true); }
       };
       $("#book-modal-del-btn").onclick = async () => {
-        const msg = `Delete blueprint book '${book.name}'?\n\nBlueprints and nested books inside it will safely return to the parent library, and existing scenario instances remain pinned and intact.`;
-        if (!window.confirm(msg)) return;
+        const confirmed = await confirmDestructiveDialog({
+          title: "Delete blueprint book?",
+          message: `Delete blueprint book '${book.name}'?`,
+          detail: "Blueprints and nested books inside it will safely return to the parent library, and existing scenario instances remain pinned and intact.",
+          confirmLabel: "Delete book",
+          cancelLabel: "Cancel",
+        });
+        if (!confirmed) return;
         try {
           await api(`blueprint-books/${encodeURIComponent(book.id)}/delete`, { mode: "move_children" });
           if (state.currentBookId === book.id) state.currentBookId = book.parent_book_id || "";
@@ -605,7 +693,14 @@ export function createBlueprintLibrary({
       $("#aux-dialog").close();
     };
     if (!starter) $("#insp-bp-del-btn").onclick = async () => {
-      if (!window.confirm(`Delete library blueprint '${bp.name}'? Pinned scenario instances on existing canvases will not be affected.`)) return;
+      const confirmed = await confirmDestructiveDialog({
+        title: "Delete library blueprint?",
+        message: `Delete library blueprint '${bp.name}'?`,
+        detail: "Pinned scenario instances on existing canvases will not be affected.",
+        confirmLabel: "Delete blueprint",
+        cancelLabel: "Cancel",
+      });
+      if (!confirmed) return;
       try {
         await api(`blueprints/${encodeURIComponent(bp.id)}/delete`, {});
         await refreshBlueprintLibrary();
@@ -810,9 +905,9 @@ export function createBlueprintLibrary({
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-muted">Paste a blueprint string, or select a Blueprint or book JSON file. A book is checked and previewed before it is added. No import runs anything.</p>
       <section class="ic-form-section">
-        <div class="ic-field"><label>Target blueprint book</label><select id="imp-bp-book">${bookOpts}</select></div>
-        <div class="ic-field"><label>Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:… or { &quot;schema&quot;: &quot;puma-blueprint-v1&quot;, … }"></textarea></div>
-        <div class="ic-field"><label>Or load .json file</label><input id="imp-bp-file" type="file" accept=".json,application/json"></div>
+        <div class="ic-field"><label for="imp-bp-book">Target blueprint book</label><select id="imp-bp-book">${bookOpts}</select></div>
+        <div class="ic-field"><label for="imp-bp-payload">Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:… or { &quot;schema&quot;: &quot;puma-blueprint-v1&quot;, … }"></textarea></div>
+        <div class="ic-field"><label for="imp-bp-file">Or load .json file</label><input id="imp-bp-file" class="puma-file-input" type="file" accept=".json,application/json"></div>
         <div id="imp-bp-warn" class="ic-fail-banner" hidden></div>
         <div id="imp-book-review" aria-live="polite"></div>
         <div class="ic-dialog-actions">
