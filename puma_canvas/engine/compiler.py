@@ -66,6 +66,11 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     defs = action_catalog.definitions(wb.RESEARCH)
     app_def = defs.get(node["app_id"])
     if not app_def:
+        if not defs:
+            raise ValueError(
+                f"Unsupported application '{node['app_id']}': no PUMA action catalogue is loaded "
+                f"(verify PUMA_RESEARCH_ROOT or the pinned sibling puma/ checkout under '{wb.RESEARCH}')."
+            )
         raise ValueError(f"Unsupported application '{node['app_id']}'.")
     rng = random.Random(int(scenario.get("seed") or 1) + seq)
     profile_cache: dict = {}

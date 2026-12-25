@@ -2,20 +2,56 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import action_catalog
 import blueprints
 import scenario_engine
 import server
 import workbench as wb
 from puma_canvas import farm_service
 from puma_canvas import library_service
+
+
+_DETACHED_SETTINGS_DEFS = {
+    "settings": {
+        "id": "settings",
+        "name": "Settings",
+        "package": "com.android.settings",
+        "platform": "android",
+        "version": "15",
+        "module": "puma.apps.android.settings.settings",
+        "class_name": "AndroidSettings",
+        "ref": "7.1.0",
+        "commit": "bundle-detached-settings",
+        "integration_class": "Native",
+        "session_fields": [],
+        "needs_journal": False,
+        "requires_account": False,
+        "actions": [
+            {
+                "id": "get_brightness",
+                "label": "Get brightness",
+                "kind": "action",
+                "description": "Read current display brightness percentage.",
+                "fields": [],
+                "return_type": "int",
+                "verification_capable": True,
+                "requires_recipient": False,
+                "requires_fixture": False,
+                "output": {"has_output": True, "type": "integer", "return_type": "int", "nullable": False, "subfields_allowed": False, "device_local_file": False, "reason": ""},
+            }
+        ],
+    }
+}
 
 
 def _sample_scenario(name: str, *, scenario_id: str | None = None, seed: int = 1) -> dict:
@@ -50,6 +86,12 @@ class SaveNameCollisionTests(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory(prefix="puma-collision-test-")
         self._orig_data = wb.DATA
         self._orig_preview = wb.PREVIEW_ONLY
+        self._defs_patch = (
+            mock.patch.object(action_catalog, "definitions", return_value=_DETACHED_SETTINGS_DEFS)
+            if "settings" not in action_catalog.definitions(wb.RESEARCH)
+            else contextlib.nullcontext()
+        )
+        self._defs_patch.__enter__()
         wb.DATA = Path(self._tmpdir.name).resolve()
         wb.PREVIEW_ONLY = False
         wb.setup()
@@ -65,6 +107,7 @@ class SaveNameCollisionTests(unittest.TestCase):
         self._httpd.shutdown()
         self._httpd.server_close()
         self._thread.join(timeout=5)
+        self._defs_patch.__exit__(None, None, None)
         wb.DATA = self._orig_data
         wb.PREVIEW_ONLY = self._orig_preview
         self._tmpdir.cleanup()

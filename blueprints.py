@@ -607,7 +607,13 @@ def validate_blueprint(raw: dict[str, Any]) -> dict[str, Any]:
         if s["kind"] == "action":
             app_def = defs.get(s["app_id"])
             if not app_def:
-                errors.append(f"Step '{s['label']}' references unknown integration '{s['app_id']}'.")
+                if not defs:
+                    errors.append(
+                        f"Step '{s['label']}' references unknown integration '{s['app_id']}' "
+                        f"(no PUMA action catalogue is loaded; verify PUMA_RESEARCH_ROOT or the pinned puma/ checkout)."
+                    )
+                else:
+                    errors.append(f"Step '{s['label']}' references unknown integration '{s['app_id']}'.")
             else:
                 act_def = next((a for a in app_def.get("actions", []) if a["id"] == s["action_id"]), None)
                 if not act_def:

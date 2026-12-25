@@ -1779,7 +1779,7 @@ export function createJournalWorkspace({
       pill.className = "ov-live-pill";
       pill.setAttribute("role", "status");
       pill.setAttribute("aria-live", "polite");
-      pill.style.cssText = "position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:9200;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--ov-bg-elevated,#1c2430);color:var(--ov-text-primary,#f0f4f8);border:1px solid var(--ov-accent,#79b8ff);font:600 12px/1.2 var(--ov-font-sans,system-ui,sans-serif);box-shadow:0 8px 24px rgba(0,0,0,0.28);";
+      pill.style.cssText = "position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:9200;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--puma-bg-surface,#FFFFFF);color:var(--puma-text-primary,#14243B);border:1px solid var(--puma-accent,#1C4286);font:600 12px/1.2 var(--puma-font-sans,system-ui,sans-serif);box-shadow:var(--puma-shadow-md,0 6px 18px rgba(20,36,59,0.12));";
       const anchor = mount.querySelector("#ov-shell") || mount;
       anchor.append(pill);
     }

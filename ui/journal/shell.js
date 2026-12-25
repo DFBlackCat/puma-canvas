@@ -1209,9 +1209,10 @@ export function renderTimelinePanel({
       lane.items.sort((a, b) => a.tMs - b.tMs);
       const subRowEnds = [];
       const packedBars = lane.items.map((item) => {
-        const leftPct = Math.max(0.4, Math.min(96, ((item.tMs - domainStart) / domainSpan) * 100));
+        const rawLeftPct = ((item.tMs - domainStart) / domainSpan) * 100;
         const rawWidthPct = item.durMs > 0 ? (item.durMs / domainSpan) * 100 : 12;
-        const widthPct = Math.max(8, Math.min(100 - leftPct - 0.4, rawWidthPct));
+        const widthPct = Math.max(8, Math.min(98.6, rawWidthPct));
+        const leftPct = Math.max(0.4, Math.min(99.5 - widthPct, rawLeftPct));
         const endPct = leftPct + widthPct;
         let subRow = -1;
         for (let r = 0; r < subRowEnds.length; r += 1) {

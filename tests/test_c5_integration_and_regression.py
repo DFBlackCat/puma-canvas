@@ -555,6 +555,45 @@ class VirtualRegressionLabVerificationTests(Cycle5IntegrationBase):
         with self.assertRaises(PermissionError):
             rvrl._refuse_protected_avd("Medium_Phone_API_35")
 
+    @staticmethod
+    def _detached_settings_defs_patch():
+        import contextlib
+        import action_catalog
+        if "settings" in action_catalog.definitions(wb.RESEARCH):
+            return contextlib.nullcontext()
+        settings_defs = {
+            "settings": {
+                "id": "settings",
+                "name": "Settings",
+                "package": "com.android.settings",
+                "platform": "android",
+                "version": "15",
+                "module": "puma.apps.android.settings.settings",
+                "class_name": "AndroidSettings",
+                "ref": "7.1.0",
+                "commit": "bundle-detached-settings",
+                "integration_class": "Native",
+                "session_fields": [],
+                "needs_journal": False,
+                "requires_account": False,
+                "actions": [
+                    {
+                        "id": "get_brightness",
+                        "label": "Get brightness",
+                        "kind": "action",
+                        "description": "Read current display brightness percentage.",
+                        "fields": [],
+                        "return_type": "int",
+                        "verification_capable": True,
+                        "requires_recipient": False,
+                        "requires_fixture": False,
+                        "output": {"has_output": True, "type": "integer", "return_type": "int", "nullable": False, "subfields_allowed": False, "device_local_file": False, "reason": ""},
+                    }
+                ],
+            }
+        }
+        return mock.patch.object(action_catalog, "definitions", return_value=settings_defs)
+
     def test_live_lab_settings_node_compiles_cleanly_without_keyerror_assertions(self) -> None:
         from puma_canvas.engine import compiler
 
@@ -574,24 +613,25 @@ class VirtualRegressionLabVerificationTests(Cycle5IntegrationBase):
             "avd_name": "PUMA_Farm_Disposable_API35",
             "disposable_avd_name": "PUMA_Farm_Disposable_API35",
         }
-        base_cfg = compiler.compile_node_config(node, scn, {dev["id"]: dev}, seq=1)
-        self.assertEqual(base_cfg["steps"][0]["action"], "get_brightness")
-        self.assertFalse(base_cfg["policies"]["require_app_version"])
+        with self._detached_settings_defs_patch():
+            base_cfg = compiler.compile_node_config(node, scn, {dev["id"]: dev}, seq=1)
+            self.assertEqual(base_cfg["steps"][0]["action"], "get_brightness")
+            self.assertFalse(base_cfg["policies"]["require_app_version"])
 
-        routed_cfg = se.compile_node_config(
-            node,
-            scn,
-            {dev["id"]: dev},
-            seq=1,
-            allow_disposable_emulator=True,
-            disposable_emulator_authorised=True,
-            avd_name="PUMA_Farm_Disposable_API35",
-            disposable_avd_name="PUMA_Farm_Disposable_API35",
-        )
-        self.assertEqual(routed_cfg["steps"][0]["action"], "get_brightness")
-        self.assertFalse(routed_cfg["policies"]["require_app_version"])
-        self.assertEqual(routed_cfg["execution_route"], "disposable_emulator")
-        self.assertEqual(routed_cfg["device_environment"], "virtual")
+            routed_cfg = se.compile_node_config(
+                node,
+                scn,
+                {dev["id"]: dev},
+                seq=1,
+                allow_disposable_emulator=True,
+                disposable_emulator_authorised=True,
+                avd_name="PUMA_Farm_Disposable_API35",
+                disposable_avd_name="PUMA_Farm_Disposable_API35",
+            )
+            self.assertEqual(routed_cfg["steps"][0]["action"], "get_brightness")
+            self.assertFalse(routed_cfg["policies"]["require_app_version"])
+            self.assertEqual(routed_cfg["execution_route"], "disposable_emulator")
+            self.assertEqual(routed_cfg["device_environment"], "virtual")
 
         iter_dir = Path(self._tmpdir.name) / "iter_nested"
         wb_dir = iter_dir / "WB-deadbeef1234"
@@ -683,6 +723,7 @@ class VirtualRegressionLabVerificationTests(Cycle5IntegrationBase):
             persistent_appium=False,
         )
         with (
+            self._detached_settings_defs_patch(),
             mock.patch.object(am, "load_snapshot", side_effect=_fake_load_snapshot),
             mock.patch.object(am, "discover_sdk", return_value={"adb_path": "adb"}),
             mock.patch.object(am, "_run_subprocess", side_effect=_fake_run_subprocess),
