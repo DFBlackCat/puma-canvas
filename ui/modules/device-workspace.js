@@ -188,7 +188,7 @@ export function createDeviceWorkspace({
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Model</span><span class="ic-dev-kv-val">${esc(obs.model || "—")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">OS version</span><span class="ic-dev-kv-val" style="display:inline-flex;align-items:center;gap:5px;">${platformLogo(platName, 13)}<span>${esc(platLabel || "—")}</span></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Build</span><span class="ic-dev-kv-val"><code>${esc(obs.os_build || "—")}</code></span></div>
-            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "unknown")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "Not observed")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Hardware / ADB serial</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? formatPractitionerTimestamp(obs.last_seen) : "Never observed")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · period <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
@@ -398,7 +398,7 @@ export function createDeviceWorkspace({
       const appRows = filtered.length
         ? `<div class="ic-app-settings-list">` + filtered.map((a) => {
             const dispName = a.friendly_name || (a.app_name && a.app_name !== a.package ? a.app_name : "") || a.package;
-            const verTxt = a.version_name ? `Version ${a.version_name}` : "Version unknown";
+            const verTxt = a.version_name ? `Version ${a.version_name}` : "Version not reported";
             const rightTxt = a.compatibility_status === "version_drift"
               ? `Version drift${a.supported_version ? ` (pinned ${a.supported_version})` : ""}`
               : a.puma_available

@@ -151,7 +151,7 @@ export function createDeviceWorkspaceActions({
         }
         const phoneName = (did, fallback) => {
           const d = (state.devices || []).find((x) => x.id === did);
-          return d ? phoneDisplayName(d, state.devices) : (fallback || did || "Unknown phone");
+          return d ? phoneDisplayName(d, state.devices) : (fallback || did || "Unregistered phone");
         };
         out.innerHTML = rows.slice(0, 12).map((m) => {
           const name = m.display_name || m.exact_display_name || m.name || "";
@@ -170,7 +170,7 @@ export function createDeviceWorkspaceActions({
             ` data-fill-device="${esc(did)}"` +
             ` data-fill-account="${esc(acctId)}"` +
             ` data-fill-phone-label="${esc(devLabel)}"` +
-            ` style="width:100%;text-align:left;cursor:pointer;padding:6px 8px;background:var(--ic-surface,#fff);">` +
+            ` style="width:100%;text-align:left;cursor:pointer;padding:6px 8px;background:var(--puma-bg-surface,#FFFFFF);">` +
             `<div class="ic-dev-item-main" style="min-width:0;">` +
               `<div style="min-width:0;">` +
                 `<div><strong>${esc(name || ident || "Unnamed")}</strong>${ident && name ? ` <span class="ic-muted">· <code>${esc(ident)}</code></span>` : ""}</div>` +
