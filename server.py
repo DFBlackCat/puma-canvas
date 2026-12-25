@@ -3419,7 +3419,7 @@ class Handler(BaseHTTPRequestHandler):
                         details={"avd_name": avd_name, "avd_home": str(avd_home), "port": verified_port},
                         allow_missing=True,
                     )
-        elif route == "/api/scenarios/rehearse":
+        elif route == "/api/ecosystem/scenarios/rehearse":
             from puma_canvas.engine.authoring_advanced import rehearse_scenario
             scn_in = body.get("scenario") if isinstance(body.get("scenario"), dict) else body
             devs = {d["id"]: d for d in wb.devices()}
@@ -3428,7 +3428,7 @@ class Handler(BaseHTTPRequestHandler):
                 param_values=body.get("param_values") if isinstance(body.get("param_values"), dict) else None,
                 device_map=devs,
             ))
-        elif route == "/api/scenarios/diff":
+        elif route == "/api/ecosystem/scenarios/diff":
             from puma_canvas.engine.authoring_advanced import diff_scenario_revisions
             rev_a = body.get("from_revision") if isinstance(body.get("from_revision"), dict) else body.get("rev_a")
             rev_b = body.get("to_revision") if isinstance(body.get("to_revision"), dict) else body.get("rev_b")

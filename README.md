@@ -250,6 +250,14 @@ Key boundaries in `0.8.0-beta.7` (full list in [Known limitations](KNOWN_LIMITAT
 
 For OpenVAL architectural reuse and portability contracts across all 10 reusable capability domains, see [docs/openval-portability-contracts.md](docs/openval-portability-contracts.md).
 
+### Operation Ecosystem Expansion Specifications
+- [Capability Maturity Matrix](docs/capability-maturity-matrix.md) — unified readiness rollup, preserved RC `8f79f3c`, and negative findings.
+- [21-App Capability Audit & Candidate Offensive](docs/application-capability-offensive.md) — audit across all 21 target Android apps plus 6 documented candidate adapters.
+- [18-Domain Forensic Research Blueprint Library](docs/forensic-blueprint-library.md) — reusable blueprints covering all 18 forensic research domains with `PUMABP1:` portability.
+- [PUMA Quest v3 Interoperability](docs/quest-v3-interoperability.md) — 9-surface interoperability and explicit compatibility negotiation (`hybrid-gt-v1`, `quest-replay-plan-v1`, KDL v4).
+- [Scientific Integrity & SYNOD Alignment](docs/scientific-integrity-synod.md) — SYNOD `1.0.0` provenance, execution lineage DAGs, reconciliation, and uncertainty reporting.
+- [Cross-Platform Automation Boundaries](docs/cross-platform-automation-boundaries.md) — mobile-first Canvas vs. OpenVAL desktop boundaries.
+
 ## Licence and attribution
 
 PUMA Canvas is an independent open-source project built on NFI PUMA and is not affiliated with or endorsed by the Netherlands Forensic Institute.

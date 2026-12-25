@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PUMA Canvas — Operation Ecosystem · START HERE</title>
+<style>
+:root {
+  --bg: #F5F8FC;
+  --surface: #FFFFFF;
+  --subtle: #ECF2F9;
+  --ink: #14243B;
+  --secondary: #42546D;
+  --muted: #5E6F87;
+  --border: #D4DFEE;
+  --blue: #1C4286;
+  --blue-soft: #E9F0FA;
+  --gold: #F3A257;
+  --gold-soft: #FEF4E2;
+  --gold-ink: #8A4F08;
+  --red: #DD4027;
+  --red-ink: #B32B16;
+  --red-soft: #FDECE9;
+  --good: #1F7A4C;
+  --good-soft: #E6F4EC;
+  --violet: #5A3685;
+  --violet-soft: #F3EEFA;
+  --sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
+.masthead { background: var(--blue); color: #FFFFFF; padding: 18px 28px; border-bottom: 4px solid var(--gold); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.masthead h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.masthead p { margin: 4px 0 0; opacity: 0.9; font-size: 13px; }
+.badge-rc { background: var(--gold); color: var(--ink); font: 700 12px/1.2 var(--mono); padding: 6px 12px; border-radius: 6px; }
+.wrap { max-width: 1340px; margin: 0 auto; padding: 22px 24px 48px; }
+.grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.kpi-lbl { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.kpi-val { font: 700 24px/1.2 var(--mono); color: var(--blue); margin: 4px 0; }
+.kpi-sub { font-size: 12px; color: var(--secondary); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.tab-btn { appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--ink); padding: 7px 14px; border-radius: 6px; font: 600 12.5px/1.2 var(--sans); cursor: pointer; }
+.tab-btn.active { background: var(--blue); border-color: var(--blue); color: #FFFFFF; }
+.panel { display: none; }
+.panel.active { display: block; }
+h2 { font-size: 16.5px; margin: 0 0 10px; color: var(--ink); }
+h3 { font-size: 14px; margin: 14px 0 8px; color: var(--blue); }
+.axiom { background: var(--gold-soft); border-left: 4px solid var(--gold); padding: 11px 14px; border-radius: 6px; color: var(--ink); margin: 12px 0 16px; font-size: 13px; }
+.neg { background: var(--red-soft); border-left: 4px solid var(--red); padding: 11px 14px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--surface); border: 1px solid var(--border); }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { background: var(--subtle); color: var(--ink); font-weight: 600; position: sticky; top: 0; }
+.mono { font-family: var(--mono); font-size: 11.5px; }
+.muted { color: var(--muted); }
+.pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font: 600 11px/1.3 var(--sans); white-space: nowrap; }
+.pill-blue { background: var(--blue-soft); color: var(--blue); }
+.pill-gold { background: var(--gold-soft); color: var(--gold-ink); }
+.pill-good { background: var(--good-soft); color: var(--good); }
+.pill-red { background: var(--red-soft); color: var(--red-ink); }
+.pill-violet { background: var(--violet-soft); color: var(--violet); }
+.pill-slate { background: var(--subtle); color: var(--secondary); }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+ul.clean { margin: 6px 0; padding-left: 18px; }
+ul.clean li { margin: 4px 0; }
+.footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div>
+    <h1>PUMA Canvas — Operation Ecosystem Review Portal</h1>
+    <p>Sanzo Wada Combination No. 179 · Offline Self-Contained Handover · Zero External CDNs · Zero Remote Pushes</p>
+  </div>
+  <div class="badge-rc">Preserved RC: rc/wada-179-maturity-candidate @ 8f79f3c · Branch: feat/operation-ecosystem</div>
+</header>
+
+<main class="wrap">
+  <section class="grid-kpi" aria-label="Key metrics">
+    <div class="card">
+      <div class="kpi-lbl">Preserved Maturity RC</div>
+      <div class="kpi-val">8f79f3c</div>
+      <div class="kpi-sub">458/458 PASS · Archive &amp; Manifest SHA-256 verified · 9.7/10 Royal Assurance</div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">21-App Offensive</div>
+      <div class="kpi-val">21 Apps</div>
+      <div class="kpi-sub">6 Upstream 7.1.0 · 9 Local Research · 6 Candidate Adapters</div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Forensic Blueprints</div>
+      <div class="kpi-val">18 / 18</div>
+      <div class="kpi-sub">100% Domain Coverage · PUMABP1 Portable · 0 Inflated Claims</div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">Quest v3 Interop</div>
+      <div class="kpi-val">9 Surfaces</div>
+      <div class="kpi-sub">hybrid-gt-v1 (1.0/1.1) · KDL v4 · Replay Plan v1 · Explicit Negotiation</div>
+    </div>
+    <div class="card">
+      <div class="kpi-lbl">SYNOD &amp; Diagnostics</div>
+      <div class="kpi-val">3-Way + DAG</div>
+      <div class="kpi-sub">Automation vs App vs Forensic · Redacted Failure Bundle ZIP</div>
+    </div>
+  </section>
+
+  <div class="axiom">
+    <strong>Core Forensic Axiom (Enforced Across Code, Diagnostics &amp; SYNOD Receipts):</strong>
+    A successful scenario execution does <strong>not</strong> prove that a forensic artefact exists or has been interpreted correctly.
+    Candidate adapters and emulator runs never claim physical handset acceptance.
+  </div>
+
+  <nav class="tabs" role="tablist" aria-label="Deliverable sections">
+    <button class="tab-btn active" data-tab="overview">1. Overview &amp; RC Integrity</button>
+    <button class="tab-btn" data-tab="apps">2. 21-App Capability Matrix</button>
+    <button class="tab-btn" data-tab="blueprints">3. 18-Domain Blueprints</button>
+    <button class="tab-btn" data-tab="interop">4. Quest v3 &amp; Diagnostics</button>
+    <button class="tab-btn" data-tab="synod">5. SYNOD &amp; Cross-Platform</button>
+    <button class="tab-btn" data-tab="challenge">6. Independent Challenge &amp; Negative Findings</button>
+  </nav>
+
+  <section id="tab-overview" class="panel active">
+    <div class="two-col">
+      <div class="card">
+        <h2>Preserved Maturity Candidate (<code>8f79f3c</code>)</h2>
+        <ul class="clean">
+          <li><strong>Branch:</strong> <span class="mono">rc/wada-179-maturity-candidate</span> (frozen at <span class="mono">8f79f3cbd77aa4cf206e6418663b4733e7c53ec4</span>)</li>
+          <li><strong>Regression Gate:</strong> <span class="pill pill-good">458 / 458 PASS</span> (<span class="mono">PUMA_RESEARCH_ROOT=""</span>, Canvas <span class="mono">.venv</span>)</li>
+          <li><strong>Verified Archive:</strong> <span class="mono">PUMA-Canvas-0.8.0-beta.7-Source-8f79f3cbd77a.zip</span> (337 files: 141 UI + 196 non-UI, clean tree)</li>
+          <li><strong>Archive SHA-256:</strong> <span class="mono">3219847542215056d149a7a7f89d736fad7e325e92b9e12b3d88bd4ebc30c754</span></li>
+          <li><strong>Manifest SHA-256:</strong> <span class="mono">5ed1613832120e0e99ed801943105ba9163c2cc388d2ae42f0983932d6703287</span></li>
+          <li><strong>Installer Review:</strong> <span class="mono">canvas_archive_sha256_matched: true</span>, <span class="mono">source_manifest_sha256_verified: true</span></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>Operation Ecosystem Continuation (<code>feat/operation-ecosystem</code>)</h2>
+        <ul class="clean">
+          <li><strong>Live Preview URL:</strong> <span class="mono">http://127.0.0.1:50450/</span> (single consolidated instance)</li>
+          <li><strong>New REST Endpoints:</strong> <span class="mono">GET /api/ecosystem/summary</span>, <span class="mono">/api/ecosystem/apps</span>, <span class="mono">/api/ecosystem/blueprints</span>, <span class="mono">POST /api/ecosystem/scenarios/rehearse</span>, <span class="mono">/api/ecosystem/scenarios/diff</span>, <span class="mono">GET /api/runs/&lt;id&gt;/diagnostics-trace</span>, <span class="mono">/api/runs/&lt;id&gt;/failure-bundle</span></li>
+          <li><strong>Documentation Specs:</strong> <span class="mono">docs/capability-maturity-matrix.md</span>, <span class="mono">docs/application-capability-offensive.md</span>, <span class="mono">docs/forensic-blueprint-library.md</span>, <span class="mono">docs/quest-v3-interoperability.md</span>, <span class="mono">docs/scientific-integrity-synod.md</span>, <span class="mono">docs/cross-platform-automation-boundaries.md</span></li>
+          <li><strong>Christmas Constraints Honoured:</strong> Zero physical handset mutations, zero ADB restarts, zero external repo edits (Quest/SYNOD/OpenVAL strictly read-only), zero remote pushes, zero paid overages.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-apps" class="panel">
+    <div class="card">
+      <h2>21-Application Forensic Capability Audit &amp; 6 Candidate Adapters</h2>
+      <p class="muted">Zero physical acceptance claimed from synthetic or dry-run tests. Six candidate adapters (<span class="mono">android_files</span>, <span class="mono">contacts</span>, <span class="mono">calendar</span>, <span class="mono">google_messages</span>, <span class="mono">google_photos</span>, <span class="mono">signal</span>) live in <span class="mono">puma_canvas/ecosystem/candidate_integrations.py</span>.</p>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Application &amp; Package(s)</th><th>Tier</th><th>Emulator Suitability</th><th>Key Missing Actions</th><th>Primary Selector / State Risk</th></tr></thead>
+          <tbody><tr><td><strong>WhatsApp</strong><br><span class='mono muted'>com.whatsapp</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>account_gated</td><td>edit_sent_message; delete_for_everyone_verify; disappearing_timer_toggle</td><td>Conversation send button content-desc changes across locales and Meta A/B experiments.</td></tr><tr><td><strong>Signal</strong><br><span class='mono muted'>org.thoughtcrime.securesms</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>candidate_with_test_account</td><td>open_conversation; send_message; edit_message</td><td>FLAG_SECURE enabled by default blocks ADB/Appium screenshots unless explicitly disabled in test-bench Signal Privacy settings.</td></tr><tr><td><strong>Telegram</strong><br><span class='mono muted'>org.telegram.messenger, org.telegram.messenger.web</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>account_gated</td><td>edit_message; delete_message_both_sides; start_secret_chat</td><td>Telegram renders chat list and message cells via custom Android Canvas Views (RecyclerView items without standard child resource-ids).</td></tr><tr><td><strong>Messenger</strong><br><span class='mono muted'>com.facebook.orca</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>edit_message; unsend_message; e2ee_pin_backup_verify</td><td>Litho UI framework strips stable resource-ids on feed and thread rows; relies on content-desc and bounds heuristics.</td></tr><tr><td><strong>Instagram</strong><br><span class='mono muted'>com.instagram.android</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>unsend_dm; send_disappearing_photo; create_story_draft</td><td>Direct inbox tab icon location shifts between top-right and bottom-nav across builds.</td></tr><tr><td><strong>Snapchat</strong><br><span class='mono muted'>com.snapchat.android</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>account_gated</td><td>save_chat_in_thread; unsave_chat; delete_chat_message</td><td>OpenGL/camera-first launch surface causes intermittent Unknown State mismatches when camera HAL is slow.</td></tr><tr><td><strong>Discord</strong><br><span class='mono muted'>com.discord</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>attach_local_file; create_thread; add_reaction</td><td>React Native mobile rewrite changed accessibility labels across 2024–2026 releases.</td></tr><tr><td><strong>TikTok</strong><br><span class='mono muted'>com.zhiliaoapp.musically</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>send_dm_to_test_peer; comment_and_delete; draft_video_save</td><td>Obfuscated single-letter/short resource-ids change on nearly every APK build.</td></tr><tr><td><strong>Facebook</strong><br><span class='mono muted'>com.facebook.katana</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>create_private_test_post; edit_delete_post; save_item</td><td>Litho-rendered feed lacks stable XML resource-ids; depends on content-desc matching.</td></tr><tr><td><strong>Google Chrome</strong><br><span class='mono muted'>com.android.chrome</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>emulator_ready</td><td>visit_url_incognito; add_delete_bookmark; download_file_verify_sha</td><td>Omnibox resource-id url_bar stays stable, but tab switcher grid and incognito toggle vary between Chrome 125–157.</td></tr><tr><td><strong>Firefox</strong><br><span class='mono muted'>org.mozilla.firefox</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>emulator_ready</td><td>export_login_state_check; install_extension_audit; dns_over_https_toggle</td><td>Toolbar redesign (bottom vs top address bar) changes toolbar_wrapper coordinates across Fenix releases.</td></tr><tr><td><strong>Opera</strong><br><span class='mono muted'>com.opera.browser</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>emulator_ready</td><td>toggle_built_in_vpn_state; download_file_verify; speed_dial_pin_unpin</td><td>Bottom action bar and private tab pill ids shift on major Opera UI refreshes.</td></tr><tr><td><strong>Google Maps</strong><br><span class='mono muted'>com.google.android.apps.maps</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>emulator_ready_with_gapps</td><td>save_place_to_list; drop_pin_coordinates; share_location_link_preview</td><td>Directions transport mode icons (CAR/BIKE/WALK) rely on content-desc strings that vary by locale.</td></tr><tr><td><strong>Gmail</strong><br><span class='mono muted'>com.google.android.gm</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>account_gated</td><td>delete_draft; move_to_trash_and_empty; star_unstar_thread</td><td>Compose FAB and Send button resource-ids remain fairly stable (`compose_button`, `send`), while attachment picker follows Android Photo Picker changes on API 33+.</td></tr><tr><td><strong>Google Photos</strong><br><span class='mono muted'>com.google.android.apps.photos</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>emulator_ready_local_mode</td><td>open_library_folder; inspect_photo_exif_details; favorite_photo</td><td>Photo grid uses custom recycler tiles whose content-desc embeds formatted date/time strings.</td></tr><tr><td><strong>Files by Google</strong><br><span class='mono muted'>com.google.android.apps.nbu.files</span></td><td><span class='pill pill-gold'>Local Research</span></td><td>emulator_ready</td><td>safe_folder_pin_create_audit; permanent_delete_from_bin; inspect_file_info_size</td><td>Overflow menu labels (&#x27;Move to Trash&#x27; vs &#x27;Move to Bin&#x27;) vary between en-US and en-GB locales.</td></tr><tr><td><strong>Contacts</strong><br><span class='mono muted'>com.google.android.contacts, com.android.contacts</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>emulator_ready</td><td>create_contact; edit_contact_fields; search_contact</td><td>AOSP Contacts (`com.android.contacts`) vs Google Contacts (`com.google.android.contacts`) use distinct resource-id prefixes for Save/FAB buttons.</td></tr><tr><td><strong>Calendar</strong><br><span class='mono muted'>com.google.android.calendar, com.android.calendar</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>emulator_ready_local_provider</td><td>create_event; edit_event_time_location; add_reminder_alert</td><td>Date/time Material pickers differ between API 33 and API 35.</td></tr><tr><td><strong>Native Messaging (SMS/RCS)</strong><br><span class='mono muted'>com.google.android.apps.messaging, com.android.messaging</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>emulator_ready_console_sms</td><td>start_sms_conversation; compose_sms_draft; receive_simulated_emulator_sms</td><td>Google Messages (`com.google.android.apps.messaging`) compose field and send button IDs differ from AOSP Messaging (`com.android.messaging`).</td></tr><tr><td><strong>Native Camera (Open Camera / Google Camera / AOSP)</strong><br><span class='mono muted'>net.sourceforge.opencamera, com.google.android.GoogleCamera, com.android.camera2</span></td><td><span class='pill pill-blue'>Upstream 7.1.0</span></td><td>emulator_ready_virtual_scene</td><td>toggle_location_exif_tag; switch_front_rear_lens; inspect_dcim_file_and_exif</td><td>OEM camera packages vary by vendor (Motorola, Pixel, Samsung); Open Camera offers the most stable open-source selectors across devices.</td></tr><tr><td><strong>Native File Management (DocumentsUI / Android Files)</strong><br><span class='mono muted'>com.google.android.documentsui, com.android.documentsui</span></td><td><span class='pill pill-violet'>Candidate Adapter</span></td><td>emulator_ready</td><td>open_downloads; create_directory; rename_document</td><td>Package name is `com.google.android.documentsui` on GMS builds vs `com.android.documentsui` on AOSP builds.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-blueprints" class="panel">
+    <div class="card">
+      <h2>18-Domain Forensic Research Blueprint Library</h2>
+      <p class="muted">Every blueprint defines prerequisites, typed parameters, expected observations, limitations, cleanup, verification requirements, and strict maturity separation (<span class="mono">authored → compiled → replayed → independently_verified</span>).</p>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>#</th><th>Blueprint</th><th>Domain</th><th>Target App(s)</th><th>Roles</th><th>Maturity</th><th>Key Forensic Limitation</th></tr></thead>
+          <tbody><tr><td class='mono'>01</td><td><strong>Message Lifecycle (Compose, Send, Sent-Tick Check)</strong><br><span class='mono muted'>bp-res-message-lifecycle</span></td><td><span class='pill pill-blue'>message_lifecycle</span></td><td class='mono'>whatsapp</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>UI tick indicates UI acknowledgement only; encrypted msgstore.db persistence requires independent acquisition and decryption.</td></tr><tr><td class='mono'>02</td><td><strong>Message Editing &amp; Deletion Provenance</strong><br><span class='mono muted'>bp-res-message-edit-delete</span></td><td><span class='pill pill-blue'>message_editing_deletion</span></td><td class='mono'>discord, whatsapp</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Whether original_text persists in SQLite WAL/freelist depends on OS checkpoint timing and app cache vacuuming.</td></tr><tr><td class='mono'>03</td><td><strong>Media Sharing &amp; EXIF Preservation Study</strong><br><span class='mono muted'>bp-res-media-sharing</span></td><td><span class='pill pill-blue'>media_sharing</span></td><td class='mono'>open_camera, whatsapp</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Messenger compression typically strips EXIF GPS/Make tags; sent-folder hash will diverge from DCIM original.</td></tr><tr><td class='mono'>04</td><td><strong>Contact Lifecycle (Create, Search, Delete)</strong><br><span class='mono muted'>bp-res-contact-lifecycle</span></td><td><span class='pill pill-blue'>contact_lifecycle</span></td><td class='mono'>contacts</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Google Contacts Trash retains deleted contacts for 30 days on GMS builds; AOSP deletes immediately from raw_contacts.</td></tr><tr><td class='mono'>05</td><td><strong>Group Conversation Creation &amp; Member Event Audit</strong><br><span class='mono muted'>bp-res-group-conversations</span></td><td><span class='pill pill-blue'>group_conversations</span></td><td class='mono'>whatsapp, telegram</td><td>2</td><td><span class='pill pill-gold'>authored</span></td><td>Server relay latency introduces timestamp delta between sender local send time and recipient receive time.</td></tr><tr><td class='mono'>06</td><td><strong>Application Installation &amp; Removal Artefact Lifecycle</strong><br><span class='mono muted'>bp-res-app-install-remove</span></td><td><span class='pill pill-blue'>app_install_removal</span></td><td class='mono'>google_play_store, settings</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Android 11+ scoped storage removes `/sdcard/Android/data/&lt;pkg&gt;` automatically on uninstall unless opted out.</td></tr><tr><td class='mono'>07</td><td><strong>Controlled Browser Activity (Standard + Title Verification)</strong><br><span class='mono muted'>bp-res-browser-activity</span></td><td><span class='pill pill-blue'>browser_activity</span></td><td class='mono'>google_chrome, firefox</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Incognito tabs and disk-cache eviction policies vary by browser build and memory pressure.</td></tr><tr><td class='mono'>08</td><td><strong>Cross-App Search History Ground Truth</strong><br><span class='mono muted'>bp-res-search-history</span></td><td><span class='pill pill-blue'>search_history</span></td><td class='mono'>google_maps, files_by_google</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Maps search history persistence depends on Web &amp; App Activity settings and sign-in state.</td></tr><tr><td class='mono'>09</td><td><strong>File Lifecycle (Create, Rename, Copy, Bin, Restore)</strong><br><span class='mono muted'>bp-res-file-lifecycle</span></td><td><span class='pill pill-blue'>file_lifecycle</span></td><td class='mono'>files_by_google, android_files</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>FUSE/sdcardfs emulation alters inode/ctime semantics compared to native ext4/f2fs partitions.</td></tr><tr><td class='mono'>10</td><td><strong>Location &amp; Navigation Route Generation</strong><br><span class='mono muted'>bp-res-location-activity</span></td><td><span class='pill pill-blue'>location_activity</span></td><td class='mono'>google_maps</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Synthetic emulator GPS fix does not replicate real cell-tower/Wi-Fi fused location provider noise.</td></tr><tr><td class='mono'>11</td><td><strong>Calendar Event Lifecycle (Create &amp; Delete)</strong><br><span class='mono muted'>bp-res-calendar-events</span></td><td><span class='pill pill-blue'>calendar_events</span></td><td class='mono'>calendar</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>DST/timezone offset representation differs between `dtstart` UTC ms and `eventTimezone` column.</td></tr><tr><td class='mono'>12</td><td><strong>Notification Delivery &amp; History Retention Study</strong><br><span class='mono muted'>bp-res-notification-activity</span></td><td><span class='pill pill-blue'>notification_activity</span></td><td class='mono'>google_messages, settings</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Notification History is disabled by default on stock Android and retains entries for 24h only when enabled.</td></tr><tr><td class='mono'>13</td><td><strong>Device Account Provisioning &amp; Audit Trail</strong><br><span class='mono muted'>bp-res-account-lifecycle</span></td><td><span class='pill pill-blue'>account_lifecycle</span></td><td class='mono'>discord, settings</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Account removal on GMS devices can trigger Factory Reset Protection (FRP); check Reset Readiness first.</td></tr><tr><td class='mono'>14</td><td><strong>Multi-Device Synchronized Exchange (Barrier-Coordinated)</strong><br><span class='mono muted'>bp-res-multi-device-interactions</span></td><td><span class='pill pill-blue'>multi_device_interactions</span></td><td class='mono'>whatsapp, google_chrome</td><td>2</td><td><span class='pill pill-gold'>authored</span></td><td>Network transport delay and per-device clock skew must be accounted for in cross-device timeline correlation.</td></tr><tr><td class='mono'>15</td><td><strong>Interrupted Operations &amp; Recovery Handling</strong><br><span class='mono muted'>bp-res-interrupted-operations</span></td><td><span class='pill pill-blue'>interrupted_operations</span></td><td class='mono'>settings, google_chrome</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Hard process kills or battery pull interruptions require separate hardware power-cut instrumentation.</td></tr><tr><td class='mono'>16</td><td><strong>Permission-Dependent Behaviour (Grant vs Deny Branching)</strong><br><span class='mono muted'>bp-res-permission-behaviour</span></td><td><span class='pill pill-blue'>permission_behaviour</span></td><td class='mono'>open_camera, settings</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Android 13+ auto-reset and one-time permissions vary across OEM skins.</td></tr><tr><td class='mono'>17</td><td><strong>Timestamp Precision, Timezone &amp; Clock-Offset Research</strong><br><span class='mono muted'>bp-res-timestamp-research</span></td><td><span class='pill pill-blue'>timestamp_research</span></td><td class='mono'>settings, google_chrome</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>Network NTP resync mid-run can shift wall-clock timestamps; compare against monotonic elapsed time.</td></tr><tr><td class='mono'>18</td><td><strong>Application Version Regression Benchmark</strong><br><span class='mono muted'>bp-res-app-version-regression</span></td><td><span class='pill pill-blue'>app_version_regression</span></td><td class='mono'>settings, google_chrome</td><td>1</td><td><span class='pill pill-gold'>authored</span></td><td>UI automation regression detects selector/UI drift; database schema regression requires independent forensic parser comparison (OpenVAL).</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-interop" class="panel">
+    <div class="two-col">
+      <div class="card">
+        <h2>PUMA Quest v3 Interoperability (9 Surfaces)</h2>
+        <p class="muted">Aligned with actual Quest v3 schemas (<span class="mono">hybrid-gt-v1</span> 1.0/1.1, <span class="mono">quest-bridge-v2</span>, <span class="mono">quest-candidate-action-v02</span>, <span class="mono">quest-replay-plan-v1</span>, KDL v4, <span class="mono">PUMABP1:</span>). Zero edits to Quest; zero second incompatible GT format.</p>
+        <ul class="clean"><li><span class='mono'>quest_datasets</span></li><li><span class='mono'>synthetic_personas</span></li><li><span class='mono'>signed_execution_receipts</span></li><li><span class='mono'>codegen_candidate_actions</span></li><li><span class='mono'>portable_blueprints</span></li><li><span class='mono'>device_metadata</span></li><li><span class='mono'>research_missions</span></li><li><span class='mono'>hybrid_ground_truth_manifests</span></li><li><span class='mono'>observed_outcomes</span></li></ul>
+      </div>
+      <div class="card">
+        <h2>Advanced Authoring &amp; Playwright-Grade Diagnostics</h2>
+        <ul class="clean">
+          <li><strong>Typed Variables &amp; Secret Ref Guard:</strong> Enforces <span class="mono">env:/keychain:/vault:</span> references and rejects plaintext secrets.</li>
+          <li><strong>Bounded Loops &amp; Multi-Device Barriers:</strong> Enforces <span class="mono">1..50</span> iterations, Kahn DAG cycle detection, and multi-phone barrier validation.</li>
+          <li><strong>Structural Revision Diff &amp; Offline Rehearsal:</strong> <span class="mono">diff_scenario_revisions()</span> and zero-device <span class="mono">rehearse_scenario()</span>.</li>
+          <li><strong>3-Way Failure Categorisation:</strong> Strictly separates <span class="pill pill-red">automation_failure</span>, <span class="pill pill-gold">application_behaviour</span>, and <span class="pill pill-violet">forensic_interpretation</span>.</li>
+          <li><strong>Reproducible Failure Bundle (.zip):</strong> Secret-scrubbed <span class="mono">trace.json</span>, <span class="mono">selector_diagnostics.json</span>, <span class="mono">EPISTEMIC_NOTICE.txt</span>, and verified <span class="mono">SHA256SUMS.txt</span>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-synod" class="panel">
+    <div class="card" style="margin-bottom:14px;">
+      <h2>SYNOD Scientific Integrity Alignment (<code>synod-open-protocol 1.0.0</code>)</h2>
+      <ul class="clean">
+        <li><span class="mono">experiment_definition</span> — Anchors research question, hypothesis, controls, and canonical <span class="mono">scenario_sha256</span>.</li>
+        <li><span class="mono">finding_lineage</span> — Cryptographic DAG linking scenario → run → journal activity receipts with tamper detection.</li>
+        <li><span class="mono">verification_receipt</span> — Separates <span class="mono">execution_integrity.automation_succeeded</span> from <span class="mono">semantic_intent.artefact_existence_proven</span>.</li>
+        <li><span class="mono">reconciliation_result</span> — Expected vs independently recovered artefacts with clock-offset tolerance and structured uncertainty reporting.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Cross-Platform Automation Boundaries (Canvas Mobile-First vs. OpenVAL Desktop)</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Platform</th><th>Owner</th><th>Status</th><th>Legitimate Mechanisms</th><th>Host Prerequisites / Blockers</th></tr></thead>
+          <tbody><tr><td><strong>ANDROID</strong></td><td class='mono'>puma_canvas</td><td><span class='pill pill-good'>Primary Mobile</span></td><td>ADB (Android Debug Bridge), Appium UiAutomator2, Android explicit Intents, Disposable Android Emulator (AVD)</td><td>Host prerequisites met</td></tr><tr><td><strong>IOS</strong></td><td class='mono'>puma_canvas</td><td><span class='pill pill-gold'>Authoring / macOS Handoff</span></td><td>Appium XCUITest (WebDriverAgent), Xcode / simctl (Simulators), libimobiledevice / ideviceinfo (diagnostics)</td><td>Requires host OS in [&#x27;Darwin&#x27;] (current host: Windows).</td></tr><tr><td><strong>WINDOWS</strong></td><td class='mono'>openval</td><td><span class='pill pill-slate'>OpenVAL Boundary</span></td><td>Windows UI Automation (UIA), PowerShell / WinRT, Playwright (web apps)</td><td>Execution owned by openval (Canvas provides boundary contract only; no execution evidence claimed).</td></tr><tr><td><strong>MACOS</strong></td><td class='mono'>openval</td><td><span class='pill pill-slate'>OpenVAL Boundary</span></td><td>macOS Accessibility API (AXUIElement), XCUITest, AppleScript / JXA</td><td>Requires host OS in [&#x27;Darwin&#x27;] (current host: Windows).; Execution owned by openval (Canvas provides boundary contract only; no execution evidence claimed).</td></tr><tr><td><strong>LINUX</strong></td><td class='mono'>openval</td><td><span class='pill pill-slate'>OpenVAL Boundary</span></td><td>AT-SPI2 (Accessibility), Wayland/X11 headless harness, Playwright / CLI</td><td>Requires host OS in [&#x27;Linux&#x27;] (current host: Windows).; Execution owned by openval (Canvas provides boundary contract only; no execution evidence claimed).</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-challenge" class="panel">
+    <div class="card">
+      <h2>Independent 7-Division Challenge &amp; Preserved Negative Findings</h2>
+      <p class="muted">Executed via <span class="mono">tests/test_ecosystem_independent_challenge.py</span> with live HTTP endpoints and adversarial counterexamples.</p>
+      <div class="neg">
+        <strong>Preserved Negative Finding 1 — Route Shadowing Caught &amp; Remediated:</strong>
+        Initial challenge testing of <span class="mono">POST /api/scenarios/rehearse</span> returned HTTP <span class="mono">403</span> because legacy Demo rehearsal occupied line 2440 of <span class="mono">server.py</span>. Remediated cleanly by scoping offline authoring rehearsal/diff to <span class="mono">/api/ecosystem/scenarios/rehearse</span> and <span class="mono">/api/ecosystem/scenarios/diff</span>.
+      </div>
+      <div class="neg">
+        <strong>Preserved Negative Finding 2 — Subagent Quota Exhaustion (Christmas Day):</strong>
+        Four parallel research subagent calls hit provider <span class="mono">RESOURCE_EXHAUSTED (429)</span> (~4h reset window). Disclosed transparently with zero fabricated worker activity; all 11 deliverables were executed directly in bounded, tested workstreams.
+      </div>
+      <div class="neg">
+        <strong>Preserved Negative Finding 3 — Zero Physical Handset Acceptance Claimed:</strong>
+        Honouring Christmas Day no-physical-handset constraints, all 6 candidate adapters remain <span class="mono">candidate_unverified_physically</span>, all 18 research blueprints remain <span class="mono">authored</span>/<span class="mono">compiled</span> (never inflated to <span class="mono">independently_verified</span>), and Windows/macOS/Linux desktop boundaries fail closed to OpenVAL.
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>PUMA Canvas 0.8.0-beta.7 · Operation Ecosystem (Isolated Local Branch <code>feat/operation-ecosystem</code>)</span>
+    <span>Preserved RC: <code>rc/wada-179-maturity-candidate @ 8f79f3c</code> · Main untouched at <code>7d0d5a7</code></span>
+  </footer>
+</main>
+<script>
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab)?.classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

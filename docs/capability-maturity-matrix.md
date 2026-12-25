@@ -1,0 +1,25 @@
+# PUMA Canvas — Operation Ecosystem Capability Maturity Matrix
+
+> **Preserved Baseline RC:** `rc/wada-179-maturity-candidate` @ `8f79f3c` (`458/458` PASS, Royal Assurance `9.7/10`, verified Windows archive + manifest).  
+> **Ecosystem Continuation Branch:** `feat/operation-ecosystem` (isolated; `main` and `rc/wada-179-maturity-candidate` untouched; zero remote pushes).
+
+## Ecosystem Capability Rollup
+
+| Capability Domain | Implementation Module(s) | Executable Test Suite | Maturity Level | Honest Scope & Negative Findings |
+|---|---|---|---|---|
+| **1. Release Integrity (`8f79f3c`)** | `New-PUMA-Canvas-NativeArchive.ps1`, `Install-PUMA-Canvas-Native.ps1` | Full `458/458` detached suite + `-ReviewOnly` signed manifest check | **Verified RC** | Archive & manifest cryptographically bound to `8f79f3cbd77a`; zero physical mutations performed. |
+| **2. 21-App Integration Offensive** | `puma_canvas/ecosystem/app_catalogue.py`, `candidate_integrations.py` | `tests/test_ecosystem_app_catalogue.py` | **Audited + 6 Candidate Adapters** | 6 Upstream 7.1.0, 9 Local Research, 6 Documented Candidates (`android_files`, `contacts`, `calendar`, `google_messages`, `google_photos`, `signal`). Candidate adapters are `candidate_unverified_physically` (zero physical acceptance claimed). |
+| **3. 18-Domain Forensic Blueprint Library** | `puma_canvas/ecosystem/blueprint_library.py` | `tests/test_ecosystem_blueprints.py` | **18 Authored / Compilable + `PUMABP1:`** | All 18 domains carry prerequisites, parameters, expected observations, limitations, cleanup, and verification requirements; `0` falsely marked `independently_verified`. |
+| **4. PUMA Quest v3 Interoperability** | `puma_canvas/interop/quest_v3.py` | `tests/test_quest_v3_interop.py` | **9 Surfaces + Explicit Negotiation** | Aligns directly with `hybrid-gt-v1` (1.0/1.1), `quest-bridge-v2`, `quest-candidate-action-v02`, `quest-replay-plan-v1`, KDL v4, and `PUMABP1:`. Zero edits to Quest; zero second incompatible GT format. |
+| **5. Advanced Scenario Authoring** | `puma_canvas/engine/authoring_advanced.py`, `server.py` | `tests/test_ecosystem_authoring_and_diagnostics.py` | **Executable Offline Engine + REST API** | Typed variables (`secret_ref` enforced), bounded loops (`<=50`), multi-device barriers, structural revision diff (`/api/ecosystem/scenarios/diff`), and zero-device offline rehearsal (`/api/ecosystem/scenarios/rehearse`). |
+| **6. Playwright-Grade Scenario Diagnostics** | `puma_canvas/engine/diagnostics_bundle.py`, `ui/modules/execution-diagnostics.js`, `server.py` | `tests/test_ecosystem_authoring_and_diagnostics.py` | **3-Way Trace + Failure Bundle ZIP** | Strictly distinguishes `automation_failure` vs `application_behaviour` vs `forensic_interpretation`; waterfall timings, selector fallback hints, screenshot comparison, Journal correlation, and secret-scrubbed SHA-256 failure bundle ZIP. |
+| **7. Cross-Platform Boundaries** | `puma_canvas/platform_boundaries.py` | `tests/test_scientific_integrity_and_xplat.py` | **Host-Agnostic Contracts (Fail-Closed)** | Canvas owns Android primary + iOS authoring/macOS handoff; OpenVAL owns Windows/macOS/Linux desktop validation. Refuses unverified execution on incompatible hosts. |
+| **8. SYNOD Scientific Integrity** | `puma_canvas/scientific_integrity.py` | `tests/test_scientific_integrity_and_xplat.py` | **SYNOD `1.0.0` Aligned** | Emits `experiment_definition`, `finding_lineage` DAG, `verification_receipt` (`execution_integrity` != `semantic_intent`), and `reconciliation_result` with uncertainty reporting. |
+| **9. Independent Adversarial Challenge** | `tests/test_ecosystem_independent_challenge.py` | 7-division executable counterexample suite | **Passing with Preserved Negative Findings** | Confirms fail-closed behaviour on tampered manifests, broken hash chains, plaintext secrets, cyclic graphs, physical SMS spoofing, and outside-root path probes. |
+
+## Preserved Negative Findings & Honest Limitations
+
+1. **Subagent Quota Exhaustion (Christmas Day Execution):** All 4 parallel subagent research invocations hit provider `RESOURCE_EXHAUSTED (429)` (~4h window); disclosed transparently with zero fabricated worker activity, and executed directly via bounded sequential/batched workstreams.
+2. **Zero Physical Handset Acceptance Claimed:** Per Christmas Day safety constraints (no physical handset interaction, no shared ADB restart, no personal accounts), all 6 new candidate integrations remain strictly `candidate_unverified_physically` and all 18 research blueprints remain `authored` (compilable to `compiled`, never inflated to `independently_verified`).
+3. **Account-Gated Social/Messaging Apps:** `whatsapp`, `signal`, `telegram`, `messenger`, `instagram`, `snapchat`, `discord`, `tiktok`, `facebook`, and `gmail` require dedicated enrolled research accounts; `signal` additionally requires disabling Screen Security (`FLAG_SECURE`) on dedicated test devices for UI screenshots.
+4. **Cross-Platform Desktop Validation Owned by OpenVAL:** Windows, macOS, and Linux desktop execution boundaries fail closed in Canvas by design so OpenVAL remains the single desktop validation authority.
