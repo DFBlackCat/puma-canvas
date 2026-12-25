@@ -1,6 +1,6 @@
 :root {
-  --ic-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --ic-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ic-font-sans: var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
+  --ic-font-mono: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 
   --ic-fs-2xs: 10px;
   --ic-fs-xs: 11px;
@@ -14,23 +14,23 @@
   --ic-fw-semibold: 600;
   --ic-fw-bold: 700;
 
-  --ic-bg: #ffffff;
-  --ic-surface-subtle: #fafafa;
-  --ic-surface-muted: #f4f4f5;
-  --ic-surface-tint: #f8fafc;
+  --ic-bg: var(--puma-bg-surface, #FFFFFF);
+  --ic-surface-subtle: var(--puma-bg-elevated, #F9FBFD);
+  --ic-surface-muted: var(--puma-bg-subtle, #ECF2F9);
+  --ic-surface-tint: var(--puma-bg-base, #F5F8FC);
 
-  --ic-ink: #09090b;
-  --ic-text: #18181b;
-  --ic-text-secondary: #3f3f46;
-  --ic-text-muted: #52525b;
-  --ic-text-subtle: #586373;
+  --ic-ink: var(--puma-text-primary, #14243B);
+  --ic-text: var(--puma-text-primary, #14243B);
+  --ic-text-secondary: var(--puma-text-secondary, #42546D);
+  --ic-text-muted: var(--puma-text-muted, #5E6F87);
+  --ic-text-subtle: var(--puma-text-muted, #5E6F87);
 
-  --ic-border: #e4e4e7;
-  --ic-border-strong: #d4d4d8;
-  --ic-border-control: #94a3b8;
+  --ic-border: var(--puma-border, #D4DFEE);
+  --ic-border-strong: var(--puma-border-strong, #B8C7DC);
+  --ic-border-control: var(--puma-border-control, #7389A8);
 
-  --ic-accent: #1d4ed8;
-  --ic-accent-ink: #1d4ed8;
+  --ic-accent: var(--puma-accent, #1C4286);
+  --ic-accent-ink: var(--puma-accent, #1C4286);
 
   --ic-sp-1: 4px;
   --ic-sp-2: 8px;
@@ -51,9 +51,9 @@
   --ic-icon-lg: 18px;
   --ic-icon-xl: 24px;
 
-  --ic-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --ic-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.05);
-  --ic-shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --ic-shadow-sm: var(--puma-shadow-sm, 0 1px 2px rgba(20, 36, 59, 0.05));
+  --ic-shadow-md: var(--puma-shadow-md, 0 6px 18px rgba(20, 36, 59, 0.10));
+  --ic-shadow-lg: var(--puma-shadow-lg, 0 14px 36px rgba(20, 36, 59, 0.16));
 
   --ic-z-brand: 4;
   --ic-z-inventory: 15;
@@ -71,83 +71,83 @@
   --ic-brand-w: 108px;
   --ic-bottom-safe: 58px;
 
-  --ic-pressed: #27272a;
-  --ic-info-wash: #eff6ff;
-  --ic-info-tint: #dbeafe;
-  --ic-info-border: #bfdbfe;
-  --ic-good: #13813f;
-  --ic-good-ink: #166534;
-  --ic-good-wash: #f0fdf4;
-  --ic-good-tint: #dcfce7;
-  --ic-good-border: #bbf7d0;
-  --ic-warn: #ea580c;
-  --ic-warn-ink: #c2410c;
-  --ic-warn-wash: #fff7ed;
-  --ic-warn-tint: #ffedd5;
-  --ic-warn-border: #fdba74;
-  --ic-bad: #b91c1c;
-  --ic-bad-ink: #991b1b;
-  --ic-bad-wash: #fef2f2;
-  --ic-bad-tint: #fee2e2;
-  --ic-bad-border: #fecaca;
-  --ic-verified-ink: #0f766e;
-  --ic-verified-wash: #ccfbf1;
-  --ic-verified-border: #5eead4;
-  --ic-returned-ink: #075985;
-  --ic-returned-tint: #e0f2fe;
-  --ic-returned-border: #bae6fd;
-  --ic-group-ink: #5b21b6;
-  --ic-group-tint: #f5f3ff;
-  --ic-group-border: #ddd6fe;
-  --ic-float: rgba(255, 255, 255, .96);
+  --ic-pressed: var(--puma-text-secondary, #42546D);
+  --ic-info-wash: var(--puma-accent-soft, #E9F0FA);
+  --ic-info-tint: var(--puma-accent-pill-bg, #E9F0FA);
+  --ic-info-border: var(--puma-accent-border, #8AA9D6);
+  --ic-good: var(--puma-good, #1F7A4C);
+  --ic-good-ink: var(--puma-good, #1F7A4C);
+  --ic-good-wash: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-good-tint: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-good-border: var(--puma-good-border, #9AD1B3);
+  --ic-warn: var(--puma-warn, #8A4F08);
+  --ic-warn-ink: var(--puma-warn, #8A4F08);
+  --ic-warn-wash: var(--puma-warn-pill-bg, #FEF4E2);
+  --ic-warn-tint: var(--puma-warn-pill-bg, #FEF4E2);
+  --ic-warn-border: var(--puma-warn-border, #DF9A4E);
+  --ic-bad: var(--puma-bad-graphic, #DD4027);
+  --ic-bad-ink: var(--puma-bad, #B32B16);
+  --ic-bad-wash: var(--puma-bad-pill-bg, #FDECE9);
+  --ic-bad-tint: var(--puma-bad-pill-bg, #FDECE9);
+  --ic-bad-border: var(--puma-bad-border, #E8998B);
+  --ic-verified-ink: var(--puma-good, #1F7A4C);
+  --ic-verified-wash: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-verified-border: var(--puma-good-border, #9AD1B3);
+  --ic-returned-ink: var(--puma-accent, #1C4286);
+  --ic-returned-tint: var(--puma-accent-pill-bg, #E9F0FA);
+  --ic-returned-border: var(--puma-accent-border, #8AA9D6);
+  --ic-group-ink: var(--puma-violet, #5A3685);
+  --ic-group-tint: var(--puma-violet-pill-bg, #F3EEFA);
+  --ic-group-border: var(--puma-violet-border, #C3B0DC);
+  --ic-float: var(--puma-bg-surface, #FFFFFF);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --ic-bg: #151b25;
-    --ic-surface-subtle: #1a222e;
-    --ic-surface-muted: #222d3c;
-    --ic-surface-tint: #1d2633;
-    --ic-ink: #ffffff;
-    --ic-text: #edf3fb;
-    --ic-text-secondary: #d8e1ed;
-    --ic-text-muted: #b8c6d9;
-    --ic-text-subtle: #aebdd3;
-    --ic-pressed: #dbe7f4;
-    --ic-border: #344256;
-    --ic-border-strong: #46586e;
-    --ic-border-control: #8fa4bf;
-    --ic-accent: #8abcff;
-    --ic-accent-ink: #a5ceff;
-    --ic-info-wash: #142b46;
-    --ic-info-tint: #1b395e;
-    --ic-info-border: #386393;
-    --ic-good: #69de9b;
-    --ic-good-ink: #92e4af;
-    --ic-good-wash: #142d26;
-    --ic-good-tint: #1c392e;
-    --ic-good-border: #337151;
-    --ic-warn: #fb923c;
-    --ic-warn-ink: #fdba74;
-    --ic-warn-wash: #331f10;
-    --ic-warn-tint: #472913;
-    --ic-warn-border: #9a3412;
-    --ic-bad: #ff9ba1;
-    --ic-bad-ink: #ffafb6;
-    --ic-bad-wash: #351b26;
-    --ic-bad-tint: #492634;
-    --ic-bad-border: #96455b;
-    --ic-verified-ink: #69dccd;
-    --ic-verified-wash: #123f43;
-    --ic-verified-border: #1b6e70;
-    --ic-returned-ink: #8bd5ff;
-    --ic-returned-tint: #133a52;
-    --ic-returned-border: #226892;
-    --ic-group-ink: #d5bcff;
-    --ic-group-tint: #30284a;
-    --ic-group-border: #684f9d;
-    --ic-float: rgba(21, 27, 37, .98);
+    --ic-bg: var(--puma-bg-surface, #152033);
+    --ic-surface-subtle: var(--puma-bg-elevated, #1C2B42);
+    --ic-surface-muted: var(--puma-bg-subtle, #111A2B);
+    --ic-surface-tint: var(--puma-bg-base, #0E1522);
+    --ic-ink: var(--puma-text-primary, #EAF0F8);
+    --ic-text: var(--puma-text-primary, #EAF0F8);
+    --ic-text-secondary: var(--puma-text-secondary, #B7C6DC);
+    --ic-text-muted: var(--puma-text-muted, #8DA2BF);
+    --ic-text-subtle: var(--puma-text-muted, #8DA2BF);
+    --ic-pressed: var(--puma-text-secondary, #B7C6DC);
+    --ic-border: var(--puma-border, #283A54);
+    --ic-border-strong: var(--puma-border-strong, #3B5274);
+    --ic-border-control: var(--puma-border-control, #5E7494);
+    --ic-accent: var(--puma-accent, #8BB8F8);
+    --ic-accent-ink: var(--puma-accent, #8BB8F8);
+    --ic-info-wash: var(--puma-accent-pill-bg, #162E57);
+    --ic-info-tint: var(--puma-accent-pill-bg, #162E57);
+    --ic-info-border: var(--puma-accent-border, #4C7DC4);
+    --ic-good: var(--puma-good, #6EE0A8);
+    --ic-good-ink: var(--puma-good, #6EE0A8);
+    --ic-good-wash: var(--puma-good-pill-bg, #122B20);
+    --ic-good-tint: var(--puma-good-pill-bg, #122B20);
+    --ic-good-border: var(--puma-good-border, #2F7D57);
+    --ic-warn: var(--puma-warn, #F5B36E);
+    --ic-warn-ink: var(--puma-warn, #F5B36E);
+    --ic-warn-wash: var(--puma-warn-pill-bg, #2E2212);
+    --ic-warn-tint: var(--puma-warn-pill-bg, #2E2212);
+    --ic-warn-border: var(--puma-warn-border, #A87030);
+    --ic-bad: var(--puma-bad-graphic, #EB5A42);
+    --ic-bad-ink: var(--puma-bad, #FF9988);
+    --ic-bad-wash: var(--puma-bad-pill-bg, #361715);
+    --ic-bad-tint: var(--puma-bad-pill-bg, #361715);
+    --ic-bad-border: var(--puma-bad-border, #A84030);
+    --ic-verified-ink: var(--puma-good, #6EE0A8);
+    --ic-verified-wash: var(--puma-good-pill-bg, #122B20);
+    --ic-verified-border: var(--puma-good-border, #2F7D57);
+    --ic-returned-ink: var(--puma-accent, #8BB8F8);
+    --ic-returned-tint: var(--puma-accent-pill-bg, #162E57);
+    --ic-returned-border: var(--puma-accent-border, #4C7DC4);
+    --ic-group-ink: var(--puma-violet, #CBB2F0);
+    --ic-group-tint: var(--puma-violet-pill-bg, #231A33);
+    --ic-group-border: var(--puma-violet-border, #6F5399);
+    --ic-float: var(--puma-bg-surface, #152033);
   }
 }
 
@@ -302,7 +302,7 @@ body {
 
 .ic-node.ic-node-compact {
   min-width: 146px;
-  max-width: 215px;
+  max-width: 252px;
   padding: 5px 9px;
 }
 
@@ -926,20 +926,22 @@ body {
   font-weight: 600;
 }
 
-#arrow path { fill: var(--ic-border-control); }
-#arrow-active path { fill: var(--ic-text); }
-#arrow-exec-dim path { fill: var(--ic-border-strong); }
+#arrow path { fill: var(--puma-accent, #1C4286); }
+#arrow-active path { fill: var(--puma-accent, #1C4286); }
+#arrow-exec-dim path { fill: var(--puma-border-strong, #B8C7DC); }
 
-.ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
+.ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img,
+.ic-chip[aria-pressed="true"] [data-plat-icon="platform.ios"] img {
   filter: invert(1);
 }
 
 @media (prefers-color-scheme: dark) {
-  .ic-chip [data-plat-icon="platform.ios"] img {
+  :root:not([data-theme="light"]) .ic-chip [data-plat-icon="platform.ios"] img {
     filter: invert(1);
   }
-  .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
-    filter: none;
+  :root:not([data-theme="light"]) .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img,
+  :root:not([data-theme="light"]) .ic-chip[aria-pressed="true"] [data-plat-icon="platform.ios"] img {
+    filter: invert(1);
   }
 }
 
@@ -955,32 +957,43 @@ body {
   padding: 8px 12px 0;
 }
 
-/* Infinite Craft Item Tiles */
+/* Wada 179 Palette Chips & Filter Pills */
 .ic-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: var(--ic-bg);
-  border: 1px solid var(--ic-border-strong);
+  background: var(--puma-bg-surface, #FFFFFF);
+  border: 1px solid var(--puma-border-strong, #B8C7DC);
   border-radius: 6px;
   padding: 5px 9px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
-  color: var(--ic-text);
+  color: var(--puma-text-primary, #14243B);
   cursor: pointer;
   line-height: 1.2;
-  transition: background 0.08s ease, border-color 0.08s ease;
+  transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
 }
 
 .ic-chip:hover {
-  background: var(--ic-surface-muted);
-  border-color: var(--ic-border-control);
+  background: var(--puma-bg-hover, #E4EDF7);
+  border-color: var(--puma-border-control, #7389A8);
 }
 
-.ic-chip.ic-chip-active {
-  background: var(--ic-text);
-  color: var(--ic-bg);
-  border-color: var(--ic-text);
+.ic-chip.ic-chip-active,
+#platform-filter .ic-chip[aria-pressed="true"],
+#origin-filter .ic-chip[aria-pressed="true"] {
+  background: var(--puma-primary, #1C4286);
+  color: var(--puma-accent-ink, #FFFFFF);
+  border-color: var(--puma-primary, #1C4286);
+  font-weight: 600;
+}
+
+.ic-chip.ic-chip-active:hover,
+#platform-filter .ic-chip[aria-pressed="true"]:hover,
+#origin-filter .ic-chip[aria-pressed="true"]:hover {
+  background: var(--puma-primary-hover, #153369);
+  border-color: var(--puma-primary-hover, #153369);
+  color: var(--puma-accent-ink, #FFFFFF);
 }
 
 .ic-chip-action {
@@ -2963,6 +2976,8 @@ fieldset.ic-field > legend {
 .ic-bp-pane {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
   padding: 0;
   overflow: hidden;
 }
@@ -2977,7 +2992,7 @@ fieldset.ic-field > legend {
   justify-content: space-between;
   gap: 6px;
   padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--ic-surface-muted);
+  border-bottom: 1px solid var(--ic-border);
   flex: 0 0 auto;
 }
 
@@ -3029,9 +3044,11 @@ fieldset.ic-field > legend {
 }
 
 .ic-bp-library-body {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
-  padding: 10px 12px;
+  overscroll-behavior: contain;
+  padding: 10px 12px 24px;
 }
 
 .ic-bp-grid {
@@ -3153,10 +3170,12 @@ fieldset.ic-field > legend {
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--ic-border);
-  background: var(--ic-bg);
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--puma-border, var(--ic-border));
+  background: var(--puma-bg-surface, var(--ic-bg));
   flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
 }
 
 .ic-bp-lib-footer-actions {
@@ -7507,11 +7526,13 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
   .ic-top-controls .ic-title-input { text-overflow:ellipsis; width:160px; }
 }
 @media (prefers-color-scheme: dark) {
-  .ic-canvas { background-color: var(--studio-board, var(--ic-canvas-bg)); }
-  .ic-node { background-color: var(--studio-card, var(--ic-bg)); }
-  .ic-corner-brand { border-radius: 10px; }
-  .ic-app-icon { background: transparent; }
-  .ic-device-popover, .ic-dialog, dialog { color: var(--ic-text); }
+  :root:not([data-theme="light"]) .ic-canvas { background-color: var(--puma-bg-canvas, #0E1522); }
+  :root:not([data-theme="light"]) .ic-node { background-color: var(--puma-bg-surface, #152033); }
+  :root:not([data-theme="light"]) .ic-corner-brand { border-radius: 10px; }
+  :root:not([data-theme="light"]) .ic-app-icon { background: transparent; }
+  :root:not([data-theme="light"]) .ic-device-popover,
+  :root:not([data-theme="light"]) .ic-dialog,
+  :root:not([data-theme="light"]) dialog { color: var(--puma-text-primary, #EAF0F8); }
 }
 
 /* Named Canvas controls. No new layout or script evaluation. */
@@ -7608,10 +7629,10 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
   --cb-dots:rgba(42,85,123,.22);
 }
 @media (prefers-color-scheme:dark) {
-  #app[data-board-skin="blueprint"] {
-    --cb-board:#111725; --cb-card:#1b283d; --cb-hover:#22314a; --cb-line:#445773;
-    --cb-ink:#f3f7fe; --cb-dim:#b8c8dc; --cb-accent:#64daf2; --cb-focus:#ffcb80;
-    --cb-dots:rgba(152,187,220,.17);
+  :root:not([data-theme="light"]) #app[data-board-skin="blueprint"] {
+    --cb-board:#0E1522; --cb-card:#152033; --cb-hover:#223450; --cb-line:#3B5274;
+    --cb-ink:#EAF0F8; --cb-dim:#B7C6DC; --cb-accent:#8BB8F8; --cb-focus:#F3A257;
+    --cb-dots:#283B57;
   }
 }
 #app[data-board-skin="blueprint"] .ic-canvas:not(.ic-mode-execution) {
@@ -7693,7 +7714,7 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
 .ic-version-finding { display: block; overflow-wrap: anywhere; }
 .ic-version-finding > :is(strong, small) { display: block; }
 .ic-version-finding > small { color: var(--ic-text-muted); }
-.ic-node .ic-version-finding { margin-top: 4px; font-size: var(--ic-fs-xs); line-height: 1.35; }
+.ic-node .ic-version-finding { margin-top: 4px; font-size: var(--ic-fs-xs); line-height: 1.35; max-width: 100%; box-sizing: border-box; }
 .ic-action-sequence-tools { margin: 0 0 7px; }
 .ic-action-sequence-tools > p { margin: 0 0 4px; }
 #action-sequence-results ul { margin: 6px 0; padding-inline-start: 18px; }
@@ -7760,21 +7781,20 @@ input::placeholder, textarea::placeholder { color:var(--ic-text-subtle); opacity
 }
 
 .ic-drift-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
   align-self: flex-start;
-  gap: 4px;
   font-size: 11px;
-  line-height: 1.25;
-  padding: 2px 7px;
-  border-radius: 999px;
+  line-height: 1.3;
+  padding: 2px 8px;
+  border-radius: 10px;
   background: var(--ic-warn-wash);
   border: 1px solid var(--ic-warn-border);
   color: var(--ic-warn-ink);
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   margin-top: 3px;
 }
 .ic-bp-step-row .ic-drift-pill {
@@ -7906,8 +7926,8 @@ ul.ic-quick-run-checklist,
 }
 
 @media (prefers-color-scheme: dark) {
-  .ic-marquee-box {
-    background: color-mix(in srgb, var(--ic-accent, #8abcff) 18%, transparent);
+  :root:not([data-theme="light"]) .ic-marquee-box {
+    background: color-mix(in srgb, var(--puma-accent, #8BB8F8) 18%, transparent);
   }
 }
 
@@ -8049,185 +8069,171 @@ ul.ic-quick-run-checklist,
 }
 
 /* ==========================================================================
-   Unified Appearance Preference (Light / Dark / Auto) — Build & Journal
-   Specificity beats bare :root rules in concept-shell.css regardless of OS
-   prefers-color-scheme. Colour tokens only: zero layout shift.
+   Sanzo Wada Combination No. 179 — Unified Theme Aliases & Build/Canvas Skin
+   All --ic-* and --studio-* tokens alias strictly to --puma-* from design-tokens.css.
    ========================================================================== */
 :root[data-theme="light"],
 #app[data-theme="light"] {
   color-scheme: light;
 
-  --ic-bg: #ffffff;
-  --ic-surface-subtle: #fafafa;
-  --ic-surface-muted: #f4f4f5;
-  --ic-surface-tint: #f8fafc;
-  --ic-ink: #09090b;
-  --ic-text: #18181b;
-  --ic-text-secondary: #3f3f46;
-  --ic-text-muted: #52525b;
-  --ic-text-subtle: #586373;
-  --ic-pressed: #27272a;
-  --ic-border: #e4e4e7;
-  --ic-border-strong: #d4d4d8;
-  --ic-border-control: #94a3b8;
-  --ic-accent: #1d4ed8;
-  --ic-accent-ink: #1d4ed8;
-  --ic-info-wash: #eff6ff;
-  --ic-info-tint: #dbeafe;
-  --ic-info-border: #bfdbfe;
-  --ic-good: #13813f;
-  --ic-good-ink: #166534;
-  --ic-good-wash: #f0fdf4;
-  --ic-good-tint: #dcfce7;
-  --ic-good-border: #bbf7d0;
-  --ic-warn: #ea580c;
-  --ic-warn-ink: #c2410c;
-  --ic-warn-wash: #fff7ed;
-  --ic-warn-tint: #ffedd5;
-  --ic-warn-border: #fdba74;
-  --ic-bad: #b91c1c;
-  --ic-bad-ink: #991b1b;
-  --ic-bad-wash: #fef2f2;
-  --ic-bad-tint: #fee2e2;
-  --ic-bad-border: #fecaca;
-  --ic-verified-ink: #0f766e;
-  --ic-verified-wash: #ccfbf1;
-  --ic-verified-border: #5eead4;
-  --ic-returned-ink: #075985;
-  --ic-returned-tint: #e0f2fe;
-  --ic-returned-border: #bae6fd;
-  --ic-group-ink: #5b21b6;
-  --ic-group-tint: #f5f3ff;
-  --ic-group-border: #ddd6fe;
-  --ic-float: rgba(255, 255, 255, 0.96);
+  --ic-bg: var(--puma-bg-surface, #FFFFFF);
+  --ic-surface-subtle: var(--puma-bg-elevated, #F9FBFD);
+  --ic-surface-muted: var(--puma-bg-subtle, #ECF2F9);
+  --ic-surface-tint: var(--puma-bg-base, #F5F8FC);
+  --ic-ink: var(--puma-text-primary, #14243B);
+  --ic-text: var(--puma-text-primary, #14243B);
+  --ic-text-secondary: var(--puma-text-secondary, #42546D);
+  --ic-text-muted: var(--puma-text-muted, #5E6F87);
+  --ic-text-subtle: var(--puma-text-muted, #5E6F87);
+  --ic-pressed: var(--puma-text-secondary, #42546D);
+  --ic-border: var(--puma-border, #D4DFEE);
+  --ic-border-strong: var(--puma-border-strong, #B8C7DC);
+  --ic-border-control: var(--puma-border-control, #7389A8);
+  --ic-accent: var(--puma-accent, #1C4286);
+  --ic-accent-ink: var(--puma-accent, #1C4286);
+  --ic-info-wash: var(--puma-accent-soft, #E9F0FA);
+  --ic-info-tint: var(--puma-accent-pill-bg, #E9F0FA);
+  --ic-info-border: var(--puma-accent-border, #8AA9D6);
+  --ic-good: var(--puma-good, #1F7A4C);
+  --ic-good-ink: var(--puma-good, #1F7A4C);
+  --ic-good-wash: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-good-tint: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-good-border: var(--puma-good-border, #9AD1B3);
+  --ic-warn: var(--puma-warn, #8A4F08);
+  --ic-warn-ink: var(--puma-warn, #8A4F08);
+  --ic-warn-wash: var(--puma-warn-pill-bg, #FEF4E2);
+  --ic-warn-tint: var(--puma-warn-pill-bg, #FEF4E2);
+  --ic-warn-border: var(--puma-warn-border, #DF9A4E);
+  --ic-bad: var(--puma-bad-graphic, #DD4027);
+  --ic-bad-ink: var(--puma-bad, #B32B16);
+  --ic-bad-wash: var(--puma-bad-pill-bg, #FDECE9);
+  --ic-bad-tint: var(--puma-bad-pill-bg, #FDECE9);
+  --ic-bad-border: var(--puma-bad-border, #E8998B);
+  --ic-verified-ink: var(--puma-good, #1F7A4C);
+  --ic-verified-wash: var(--puma-good-pill-bg, #E6F4EC);
+  --ic-verified-border: var(--puma-good-border, #9AD1B3);
+  --ic-returned-ink: var(--puma-accent, #1C4286);
+  --ic-returned-tint: var(--puma-accent-pill-bg, #E9F0FA);
+  --ic-returned-border: var(--puma-accent-border, #8AA9D6);
+  --ic-group-ink: var(--puma-violet, #5A3685);
+  --ic-group-tint: var(--puma-violet-pill-bg, #F3EEFA);
+  --ic-group-border: var(--puma-violet-border, #C3B0DC);
+  --ic-float: var(--puma-bg-surface, #FFFFFF);
 
-  --studio-shell: #fafcff;
-  --studio-board: #eef4fa;
-  --studio-card: #ffffff;
-  --studio-dots: #bbcde0;
-  --studio-line: #cbd8e7;
-  --studio-card-line: #a6bdd2;
-  --studio-raise: #e7f0f9;
-  --studio-primary: #205079;
-  --studio-primary-hover: #164064;
-  --studio-on: #ffffff;
-  --studio-focus: #204e79;
-  --studio-shadow: 0 14px 35px #21456929, 0 3px 9px #21456912;
+  --studio-shell: var(--puma-bg-surface, #FFFFFF);
+  --studio-board: var(--puma-bg-canvas, #F5F8FC);
+  --studio-card: var(--puma-bg-surface, #FFFFFF);
+  --studio-dots: var(--puma-dots, #C7D6EA);
+  --studio-line: var(--puma-border, #D4DFEE);
+  --studio-card-line: var(--puma-border-strong, #B8C7DC);
+  --studio-raise: var(--puma-bg-subtle, #ECF2F9);
+  --studio-primary: var(--puma-primary, #1C4286);
+  --studio-primary-hover: var(--puma-primary-hover, #153369);
+  --studio-on: var(--puma-accent-ink, #FFFFFF);
+  --studio-focus: var(--puma-focus-ring, #1C4286);
+  --studio-shadow: var(--puma-shadow-lg, 0 14px 36px rgba(20, 36, 59, 0.16));
 }
 
 :root[data-theme="dark"],
 #app[data-theme="dark"] {
   color-scheme: dark;
 
-  --ic-bg: #151d2a;
-  --ic-surface-subtle: #182232;
-  --ic-surface-muted: #212e42;
-  --ic-surface-tint: #1b2638;
-  --ic-ink: #f8fbff;
-  --ic-text: #eef4fc;
-  --ic-text-secondary: #d5e0ee;
-  --ic-text-muted: #b0c2d8;
-  --ic-text-subtle: #a3b6ce;
-  --ic-pressed: #dbe7f4;
-  --ic-border: #2f3e54;
-  --ic-border-strong: #445772;
-  --ic-border-control: #7d93b0;
-  --ic-accent: #7cb6ff;
-  --ic-accent-ink: #9bc8ff;
-  --ic-info-wash: #142b46;
-  --ic-info-tint: #1b395e;
-  --ic-info-border: #386393;
-  --ic-good: #69de9b;
-  --ic-good-ink: #92e4af;
-  --ic-good-wash: #142d26;
-  --ic-good-tint: #1c392e;
-  --ic-good-border: #337151;
-  --ic-warn: #fb923c;
-  --ic-warn-ink: #fdba74;
-  --ic-warn-wash: #331f10;
-  --ic-warn-tint: #472913;
-  --ic-warn-border: #9a3412;
-  --ic-bad: #ff9ba1;
-  --ic-bad-ink: #ffafb6;
-  --ic-bad-wash: #351b26;
-  --ic-bad-tint: #492634;
-  --ic-bad-border: #96455b;
-  --ic-verified-ink: #69dccd;
-  --ic-verified-wash: #123f43;
-  --ic-verified-border: #1b6e70;
-  --ic-returned-ink: #8bd5ff;
-  --ic-returned-tint: #133a52;
-  --ic-returned-border: #226892;
-  --ic-group-ink: #d5bcff;
-  --ic-group-tint: #30284a;
-  --ic-group-border: #684f9d;
-  --ic-float: rgba(21, 29, 42, 0.98);
+  --ic-bg: var(--puma-bg-surface, #152033);
+  --ic-surface-subtle: var(--puma-bg-elevated, #1C2B42);
+  --ic-surface-muted: var(--puma-bg-subtle, #111A2B);
+  --ic-surface-tint: var(--puma-bg-base, #0E1522);
+  --ic-ink: var(--puma-text-primary, #EAF0F8);
+  --ic-text: var(--puma-text-primary, #EAF0F8);
+  --ic-text-secondary: var(--puma-text-secondary, #B7C6DC);
+  --ic-text-muted: var(--puma-text-muted, #8DA2BF);
+  --ic-text-subtle: var(--puma-text-muted, #8DA2BF);
+  --ic-pressed: var(--puma-text-secondary, #B7C6DC);
+  --ic-border: var(--puma-border, #283A54);
+  --ic-border-strong: var(--puma-border-strong, #3B5274);
+  --ic-border-control: var(--puma-border-control, #5E7494);
+  --ic-accent: var(--puma-accent, #8BB8F8);
+  --ic-accent-ink: var(--puma-accent, #8BB8F8);
+  --ic-info-wash: var(--puma-accent-pill-bg, #162E57);
+  --ic-info-tint: var(--puma-accent-pill-bg, #162E57);
+  --ic-info-border: var(--puma-accent-border, #4C7DC4);
+  --ic-good: var(--puma-good, #6EE0A8);
+  --ic-good-ink: var(--puma-good, #6EE0A8);
+  --ic-good-wash: var(--puma-good-pill-bg, #122B20);
+  --ic-good-tint: var(--puma-good-pill-bg, #122B20);
+  --ic-good-border: var(--puma-good-border, #2F7D57);
+  --ic-warn: var(--puma-warn, #F5B36E);
+  --ic-warn-ink: var(--puma-warn, #F5B36E);
+  --ic-warn-wash: var(--puma-warn-pill-bg, #2E2212);
+  --ic-warn-tint: var(--puma-warn-pill-bg, #2E2212);
+  --ic-warn-border: var(--puma-warn-border, #A87030);
+  --ic-bad: var(--puma-bad-graphic, #EB5A42);
+  --ic-bad-ink: var(--puma-bad, #FF9988);
+  --ic-bad-wash: var(--puma-bad-pill-bg, #361715);
+  --ic-bad-tint: var(--puma-bad-pill-bg, #361715);
+  --ic-bad-border: var(--puma-bad-border, #A84030);
+  --ic-verified-ink: var(--puma-good, #6EE0A8);
+  --ic-verified-wash: var(--puma-good-pill-bg, #122B20);
+  --ic-verified-border: var(--puma-good-border, #2F7D57);
+  --ic-returned-ink: var(--puma-accent, #8BB8F8);
+  --ic-returned-tint: var(--puma-accent-pill-bg, #162E57);
+  --ic-returned-border: var(--puma-accent-border, #4C7DC4);
+  --ic-group-ink: var(--puma-violet, #CBB2F0);
+  --ic-group-tint: var(--puma-violet-pill-bg, #231A33);
+  --ic-group-border: var(--puma-violet-border, #6F5399);
+  --ic-float: var(--puma-bg-surface, #152033);
 
-  --studio-shell: #131b28;
-  --studio-board: #0f1623;
-  --studio-card: #182130;
-  --studio-dots: #364963;
-  --studio-line: #31425a;
-  --studio-card-line: #4d6484;
-  --studio-raise: #203047;
-  --studio-primary: #93c5fd;
-  --studio-primary-hover: #bfdbfe;
-  --studio-on: #0f1c30;
-  --studio-focus: #b9d7ff;
-  --studio-shadow: 0 16px 46px rgba(0, 0, 0, 0.48), 0 2px 7px rgba(0, 0, 0, 0.28);
+  --studio-shell: var(--puma-bg-surface, #152033);
+  --studio-board: var(--puma-bg-canvas, #0E1522);
+  --studio-card: var(--puma-bg-surface, #152033);
+  --studio-dots: var(--puma-dots, #283B57);
+  --studio-line: var(--puma-border, #283A54);
+  --studio-card-line: var(--puma-border-strong, #3B5274);
+  --studio-raise: var(--puma-bg-elevated, #1C2B42);
+  --studio-primary: var(--puma-primary, #2555A8);
+  --studio-primary-hover: var(--puma-primary-hover, #2E66C6);
+  --studio-on: var(--puma-accent-ink, #FFFFFF);
+  --studio-focus: var(--puma-focus-ring, #F3A257);
+  --studio-shadow: var(--puma-shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.62));
 }
 
 #app[data-theme="light"] .ic-chip [data-plat-icon="platform.ios"] img {
   filter: none;
 }
 
-#app[data-theme="light"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
+#app[data-theme="light"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img,
+#app[data-theme="light"] .ic-chip[aria-pressed="true"] [data-plat-icon="platform.ios"] img {
   filter: invert(1);
 }
 
-#app[data-theme="dark"] .ic-chip [data-plat-icon="platform.ios"] img {
+#app[data-theme="dark"] .ic-chip [data-plat-icon="platform.ios"] img,
+#app[data-theme="dark"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img,
+#app[data-theme="dark"] .ic-chip[aria-pressed="true"] [data-plat-icon="platform.ios"] img {
   filter: invert(1);
-}
-
-#app[data-theme="dark"] .ic-chip.ic-chip-active [data-plat-icon="platform.ios"] img {
-  filter: none;
 }
 
 #app[data-theme="dark"] .ic-masthead {
-  background: var(--studio-board);
-  border-bottom-color: var(--studio-line);
-  color: var(--ic-text);
+  background: var(--puma-bg-surface, #152033);
+  border-bottom-color: var(--puma-border, #283A54);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-top-controls,
 #app[data-theme="dark"] .ic-inventory {
-  background: var(--studio-shell);
-  border-color: var(--studio-line);
-  color: var(--ic-text);
+  background: var(--puma-bg-surface, #152033);
+  border-color: var(--puma-border, #283A54);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
-#app[data-theme="dark"] .ic-canvas {
-  background-color: var(--studio-board);
-  background-image: radial-gradient(var(--studio-dots) 1.2px, transparent 1.2px);
-}
-
-#app[data-theme="light"] .ic-canvas {
-  background-color: var(--studio-board);
-  background-image: radial-gradient(var(--studio-dots) 1.2px, transparent 1.2px);
-}
-
-#app[data-theme="dark"] .ic-node {
-  background-color: var(--studio-card);
-  border-top-color: var(--studio-card-line);
-  border-right-color: var(--studio-card-line);
-  border-bottom-color: var(--studio-card-line);
-  color: var(--ic-text);
+#app #canvas-viewport.ic-canvas {
+  background-color: var(--puma-bg-canvas, #F5F8FC);
+  background-image: radial-gradient(circle, var(--puma-dots, #C7D6EA) 1.15px, transparent 1.15px);
+  background-size: 20px 20px;
 }
 
 #app[data-theme="dark"] .ic-bottom-controls {
-  background: var(--ic-float);
-  border-color: var(--studio-line);
-  color: var(--ic-text);
+  background: transparent;
+  border-color: var(--puma-border, #283A54);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-corner-brand {
@@ -8243,26 +8249,26 @@ ul.ic-quick-run-checklist,
 #app[data-theme="dark"] .ic-dialog,
 #app[data-theme="dark"] dialog,
 :root[data-theme="dark"] dialog.ic-dialog {
-  background: var(--studio-card);
-  border-color: var(--studio-line);
-  color: var(--ic-text);
+  background: var(--puma-bg-surface, #152033);
+  border-color: var(--puma-border-strong, #3B5274);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-dialog-head,
 :root[data-theme="dark"] dialog.ic-dialog .ic-dialog-head {
-  background: var(--studio-shell);
-  border-bottom-color: var(--studio-line);
-  color: var(--ic-text);
+  background: var(--puma-bg-subtle, #111A2B);
+  border-bottom-color: var(--puma-border, #283A54);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-dialog::backdrop,
 :root[data-theme="dark"] dialog.ic-dialog::backdrop {
-  background: rgba(6, 10, 18, 0.64);
+  background: var(--puma-bg-scrim, rgba(7, 11, 18, 0.74));
 }
 
 #app[data-theme="light"] .ic-dialog::backdrop,
 :root[data-theme="light"] dialog.ic-dialog::backdrop {
-  background: rgba(12, 24, 42, 0.42);
+  background: var(--puma-bg-scrim, rgba(20, 36, 59, 0.48));
 }
 
 :root[data-theme="dark"] .ic-layer-card,
@@ -8277,50 +8283,712 @@ ul.ic-quick-run-checklist,
 #app[data-theme="dark"] .ic-dialog input:not([type="checkbox"]):not([type="radio"]),
 #app[data-theme="dark"] .ic-dialog select,
 #app[data-theme="dark"] .ic-dialog textarea {
-  background: var(--ic-surface-subtle);
-  border-color: var(--ic-border-strong);
-  color: var(--ic-text);
+  background: var(--puma-bg-input, #0F1726);
+  border-color: var(--puma-border-control, #5E7494);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 :root[data-theme="dark"] .ic-settings-tab[aria-selected="true"],
 #app[data-theme="dark"] .ic-settings-tab[aria-selected="true"] {
-  background: var(--studio-raise);
-  border-color: var(--studio-primary);
-  color: var(--ic-ink);
+  background: var(--puma-bg-elevated, #1C2B42);
+  border-color: var(--puma-accent, #8BB8F8);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-title-input {
-  color: var(--ic-ink);
+  color: var(--puma-text-primary, #EAF0F8);
 }
 
 #app[data-theme="dark"] .ic-marquee-box {
-  background: color-mix(in srgb, var(--ic-accent, #7cb6ff) 18%, transparent);
+  background: color-mix(in srgb, var(--puma-accent, #8BB8F8) 18%, transparent);
 }
 
 #app[data-theme="light"] .ic-marquee-box {
-  background: rgba(37, 99, 235, 0.10);
+  background: rgba(28, 66, 134, 0.10);
 }
 
 #app[data-board-skin="blueprint"][data-theme="light"] {
-  --cb-board: #edf3fa;
-  --cb-card: #ffffff;
-  --cb-hover: #eaf1fa;
-  --cb-line: #98abc8;
-  --cb-ink: #142640;
-  --cb-dim: #405573;
-  --cb-accent: #136482;
-  --cb-focus: #a43905;
-  --cb-dots: rgba(42, 85, 123, 0.22);
+  --cb-board: #F5F8FC;
+  --cb-card: #FFFFFF;
+  --cb-hover: #E4EDF7;
+  --cb-line: #8AA9D6;
+  --cb-ink: #14243B;
+  --cb-dim: #42546D;
+  --cb-accent: #1C4286;
+  --cb-focus: #1C4286;
+  --cb-dots: #C7D6EA;
 }
 
 #app[data-board-skin="blueprint"][data-theme="dark"] {
-  --cb-board: #111725;
-  --cb-card: #1b283d;
-  --cb-hover: #22314a;
-  --cb-line: #445773;
-  --cb-ink: #f3f7fe;
-  --cb-dim: #b8c8dc;
-  --cb-accent: #64daf2;
-  --cb-focus: #ffcb80;
-  --cb-dots: rgba(152, 187, 220, 0.17);
+  --cb-board: #0E1522;
+  --cb-card: #152033;
+  --cb-hover: #223450;
+  --cb-line: #3B5274;
+  --cb-ink: #EAF0F8;
+  --cb-dim: #B7C6DC;
+  --cb-accent: #8BB8F8;
+  --cb-focus: #F3A257;
+  --cb-dots: #283B57;
+}
+
+/* ==========================================================================
+   Wada 179 Build / Canvas Visual Components:
+   Device Swimlanes, Orthogonal Connectors, Step Cards, Semantic Zoom,
+   Floating Minimap, Left Palette & Right Step Properties Inspector
+   ========================================================================== */
+
+/* ---- 1. Left Palette (#inventory) ---- */
+#inventory.ic-inventory {
+  min-height: 0;
+  overflow: hidden;
+  background: var(--puma-bg-surface, #FFFFFF);
+  border-right: 1px solid var(--puma-border, #D4DFEE);
+}
+
+#inventory .ic-inv-tabs {
+  background: var(--puma-bg-surface, #FFFFFF);
+  border-bottom: 1px solid var(--puma-border, #D4DFEE);
+  flex: 0 0 auto;
+}
+
+#inventory .ic-inv-tab {
+  color: var(--puma-text-secondary, #42546D);
+  border-bottom: 2px solid transparent;
+  font-weight: 600;
+  background: transparent;
+}
+
+#inventory .ic-inv-tab:hover {
+  color: var(--puma-text-primary, #14243B);
+  background: var(--puma-bg-hover, #E4EDF7);
+}
+
+#inventory .ic-inv-tab.ic-inv-tab-active,
+#inventory .ic-inv-tab[aria-selected="true"] {
+  color: var(--puma-accent, #1C4286);
+  border-bottom-color: var(--puma-primary, #1C4286);
+  background: var(--puma-bg-surface, #FFFFFF);
+  font-weight: 700;
+}
+
+#inventory #platform-filter .ic-chip.ic-chip-active,
+#inventory #platform-filter .ic-chip[aria-pressed="true"],
+#inventory #origin-filter .ic-chip.ic-chip-active,
+#inventory #origin-filter .ic-chip[aria-pressed="true"],
+#inventory #app-chips .ic-chip.ic-chip-active,
+#inventory #app-chips .ic-chip[aria-pressed="true"] {
+  background: var(--puma-primary, #1C4286);
+  color: var(--puma-accent-ink, #FFFFFF);
+  border-color: var(--puma-primary, #1C4286);
+}
+
+#inventory #platform-filter .ic-chip.ic-chip-active svg,
+#inventory #platform-filter .ic-chip[aria-pressed="true"] svg {
+  color: #FFFFFF;
+}
+
+#inventory .ic-inv-search {
+  background: var(--puma-bg-input, #FFFFFF);
+  border: 1px solid var(--puma-border-strong, #B8C7DC);
+  border-radius: 6px;
+  color: var(--puma-text-primary, #14243B);
+}
+
+#inventory .ic-inv-search:focus {
+  border-color: var(--puma-border-active, #1C4286);
+  background: var(--puma-bg-input, #FFFFFF);
+}
+
+#inventory #action-chips {
+  gap: 5px;
+}
+
+#inventory #action-chips .ic-chip-action {
+  width: 100%;
+  justify-content: flex-start;
+  background: var(--puma-bg-surface, #FFFFFF);
+  border: 1px solid var(--puma-border, #D4DFEE);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--puma-text-primary, #14243B);
+}
+
+#inventory #action-chips .ic-chip-action:hover {
+  background: var(--puma-bg-hover, #E4EDF7);
+  border-color: var(--puma-accent-border, #8AA9D6);
+}
+
+/* ---- 2. Canvas Device Swimlane Containers ---- */
+#group-layer .ic-canvas-swimlane {
+  position: absolute;
+  display: flex;
+  align-items: stretch;
+  background: var(--puma-bg-surface, #FFFFFF);
+  border: 1px solid var(--puma-accent-border, #8AA9D6);
+  border-radius: 10px;
+  pointer-events: none;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+#group-layer .ic-canvas-swimlane-head {
+  flex: 0 0 112px;
+  width: 112px;
+  background: var(--puma-lane-header-bg, #1C4286);
+  color: var(--puma-lane-header-ink, #FFFFFF);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 8px;
+  text-align: center;
+}
+
+#group-layer .ic-canvas-swimlane-phone {
+  flex: 0 0 auto;
+  color: #FFFFFF;
+  opacity: 0.94;
+}
+
+#group-layer .ic-canvas-swimlane-alias {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #FFFFFF;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#group-layer .ic-canvas-swimlane-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #1C4286;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 3. Phone Lanes Deep Lyons Blue Left Header Block ---- */
+#plan-projection-content section.ic-phone-lane.ic-timeline-track {
+  border-inline-start: 0;
+  border: 1px solid var(--puma-accent-border, #8AA9D6);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  background: var(--puma-bg-surface, #FFFFFF);
+}
+
+#plan-projection-content .ic-timeline-track .ic-phone-lane-head {
+  background: var(--puma-lane-header-bg, #1C4286);
+  color: var(--puma-lane-header-ink, #FFFFFF);
+  border-inline-end: 1px solid var(--puma-wada-lyons-blue-deep, #112A58);
+  padding: 14px 12px;
+  gap: 6px;
+}
+
+#plan-projection-content .ic-phone-lane-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #FFFFFF;
+}
+
+#plan-projection-content .ic-lane-phone-glyph {
+  flex: 0 0 auto;
+  color: #FFFFFF;
+}
+
+#plan-projection-content .ic-phone-lane-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #1C4286;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+#plan-projection-content .ic-phone-lane-head h3 {
+  color: #FFFFFF;
+  font-weight: 700;
+}
+
+#plan-projection-content .ic-phone-lane-head .ic-phone-lane-saved-status {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+#plan-projection-content .ic-phone-lane-head .ic-lane-add,
+#plan-projection-content .ic-phone-lane-head .ic-tl-track-ctrl {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #FFFFFF;
+}
+
+#plan-projection-content .ic-phone-lane-head .ic-lane-add:hover,
+#plan-projection-content .ic-phone-lane-head .ic-tl-track-ctrl:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #FFFFFF;
+}
+
+#plan-projection-content .ic-phone-lane-head .ic-lane-add[aria-pressed="true"] {
+  background: var(--puma-wada-golden-yellow, #F3A257);
+  border-color: var(--puma-wada-golden-yellow, #F3A257);
+  color: #14243B;
+}
+
+/* ---- 4. Orthogonal Deep Lyons Blue Connectors & Circular Port Rings ---- */
+#edge-layer .ic-edge-path {
+  stroke: var(--puma-accent, #1C4286);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#edge-layer .ic-edge-path:hover,
+#edge-layer .ic-edge-path.ic-edge-selected {
+  stroke: var(--puma-primary-hover, #153369);
+  stroke-width: 2.4;
+}
+
+#app[data-theme="dark"] #edge-layer .ic-edge-path:hover,
+#app[data-theme="dark"] #edge-layer .ic-edge-path.ic-edge-selected {
+  stroke: var(--puma-wada-golden-yellow, #F3A257);
+}
+
+#edge-layer .ic-edge-path.ic-edge-exec-pass {
+  stroke: var(--puma-good, #1F7A4C);
+  stroke-width: 2.1;
+}
+
+#edge-layer .ic-edge-path.ic-edge-exec-fail {
+  stroke: var(--puma-bad-graphic, #DD4027);
+  stroke-width: 2.1;
+  stroke-dasharray: 5 4;
+}
+
+#edge-layer .ic-edge-path.ic-edge-exec-warn {
+  stroke: var(--puma-wada-golden-border, #DF9A4E);
+  stroke-width: 2;
+}
+
+#edge-layer .ic-edge-path.ic-edge-exec-run {
+  stroke: var(--puma-accent, #1C4286);
+  stroke-width: 2.3;
+  stroke-dasharray: 6 4;
+}
+
+#edge-layer .ic-edge-path.ic-edge-exec-dim {
+  stroke: var(--puma-border-strong, #B8C7DC);
+  stroke-width: 1.5;
+  opacity: 0.65;
+}
+
+#edge-layer .ic-edge-wire {
+  stroke: var(--puma-accent, #1C4286);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 3;
+}
+
+#node-layer .ic-port {
+  width: 10px;
+  height: 10px;
+  background: var(--puma-bg-surface, #FFFFFF);
+  border: 1.75px solid var(--puma-accent, #1C4286);
+}
+
+#node-layer .ic-node.has-port-in .ic-port-in,
+#node-layer .ic-node.has-port-out .ic-port-out {
+  opacity: 1;
+}
+
+#node-layer .ic-port:hover {
+  background: var(--puma-primary, #1C4286);
+  border-color: var(--puma-primary, #1C4286);
+}
+
+/* ---- 5. Wada 179 Step Nodes, Selected Beacon, Error Triangle & Semantic Zoom ---- */
+#node-layer .ic-node {
+  background-color: var(--puma-bg-surface, #FFFFFF);
+  background-image: none;
+  border: 1px solid var(--puma-accent-border, #8AA9D6);
+  border-radius: 8px;
+  padding: 9px 12px;
+  box-shadow: none;
+  color: var(--puma-text-primary, #14243B);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+#node-layer .ic-node:hover {
+  border-color: var(--puma-border-active, #1C4286);
+  box-shadow: var(--puma-shadow-sm, 0 1px 2px rgba(20, 36, 59, 0.05));
+}
+
+#node-layer .ic-node.ic-node-pass-tint {
+  background-color: #F1F9F4;
+  border-color: var(--puma-good-border, #9AD1B3);
+}
+
+#app[data-theme="dark"] #node-layer .ic-node.ic-node-pass-tint {
+  background-color: #13261E;
+  border-color: var(--puma-good-border, #2F7D57);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #node-layer .ic-node.ic-node-pass-tint {
+    background-color: #13261E;
+    border-color: var(--puma-good-border, #2F7D57);
+  }
+}
+
+#node-layer .ic-node.ic-node-has-error {
+  border-color: var(--puma-bad-graphic, #DD4027);
+}
+
+#node-layer .ic-node.ic-selected {
+  background-color: var(--puma-bg-selected, #FEF4E2);
+  border: 2px solid var(--puma-border-active, #1C4286);
+  box-shadow: inset 4px 0 0 var(--puma-wada-golden-yellow, #F3A257);
+  outline: none;
+}
+
+#node-layer .ic-node.ic-selected:focus-visible {
+  outline: 2px solid var(--puma-focus-ring, #1C4286);
+  outline-offset: 2px;
+}
+
+#node-layer .ic-node-fail-badge {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--puma-bad-graphic, #DD4027);
+  color: #FFFFFF;
+  border: 1.5px solid var(--puma-bg-surface, #FFFFFF);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+  pointer-events: none;
+}
+
+#node-layer .ic-node-head {
+  gap: 7px;
+}
+
+#node-layer .ic-node-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--puma-text-primary, #14243B);
+}
+
+#node-layer .ic-node.ic-node-compact {
+  min-width: 140px;
+  max-width: 252px;
+  padding: 7px 11px;
+}
+
+#node-layer .ic-node.ic-node-compact .ic-node-meta,
+#node-layer .ic-node.ic-node-compact .ic-node-summary,
+#node-layer .ic-node.ic-node-compact .ic-node-tech-meta {
+  display: none;
+}
+
+#node-layer .ic-node.ic-node-compact .ic-node-title {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#node-layer .ic-node-tech-meta.puma-mono {
+  font-family: var(--puma-font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
+  font-size: 10.5px;
+  color: var(--puma-text-secondary, #42546D);
+  border-top: 1px dashed var(--puma-border, #D4DFEE);
+  margin-top: 6px;
+  padding-top: 5px;
+}
+
+#node-layer .ic-node-tech-meta.puma-mono code {
+  font-family: inherit;
+  font-variant-ligatures: none;
+  background: var(--puma-bg-subtle, #ECF2F9);
+  color: var(--puma-text-primary, #14243B);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+/* ---- 6. Floating Bottom-Right Minimap ---- */
+#canvas-viewport.ic-projecting #canvas-minimap {
+  display: none;
+}
+
+#canvas-minimap.ic-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: var(--ic-z-floating, 22);
+  width: 192px;
+  background: var(--puma-bg-surface, #FFFFFF);
+  border: 1px solid var(--puma-border-strong, #B8C7DC);
+  border-radius: 10px;
+  box-shadow: var(--puma-shadow-md, 0 6px 18px rgba(20, 36, 59, 0.10));
+  padding: 6px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  user-select: none;
+}
+
+#canvas-minimap[hidden] {
+  display: none;
+}
+
+.ic-minimap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ic-minimap-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--puma-text-primary, #14243B);
+  letter-spacing: -0.01em;
+}
+
+.ic-minimap-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ic-minimap-fit,
+.ic-minimap-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--puma-text-secondary, #42546D);
+  cursor: pointer;
+}
+
+.ic-minimap-toggle {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ic-minimap-fit:hover,
+.ic-minimap-toggle:hover {
+  background: var(--puma-bg-hover, #E4EDF7);
+  border-color: var(--puma-border, #D4DFEE);
+  color: var(--puma-text-primary, #14243B);
+}
+
+.ic-minimap-fit:focus-visible,
+.ic-minimap-toggle:focus-visible {
+  outline: 2px solid var(--puma-focus-ring, #1C4286);
+  outline-offset: 1px;
+}
+
+#canvas-minimap.ic-minimap.is-collapsed {
+  width: auto;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  gap: 0;
+}
+
+#canvas-minimap.ic-minimap.is-collapsed .ic-minimap-svg,
+#canvas-minimap.ic-minimap.is-collapsed .ic-minimap-fit {
+  display: none;
+}
+
+.ic-minimap-svg {
+  display: block;
+  width: 100%;
+  height: 82px;
+  border-radius: 6px;
+  background: var(--puma-bg-canvas, #F5F8FC);
+  border: 1px solid var(--puma-border, #D4DFEE);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.ic-mm-lane {
+  fill: var(--puma-bg-surface, #FFFFFF);
+  stroke: var(--puma-accent-border, #8AA9D6);
+  stroke-width: 0.9;
+}
+
+.ic-mm-lane-head {
+  fill: var(--puma-lane-header-bg, #1C4286);
+}
+
+.ic-mm-lane-letter {
+  fill: #FFFFFF;
+  font: 700 8px/1 var(--puma-font-sans);
+}
+
+.ic-mm-edge {
+  fill: none;
+  stroke: var(--puma-accent, #1C4286);
+  stroke-width: 1;
+}
+
+.ic-mm-node {
+  fill: var(--puma-bg-surface, #FFFFFF);
+  stroke: var(--puma-accent-border, #8AA9D6);
+  stroke-width: 0.9;
+}
+
+.ic-mm-node.is-passed {
+  fill: var(--puma-good-pill-bg, #E6F4EC);
+  stroke: var(--puma-good-border, #9AD1B3);
+}
+
+.ic-mm-node.is-failed {
+  fill: var(--puma-bad-pill-bg, #FDECE9);
+  stroke: var(--puma-bad-graphic, #DD4027);
+  stroke-width: 1.2;
+}
+
+.ic-mm-node.is-selected {
+  fill: var(--puma-bg-selected-strong, #FDECC8);
+  stroke: var(--puma-wada-golden-yellow, #F3A257);
+  stroke-width: 1.4;
+}
+
+.ic-mm-viewport {
+  fill: color-mix(in srgb, var(--puma-primary, #1C4286) 8%, transparent);
+  stroke: var(--puma-accent, #1C4286);
+  stroke-width: 1;
+  stroke-dasharray: 2.5 1.5;
+  pointer-events: none;
+}
+
+/* ---- 7. Bottom Board Tools (#board-tools) & Density Switch ---- */
+#board-tools.ic-board-tools {
+  background: var(--puma-bg-surface, #FFFFFF);
+  border-top: 1px solid var(--puma-border, #D4DFEE);
+}
+
+#app[data-plan-view="stack"] #board-tools :is(#density-control, #zoom-out-btn, #zoom-reset-btn, #zoom-in-btn, #fit-btn, #arrange-btn),
+#board-tools[data-plan-view="stack"] :is(#density-control, #zoom-out-btn, #zoom-reset-btn, #zoom-in-btn, #fit-btn, #arrange-btn),
+#app.ic-plan-view-stack #canvas-minimap,
+#app[data-plan-view="stack"] #canvas-minimap {
+  display: none !important;
+}
+
+#board-tools #density-control.ic-seg-group {
+  background: var(--puma-bg-subtle, #ECF2F9);
+  border: 1px solid var(--puma-border, #D4DFEE);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+#board-tools #density-control .ic-seg-btn {
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--puma-text-secondary, #42546D);
+  border: 1px solid transparent;
+}
+
+#board-tools #density-control .ic-seg-btn.ic-seg-active,
+#board-tools #density-control .ic-seg-btn[aria-pressed="true"] {
+  background: var(--puma-bg-surface, #FFFFFF);
+  border-color: var(--puma-border-strong, #B8C7DC);
+  color: var(--puma-text-primary, #14243B);
+  font-weight: 700;
+  box-shadow: none;
+}
+
+/* ---- 8. Right Step Properties Inspector (#node-card) ---- */
+#node-card.ic-node-card {
+  background: var(--puma-bg-surface, #FFFFFF);
+  color: var(--puma-text-primary, #14243B);
+  border-left: 1px solid var(--puma-border, #D4DFEE);
+}
+
+#node-card .ic-sc-step-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--puma-text-secondary, #42546D);
+}
+
+#node-card .ic-sc-last-run-section {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--puma-border, #D4DFEE);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#node-card .ic-sc-last-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#node-card .ic-sc-last-run-lbl {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--puma-text-secondary, #42546D);
+}
+
+#node-card .ic-sc-journal-cta {
+  width: 100%;
+  min-height: 36px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--puma-primary, #1C4286);
+  border-color: var(--puma-primary, #1C4286);
+  color: var(--puma-accent-ink, #FFFFFF);
+}
+
+#node-card .ic-sc-journal-cta:hover:not(:disabled) {
+  background: var(--puma-primary-hover, #153369);
+  border-color: var(--puma-primary-hover, #153369);
+}
+
+.ic-unavail-confirm-dialog {
+  width: min(440px, calc(100vw - 32px));
 }

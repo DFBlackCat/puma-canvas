@@ -515,7 +515,27 @@ export function bindToolbarInteractions({
       } catch (err) { toast(err.message, true); }
     });
   });
-  $("#zoom-reset-btn").addEventListener("click", () => { state.zoom = 1; state.panX = 0; state.panY = 0; renderCanvas(); });
+  $("#zoom-reset-btn").addEventListener("click", () => {
+    state.zoom = 1;
+    let minX = Infinity;
+    let minY = Infinity;
+    const laneEls = $("#group-layer")?.querySelectorAll(".ic-canvas-swimlane") || [];
+    laneEls.forEach((el) => {
+      const lx = parseFloat(el.style.left);
+      const ly = parseFloat(el.style.top);
+      if (Number.isFinite(lx)) minX = Math.min(minX, lx);
+      if (Number.isFinite(ly)) minY = Math.min(minY, ly);
+    });
+    if (!Number.isFinite(minX)) {
+      for (const n of state.scenario.nodes || []) {
+        if (Number.isFinite(n.x)) minX = Math.min(minX, n.x - 156);
+        if (Number.isFinite(n.y)) minY = Math.min(minY, n.y);
+      }
+    }
+    state.panX = Number.isFinite(minX) && minX < 36 ? Math.round(36 - minX) : 0;
+    state.panY = Number.isFinite(minY) && minY < 36 ? Math.round(36 - minY) : 0;
+    renderCanvas();
+  });
   $("#density-control")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-density]");
     if (!btn) return;

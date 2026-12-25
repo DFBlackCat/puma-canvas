@@ -659,6 +659,18 @@ export function bindNodeEditorInteractions({
       requestCloseNodeCard(null, { restoreFocus: true });
       return;
     }
+    const openJournalBtn = e.target.closest("[data-open-step-journal]");
+    if (openJournalBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const stepId = openJournalBtn.dataset.openStepJournal || form.dataset.nodeId || "";
+      const runId = openJournalBtn.dataset.journalRunId || "";
+      const nodeRunId = openJournalBtn.dataset.journalNodeRunId || "";
+      window.dispatchEvent(new CustomEvent("puma:open-step-in-journal", {
+        detail: { runId, stepId, nodeRunId, focusTab: "evidence" },
+      }));
+      return;
+    }
     if (e.target.id === "sc-add-ovr-btn") {
       openOverridePicker(e.target);
       return;

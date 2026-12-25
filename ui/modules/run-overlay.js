@@ -105,7 +105,19 @@ export function syncLongRunFloat(card, { nodeId, promptKey, elapsedText, isCriti
   return nextEl || null;
 }
 
+let _journalJumpHandler = null;
+
 export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility, onOpenStepInJournal = null }) {
+  if (typeof window !== "undefined" && typeof onOpenStepInJournal === "function") {
+    if (_journalJumpHandler) {
+      window.removeEventListener("puma:open-step-in-journal", _journalJumpHandler);
+    }
+    _journalJumpHandler = (ev) => {
+      const detail = ev?.detail || {};
+      onOpenStepInJournal(detail);
+    };
+    window.addEventListener("puma:open-step-in-journal", _journalJumpHandler);
+  }
   let overlayElapsedTimer = null;
   let lastTrackedRunId = "";
   const flaggedLongRunningKeys = new Set();

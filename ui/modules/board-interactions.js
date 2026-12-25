@@ -872,8 +872,8 @@ export function bindBoardInteractions({
 
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen]")) return;
-    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) {
+    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen], .ic-minimap")) return;
+    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection, .ic-minimap")) {
       return;
     }
     closeContextMenu();
@@ -1182,7 +1182,7 @@ export function bindBoardInteractions({
       e.stopPropagation();
       return;
     }
-    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, [data-inspect-exec-node], .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection")) return;
+    if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, [data-inspect-exec-node], .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection, .ic-minimap")) return;
     const lrLog = e.target.closest("[data-long-run-log]");
     if (lrLog) {
       e.stopPropagation();
@@ -1377,7 +1377,7 @@ export function bindBoardInteractions({
   // Wheel Zoom
   vp.addEventListener("wheel", (e) => {
     closeContextMenu();
-    if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover, .ic-plan-projection")) return;
+    if (e.target.closest(".ic-node-card, .ic-var-pop, .ic-popover, .ic-exec-popover, .ic-plan-projection, .ic-minimap")) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
     const nextZoom = Math.min(2.0, Math.max(0.1, state.zoom * factor));
