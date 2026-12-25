@@ -148,7 +148,8 @@ Detailed guide: [PUMA Journal](docs/journal.md).
 
 ### Usability, accessibility, audio, and offline help
 
-- **Unified appearance and Quick Jump:** Light, Dark, and Auto theme preference (`puma.appearance.v1`) synced across **Home**, **Library**, **Build**, and **Journal** (see [Known limitations](KNOWN_LIMITATIONS.md) for Device Manager live-sync note), global **Ctrl**+**K** palette, suite switcher featuring five original pixel-art workspace marks, keyboard shortcuts across Build/Journal/Settings, 23 original `EUPL-1.2` app icons + three device SVGs, 24 `CC0-1.0` Soft UI audio cues (`ui/uisfx-soft.js`), and the built-in offline `/help.html` reference.
+- **Sanzo Wada Combination No. 179 & Dark Lab:** Styled with the **Sanzo Wada Combination No. 179** light palette (Mist Blue `#F5F8FC`, Paper White `#FFFFFF`, Deep Lyons Blue `#1C4286`, Golden Yellow `#F3A257`, Red Orange `#DD4027`) plus a calibrated **Dark Lab** companion theme. Light, Dark, and Auto preferences (`puma.appearance.v1`) stay live-synchronised across all five workspaces — **Home**, **Library**, **Build**, **Journal**, and **Device Manager** (`ensureThemeObserver` in `ui/modules/farm-workspace.js`).
+- **Unified shortcuts and safe confirmations:** Global **Ctrl**+**K** Command Palette (including switching across all five workspaces, devices, scenarios, and active runs), **`?`** Keyboard shortcuts dialog, **`/`** search focus (Journal search / Actions catalogue), overwrite collision confirmation dialog with a red **Cancel** button (`confirmOverwriteCollision`), suite switcher featuring five original pixel-art workspace marks, 23 original `EUPL-1.2` app icons + three device SVGs, 24 `CC0-1.0` Soft UI audio cues (`ui/uisfx-soft.js`), and the built-in offline `/help.html` reference.
 
 <p align="center">
   <img src="docs/media/11_suite_switcher_logos.png" alt="PUMA Suite switcher popover displaying original pixel-art marks for Home, Library, Canvas, Journal, and Device Manager" width="900" />
@@ -188,7 +189,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 | `whatsapp_business` Android execution (`33` actions) | Not implemented (`legacy_appium` excluded) |
 | Physical iOS execution (`10` apps, `102` actions) | Not implemented on Windows (requires macOS, Xcode, and WebDriverAgent) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
-| Verification baseline | 438 Python unit tests (40 `tests/test_*.py` files, incl. doc integrity), 65 UI JS syntax checks |
+| Verification baseline | 458 Python unit tests (43 `tests/test_*.py` files, incl. doc integrity; standalone detached mode with `PUMA_RESEARCH_ROOT=""`), 65 UI JS syntax checks (64 authored UI modules + 1 vendored `leaflet.js`) |
 
 ## Quick start on Windows x64
 
@@ -236,7 +237,7 @@ Key boundaries in `0.8.0-beta.7` (full list in [Known limitations](KNOWN_LIMITAT
 - On-device file chaining depends on producer receipts absent from NFI PUMA `7.1.0` camera actions; workstation test images stay local.
 - Only the `location` contextual picker is implemented; `Loop`, `Condition`, and `Parallel` palette blocks are absent.
 - `AppendOnlyLedger` has no off-host anchor; `kdl_bridge.py` checks text chains only; `upstream_updates.py` is read-only.
-- Device Manager does not subscribe to live theme-change events until re-rendered; `maps-calculated-route.yaml` shares ID `bp-builtin-maps-route` with `maps-route.yaml` on `7.1.0`.
+- `maps-calculated-route.yaml` shares ID `bp-builtin-maps-route` with `maps-route.yaml` on `7.1.0`.
 
 ## Documentation index
 
@@ -246,6 +247,8 @@ Key boundaries in `0.8.0-beta.7` (full list in [Known limitations](KNOWN_LIMITAT
 | Workspace guides | [Scenario authoring](docs/scenario-authoring.md) · [Execution and recovery](docs/execution-and-recovery.md) · [Device management](docs/device-management.md) · [PUMA Journal](docs/journal.md) · [Library and Datasets & Packs](docs/library.md) · [Blueprint development](docs/blueprint-development.md) |
 | Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
 | Engineering and governance | [Technical architecture](docs/technical-architecture.md) · [Development and contribution](docs/development-and-contribution.md) · [Contributing](CONTRIBUTING.md) · [Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md) · [Full docs index](docs/README.md) |
+
+For OpenVAL architectural reuse and portability contracts across all 10 reusable capability domains, see [docs/openval-portability-contracts.md](docs/openval-portability-contracts.md).
 
 ## Licence and attribution
 

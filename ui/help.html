@@ -793,6 +793,33 @@
       color: var(--heading);
     }
 
+    .swatch-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+
+    .swatch-chip {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      flex: none;
+    }
+
+    .swatch-lyons { background: #1C4286; }
+    .swatch-golden { background: #F3A257; }
+    .swatch-red-orange { background: #DD4027; }
+    .swatch-mist { background: #F5F8FC; }
+    .swatch-paper { background: #FFFFFF; }
+    .swatch-dark-lab { background: #0E1522; }
+    .swatch-dark-surface { background: #152033; }
+    .swatch-good { background: #1F7A4C; }
+    .swatch-violet { background: #5A3685; }
+    .swatch-slate { background: #42546D; }
+
     mark {
       background: var(--mark-bg);
       color: var(--mark-text);
@@ -902,7 +929,7 @@
         <input id="help-search" type="search" placeholder="Search ADB, Appium, Journal…" autocomplete="off">
       </div>
       <div class="search-meta">
-        <span id="search-status" role="status" aria-live="polite">All 9 sections shown</span>
+        <span id="search-status" role="status" aria-live="polite">All 13 sections shown</span>
         <button id="search-clear" class="link-btn" type="button" hidden>Clear</button>
       </div>
 
@@ -919,6 +946,10 @@
           <li><a class="nav-link" href="#journal" data-target="journal">7. Journal &amp; clocks</a></li>
           <li><a class="nav-link" href="#evidence" data-target="evidence">8. Evidence &amp; Export Hub</a></li>
           <li><a class="nav-link" href="#troubleshooting" data-target="troubleshooting">9. Troubleshooting &amp; error lookup</a></li>
+          <li><a class="nav-link" href="#datasets-packs" data-target="datasets-packs">10. Datasets &amp; Packs</a></li>
+          <li><a class="nav-link" href="#device-manager" data-target="device-manager">11. Device Manager &amp; Virtual Phones</a></li>
+          <li><a class="nav-link" href="#appearance-palette" data-target="appearance-palette">12. Shortcuts, themes &amp; colour legend</a></li>
+          <li><a class="nav-link" href="#portability-install" data-target="portability-install">13. Portable Blueprints &amp; Windows install</a></li>
         </ul>
       </nav>
 
@@ -980,7 +1011,7 @@
         <ol class="steps">
           <li>
             <strong>Open Canvas.</strong> Open the local address printed by the Canvas launcher (or select <a href="/">Back to Canvas</a> in the top-right corner).
-            <span class="check-line"><strong>Check:</strong> The top bar shows <em>PUMA Canvas</em>, <em>Phones</em>, <em>Help</em>, and <em>Settings</em>. The bottom bar switches between <em>Home</em>, <em>Library</em>, <em>Build</em>, <em>Journal</em>, and <em>Device Manager</em>.</span>
+            <span class="check-line"><strong>Check:</strong> The top bar shows <em>PUMA Canvas</em>, <em>Phones</em>, <em>Help</em>, <em>?</em> (Keyboard shortcuts), and <em>Settings</em>. The bottom bar switches between <em>Home</em>, <em>Library</em>, <em>Build</em>, <em>Journal</em>, and <em>Device Manager</em>.</span>
           </li>
           <li>
             <strong>Drag an action or built-in blueprint onto the board.</strong> Open the <em>Actions</em> tab to add a single app action, or open the <em>Blueprints</em> tab to drop in a ready-made multi-step sequence.
@@ -996,7 +1027,7 @@
           </li>
           <li>
             <strong>Click <em>Run</em> (or <em>Review run</em>).</strong> Quick Run checks that the phone is online, Appium is reachable, the phone is marked as a test phone, and app versions match.
-            <span class="check-line"><strong>Check:</strong> Once checks pass and you confirm start, progress badges update live on each card. Select <em>Inspect run</em> or <em>Run records</em> to view logs and screenshots.</span>
+            <span class="check-line"><strong>Check:</strong> Once checks pass and you confirm start, progress badges update live on each card. Open the <em>Execution Inspector</em> from the running card or switch to <em>Journal → Sessions</em> to view logs and screenshots.</span>
           </li>
         </ol>
 
@@ -1388,12 +1419,14 @@ appium --address 127.0.0.1 --port 4725</code></pre>
 
         <p>
           <strong>Useful shortcuts:</strong>
+          <span class="kbd">Ctrl</span>+<span class="kbd">K</span> Command Palette ·
+          <span class="kbd">?</span> Shortcuts ·
           <span class="kbd">Ctrl</span>+<span class="kbd">S</span> Save ·
           <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> Undo ·
           <span class="kbd">Ctrl</span>+<span class="kbd">Y</span> Redo ·
           <span class="kbd">Ctrl</span>+<span class="kbd">D</span> Duplicate selected ·
           <span class="kbd">Ctrl</span>+<span class="kbd">G</span> Select group ·
-          <span class="kbd">Enter</span> Edit selected step.
+          <span class="kbd">Enter</span> Open selected step. See <a href="#appearance-palette">Section 12</a> for the full keyboard shortcuts table.
         </p>
       </section>
 
@@ -1534,9 +1567,10 @@ appium --address 127.0.0.1 --port 4725</code></pre>
 
         <h3>Reading and filtering the Journal</h3>
         <ul>
-          <li><strong>Clear columns:</strong> Each row separates <strong>Date &amp; time</strong>, <strong>Phone</strong>, and <strong>App</strong> so you can scan multi-phone runs cleanly.</li>
-          <li><strong>Resizable columns:</strong> Drag the border between column headers to widen or narrow any column to fit your screen.</li>
-          <li><strong>Multi-select filters:</strong> Pick one or more items at the same time in the <strong>Apps</strong> and <strong>Outcome</strong> filters to focus on the exact slice of activity you want to review.</li>
+          <li><strong>Journal → Sessions:</strong> Expand the left <em>Runs &amp; sessions</em> sidebar to browse recording sessions, standalone runs, and phones.</li>
+          <li><strong>Quick Record (<span class="kbd">Shift</span>+<span class="kbd">M</span>):</strong> Toggle the inline Quick Record bar to log manual or retrospective activities, duplicate the previous entry, and capture live ADB screenshots without Appium.</li>
+          <li><strong>Search &amp; <code>WHERE</code> query bar:</strong> Press <span class="kbd">/</span> to focus Journal search, use the <strong>Apps</strong> and <strong>Outcome</strong> multi-select filters, or press <span class="kbd">Ctrl</span>+<span class="kbd">L</span> to toggle structured <code>WHERE</code> filtering.</li>
+          <li><strong>Clear, resizable columns:</strong> Each row separates <strong>Date &amp; time</strong>, <strong>Phone</strong>, and <strong>App</strong> so you can scan multi-phone runs cleanly; drag column borders to resize.</li>
           <li><strong>Save &amp; exit plus smart auto-save:</strong> Canvas saves your edits automatically as you work, and <strong>Save &amp; exit</strong> flushes any pending note before closing the view.</li>
         </ul>
 
@@ -1550,14 +1584,14 @@ appium --address 127.0.0.1 --port 4725</code></pre>
       <!-- SECTION 8: EVIDENCE & EXPORT HUB -->
       <section id="evidence" class="doc-section" data-section="evidence">
         <p class="section-kicker">Section 8</p>
-        <h2>Evidence, Export Hub &amp; run records</h2>
+        <h2>Evidence, Export Hub &amp; Journal records</h2>
         <p>
-          Canvas keeps editable <strong>plans</strong> separate from completed <strong>run records</strong>. Editing or clearing the canvas never deletes past runs or saved screenshots.
+          Canvas keeps editable <strong>plans</strong> separate from completed <strong>Journal records</strong>. Editing or clearing the canvas never deletes past runs or saved screenshots.
         </p>
 
-        <h3>Exporting multiple phones and runs from Export Hub</h3>
+        <h3>Exporting multiple phones and runs from Journal → Export</h3>
         <p>
-          Open <strong>Export Hub</strong> from the Journal to package reports cleanly. You can multi-select <strong>phones</strong> and <strong>runs</strong> to combine everything you need in a single export, choose your formats, and pick a display timezone.
+          Open <strong>Journal → Export</strong> (the Export Hub) to package reports cleanly. You can multi-select <strong>phones</strong> and <strong>runs</strong> to combine everything you need in a single export, choose your formats, and pick a display timezone.
         </p>
         <ul>
           <li><strong>Dual timestamp columns (Excel &amp; CSV):</strong> Spreadsheet exports include separate columns for <strong>Date &amp; time (Journal)</strong> (workstation/Journal display timezone, with UTC preserved in machine-readable exports), <strong>Phone date &amp; time</strong> (shown in the phone’s own timezone), and <strong>Phone timezone / offset</strong> (marked <em>manual</em> when entered by hand, or <em>ADB</em> when read over ADB).</li>
@@ -1565,7 +1599,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
 
         <h3>Where files live on disk</h3>
         <p>
-          By default, Canvas saves its database, run records, and captured files inside its local data directory (<code>local-data</code> inside the Canvas folder, or the custom folder passed with <code>-DataDir</code> / <code>PUMA_WORKBENCH_DATA</code>). You rarely need to browse this folder manually — use <strong>Run records</strong> or <strong>Inspect run</strong> inside Canvas to open or export files cleanly.
+          By default, Canvas saves its database, Journal records, and captured files inside its local data directory (<code>local-data</code> inside the Canvas folder, or the custom folder passed with <code>-DataDir</code> / <code>PUMA_WORKBENCH_DATA</code>). You rarely need to browse this folder manually — use <strong>Journal → Sessions</strong>, <strong>Journal → Export</strong>, or the <strong>Execution Inspector</strong> inside Canvas to open or export files cleanly.
         </p>
 
         <div class="table-wrap">
@@ -1581,27 +1615,27 @@ appium --address 127.0.0.1 --port 4725</code></pre>
               <tr>
                 <td><strong>Screenshots</strong></td>
                 <td>PNG images captured from the phone during step execution (when enabled).</td>
-                <td><em>Inspect run</em> or inside the exported ZIP package.</td>
+                <td><em>Execution Inspector</em>, <em>Journal → Sessions</em>, or inside the exported ZIP package.</td>
               </tr>
               <tr>
                 <td><strong>GTL log</strong> (<code>puma_gtl.log</code> / <code>puma_native_gtl.log</code>)</td>
                 <td>Ground-truth timeline log written by the PUMA runner for the run.</td>
-                <td><em>Inspect run</em> or inside the exported ZIP package.</td>
+                <td><em>Execution Inspector</em>, <em>Journal → Sessions</em>, or inside the exported ZIP package.</td>
               </tr>
               <tr>
                 <td><strong>Execution manifest</strong> (<code>.json</code>) &amp; <code>results.json</code></td>
                 <td>Structured record of plan revision, device details, step outcomes, host timestamps (UTC), and interruption review status.</td>
-                <td><em>Run records → Export evidence</em> or <em>Inspect run → Export</em>.</td>
+                <td><em>Journal → Export</em> or <em>Execution Inspector</em>.</td>
               </tr>
               <tr>
-                <td><strong>Complete evidence package (<code>.zip</code>)</strong></td>
+                <td><strong>Full package (<code>.zip</code>)</strong></td>
                 <td>Offline bundle containing <code>OPEN-FIRST.html</code>, manifest, logs, screenshots, and <code>SHA256SUMS.txt</code> file hashes.</td>
-                <td><em>Run records → Export evidence → Complete evidence package (.zip)</em>. Check any saved ZIP later via <em>Open → Check a saved package…</em>.</td>
+                <td><em>Journal → Export → Full package (.zip)</em>. Verify any saved ZIP offline via <em>Open → Check a saved package…</em> or <code>check_package.py</code> (see <a href="#portability-install">Section 13</a>).</td>
               </tr>
               <tr>
                 <td><strong>Spreadsheets &amp; logs</strong> (<code>CSV</code>, <code>XLSX</code>, <code>JSONL</code>)</td>
                 <td>Flat tabular summaries for analysis or reporting, including dual timestamp columns in Excel and CSV exports.</td>
-                <td><em>Export Hub</em>, <em>Run records → Export evidence</em>, or <em>Record</em> panel.</td>
+                <td><em>Journal → Export</em>, <em>Journal → Sessions</em>, or <em>Quick Record</em> (<span class="kbd">Shift</span>+<span class="kbd">M</span>).</td>
               </tr>
               <tr>
                 <td><strong>Plan exports</strong> (<code>Canvas draft</code>, <code>Portable plan</code>, <code>Python source</code>)</td>
@@ -1615,7 +1649,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         <div class="callout callout-tip">
           <span class="callout-label">TIP</span>
           <p>
-            <strong>Interrupted runs:</strong> If a worker stops mid-run, open <em>Run records → Inspect</em> and read <em>What happened before interruption?</em>. Each step is clearly labelled as <em>Runner returned</em>, <em>Stopped before dispatch</em>, <em>Activity may have happened</em>, or <em>Outcome unknown</em>.
+            <strong>Interrupted runs:</strong> If a worker stops mid-run, open the <em>Execution Inspector</em> (or select the run in <em>Journal → Sessions</em>) and read <em>What happened before interruption?</em>. Each step is clearly labelled as <em>Runner returned</em>, <em>Stopped before dispatch</em>, <em>Activity may have happened</em>, or <em>Outcome unknown</em>.
           </p>
         </div>
       </section>
@@ -1710,6 +1744,288 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         </div>
       </section>
 
+      <!-- SECTION 10: DATASETS & PACKS -->
+      <section id="datasets-packs" class="doc-section" data-section="datasets-packs">
+        <p class="section-kicker">Section 10</p>
+        <h2>Datasets &amp; Packs (Synthetic Studio &amp; User Uploads)</h2>
+        <p>
+          In <strong>Library → Datasets &amp; Packs</strong>, you can generate reproducible offline synthetic test packs or import your own local files, then attach them when launching a scenario. Origin labels stay explicit throughout runs, Journal entries, and exports.
+        </p>
+
+        <div class="grid-2">
+          <div class="card">
+            <h4>Synthetic Studio (Generated)</h4>
+            <p>Generate deterministic offline bundles with no internet connection or handset required. Choose from three presets — <strong>Two-person chat</strong>, <strong>Web &amp; media dataset</strong>, or <strong>Quick smoke dataset</strong> — in <em>Small</em>, <em>Medium</em>, or <em>Large</em> sizes. Bundles include fictional UK/RFC 2606 identifiers, inline HTML previews, copyable seed badges, a <code>synthetic_ground_truth_manifest.json</code>, and downloadable <code>.zip</code> archives.</p>
+          </div>
+          <div class="card">
+            <h4>User-Supplied Dataset Upload</h4>
+            <p>Upload local files (up to <code>20 MB</code> for text and <code>100 MB</code> for media; <code>140 MiB</code> request limit) or import folders covering <code>.csv</code>, <code>.json</code>, <code>.jsonl</code>, <code>.ndjson</code>, <code>.txt</code>, <code>.md</code>, <code>.log</code>, <code>.tsv</code>, <code>.xml</code>, images, audio, video, and PDF. Uploaded items are clearly badged <strong>User-supplied</strong> and are never relabelled as generated.</p>
+          </div>
+        </div>
+
+        <h3>Attach a dataset to a scenario</h3>
+        <ol class="steps">
+          <li>
+            <strong>Open Library → Datasets &amp; Packs</strong> to generate a pack or upload your files.
+            <span class="check-line"><strong>Check:</strong> The pack appears on the shelf with its <em>Generated</em> or <em>User-supplied</em> origin pill and item counts.</span>
+          </li>
+          <li>
+            <strong>Launch a scenario from Library</strong> and select the pack inside the launch modal.
+            <span class="check-line"><strong>Check:</strong> Synthetic provenance travels with the run into Journal and exported packages.</span>
+          </li>
+        </ol>
+      </section>
+
+      <!-- SECTION 11: DEVICE MANAGER & VIRTUAL PHONES -->
+      <section id="device-manager" class="doc-section" data-section="device-manager">
+        <p class="section-kicker">Section 11</p>
+        <h2>Device Manager &amp; Virtual Phones</h2>
+        <p>
+          <strong>Device Manager</strong> organises device records, live readiness, and Android Virtual Devices (AVDs) across three top-level surfaces:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Surface</th>
+                <th>What you can manage</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Device prep &amp; Info</strong></td>
+                <td>Persistent device biographies (hardware/OS metadata, installed app versions, accounts, contacts, personas, configuration snapshots, clock offsets) and operational states: <strong>Available</strong>, <strong>Quarantined</strong>, or <strong>Maintenance</strong> (held devices are blocked from scheduling and launch).</td>
+              </tr>
+              <tr>
+                <td><strong>Live operations</strong></td>
+                <td>Three sub-views: <strong>Active devices &amp; screen</strong>, <strong>Appium &amp; connections</strong> (local loopback ports and leases), and <strong>Hosts &amp; nodes</strong>.</td>
+              </tr>
+              <tr>
+                <td><strong>Virtual phones</strong></td>
+                <td>SDK tooling status, disposable AVD lifecycle (list, create, start, stop, restore checkpoints), and Windows host RAM headroom checks before booting emulators.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Reset Readiness (before starting a fresh generation)</h3>
+        <p>
+          Choosing <strong>Start fresh generation…</strong> runs live <strong>Reset Readiness</strong> checks before advancing a device epoch. Readiness blocks if an active lease or scenario run is still open, and highlights recorded accounts as Factory Reset Protection (FRP) reminders.
+        </p>
+
+        <div class="callout callout-caution">
+          <span class="callout-label">FAIL-CLOSED HOST AVD PROTECTION</span>
+          <p>
+            <strong>Host AVDs are strictly protected.</strong> Disposable virtual phone operations (including synthetic provisioning and resets) run exclusively against isolated AVDs inside the configured AVD home. Protected host AVDs such as <code>Medium_Phone_API_35</code> cannot be modified, started, provisioned, or deleted by Device Manager.
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 12: SHORTCUTS, THEMES & COLOUR LEGEND -->
+      <section id="appearance-palette" class="doc-section" data-section="appearance-palette">
+        <p class="section-kicker">Section 12</p>
+        <h2>Keyboard shortcuts, themes &amp; colour legend</h2>
+        <p>
+          Use global and workspace shortcuts to jump across all five workspaces, search quickly, and drive Journal review without leaving the keyboard.
+        </p>
+
+        <h3>Keyboard shortcuts reference</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Shortcut</th>
+                <th>Scope</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="kbd">Ctrl</span>+<span class="kbd">K</span></td>
+                <td>Global (all 5 workspaces)</td>
+                <td>Open the Command Palette (switch between Home, Library, Device Manager, Build, and Journal; jump to devices, scenarios, or active runs).</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">?</span></td>
+                <td>Global</td>
+                <td>Open the Keyboard shortcuts &amp; commands dialog.</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">/</span></td>
+                <td>Journal / Build</td>
+                <td>Focus Journal search bar (in Journal) or Actions catalogue search (in Build).</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Ctrl</span>+<span class="kbd">L</span></td>
+                <td>Journal</td>
+                <td>Toggle the structured <code>WHERE</code> query bar.</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Ctrl</span>+<span class="kbd">S</span></td>
+                <td>Build</td>
+                <td>Save the current scenario draft (an amber dot warns when unsaved edits exist).</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Shift</span>+<span class="kbd">M</span></td>
+                <td>Journal</td>
+                <td>Toggle the Quick Record bar for logging manual activity.</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Escape</span></td>
+                <td>Global</td>
+                <td>Close the active dialog, popover, menu, Quick Record bar, or panel.</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Enter</span></td>
+                <td>Build / Journal</td>
+                <td>Open the selected step in Build (or inspect the selected entry in Journal).</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Ctrl</span>+<span class="kbd">Z</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Y</span></td>
+                <td>Build</td>
+                <td>Undo / Redo canvas edits.</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">Ctrl</span>+<span class="kbd">D</span> / <span class="kbd">Ctrl</span>+<span class="kbd">G</span></td>
+                <td>Build</td>
+                <td>Duplicate selected step / Group selected steps (Select group).</td>
+              </tr>
+              <tr>
+                <td><span class="kbd">j</span> / <span class="kbd">k</span> · <span class="kbd">Space</span> · <span class="kbd">\</span></td>
+                <td>Journal</td>
+                <td>Move to next / previous row · Toggle row selection · Toggle Entry Inspector pane.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Sanzo Wada Combination No. 179 &amp; Dark Lab theme</h3>
+        <p>
+          PUMA Canvas uses the <strong>Sanzo Wada Combination No. 179</strong> light palette alongside a calibrated <strong>Dark Lab</strong> companion theme. Switch between <em>Light</em>, <em>Dark</em>, and <em>Auto</em> in appearance settings — changes persist under <code>puma.appearance.v1</code> and synchronise live across <strong>Home</strong>, <strong>Library</strong>, <strong>Build</strong>, <strong>Journal</strong>, and <strong>Device Manager</strong>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Colour token</th>
+                <th>Light (Wada 179)</th>
+                <th>Dark Lab</th>
+                <th>Meaning across workspaces</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-lyons" aria-hidden="true"></span><strong>Deep Lyons Blue</strong></span></td>
+                <td><code>#1C4286</code></td>
+                <td><code>#8BB8F8</code> (accent) / <code>#122B59</code> (nav)</td>
+                <td>Primary navigation, active headers, primary actions, running / unreviewed state.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-golden" aria-hidden="true"></span><strong>Golden Yellow</strong></span></td>
+                <td><code>#F3A257</code></td>
+                <td><code>#F3A257</code></td>
+                <td>Active tab indicator, timeline playhead, selected rows/cards, warning / partial / synthetic attention.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-red-orange" aria-hidden="true"></span><strong>Red Orange</strong></span></td>
+                <td><code>#DD4027</code></td>
+                <td><code>#EB5A42</code></td>
+                <td>Failures, discrepancies, Stop controls, and destructive/overwrite <strong>Cancel</strong> confirmation actions.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-mist" aria-hidden="true"></span><strong>Mist Blue &amp; Paper White</strong></span></td>
+                <td><code>#F5F8FC</code> / <code>#FFFFFF</code></td>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-dark-lab" aria-hidden="true"></span><code>#0E1522</code> / <span class="swatch-chip swatch-dark-surface" aria-hidden="true"></span><code>#152033</code></span></td>
+                <td>Calm base canvas background and crisp panel/card surfaces.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-good" aria-hidden="true"></span><strong>Restrained Green</strong></span></td>
+                <td><code>#1F7A4C</code></td>
+                <td><code>#6EE0A8</code></td>
+                <td>Verified pass, confirmed outcomes, and connected/available devices.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-violet" aria-hidden="true"></span><strong>Muted Violet</strong></span></td>
+                <td><code>#5A3685</code></td>
+                <td><code>#C3B0DC</code></td>
+                <td>Manual activities, amended entries, and <strong>User-supplied</strong> dataset provenance.</td>
+              </tr>
+              <tr>
+                <td><span class="swatch-row"><span class="swatch-chip swatch-slate" aria-hidden="true"></span><strong>Slate</strong></span></td>
+                <td><code>#42546D</code></td>
+                <td><code>#B7C6DC</code></td>
+                <td>Neutral metadata, skipped / not-attempted steps, and inactive states.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 13: PORTABLE BLUEPRINTS & WINDOWS INSTALL -->
+      <section id="portability-install" class="doc-section" data-section="portability-install">
+        <p class="section-kicker">Section 13</p>
+        <h2>Portable Blueprints, offline verification &amp; Windows installation</h2>
+
+        <h3>Portable Blueprints (<code>PUMABP1:</code>)</h3>
+        <p>
+          Share reusable workflows between benches as JSON files or compact <code>PUMABP1:</code> text strings. Portable blueprints preserve step logic, parameters, and version metadata without exposing local hardware serial numbers. Import them from the <strong>Blueprints</strong> panel or <strong>Library</strong>.
+        </p>
+
+        <h3>Offline package verification (<code>check_package.py</code>)</h3>
+        <p>
+          Verify an exported <code>.zip</code> package independently using only Python’s standard library. The checker never extracts, executes, or follows contents inside the archive:
+        </p>
+        <div class="code-block">
+          <pre><code>python check_package.py path\to\exported-package.zip</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+        <ul>
+          <li><strong>Exit <code>0</code>:</strong> Required files (<code>manifest.json</code>, <code>activities.jsonl</code>, <code>activities.csv</code>, <code>execution-report.xlsx</code>, <code>OPEN-FIRST.html</code>, <code>SHA256SUMS.txt</code>) agree and hashes match.</li>
+          <li><strong>Exit <code>2</code>:</strong> Hash, structural, or manifest conflicts detected.</li>
+          <li><strong>Exit <code>3</code>:</strong> Material gaps found inside the archive.</li>
+        </ul>
+
+        <h3>Native Windows installation &amp; launch scripts</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Script</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>Install-PUMA-Canvas-Native.ps1</code></td>
+                <td>Provisions an isolated Python 3.12 runtime and pinned NFI PUMA <code>7.1.0</code> checkout (<code>-Online -Destination &lt;dir&gt;</code>, or offline archive with <code>-CanvasArchive</code> and <code>-CanvasArchiveSha256</code>; supports <code>-ReviewOnly</code>).</td>
+              </tr>
+              <tr>
+                <td><code>Review-PUMA-Canvas-Install.ps1</code></td>
+                <td>Verifies an installation receipt (<code>install-evidence.json</code>), pinned PUMA revision/tree, and launcher integrity (<code>-Installation &lt;dir&gt; -Mode Demo|Normal</code>; optional <code>-ExpectedReceiptSha256</code>).</td>
+              </tr>
+              <tr>
+                <td><code>Start-PUMA-Canvas.ps1</code></td>
+                <td>Starts Normal mode on <code>http://127.0.0.1:8642/</code> using <code>native-data</code> (pass <code>-Port 0</code> for a free port, <code>-DataDir &lt;dir&gt;</code> for a custom profile, or <code>-NoBrowser</code>).</td>
+              </tr>
+              <tr>
+                <td><code>Start-PUMA-Canvas-Demo.ps1</code></td>
+                <td>Starts isolated Demo mode on <code>http://127.0.0.1:8643/</code> using <code>demo-data</code> with physical device execution disabled (pass <code>-Port 0</code>, <code>-DataDir &lt;dir&gt;</code>, or <code>-NoBrowser</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="code-block">
+          <pre><code>$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-beta.7'
+.\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
+.\Review-PUMA-Canvas-Install.ps1 -Installation $dest -Mode Demo
+powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
+powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas-Demo.ps1" -Port 0</code></pre>
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+        </div>
+      </section>
+
       <footer class="guide-footer">
         PUMA Canvas Offline Help Guide · Built with inline HTML, CSS, and JavaScript (no external network requests).
       </footer>
@@ -1740,7 +2056,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
       try {
         var savedTheme = window.localStorage.getItem(THEME_KEY);
         if (savedTheme !== "dark" && savedTheme !== "light") {
-          var appAppearance = window.localStorage.getItem("puma_canvas_appearance") || window.localStorage.getItem("puma-appearance") || "";
+          var appAppearance = window.localStorage.getItem("puma.appearance.v1") || window.localStorage.getItem("puma_canvas_appearance") || window.localStorage.getItem("puma-appearance") || "";
           if (appAppearance === "dark" || appAppearance === "light") savedTheme = appAppearance;
         }
         if (savedTheme === "dark" || savedTheme === "light") {
