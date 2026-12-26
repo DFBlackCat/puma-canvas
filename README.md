@@ -41,12 +41,12 @@ PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture 
 
 ### Visual scenario authoring and infinite Canvas
 
-- **Three linked planning views:** Author one topological stage plan across **Canvas** (infinite pan-and-zoom node graph with marquee select, selection groups, **Arrange**, **Undo/Redo**, **Compact** / **Detailed** / **Technical** card density, and **Smart snap on click**), **Step stack** (vertical stage-grouped view with `After S# · Phone` links), and **Phone lanes** (`Phone × Stage` timeline with sticky stage ruler, SVG cross-track connectors, drag-to-retime, ripple delete, track **Lock** and **Mute**, `+ Next on [Phone]` chaining, scroll preservation, and 18-stage blueprint expansion).
-- **Editing and draft protection:** Supports in-app **Ctrl**+**C** / **Ctrl**+**V** cloning (preserving internal edges), **Ctrl**+**D** duplication, crash-safe `localStorage` draft recovery (`puma_canvas_unsaved_draft_v1`), dirty indicators (`Save` dot and tab prefix), **Ctrl**+**S** interception, and Save / Discard / Cancel prompts.
-- **Unrecognised-parameter preservation:** Retains unknown action, session, blueprint, and nested step parameters inside **Unavailable parameters** with original JSON types and confirmation-gated removal.
-- **Edge conditions:** Cycle-checked directional connectors support `always` (**Always**), `on_success` (**If returned**), and `on_failure` (**If failed**). Dedicated `Loop`, `Condition`, and `Parallel` palette blocks are not implemented; use per-action **Repeat**, scenario **Repeat ×N**, parallel **Phone lanes**, and directional edges.
-- **Contextual pickers and file chains:** Includes a **location** picker powered by vendored Leaflet `1.9.4` with offline canvas grid fallback (other picker types are not implemented), optional workstation-local 48×48 reference PNG preparation (`prepared_file_chain.py`), and fail-closed on-device file-chain receipt verification (`device_file_chain.py`) where producers supply live ADB size and SHA-256 receipts.
-- **Plan export and import:** Export **Canvas draft (`.json`)**, role-based authority-stripped **Portable plan (`.json`)**, or **Python source (`.py`)** for inspection (Canvas does not execute `.py` exports).
+- **Three linked planning views:** Build one scenario across **Canvas** (pan-and-zoom graph with **Arrange**, **Undo/Redo**, card density, and **Smart snap on click**), **Step stack** (stage-grouped list), and **Phone lanes** (`Phone × Stage` timeline with cross-track connectors, drag-to-retime, ripple delete, track **Lock** and **Mute**, and blueprint expansion). Select a phone lane header in **Canvas** to jump straight to that phone in **Device Manager**.
+- **Editing and draft protection:** Use **Ctrl**+**C** / **Ctrl**+**V** to clone steps and edges, **Ctrl**+**D** to duplicate, and **Ctrl**+**S** to save. Drafts auto-save locally (`puma_canvas_unsaved_draft_v1`), dirty indicators flag unsaved changes, and prompts let you save, discard, or cancel.
+- **Unknown-parameter preservation:** Unrecognised action, session, blueprint, and step parameters stay under **Unavailable parameters** with their original JSON types until you confirm removal.
+- **Edge conditions:** Directional connectors support `always` (**Always**), `on_success` (**If returned**), and `on_failure` (**If failed**). Dedicated `Loop`, `Condition`, and `Parallel` blocks are not included. Use per-action **Repeat**, scenario **Repeat ×N**, parallel **Phone lanes**, and directional edges instead.
+- **Contextual pickers and file chains:** Includes a **location** picker (vendored Leaflet `1.9.4` with offline grid fallback), local 48×48 reference PNG preparation (`prepared_file_chain.py`), and fail-closed on-device file-chain receipt checks (`device_file_chain.py`).
+- **Plan export and import:** Export **Canvas draft (`.json`)**, authority-stripped **Portable plan (`.json`)**, or inspection-only **Python source (`.py`)**. Canvas does not run exported `.py` files.
 
 <p align="center">
   <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build workspace showing a five-step multi-phone graph with updated application icons across nodes and sidebar" width="900" />
@@ -92,9 +92,9 @@ Detailed guide: [Device management](docs/device-management.md).
 
 ### Ground truth data generation and Library
 
-- **Unified Library workspace:** Browse saved scenarios, reusable blueprints, and **Datasets & Packs** with geometric capsule artwork, smart collections (**Favourites**, **Recently Executed**, **Scenarios**, **Blueprints**, **Datasets & Packs**), custom manual collections, **Grid** / **Compact** / **List** layouts, search, **Ready only** toggle, persistent notes and tags (with instant local-cache hydration), and a guided **Launch scenario** modal (**Physical phone**, **Virtual phone**, or **Dry-run simulation**). Inspect live and completed runs in **Journal**.
-- **Datasets & Packs (Synthetic Studio):** Generate reproducible offline bundles (`puma_canvas/synthetic_core/`, pure stdlib with zero device/UI imports) using **Two-person chat**, **Web & media pack**, or **Quick smoke pack** presets, Small/Medium/Large sizes, collapsed **Reproducibility & advanced** settings, inline previews (`preview.html`, `case_brief.html`), copyable `Seed #...` badges, `.zip` download, `synthetic_ground_truth_manifest.json`, and standalone `synthetic_core` CLI. Generates PNG, BMP, AVI, WAV, SVG, TXT, CSV, and JSONL using fictional UK/RFC 2606 identifiers (`07700 900xxx`, `.example`, `ZZ99`).
-- **User-supplied dataset imports:** Upload files (caps: 20 MB text, 100 MB media; 140 MiB request limit) or import local folders (`csv`, `json`, `jsonl`, `ndjson`, `txt`, `md`, `log`, `tsv`, `xml`, images, audio, video, PDF), labelled **User-supplied** alongside **Generated** packs with explicit synthetic provenance tracking through runs, Journal, and exports.
+- **Unified Library workspace:** Browse scenarios, blueprints, and **Datasets & Packs** across smart and custom collections, **Grid** / **Compact** / **List** layouts, search, **Ready only** filtering, persistent notes and tags, and a guided **Launch scenario** modal (**Physical phone**, **Virtual phone**, or **Dry-run simulation**). Rename saved scenarios directly inside Library (if a scenario is open in **Build**, Canvas warns you to restart Canvas for the rename to appear there).
+- **Datasets & Packs (Synthetic Studio):** Generate offline synthetic bundles (`puma_canvas/synthetic_core/`, pure Python standard library) with **Two-person chat**, **Web & media pack**, or **Quick smoke pack** presets, copyable `Seed #...` badges, inline previews, `.zip` downloads, and `synthetic_ground_truth_manifest.json`. Generated data uses fictional UK and RFC 2606 identifiers (`07700 900xxx`, `.example`, and `ZZ99`).
+- **User-supplied dataset imports:** Upload files (20 MB text cap, 100 MB media cap, 140 MiB request cap) or import local folders. Imported packs are labelled **User-supplied** alongside **Generated** packs so provenance stays clear in runs, **Journal**, and exports.
 
 <p align="center">
   <img src="docs/media/06_library_shelves_light.png" alt="PUMA Library workspace showing the new PUMA Library logo, smart collections, Datasets and Packs, Scenarios, and Blueprints shelves" width="900" />
@@ -126,11 +126,11 @@ Detailed guide: [Execution and recovery](docs/execution-and-recovery.md).
 
 ### Journal, recording, and multi-format exports
 
-- **Append-only PUMA Journal:** SQLite `v13` record separating execution outcomes from practitioner verdicts (`Confirmed`, `Partial`, `Failed`, `Unable`, `Unreviewed`). Supports **Clean**, **Detailed**, and **Technical** density; **Ledger**, **Run-Step**, and **App-Grouped** layouts; **Time** or **Linked** order; column drag-reorder, resize, pin, and hide; immutable historical device snapshots; revisioned notes amendments and retractions; and snapshot-pinned server-side search and pagination past 100,000 rows.
-- **Structured `WHERE` filtering:** Parameterised SQL query DSL (`journal_query.py`) with 22 fields, eight built-in presets, saved/recent queries, and syntax-error recovery.
-- **Evidence viewer and inline GTL logs:** Hover Peek previews, four-tab Forensic Inspector (**Summary**, **Evidence**, **Details**, **History**), Lightbox and Split view with zoom/pan and SHA-256 verification, and inline `.gtl` rendering (`/api/journal/capture-snippet`, **Wrap**, **Copy**) with plain-English 0-byte fallback diagnostics from `results.json`.
-- **Quick Record and Session Recorder:** Toggle **Quick Record** (**Shift**+**M**) to log manual or retrospective entries with **Duplicate previous**, distinct `occurred_at` and `recorded_at`, and live ADB screenshot capture without Appium. Dedicated five-table **Session Recorder** (`session_recorder.py`) captures manual sessions, checkpoints, corrections, and unresolved attempts.
-- **Exports, `.pumax/1`, and offline verification:** Journal Export Hub outputs **Excel (`.xlsx`)** (streaming `xlsxwriter`, four sheets, formula-neutralised), **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, and **Full package (`.zip`)** with `OPEN-FIRST.html` and `SHA256SUMS.txt` across 419 offline IANA timezones (`Europe/London` default). Also supports 5-format Run History exports, inert single/multi-stream `.pumax/1` packages, CSV/TSV/JSON typed verification, version regression diffs, KDL `v0.6` text hash-chain checks, and the stdlib-only `check_package.py` verifier.
+- **Append-only PUMA Journal:** SQLite `v13` separates execution outcomes from practitioner verdicts (`Confirmed`, `Partial`, `Failed`, `Unable`, and `Unreviewed`). Once you review a returned or uncertain step, its status pill updates from **Ran · awaiting review** to **Ran · confirmed** (or the matching verdict). In the timeline header, unreviewed failures show in solid red-orange, while fully reviewed failures calm down to an outlined **failed · reviewed** filter pill.
+- **Structured `WHERE` filtering and layouts:** Switch between **Clean**, **Detailed**, and **Technical** density, **Ledger**, **Run-Step**, and **App-Grouped** layouts, and **Time** or **Linked** order. Search, paginate past 100,000 rows, and filter with a parameterised `WHERE` query bar (`journal_query.py`, 22 fields and eight presets).
+- **Evidence viewer and inline GTL logs:** Open Hover Peek, the four-tab **Inspector** (**Summary**, **Evidence**, **Details**, and **History**), Lightbox, or Split view with SHA-256 verification and inline `.gtl` log viewing (**Wrap** and **Copy**). Zero-byte logs display plain-English diagnostics from `results.json`.
+- **Quick Record and Session Recorder:** Press **Shift**+**M** for **Quick Record** (manual or retrospective notes, separate `occurred_at` and `recorded_at`, and ADB screenshots without Appium). Use **Session Recorder** (`session_recorder.py`) for structured manual sessions and checkpoints.
+- **Exports and offline verification:** Export **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, or a **Full package (`.zip`)** across 419 offline IANA timezones (`Europe/London` default). Also includes `.pumax/1` packages, regression diffs, KDL `v0.6` text chain checks, and the standalone `check_package.py` verifier.
 
 <p align="center">
   <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing the new Journal logo, five updated application icons, filters, WHERE toggle, Record activity, and Export" width="900" />
@@ -148,8 +148,8 @@ Detailed guide: [PUMA Journal](docs/journal.md).
 
 ### Usability, accessibility, audio, and offline help
 
-- **Sanzo Wada Combination No. 179 & Dark Lab:** Styled with the **Sanzo Wada Combination No. 179** light palette (Mist Blue `#F5F8FC`, Paper White `#FFFFFF`, Deep Lyons Blue `#1C4286`, Golden Yellow `#F3A257`, Red Orange `#DD4027`) plus a calibrated **Dark Lab** companion theme. Light, Dark, and Auto preferences (`puma.appearance.v1`) stay live-synchronised across all five workspaces — **Home**, **Library**, **Build**, **Journal**, and **Device Manager** (`ensureThemeObserver` in `ui/modules/farm-workspace.js`).
-- **Unified shortcuts and safe confirmations:** Global **Ctrl**+**K** Command Palette (including switching across all five workspaces, devices, scenarios, and active runs), **`?`** Keyboard shortcuts dialog, **`/`** search focus (Journal search / Actions catalogue), overwrite collision confirmation dialog with a red **Cancel** button (`confirmOverwriteCollision`), suite switcher featuring five original pixel-art workspace marks, 23 original `EUPL-1.2` app icons + three device SVGs, 24 `CC0-1.0` Soft UI audio cues (`ui/uisfx-soft.js`), and the built-in offline `/help.html` reference.
+- **Sanzo Wada Combination No. 179 and Dark Lab:** Uses the **Sanzo Wada Combination No. 179** light palette (Mist Blue `#F5F8FC`, Paper White `#FFFFFF`, Deep Lyons Blue `#1C4286`, Golden Yellow `#F3A257`, and Red Orange `#DD4027`) plus a **Dark Lab** theme. Light, Dark, and Auto settings (`puma.appearance.v1`) stay synchronised across all five workspaces: **Home**, **Library**, **Build**, **Journal**, and **Device Manager**.
+- **Shortcuts and safe confirmations:** Press **Ctrl**+**K** for the Command Palette, **`?`** for keyboard shortcuts, and **`/`** to jump to search. Overwrite prompts use a clear red **Cancel** button (`confirmOverwriteCollision`). Includes 23 `EUPL-1.2` app icons, three device SVGs, 24 `CC0-1.0` audio cues (`ui/uisfx-soft.js`), and the offline `/help.html` guide.
 
 <p align="center">
   <img src="docs/media/11_suite_switcher_logos.png" alt="PUMA Suite switcher popover displaying original pixel-art marks for Home, Library, Canvas, Journal, and Device Manager" width="900" />
@@ -165,7 +165,7 @@ Detailed guide: [PUMA Journal](docs/journal.md).
 flowchart LR
     UI["Browser UI<br/>(Home, Library, Build, Journal, Device Manager)"]
     Srv["Loopback HTTP server<br/>(server.py · 127.0.0.1 · X-PUMA-Token)"]
-    Core["Scenario, Blueprint, Library & Farm Services<br/>(122 Python modules)"]
+    Core["Scenario, Blueprint, Library & Farm Services<br/>(134 Python modules)"]
     DB[("SQLite v13 (WAL)<br/>workbench.sqlite3")]
     Run["Child runner & Adapters<br/>(action_runner.py)"]
     PUMA["NFI PUMA 7.1.0<br/>(Appium · ADB)"]
@@ -189,7 +189,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 | `whatsapp_business` Android execution (`33` actions) | Not implemented (`legacy_appium` excluded) |
 | Physical iOS execution (`10` apps, `102` actions) | Not implemented on Windows (requires macOS, Xcode, and WebDriverAgent) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
-| Verification baseline | 458 Python unit tests (43 `tests/test_*.py` files, incl. doc integrity; standalone detached mode with `PUMA_RESEARCH_ROOT=""`), 65 UI JS syntax checks (64 authored UI modules + 1 vendored `leaflet.js`) |
+| Verification baseline | 499 Python unit tests (52 `tests/test_*.py` files, including doc integrity, run detached with `PUMA_RESEARCH_ROOT=""`), 65 UI JS syntax checks (64 authored UI modules plus vendored `leaflet.js`) |
 
 ## Quick start on Windows x64
 
@@ -237,7 +237,6 @@ Key boundaries in `0.8.0-rc.1` (full list in [Known limitations](KNOWN_LIMITATIO
 - On-device file chaining depends on producer receipts absent from NFI PUMA `7.1.0` camera actions; workstation test images stay local.
 - Only the `location` contextual picker is implemented; `Loop`, `Condition`, and `Parallel` palette blocks are absent.
 - `AppendOnlyLedger` has no off-host anchor; `kdl_bridge.py` checks text chains only; `upstream_updates.py` is read-only.
-- `maps-calculated-route.yaml` shares ID `bp-builtin-maps-route` with `maps-route.yaml` on `7.1.0`.
 
 ## Documentation index
 
@@ -250,13 +249,13 @@ Key boundaries in `0.8.0-rc.1` (full list in [Known limitations](KNOWN_LIMITATIO
 
 For OpenVAL architectural reuse and portability contracts across all 10 reusable capability domains, see [docs/openval-portability-contracts.md](docs/openval-portability-contracts.md).
 
-### Operation Ecosystem Expansion Specifications
-- [Capability Maturity Matrix](docs/capability-maturity-matrix.md) — unified readiness rollup, preserved RC `8f79f3c`, and negative findings.
-- [21-App Capability Audit & Candidate Offensive](docs/application-capability-offensive.md) — audit across all 21 target Android apps plus 6 documented candidate adapters.
-- [18-Domain Forensic Research Blueprint Library](docs/forensic-blueprint-library.md) — reusable blueprints covering all 18 forensic research domains with `PUMABP1:` portability.
-- [PUMA Quest v3 Interoperability](docs/quest-v3-interoperability.md) — 9-surface interoperability and explicit compatibility negotiation (`hybrid-gt-v1`, `quest-replay-plan-v1`, KDL v4).
-- [Scientific Integrity & SYNOD Alignment](docs/scientific-integrity-synod.md) — SYNOD `1.0.0` provenance, execution lineage DAGs, reconciliation, and uncertainty reporting.
-- [Cross-Platform Automation Boundaries](docs/cross-platform-automation-boundaries.md) — mobile-first Canvas vs. OpenVAL desktop boundaries.
+### Operation Ecosystem expansion specifications
+- [Capability Maturity Matrix](docs/capability-maturity-matrix.md) – unified readiness rollup, preserved RC `8f79f3c`, and negative findings.
+- [21-App Capability Audit & Candidate Offensive](docs/application-capability-offensive.md) – audit across all 21 target Android apps plus six documented candidate adapters.
+- [18-Domain Forensic Research Blueprint Library](docs/forensic-blueprint-library.md) – reusable blueprints covering all 18 forensic research domains with `PUMABP1:` portability.
+- [PUMA Quest v3 Interoperability](docs/quest-v3-interoperability.md) – nine-surface interoperability and explicit compatibility negotiation (`hybrid-gt-v1`, `quest-replay-plan-v1`, and KDL v4).
+- [Scientific Integrity & SYNOD Alignment](docs/scientific-integrity-synod.md) – SYNOD `1.0.0` provenance, execution lineage DAGs, reconciliation, and uncertainty reporting.
+- [Cross-Platform Automation Boundaries](docs/cross-platform-automation-boundaries.md) – mobile-first Canvas versus OpenVAL desktop boundaries.
 
 ## Licence and attribution
 

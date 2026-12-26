@@ -1,20 +1,20 @@
-# PUMA Canvas `0.8.0-rc.1` — Release-Readiness Report
+# PUMA Canvas `0.8.0-rc.1` release-readiness report
 
-**Date:** 25 December 2026  
-**Proposed release version:** `0.8.0-rc.1` (PEP 440: `0.8.0rc1`, release stage: `preliminary_v1_candidate`, target final release post-acceptance: `0.8.0`)  
-**Release candidate branch:** `rc/puma-canvas-0.8.0-rc1` (branched cleanly from `e8d95b9`, preserving `main` at `7d0d5a7`, `rc/wada-179-maturity-candidate` at `8f79f3c`, `feat/operation-ecosystem` at `3af3b65`, and `feat/operation-convergence` at `e8d95b9`)  
+**Date:** 26 December 2026  
+**Proposed release version:** `0.8.0-rc.1` (PEP 440: `0.8.0rc1`, release stage: `preliminary_v1_candidate`, target final release after acceptance: `0.8.0`)  
+**Release candidate branch:** `rc/puma-canvas-0.8.0-rc1` (branched from `e8d95b9`, preserving `main` at `7d0d5a7`, `rc/wada-179-maturity-candidate` at `8f79f3c`, `feat/operation-ecosystem` at `3af3b65`, and `feat/operation-convergence` at `e8d95b9`)  
 **Pinned runtime dependency:** NFI PUMA `7.1.0` (`pumapy==7.1.0`, commit `2692ddc896c624d12ea8f8c877948992375cb877`, tree `8336f526e5e216a666745e0f697bad457e2009ef`)  
-**Scope:** Exclusively PUMA Canvas final product maturation. No external repositories modified; no remote pushes; no physical handset commands executed (Christmas handset freeze respected).
+**Scope:** Exclusively PUMA Canvas final product maturation. No external repositories were modified, and no physical handset commands were run (Christmas handset freeze respected).
 
-> Paired archive SHA-256, manifest SHA-256, and packaged `source_git_commit` SHA are recorded in the external `canvas-native-source-manifest-v1` sidecar produced at build time so this report contains no self-referential commit hash.
+> Paired archive SHA-256, manifest SHA-256, and packaged `source_git_commit` SHA live in the external `canvas-native-source-manifest-v1` sidecar produced at build time so this report contains no self-referential commit hash.
 
 ---
 
 ## 1. Executive recommendation
 
-**Status: READY FOR AUTHORISED PHYSICAL HANDSET ACCEPTANCE (`0.8.0-rc.1`).**
+**Status: Ready for authorised physical handset acceptance (`0.8.0-rc.1`).**
 
-PUMA Canvas now satisfies its original single-product vision across authoring, blueprints, typed variables, device management, Library & Datasets & Packs, append-only Journal, recovery, compatibility management, import/export, and deterministic Windows packaging. Once the single consolidated physical acceptance session passes after the Christmas handset freeze is lifted, **tag `0.8.0` and transition PUMA Canvas to maintenance mode** (security patches, NFI PUMA pin bumps, and defect fixes only — no new feature expansion campaigns).
+PUMA Canvas meets its single-product vision across authoring, blueprints, typed variables, device management, Library and Datasets & Packs, append-only Journal, recovery, compatibility management, import/export, and deterministic Windows packaging. After one consolidated physical acceptance session passes post-freeze, **tag `0.8.0` and move PUMA Canvas to maintenance mode** (security patches, NFI PUMA pin bumps, and defect fixes only).
 
 ---
 
@@ -50,7 +50,7 @@ PUMA Canvas now satisfies its original single-product vision across authoring, b
 ### Packaging, version & distribution integrity
 - Bumped `VERSION` to `0.8.0-rc.1` and `pyproject.toml` to `0.8.0rc1` (stage `preliminary_v1_candidate`: Normal & Demo modes enabled).
 - Added missing `puma_canvas.ecosystem` and `puma_canvas.interop` packages to `pyproject.toml` `[tool.setuptools]`.
-- Synchronized all 10 live `puma_canvas/` Python modules (`ecosystem/*`, `interop/*`, `engine/authoring_advanced.py`, `engine/diagnostics_bundle.py`, `platform_boundaries.py`, `scientific_integrity.py`) across both `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1` `$runtimeFiles` allowlists.
+- Synchronised all 10 live `puma_canvas/` Python modules (`ecosystem/*`, `interop/*`, `engine/authoring_advanced.py`, `engine/diagnostics_bundle.py`, `platform_boundaries.py`, and `scientific_integrity.py`) across both `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1` `$runtimeFiles` allowlists.
 - Excluded `convergence/`, `CONVERGENCE_START_HERE.html`, and `START_HERE.html` from release archives (`New-PUMA-Canvas-NativeArchive.ps1`) and directory copies (`Install-PUMA-Canvas-Native.ps1`).
 - Read `VERSION` dynamically in `puma_canvas/synthetic_studio.py` (`STUDIO_VERSION`) instead of hardcoded `"0.8.0-b4"`.
 - Replaced hardcoded `'Canvas 1.0.0'` error text in `Start-PUMA-Canvas-Native.ps1` with dynamic `$version`.
@@ -67,10 +67,17 @@ PUMA Canvas now satisfies its original single-product vision across authoring, b
 
 ### UX, Sanzo Wada No. 179 theme & accessibility improvements
 - `ui/modules/journal-workspace.js`: Updated `resolveEffectiveTheme()` to honour root `document.documentElement.getAttribute("data-theme")` so Journal `Ctrl+K` Command Palette and overlays render Light mode accurately even when the host OS prefers dark mode; synced Journal theme actions back to `data-theme`; grouped Command Palette `ACTIONS` into a single contiguous section (eliminating 3 duplicate `ACTIONS` headers).
-- `ui/modules/workbench-settings.js` & `ui/canvas.js`: Replaced `"0.6.0-beta.1"` fallback with `"0.8.0-rc.1"`, standardized `preliminary_v1_candidate` stage labels to `· RC` in both header and Settings, and updated Appearance copy to list all five workspaces (`Home, Device Manager, Library, Build, and Journal`).
-- `ui/help.html`: Replaced stale top-right **Sound** header instruction with `Settings → Audio & Sound`.
+- `ui/modules/workbench-settings.js` and `ui/canvas.js`: Replaced the `"0.6.0-beta.1"` fallback with `"0.8.0-rc.1"`, standardised `preliminary_v1_candidate` stage labels to `· RC` in both header and Settings, and updated Appearance copy to list all five workspaces (`Home, Device Manager, Library, Build, and Journal`).
+- `ui/help.html`: Replaced stale top-right **Sound** header guidance with `Settings > Audio & Sound`.
 - `ui/canvas.css`: Added explicit `:root[data-theme="dark"] #app[data-board-skin="blueprint"]` and `#app[data-theme="dark"][data-board-skin="blueprint"]` rules.
-- `ui/modules/blueprint-library.js`: Corrected import JSON placeholder from `"schema"` to `"format": "puma-blueprint-v1"`, cleared stale `#imp-bp-warn` banners on input/destination change and retry, and added `for=` associations across blueprint save/book/inspect/export modal labels.
+- `ui/modules/blueprint-library.js`: Corrected the import JSON placeholder from `"schema"` to `"format": "puma-blueprint-v1"`, cleared stale `#imp-bp-warn` banners on input or destination changes and retry, and added `for=` associations across blueprint save, book, inspect, and export modal labels.
+
+### Practitioner UX follow-up fixes (26 December 2026)
+- `ui/modules/journal-workspace.js`, `ui/journal/row.js`, and `ui/journal/inspector.js`: Updated returned/uncertain status pills from **Ran · awaiting review** to **Ran · confirmed** (or **Ran · partial**, **Ran · failed review**, or **Ran · unable to confirm**) once reviewed.
+- `ui/journal/shell.js` and `ui/journal/tokens.css`: Split unreviewed and reviewed failure counts in the timeline header so fully reviewed failures display a calm outlined **failed · reviewed** filter pill with an active ring when filtering.
+- `ui/modules/journal-workspace.js`: Fixed `toggleInspector()` to update `#ov-bar-1` (`renderCtxBar()`), close Export Hub when opening, and auto-focus the first entry when none is focused. Updated `inspectEntryById()` to close Export Hub and re-render the Inspector.
+- `ui/modules/graph-renderer.js`, `ui/modules/board-interactions.js`, `ui/canvas.css`, and `ui/canvas.js`: Made concrete device headers in **Build** swimlanes clickable links that open **Device Manager** directly on that device.
+- `puma_canvas/engine/scenario_store.py`, `scenario_engine.py`, `server.py`, `ui/modules/library-workspace.js`, and `ui/canvas.js`: Added `POST /api/scenarios/<id>/rename` and **Rename scenario…** in **Library**, preserving revision history and warning operators to restart Canvas if the scenario is open in **Build**.
 
 ---
 
@@ -86,19 +93,20 @@ Live loopback verification on the restarted `0.8.0-rc.1` server (with Playwright
 
 ## 6. Regression results
 
-Executed using the isolated recipient CPython `3.12` x64 virtual environment with `PUMA_RESEARCH_ROOT=""` (verifying standalone independence from developer paths):
+Executed in the isolated recipient CPython `3.12` x64 virtual environment with `PUMA_RESEARCH_ROOT=""` (verifying standalone independence from developer paths):
 - **Baseline prior to maturation:** `485` tests passing on `feat/operation-convergence` (`e8d95b9`).
-- **Targeted RC1 suite (`tests/test_rc1_maturation_regressions.py`):** `12` new targeted regression tests covering packaging/allowlists, blueprint seeding/hashing/book-name guards, unique active lease index, non-busy `external` Appium port reclamation, `reconnect_device()` concurrency preservation, `release_reservation()` error resilience, `process_exists()` permission handling, shutdown/scheduler static invariants, Journal theme/grouping, Settings/Help/CSS, and blueprint modal a11y.
-- **Full suite result:** Re-run immediately before final commit; exact final count (`497` tests: `485` baseline + `12` RC1) recorded in the handover log and verified green (`0` failures, `0` errors).
+- **Targeted RC1 suite (`tests/test_rc1_maturation_regressions.py`):** `14` new targeted regression tests covering packaging and allowlists, blueprint seeding/hashing/book-name guards, unique active lease index, non-busy `external` Appium port reclamation, `reconnect_device()` concurrency preservation, `release_reservation()` error resilience, `process_exists()` permission handling, shutdown and scheduler invariants, Journal theme and grouping, Settings/Help/CSS, blueprint modal accessibility, and the five practitioner UX follow-up fixes (including `POST /api/scenarios/<id>/rename`).
+- **Full suite result:** **`499/499 PASS`** (`0` failures, `0` errors across `52` `tests/test_*.py` files).
 
 ---
 
-## 7. Release blockers & deferred non-blocking defects
+## 7. Release blockers and deferred non-blocking items
 
 ### Release blockers (before final `0.8.0` tag)
-1. **Physical handset acceptance (deferred — Christmas handset freeze):** Cannot tag final `0.8.0` or claim `physical_transport_qualified: true` until the consolidated physical acceptance session passes on authorised test handsets.
+1. **Physical handset acceptance (deferred for the Christmas handset freeze):** Do not tag final `0.8.0` or set `physical_transport_qualified: true` until the consolidated physical acceptance session passes on authorised test handsets.
+2. **Release-stage gate:** Launchers treat any plain `X.Y.Z` version without `-beta.` or `-rc.` as `offline_v1` (Demo mode only). Keep `-rc.1` until physical acceptance passes and the release mode for `0.8.0` is decided.
 
-### Deferred non-blocking items (maintenance backlog — intentionally NOT refactored in RC1)
+### Deferred non-blocking items (maintenance backlog)
 | Item | Location | Reason deferred |
 | --- | --- | --- |
 | `executescript()` inside transactions | `puma_canvas/farm_service.py`, `puma_canvas/library_service.py` | Pre-existing schema-init pattern; requires careful multi-connection stress test to change safely |
@@ -121,7 +129,7 @@ When the Christmas handset freeze lifts, run one consolidated session using the 
 1. Install `0.8.0-rc.1` from the verified archive + `canvas-native-source-manifest-v1` into a fresh directory and confirm `Review-PUMA-Canvas-Install.ps1` passes.
 2. Launch Normal mode; scan and register 1–2 test handsets; verify operational states (`available` → `quarantined` → `available`) and **Reset Readiness**.
 3. Verify ADB disconnect + `reconnect_device()` recovery while inspecting Journal device events.
-4. Execute a single-phone scenario via **Quick Run** (e.g., `display-brightness` / `chrome-browser`), inspect inline `.gtl` / `results.json` logs in **Journal**, and export `.pumax/1` + `.xlsx`/`.csv`/`.jsonl` verified via `check_package.py`.
+4. Execute a single-phone scenario via **Quick Run** (for example, `display-brightness` or `chrome-browser`), inspect inline `.gtl` / `results.json` logs in **Journal**, and export `.pumax/1` plus `.xlsx`, `.csv`, and `.jsonl` verified with `check_package.py`.
 5. Execute a two-phone scenario via **Phone lanes** and verify concurrent dispatch, cancellation cleanup, and lease release.
 6. Test interrupted run recovery after controlled server `SIGTERM` restart and confirm passive WAL integrity.
 7. Confirm **Datasets & Packs** bundle export and clean upgrade/side-by-side retention across profiles.
