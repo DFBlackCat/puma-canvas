@@ -188,14 +188,14 @@ def compute_content_hash(bp: dict[str, Any]) -> str:
         ],
         "edges": sorted(
             [{"from": e["from"], "to": e["to"], "condition": e.get("condition", "always")} for e in (bp.get("edges") or [])],
-            key=lambda x: (x["from"], x["to"]),
+            key=lambda x: (x["from"], x["to"], x["condition"]),
         ),
         "exposed_params": [
             {
                 "name": p["name"],
                 "kind": p.get("kind", "text"),
                 "required": bool(p.get("required")),
-                "default": str(p.get("default") or ""),
+                "default": "" if p.get("default") is None else str(p.get("default")),
                 "bindings": p.get("bindings", []),
             }
             for p in (bp.get("exposed_params") or [])
@@ -607,7 +607,13 @@ def validate_blueprint(raw: dict[str, Any]) -> dict[str, Any]:
         if s["kind"] == "action":
             app_def = defs.get(s["app_id"])
             if not app_def:
-                errors.append(f"Step '{s['label']}' references unknown integration '{s['app_id']}'.")
+                if not defs:
+                    errors.append(
+                        f"Step '{s['label']}' references unknown integration '{s['app_id']}' "
+                        f"(no PUMA action catalogue is loaded; verify PUMA_RESEARCH_ROOT or the pinned puma/ checkout)."
+                    )
+                else:
+                    errors.append(f"Step '{s['label']}' references unknown integration '{s['app_id']}'.")
             else:
                 act_def = next((a for a in app_def.get("actions", []) if a["id"] == s["action_id"]), None)
                 if not act_def:
@@ -693,13 +699,17 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
     defs = action_catalog.definitions(wb.RESEARCH)
     specs: list[dict[str, Any]] = []
 
+    def _has_actions(aid: str, *act_ids: str) -> bool:
+        avail = {a.get("id") for a in (defs.get(aid) or {}).get("actions", [])}
+        return aid in defs and all(x in avail for x in act_ids)
+
     if "firefox" in defs:
         specs.append(_load_builtin_blueprint("firefox-browser"))
 
     if "files_by_google" in defs:
         specs.append(_load_builtin_blueprint("files-lifecycle"))
 
-    if "google_maps" in defs:
+    if _has_actions("google_maps", "search_place", "calculate_route"):
         specs.append(_load_builtin_blueprint("maps-calculated-route"))
 
     if "discord" in defs:
@@ -707,10 +717,6 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
 
     if "gmail" in defs:
         specs.append(_load_builtin_blueprint("gmail-compose-send"))
-
-    def _has_actions(aid: str, *act_ids: str) -> bool:
-        avail = {a.get("id") for a in (defs.get(aid) or {}).get("actions", [])}
-        return aid in defs and all(x in avail for x in act_ids)
 
     if "firefox" not in defs and _has_actions("google_chrome", "visit_url_new_tab", "visit_url"):
         specs.append(_load_builtin_blueprint("chrome-browser"))
@@ -1164,8 +1170,9 @@ def save_blueprint(
                     },
                 )
         book_row = db.execute("SELECT id, category FROM blueprint_books WHERE id = ?", (bp["book_id"],)).fetchone()
-        if not book_row and raw.get("new_book_name"):
-            bname = str(raw["new_book_name"]).strip()[:60]
+        new_book_name = str(raw.get("new_book_name") or "").strip()[:60]
+        if not book_row and new_book_name:
+            bname = new_book_name
             bp["book_id"] = f"book-{uuid.uuid4().hex[:8]}"
             bp["category"] = bname
             db.execute(

@@ -2506,6 +2506,18 @@ def _to_xsd_datetime(raw_val: object) -> str:
     return parsed.isoformat(timespec="milliseconds")
 
 
+def _effective_note(entry: dict) -> str:
+    if "effective_note" in entry and entry["effective_note"] is not None:
+        return str(entry["effective_note"])
+    return str(entry.get("practitioner_note") or "")
+
+
+def _effective_parameters(entry: dict):
+    if "effective_parameters" in entry and entry["effective_parameters"] is not None:
+        return entry["effective_parameters"]
+    return entry.get("parameters")
+
+
 def _extract_entry_accounts(entry: dict) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
@@ -2521,7 +2533,7 @@ def _extract_entry_accounts(entry: dict) -> list[str]:
     for key in ("account_label", "account_id", "sender_account", "target_account"):
         if entry.get(key):
             add_val(entry.get(key))
-    params = entry.get("effective_parameters") or entry.get("parameters")
+    params = _effective_parameters(entry)
     if isinstance(params, dict):
         for key in _ACCOUNT_PARAM_KEYS:
             val = params.get(key)
@@ -2621,7 +2633,7 @@ def _compute_journal_manifest_counts(entries, amendment_rows) -> dict:
         evidence_status_counts[ev_status] = evidence_status_counts.get(ev_status, 0) + 1
         if int(ev.get("count") or 0) > 0:
             entries_with_evidence += 1
-        params = entry.get("effective_parameters") or entry.get("parameters")
+        params = _effective_parameters(entry)
         chan_raw = entry.get("channel") or (params.get("channel") if isinstance(params, dict) else "") or entry.get("entry_kind") or "unknown"
         chan_key = _scrub_text(str(chan_raw).strip().lower()) or "unknown"
         channel_counts[chan_key] = channel_counts.get(chan_key, 0) + 1
@@ -2680,15 +2692,78 @@ def _scrub_journal_entry(entry: dict) -> dict:
     return clean
 
 
-def _collect_journal_evidence_files(entries: list[dict]) -> tuple[list[tuple[str, bytes]], list[dict]]:
-    """Collect existing local screenshot/evidence files referenced by journal entries."""
+def _allowed_journal_evidence_roots() -> list[Path]:
+    roots: list[Path] = []
+    try:
+        roots.append(wb.DATA.resolve())
+    except OSError:
+        pass
+    try:
+        res = wb.RESEARCH.resolve()
+        if res.is_dir() and len(res.parts) > 2:
+            roots.append(res)
+    except OSError:
+        pass
+    return roots
+
+
+def _is_within_allowed_roots(resolved: Path, roots: list[Path]) -> bool:
+    for root in roots:
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _journal_evidence_integrity_notes_bytes(skipped_items: list[dict]) -> bytes | None:
+    if not skipped_items:
+        return None
+    lines = [
+        "PUMA Canvas Journal Evidence Integrity Notice",
+        f"Exported UTC: {wb.now()}",
+        f"Skipped / excluded evidence references: {len(skipped_items)}",
+        "",
+        "Limit: 64 MiB per artefact and 256 MiB combined. Only verified files inside workspace roots are packaged.",
+        "Skipped evidence files (never packaged as verified evidence):",
+    ]
+    for it in skipped_items:
+        lines.append(
+            f"- [{it['status']}] entry={it['entry_id'] or 'unknown'} file={it['filename']} "
+            f"expected={it['expected_sha256'] or 'none'} actual={it['actual_sha256'] or 'unavailable'} "
+            f"reason={it['reason']}"
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _collect_journal_evidence_files(
+    entries: list[dict],
+    *,
+    skipped_out: list[dict] | None = None,
+) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    """Collect existing local screenshot/evidence files confined to workspace roots."""
     files: list[tuple[str, bytes]] = []
     index_items: list[dict] = []
     seen_paths: set[str] = set()
     used_arc: set[str] = set()
     remaining_budget = 256 * 1024 * 1024
+    allowed_roots = _allowed_journal_evidence_roots()
     counter = 0
+
+    def _record_skip(entry_id: str, filename: str, status: str, reason: str, expected_sha: str = "", actual_sha: str = "") -> None:
+        if skipped_out is not None:
+            skipped_out.append({
+                "entry_id": entry_id,
+                "filename": _safe_archive_component(filename, fallback="evidence"),
+                "status": status,
+                "reason": reason,
+                "expected_sha256": expected_sha,
+                "actual_sha256": actual_sha,
+            })
+
     for entry in entries:
+        entry_id = str(entry.get("id") or "")
         refs = entry.get("evidence_refs")
         if not isinstance(refs, list):
             continue
@@ -2708,28 +2783,47 @@ def _collect_journal_evidence_files(entries: list[dict]) -> tuple[list[tuple[str
             suffix = fpath.suffix.lower()
             if kind not in _JOURNAL_EVIDENCE_KINDS and suffix not in _JOURNAL_EVIDENCE_SUFFIXES:
                 continue
-            if not fpath.is_file():
-                continue
+            expected_sha = str(ref.get("sha256") or "").strip().lower()
+            disp_name = fpath.name or "evidence"
+            if fpath.is_symlink():
+                try:
+                    resolved_sym = fpath.resolve()
+                except OSError:
+                    _record_skip(entry_id, disp_name, "outside_workspace", "symlink could not be resolved", expected_sha)
+                    continue
+                if not _is_within_allowed_roots(resolved_sym, allowed_roots):
+                    _record_skip(entry_id, disp_name, "outside_workspace", "symlink target escapes workspace roots", expected_sha)
+                    continue
             try:
-                resolved = str(fpath.resolve())
+                resolved_path = fpath.resolve()
             except OSError:
+                _record_skip(entry_id, disp_name, "unreadable", "path could not be resolved", expected_sha)
                 continue
+            if not _is_within_allowed_roots(resolved_path, allowed_roots):
+                _record_skip(entry_id, disp_name, "outside_workspace", "path is outside allowed workspace roots", expected_sha)
+                continue
+            if not resolved_path.is_file():
+                _record_skip(entry_id, disp_name, "missing", "referenced file was not found on disk", expected_sha)
+                continue
+            resolved = str(resolved_path)
             if resolved in seen_paths:
                 continue
             try:
-                with fpath.open("rb") as fh:
+                with resolved_path.open("rb") as fh:
                     data = fh.read(min(_ARCHIVE_MAX_FILE_BYTES, remaining_budget) + 1)
             except OSError:
+                _record_skip(entry_id, disp_name, "unreadable", "file could not be read", expected_sha)
                 continue
             if len(data) > min(_ARCHIVE_MAX_FILE_BYTES, remaining_budget):
+                _record_skip(entry_id, disp_name, "oversized", "file exceeds archive size limit", expected_sha)
                 continue
             digest = hashlib.sha256(data).hexdigest().lower()
-            expected_sha = str(ref.get("sha256") or "").strip().lower()
             if expected_sha and digest != expected_sha:
+                _record_skip(entry_id, disp_name, "hash_mismatch", "SHA-256 digest does not match recorded digest", expected_sha, digest)
                 continue
             seen_paths.add(resolved)
             counter += 1
-            safe_name = _safe_archive_component(fpath.name, fallback=f"evidence-{counter}")
+            safe_name = _safe_archive_component(resolved_path.name, fallback=f"evidence-{counter}")
             arc_path = f"evidence/{counter:03d}_{safe_name}"
             bump = 1
             while arc_path in used_arc:
@@ -2742,7 +2836,7 @@ def _collect_journal_evidence_files(entries: list[dict]) -> tuple[list[tuple[str
                 "archive_path": arc_path,
                 "filename": safe_name,
                 "kind": kind or "evidence",
-                "entry_id": str(entry.get("id") or ""),
+                "entry_id": entry_id,
                 "bytes": len(data),
                 "sha256": digest,
             })
@@ -2950,13 +3044,13 @@ def _entry_matches_export_filters(
                 str(entry.get("action_id") or ""),
                 str(entry.get("effective_session_name") or ""),
                 str(entry.get("scenario_name") or ""),
-                json.dumps(entry.get("effective_parameters") or entry.get("parameters") or {}, ensure_ascii=False, default=str),
+                json.dumps(_effective_parameters(entry) or {}, ensure_ascii=False, default=str),
             ]).lower()
             if act_q not in hay:
                 return False
         notes_q = str(col_filters.get("notes") or "").strip().lower()
         if notes_q:
-            note_val = str(entry.get("effective_note") or entry.get("practitioner_note") or "").lower()
+            note_val = _effective_note(entry).lower()
             if notes_q not in note_val:
                 return False
     return True
@@ -3762,11 +3856,11 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(_scrub_text(_format_activity_cell(entry))),
             _clean_csv_text(entry.get("run_outcome") or ""),
             _clean_csv_text(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed"),
-            _clean_csv_text(_scrub_text(entry.get("effective_note") or entry.get("practitioner_note") or "")),
+            _clean_csv_text(_scrub_text(_effective_note(entry))),
             _clean_csv_text(_scrub_text(entry.get("scenario_name") or entry.get("scenario_id") or "")),
             _clean_csv_text(entry.get("scenario_run_id") or entry.get("run_id") or ""),
             _clean_csv_text(_scrub_text(entry.get("session_name") or entry.get("session_id") or "")),
-            _clean_csv_text(_scrub_text(_format_params_cell(entry.get("effective_parameters") or entry.get("parameters")))),
+            _clean_csv_text(_scrub_text(_format_params_cell(_effective_parameters(entry)))),
             _clean_csv_text(_format_evidence_refs_cell(entry.get("evidence_refs"))),
             int(entry.get("amendment_count") or 0),
             _clean_csv_text(entry.get("ledger_hash") or ""),
@@ -3920,11 +4014,11 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             _scrub_text(_format_activity_cell(entry)),
             str(entry.get("run_outcome") or ""),
             str(entry.get("effective_practitioner_outcome") or entry.get("practitioner_outcome") or "unreviewed"),
-            _scrub_text(entry.get("effective_note") or entry.get("practitioner_note") or ""),
+            _scrub_text(_effective_note(entry)),
             _scrub_text(entry.get("scenario_name") or entry.get("scenario_id") or ""),
             str(entry.get("scenario_run_id") or entry.get("run_id") or ""),
             _scrub_text(entry.get("session_name") or entry.get("session_id") or ""),
-            _scrub_text(_format_params_cell(entry.get("effective_parameters") or entry.get("parameters"))),
+            _scrub_text(_format_params_cell(_effective_parameters(entry))),
             _format_evidence_refs_cell(entry.get("evidence_refs")),
             int(entry.get("amendment_count") or 0),
             str(entry.get("ledger_hash") or ""),
@@ -3977,7 +4071,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     trunc_estimate = 0
     for entry in entries:
         for raw_cand in (
-            entry.get("effective_note") or entry.get("practitioner_note") or "",
+            _effective_note(entry),
             entry.get("effective_action_label") or entry.get("action_label") or "",
             entry.get("effective_intended_activity") or entry.get("intended_activity") or "",
             entry.get("effective_expected_artifact") or entry.get("expected_artifact") or "",
@@ -3985,7 +4079,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         ):
             if len(str(raw_cand)) >= _XLSX_MAX_CELL_CHARS - 2:
                 trunc_estimate += 1
-        params_obj = entry.get("effective_parameters") or entry.get("parameters")
+        params_obj = _effective_parameters(entry)
         if params_obj and len(str(params_obj)) >= _XLSX_MAX_CELL_CHARS - 2:
             if len(str(_format_params_cell(params_obj))) > _XLSX_MAX_CELL_CHARS:
                 trunc_estimate += 1
@@ -5157,7 +5251,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             retracted = _entry_is_retracted(e)
             row_cls = ' class="row-retracted"' if retracted else ""
             d_part, t_part = _split_display_datetime(e.get("started_at") or e.get("recorded_at"), tz_name)
-            params_txt = _format_params_cell(e.get("effective_parameters") or e.get("parameters"))
+            params_txt = _format_params_cell(_effective_parameters(e))
             media_txt = _entry_media_descriptor(e)
             pm_parts: list[str] = []
             if params_txt:
@@ -5169,7 +5263,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             exp_html = f'<div class="wrap-text">{esc(exp_art)}</div>' if exp_art else '<span class="muted">—</span>'
             ro = str(e.get("run_outcome") or "")
             po = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed")
-            note = _scrub_text(e.get("effective_note") or e.get("practitioner_note") or "")
+            note = _scrub_text(_effective_note(e))
             reason = _entry_retraction_reason(e)
             origin_lbl = _entry_origin_class(e)
             truth_lbl = _entry_truth_domain(e)
@@ -5276,7 +5370,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td>{esc(_format_activity_cell(e) or '—')}</td>"
         f"<td>{render_outcome_badge(e.get('run_outcome'))}</td>"
         f"<td>{render_outcome_badge(e.get('effective_practitioner_outcome') or e.get('practitioner_outcome') or 'unreviewed')}</td>"
-        f"<td>{esc(_scrub_text(e.get('effective_note') or e.get('practitioner_note') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(_effective_note(e) or '—'))}</td>"
         f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '—'))}</code></td>"
         "</tr>"
         for e in anomalous_entries
@@ -6028,10 +6122,10 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         srun_id = _scrub_text(str(e.get("scenario_run_id") or e.get("run_id") or ""))
         if srun_id:
             node["puma:scenarioRunId"] = srun_id
-        note = _scrub_text(str(e.get("effective_note") or e.get("practitioner_note") or ""))
+        note = _scrub_text(_effective_note(e))
         if note:
             node["puma:note"] = note
-        params = e.get("effective_parameters") or e.get("parameters")
+        params = _effective_parameters(e)
         if isinstance(params, dict) and params:
             node["puma:parameters"] = _scrub_json_value(params)
         scrubbed_refs = _scrub_journal_evidence_refs(e.get("evidence_refs"))
@@ -6284,17 +6378,26 @@ def export_journal_bundle(
             single_run_parity = bool(has_pkg and len(explicit_sruns) == 1)
 
             if has_pkg:
+                skipped_evidence: list[dict] = []
+                ev_files, evidence_items = _collect_journal_evidence_files(
+                    ctx["entries"], skipped_out=skipped_evidence
+                )
+                journal_notes_bytes = _journal_evidence_integrity_notes_bytes(skipped_evidence)
                 if single_run_parity:
                     try:
                         run_ctx = _collect_scenario_run_export_context(explicit_sruns[0])
                         for r_name, r_bytes in _package_entries_from_ctx(run_ctx, tz_name=ctx["tz_name"]):
+                            if r_name == "INTEGRITY_NOTES.txt" and journal_notes_bytes is not None:
+                                r_bytes = r_bytes + b"\n" + journal_notes_bytes
+                                journal_notes_bytes = None
                             _stream_bytes(r_name, r_bytes)
                     except (LookupError, ValueError, KeyError, OSError):
                         single_run_parity = False
-                ev_files, evidence_items = _collect_journal_evidence_files(ctx["entries"])
                 for ev_name, ev_bytes in ev_files:
                     _stream_bytes(ev_name, ev_bytes)
                 del ev_files
+                if journal_notes_bytes is not None:
+                    _stream_bytes("INTEGRITY_NOTES.txt", journal_notes_bytes)
                 if not single_run_parity and target_run_ids:
                     for rid in target_run_ids:
                         try:

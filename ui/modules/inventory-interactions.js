@@ -95,7 +95,18 @@ export function bindInventoryInteractions({
   setInventoryOpen(true);
   $("#inventory-toggle").addEventListener("click", () => setInventoryOpen($("#inventory").hidden));
   $("#edit-selected-node").addEventListener("click", () => {
-    if (state.selectedNodes.size === 1) void openNodeConfig([...state.selectedNodes][0]);
+    if (state.selectedNodes.size !== 1) return;
+    const nid = [...state.selectedNodes][0];
+    if (isMatchingRunOverlayActive()) {
+      if (state.activeRun?.nodes?.[nid]) {
+        const anchor = $(`.ic-node[data-node-id="${CSS.escape(nid)}"]`);
+        openExecNodePopover(nid, anchor);
+      } else {
+        void guardMatchingRunOverlayEdit("edit node configuration");
+      }
+      return;
+    }
+    void openNodeConfig(nid);
   });
   $("#expand-all-bp-btn")?.addEventListener("click", () => { closePopovers(); expandAllBlueprints(); });
 
@@ -217,6 +228,13 @@ export function bindInventoryInteractions({
     for (const lane of $$(".ic-phone-lane.is-drop-target")) lane.classList.remove("is-drop-target");
     for (const el of $$(".ic-node")) el.classList.remove("ic-snap-ready", "ic-snap-blocked");
     renderInventory();
+  });
+  $("#blueprint-list")?.addEventListener("keydown", (e) => {
+    const item = e.target.closest("[data-drag-bp]");
+    if (!item || (e.key !== "Enter" && e.key !== " ")) return;
+    if (e.target !== item && e.target.closest("button,a,input,select,textarea")) return;
+    e.preventDefault();
+    if (!e.repeat) item.click();
   });
   $("#blueprint-list")?.addEventListener("click", (e) => {
     if (e.target.closest("#new-book-tile-btn")) {

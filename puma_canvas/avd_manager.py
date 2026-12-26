@@ -96,12 +96,23 @@ def _validate_avd_name(name: str, *, allow_protected: bool = False) -> str:
 
 
 def _validate_snapshot_name(name: str) -> str:
-    cleaned = str(name or "").strip()
-    if not cleaned or not _VALID_NAME_RE.match(cleaned) or ".." in cleaned:
+    raw = str(name or "")
+    cleaned = raw.strip()
+    if (
+        not cleaned
+        or raw.endswith((".", " "))
+        or cleaned.endswith((".", " "))
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or not _VALID_NAME_RE.match(cleaned)
+    ):
         raise ValueError(
             f"Snapshot name '{cleaned}' must start with an alphanumeric character and use only "
-            "letters, digits, '.', '_', or '-' (max 64 characters)."
+            "letters, digits, '.', '_', or '-' (max 64 characters), without trailing '.' or space."
         )
+    if cleaned.split(".", 1)[0].upper() in _RESERVED_WIN_NAMES:
+        raise ValueError(f"Snapshot name '{cleaned}' is reserved on Windows.")
     return cleaned
 
 
@@ -162,29 +173,34 @@ def _ensure_isolated_avd_home(
     return resolved
 
 
-def _resolve_contained_child(base_dir: Path, child_name: str) -> Path:
-    base_resolved = base_dir.resolve(strict=False)
-    candidate = base_resolved / child_name
-    if candidate.is_symlink():
-        target = candidate.resolve(strict=False)
-        if not _is_within(target, base_resolved) or target == base_resolved:
-            raise AvdSafetyError(f"Path '{candidate}' links outside avd_home '{base_resolved}'.")
-    resolved = candidate.resolve(strict=False)
-    if resolved == base_resolved or not _is_within(resolved, base_resolved):
-        raise AvdSafetyError(f"Path '{child_name}' escapes avd_home '{base_resolved}'.")
-    return resolved
-
-
 def _is_reparse_point(path: Path) -> bool:
     if path.is_symlink():
         return True
-    if os.name == "nt" and path.exists():
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            pass
+    if os.name == "nt":
         try:
             st = os.lstat(path)
             return bool(getattr(st, "st_file_attributes", 0) & 0x0400)
         except OSError:
             return False
     return False
+
+
+def _resolve_contained_child(base_dir: Path, child_name: str) -> Path:
+    base_resolved = base_dir.resolve(strict=False)
+    candidate = base_resolved / child_name
+    if _is_reparse_point(candidate):
+        raise AvdSafetyError(f"Path '{candidate}' is a symlink or junction and is disallowed inside avd_home.")
+    resolved = candidate.resolve(strict=False)
+    if resolved == base_resolved or not _is_within(resolved, base_resolved):
+        raise AvdSafetyError(f"Path '{child_name}' escapes avd_home '{base_resolved}'.")
+    return resolved
 
 
 def _parse_kv_file(path: Path) -> dict[str, str]:
@@ -202,7 +218,16 @@ def _parse_kv_file(path: Path) -> dict[str, str]:
 
 
 def _format_kv_file(pairs: list[tuple[str, str]]) -> str:
-    return "\n".join(f"{k}={v}" for k, v in pairs) + "\n"
+    lines: list[str] = []
+    for k, v in pairs:
+        ks = str(k)
+        vs = str(v)
+        if any(ch in ks for ch in ("\r", "\n", "\x00", "=")):
+            raise ValueError(f"Invalid INI key {ks!r}: control characters and '=' are disallowed.")
+        if any(ch in vs for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"INI value for '{ks}' must not contain control characters (CR, LF, or NUL).")
+        lines.append(f"{ks}={vs}")
+    return "\n".join(lines) + "\n"
 
 
 def _run_subprocess(
@@ -326,15 +351,20 @@ def _parse_adb_version(output: str) -> str:
 def _parse_accel_check(output: str, returncode: int) -> dict[str, Any]:
     text = (output or "").strip()
     low = text.casefold()
-    usable = (
-        "whpx" in low and "is installed and usable" in low
-    ) or (
-        "kvm" in low and "can be used" in low
-    ) or (
-        "haxm" in low and "is installed and usable" in low
-    ) or (
-        "hypervisor.framework" in low and "installed and usable" in low
-    ) or returncode == 0 and "usable" in low
+    explicitly_unusable = (
+        "unusable" in low
+        or "not usable" in low
+        or "not installed" in low
+        or "no acceleration" in low
+        or "cannot be used" in low
+    )
+    usable = (not explicitly_unusable) and (
+        ("whpx" in low and "is installed and usable" in low)
+        or ("kvm" in low and "can be used" in low)
+        or ("haxm" in low and "is installed and usable" in low)
+        or ("hypervisor.framework" in low and "installed and usable" in low)
+        or (returncode == 0 and "usable" in low)
+    )
     accelerator = ""
     for label in ("WHPX", "KVM", "HAXM", "Hypervisor.Framework", "AEHD"):
         if label.casefold() in low:
@@ -592,6 +622,84 @@ def discover_extra_farm_avd_homes(
     return resolved_roots
 
 
+def _probe_live_avd_ports_from_adb(timeout_s: float = 1.5) -> dict[str, tuple[int, str]]:
+    """Best-effort, fast non-blocking map of folded AVD name -> (port, serial) from ADB."""
+    _, adb_path, _ = _tool_paths(_resolve_sdk_path())
+    if adb_path is None:
+        return {}
+    mapping: dict[str, tuple[int, str]] = {}
+    try:
+        proc = _run_subprocess([str(adb_path), "devices"], timeout=timeout_s)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    emu_serials: list[tuple[int, str]] = []
+    for line in proc.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and parts[0].startswith("emulator-"):
+            raw_port = parts[0].split("-", 1)[1]
+            if raw_port.isdigit():
+                emu_serials.append((int(raw_port), parts[0]))
+    for port, serial in emu_serials:
+        try:
+            name_proc = _run_subprocess(
+                build_adb_command(["emu", "avd", "name"], serial=serial, adb_path=adb_path),
+                timeout=timeout_s,
+            )
+            if name_proc.returncode == 0:
+                avd_name = next(
+                    (ln.strip() for ln in name_proc.stdout.splitlines() if ln.strip() and ln.strip() != "OK"),
+                    "",
+                )
+                if avd_name:
+                    mapping[avd_name.casefold()] = (port, serial)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return mapping
+
+
+def _enrich_avd_live_state(entry: dict[str, Any], adb_live_map: dict[str, tuple[int, str]]) -> dict[str, Any]:
+    running = False
+    live_port: int | None = None
+    live_serial = ""
+    avd_name_folded = str(entry.get("name") or "").casefold()
+    avd_dir = Path(str(entry.get("avd_dir") or ""))
+    if avd_dir.is_dir() and not _is_reparse_point(avd_dir):
+        for cand in sorted(avd_dir.glob("puma_emulator_*.pid.json")):
+            match = _PID_FILE_RE.fullmatch(cand.name)
+            if not match or _is_reparse_point(cand) or not cand.is_file():
+                continue
+            file_port = int(match.group(1))
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            rec_name = str(data.get("name") or "").strip()
+            if rec_name.casefold() != avd_name_folded:
+                continue
+            try:
+                rec_port = validate_emulator_port(data.get("port"))
+                rec_pid = int(data.get("pid") or 0)
+            except (TypeError, ValueError):
+                continue
+            if rec_port == file_port and rec_pid > 0 and _pid_is_alive(rec_pid):
+                running = True
+                live_port = rec_port
+                live_serial = f"emulator-{rec_port}"
+                break
+    if not running and avd_name_folded in adb_live_map:
+        live_port, live_serial = adb_live_map[avd_name_folded]
+        running = True
+    entry["running"] = running
+    entry["state"] = "running" if running else "stopped"
+    entry["port"] = live_port
+    entry["serial"] = live_serial
+    return entry
+
+
 def list_avds(
     avd_home: str | Path | None = None,
     *,
@@ -599,6 +707,7 @@ def list_avds(
     host_avd_home: str | Path | None = None,
     extra_avd_homes: list[str | Path] | tuple[str | Path, ...] | None = None,
     registry_path: str | Path | None = None,
+    probe_live: bool = True,
 ) -> list[dict[str, Any]]:
     """List isolated Farm AVDs (default and extra roots) and optionally read-only host AVDs."""
     results: list[dict[str, Any]] = []
@@ -651,6 +760,10 @@ def list_avds(
                 continue
             seen_paths.add(key)
             results.append(_parse_single_avd_ini(ini_path, isolated=False, source="host"))
+
+    adb_live_map = _probe_live_avd_ports_from_adb() if (probe_live and results) else {}
+    for entry in results:
+        _enrich_avd_live_state(entry, adb_live_map)
 
     return results
 
@@ -879,6 +992,40 @@ def _should_omit_snapshot_save(
     return False
 
 
+_DISALLOWED_EXTRA_ARGS = frozenset({
+    "-avd",
+    "-port",
+    "-ports",
+    "-save-snapshot",
+    "-snapshot",
+    "-datadir",
+    "-sysdir",
+    "-system",
+    "-data",
+    "-cache",
+    "-ramdisk",
+    "-kernel",
+    "-initdata",
+    "-wipe-data",
+    "-writable-system",
+})
+
+
+def _validate_extra_args(extra_args: list[str] | tuple[str, ...] | None) -> list[str]:
+    validated: list[str] = []
+    for raw in extra_args or ():
+        arg = str(raw)
+        if any(ch in arg for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"Emulator extra_arg {arg!r} must not contain control characters.")
+        flag = arg.strip().split("=", 1)[0].casefold()
+        if flag in _DISALLOWED_EXTRA_ARGS:
+            raise AvdSafetyError(
+                f"Emulator extra_arg '{flag}' is reserved and cannot be overridden via extra_args."
+            )
+        validated.append(arg)
+    return validated
+
+
 def build_start_command(
     name: str,
     *,
@@ -900,8 +1047,11 @@ def build_start_command(
     """
     safe_name = _validate_avd_name(name)
     valid_port = validate_emulator_port(port)
+    clean_gpu = str(gpu_mode or "swiftshader_indirect")
+    if any(ch in clean_gpu for ch in ("\r", "\n", "\x00")):
+        raise ValueError("gpu_mode must not contain control characters.")
     exe = str(emulator_path) if emulator_path else "emulator"
-    extra_list = [str(arg) for arg in (extra_args or ())]
+    extra_list = _validate_extra_args(extra_args)
     cmd = [
         exe,
         "-avd",
@@ -911,7 +1061,7 @@ def build_start_command(
         "-no-audio",
         "-no-boot-anim",
         "-gpu",
-        str(gpu_mode or "swiftshader_indirect"),
+        clean_gpu,
     ]
     if headless:
         cmd.append("-no-window")
@@ -1014,9 +1164,10 @@ def build_snapshot_command(
                 disposable=disposable is not False,
                 allow_non_disposable=authorised,
             )
-        elif disposable is False and not authorised:
+        elif disposable is not True and not authorised:
             raise AvdSafetyError(
-                f"Refusing snapshot {act} on a non-disposable emulator without explicit authorisation."
+                f"Refusing snapshot {act} without a validated avd_name or explicit authorisation "
+                "(pass avd_name, disposable=True, or authorised=True)."
             )
         snap = _validate_snapshot_name(name)
         return build_adb_command(
@@ -1222,6 +1373,7 @@ def start_avd(
     }
     pid_file.write_text(json.dumps(pid_payload, indent=2), encoding="utf-8")
 
+    cleaned_up = False
     try:
         device_online = False
         boot_completed = False
@@ -1233,6 +1385,7 @@ def start_avd(
                 excerpt = _tail_text(actual_log_path)
                 diagnosis = _diagnose_emulator_error(excerpt)
                 pid_file.unlink(missing_ok=True)
+                cleaned_up = True
                 raise AvdStartError(
                     f"Emulator exited early with code {exit_code} ({diagnosis['category']}). {diagnosis['hint']}",
                     diagnosis=diagnosis,
@@ -1271,6 +1424,7 @@ def start_avd(
         if not boot_completed:
             excerpt = _tail_text(actual_log_path)
             diagnosis = _diagnose_emulator_error(excerpt)
+            cleaned_up = True
             stop_avd(port=valid_port, timeout_s=20.0, pid=proc.pid, sdk_root=sdk_path, avd_home=farm_dir, name=safe_name)
             raise AvdStartError(
                 f"AVD '{safe_name}' did not finish booting within {timeout_s:.0f}s "
@@ -1282,6 +1436,21 @@ def start_avd(
     except BaseException:
         if not log_handle.closed:
             log_handle.close()
+        if not cleaned_up:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     return {
@@ -1388,6 +1557,7 @@ def stop_avd(
     avd_home: str | Path | None = None,
     name: str | None = None,
     host_avd_home: str | Path | None = None,
+    authorised: bool = False,
 ) -> dict[str, Any]:
     """Stop a verified running disposable emulator cleanly via ``adb emu kill`` and wait for exit."""
     pid_file: Path | None = None
@@ -1426,9 +1596,31 @@ def stop_avd(
         if port is None:
             raise ValueError("Specify an explicit emulator port or disposable AVD name and avd_home.")
         valid_port = validate_emulator_port(port)
+        if not authorised:
+            raise AvdSafetyError(
+                f"Refusing to stop emulator-{valid_port} without a verified disposable AVD name and avd_home "
+                "(or explicit authorised=True)."
+            )
     serial = f"emulator-{valid_port}"
     sdk_path = _resolve_sdk_path(sdk_root)
     _, adb_path, _ = _tool_paths(sdk_path)
+    if not name and adb_path is not None:
+        try:
+            name_proc = _run_subprocess(
+                build_adb_command(["emu", "avd", "name"], serial=serial, adb_path=adb_path),
+                timeout=5.0,
+            )
+            if name_proc.returncode == 0:
+                live_name = next(
+                    (ln.strip() for ln in name_proc.stdout.splitlines() if ln.strip() and ln.strip() != "OK"),
+                    "",
+                )
+                if live_name.casefold() in PROTECTED_AVD_NAMES_FOLDED:
+                    raise AvdSafetyError(
+                        f"Refusing to stop emulator-{valid_port} because it is protected AVD '{live_name}'."
+                    )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     kill_output = ""
     kill_sent = False
@@ -1698,9 +1890,10 @@ def load_snapshot(
             disposable=disposable is not False,
             allow_non_disposable=authorised,
         )
-    elif disposable is False and not authorised:
+    elif disposable is not True and not authorised:
         raise AvdSafetyError(
-            "Refusing snapshot load on a non-disposable emulator without explicit authorisation."
+            "Refusing snapshot load without a validated avd_name or explicit authorisation "
+            "(pass avd_name, disposable=True, or authorised=True)."
         )
     before_utc = ""
     after_utc = ""

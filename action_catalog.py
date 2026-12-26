@@ -1571,9 +1571,10 @@ def _app_state_models_locked(research: Path) -> dict[str, dict]:
 
     defs = definitions(research)
     repo = research / "puma"
+    has_git_repo = (repo / ".git").exists()
     by_commit: dict[str, list[tuple[str, dict]]] = {}
     for app_id, d in defs.items():
-        if d.get("bundle_path") or str(d.get("commit", "")).startswith("bundle-"):
+        if d.get("bundle_path") or str(d.get("commit", "")).startswith("bundle-") or not has_git_repo:
             continue
         by_commit.setdefault(d["commit"], []).append((app_id, d))
 

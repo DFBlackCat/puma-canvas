@@ -1,24 +1,29 @@
 :root {
-  /* Lambton-derived PUMA Canvas Classic tokens */
-  --pf-blue: #000080;
-  --pf-blue-bright: #0000B8;
-  --pf-blue-deep: #000066;
-  --pf-white: #FFFFFF;
-  --pf-off-white: #F8FAFF;
-  --pf-cyan: #00FFFF;
-  --pf-yellow: #FFFF00;
-  --pf-ink: #000066;
-  --pf-line: #0000A8;
-  --pf-outline: #0000A8;
-  --pf-muted-panel: #EDF2FF;
-  --pf-border-subtle: #C0C6DF;
-  --pf-green: #006B20;
-  --pf-green-bg: #E8F9ED;
-  --pf-red: #B00020;
-  --pf-red-bg: #FFEAEA;
-  --pf-amber-ink: #664800;
-  --pf-amber-bg: #FFF5DA;
-  --pf-focus: #FFD800;
+  /* Sanzo Wada Combination No. 179 aligned PUMA Canvas Classic tokens */
+  --pf-blue: var(--puma-wada-lyons-blue, #1C4286);
+  --pf-blue-bright: var(--puma-wada-lyons-blue-hover, #153369);
+  --pf-blue-deep: var(--puma-wada-lyons-blue-deep, #112A58);
+  --pf-white: var(--puma-bg-surface, #FFFFFF);
+  --pf-off-white: var(--puma-bg-base, #F5F8FC);
+  --pf-cyan: var(--puma-bg-subtle, #ECF2F9);
+  --pf-yellow: var(--puma-wada-golden-yellow, #F3A257);
+  --pf-yellow-hover: var(--puma-wada-golden-yellow-hover, #E89342);
+  --pf-selected-soft: var(--puma-bg-selected, #FEF4E2);
+  --pf-ink: var(--puma-text-primary, #14243B);
+  --pf-muted-ink: var(--puma-text-muted, #5E6F87);
+  --pf-line: var(--puma-border-strong, #B8C7DC);
+  --pf-outline: var(--puma-wada-lyons-blue, #1C4286);
+  --pf-muted-panel: var(--puma-bg-subtle, #ECF2F9);
+  --pf-border-subtle: var(--puma-border, #D4DFEE);
+  --pf-green: var(--puma-good, #1F7A4C);
+  --pf-green-bg: var(--puma-good-pill-bg, #E6F4EC);
+  --pf-red: var(--puma-bad, #B32B16);
+  --pf-red-solid: var(--puma-bad-solid, #C4321B);
+  --pf-red-bg: var(--puma-bad-pill-bg, #FDECE9);
+  --pf-amber-ink: var(--puma-warn, #8A4F08);
+  --pf-amber-bg: var(--puma-warn-pill-bg, #FEF4E2);
+  --pf-focus: var(--puma-wada-golden-yellow, #F3A257);
+  --pf-scrim: var(--puma-bg-scrim, rgba(20, 36, 59, 0.48));
 
   /* Spacing & geometry */
   --pf-space-xxs: 2px;
@@ -27,9 +32,9 @@
   --pf-space-md: 12px;
   --pf-space-lg: 16px;
   --pf-space-xl: 24px;
-  --pf-panel-border: 2px;
-  --pf-radius: 0px;
-  --pf-nav-width: 184px;
+  --pf-panel-border: 1px;
+  --pf-radius: 6px;
+  --pf-nav-width: 192px;
   --pf-row-height: 30px;
   --pf-table-font: 13px;
 
@@ -49,7 +54,6 @@ body.pf-comfortable {
 
 * {
   box-sizing: border-box;
-  border-radius: 0;
 }
 
 html,
@@ -57,9 +61,9 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: var(--pf-blue);
+  background: var(--pf-off-white);
   color: var(--pf-ink);
-  font: 14px/1.4 Consolas, "Lucida Console", "DejaVu Sans Mono", monospace;
+  font: 13px/1.45 var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
 }
 
 [hidden] {
@@ -123,7 +127,7 @@ select,
 textarea {
   font: inherit;
   min-height: 32px;
-  border-radius: 0;
+  border-radius: var(--pf-radius);
   color: var(--pf-ink);
 }
 
@@ -135,10 +139,10 @@ button,
   gap: 6px;
   padding: 4px 10px;
   min-height: 32px;
-  border: 2px solid var(--pf-line);
+  border: 1px solid var(--pf-line);
   background: var(--pf-white);
   color: var(--pf-ink);
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
 }
@@ -153,37 +157,40 @@ button:disabled,
   cursor: not-allowed;
   opacity: 0.72;
   background: var(--pf-off-white);
-  color: #484F80;
-  border-color: #7D86B8;
+  color: var(--puma-text-disabled, #64758C);
+  border-color: var(--pf-border-subtle);
 }
 
 .pf-topbar .pf-btn:disabled,
 .pf-command-bar .pf-cmd-btn:disabled,
 .pf-page-head .pf-btn:disabled {
   background: var(--pf-blue-deep);
-  color: #B8C2FF;
-  border-color: #6B78C4;
+  color: var(--puma-nav-ink-muted, rgba(255, 255, 255, 0.72));
+  border-color: rgba(255, 255, 255, 0.28);
   opacity: 1;
 }
 
 .pf-btn-primary {
-  background: var(--pf-yellow);
-  color: var(--pf-ink);
-  border-color: var(--pf-ink);
+  background: var(--pf-blue);
+  color: #FFFFFF;
+  border-color: var(--pf-blue);
 }
 
 .pf-btn-primary:hover:not(:disabled) {
-  background: #FFF999;
+  background: var(--pf-blue-bright);
+  border-color: var(--pf-blue-bright);
 }
 
 .pf-btn-danger {
   color: var(--pf-red);
-  border-color: var(--pf-red);
-  background: var(--pf-white);
+  border-color: var(--puma-bad-border, #E8998B);
+  background: var(--pf-red-bg);
 }
 
 .pf-btn-danger:hover:not(:disabled) {
-  background: var(--pf-red-bg);
+  background: var(--pf-red-solid);
+  border-color: var(--pf-red-solid);
+  color: #FFFFFF;
 }
 
 .pf-btn-sm {
@@ -223,13 +230,17 @@ a {
 code,
 pre,
 .mono {
-  font-family: Consolas, "Lucida Console", "DejaVu Sans Mono", monospace;
+  font-family: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
 }
 
 pre {
-  background: var(--pf-blue);
-  color: var(--pf-white);
-  border: 2px solid var(--pf-line);
+  background: var(--pf-muted-panel);
+  color: var(--pf-ink);
+  border: 1px solid var(--pf-line);
+  border-radius: var(--pf-radius);
   padding: 8px;
   overflow: auto;
   margin: 0;
@@ -240,10 +251,10 @@ pre {
 .pf-shell {
   display: grid;
   grid-template-columns: var(--pf-nav-width) minmax(0, 1fr);
-  grid-template-rows: 44px 36px minmax(0, 1fr) auto;
+  grid-template-rows: 44px 38px minmax(0, 1fr) auto;
   min-height: 100vh;
-  gap: 2px;
-  background: var(--pf-blue);
+  gap: 0;
+  background: var(--pf-off-white);
 }
 
 .pf-sidebar {
@@ -617,11 +628,12 @@ pre {
 }
 
 .pf-table tbody tr:hover {
-  background: #FFFCD1;
+  background: var(--pf-selected-soft);
 }
 
 .pf-table tr[aria-selected="true"] {
-  background: var(--pf-yellow) !important;
+  background: var(--pf-selected-soft) !important;
+  outline: 1.5px solid var(--pf-outline);
   color: var(--pf-ink);
 }
 
@@ -631,7 +643,7 @@ pre {
   white-space: nowrap;
 }
 
-/* Status stamps (text + symbol + border + tinted bg; legible even on #FFFF00 rows) */
+/* Status stamps (text + symbol + border + tinted bg; legible on Golden Yellow selected rows) */
 .pf-stamp {
   display: inline-flex;
   align-items: center;
@@ -701,7 +713,7 @@ pre {
 .pf-field small,
 .pf-muted {
   font-size: 12px;
-  color: #363D78;
+  color: var(--pf-muted-ink);
 }
 
 .pf-form-grid {
@@ -800,7 +812,7 @@ pre {
 .pf-dl dt {
   font-size: 11px;
   text-transform: uppercase;
-  color: #363D78;
+  color: var(--pf-muted-ink);
 }
 
 .pf-dl dd {
@@ -811,7 +823,8 @@ pre {
 
 /* Step Editor & Drag */
 .pf-step-card {
-  border: 2px solid var(--pf-line);
+  border: 1px solid var(--pf-line);
+  border-radius: var(--pf-radius);
   padding: 8px;
   margin-bottom: 8px;
   background: var(--pf-off-white);
@@ -819,9 +832,10 @@ pre {
 
 .pf-step-card legend {
   font-weight: 700;
-  padding: 0 4px;
+  padding: 2px 6px;
   background: var(--pf-cyan);
   border: 1px solid var(--pf-line);
+  border-radius: 4px;
 }
 
 .pf-drag-handle {
@@ -833,15 +847,15 @@ pre {
 }
 
 .pf-drag-target {
-  outline: 2px solid var(--pf-blue-bright);
-  background: #FFFCD1;
+  outline: 2px solid var(--pf-outline);
+  background: var(--pf-selected-soft);
 }
 
 .pf-empty {
   padding: 12px 8px;
   margin: 0;
   font-style: normal;
-  color: #363D78;
+  color: var(--pf-muted-ink);
 }
 
 /* Dialog & Toast */
@@ -849,14 +863,16 @@ dialog {
   width: min(920px, 95vw);
   max-height: 90vh;
   padding: 0;
-  border: 2px solid var(--pf-line);
+  border: 1px solid var(--pf-line);
+  border-radius: var(--puma-radius-lg, 12px);
   background: var(--pf-white);
   color: var(--pf-ink);
+  box-shadow: var(--puma-shadow-lg, 0 14px 36px rgba(20, 36, 59, 0.16));
   z-index: var(--pf-z-modal);
 }
 
 dialog::backdrop {
-  background: rgba(0, 0, 80, 0.62);
+  background: var(--pf-scrim);
 }
 
 .pf-dialog-head {

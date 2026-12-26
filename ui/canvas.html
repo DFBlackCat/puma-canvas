@@ -113,7 +113,7 @@
           </div>
           <span id="preview-mode-badge" class="ic-preview-badge" hidden title="Isolated demonstration mode — physical device discovery and execution are disabled">Device execution disabled</span>
           <a id="help-btn" class="ic-pill ic-help-btn" href="/help.html" target="_blank" rel="noopener" title="Open PUMA Canvas Help Guide (ADB, Appium, running plans)">Help</a>
-          <button id="shortcuts-help-btn" type="button" class="ic-pill ic-help-btn" aria-haspopup="dialog" title="Keyboard shortcuts (Ctrl+K)" aria-label="Keyboard shortcuts">?</button>
+          <button id="shortcuts-help-btn" type="button" class="ic-pill ic-help-btn" aria-haspopup="dialog" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
           <button id="about-btn" type="button" class="ic-pill">Settings</button>
         </div>
       </div>
@@ -320,25 +320,25 @@
         <svg id="edge-layer" class="ic-edges" aria-hidden="true">
           <defs>
             <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1C4286"></path>
             </marker>
             <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#18181b"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1C4286"></path>
             </marker>
             <marker id="arrow-exec-pass" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#16a34a"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1F7A4C"></path>
             </marker>
             <marker id="arrow-exec-run" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1C4286"></path>
             </marker>
             <marker id="arrow-exec-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#DF9A4E"></path>
             </marker>
             <marker id="arrow-exec-fail" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#DD4027"></path>
             </marker>
             <marker id="arrow-exec-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#cbd5e1"></path>
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#B8C7DC"></path>
             </marker>
           </defs>
         </svg>
@@ -555,7 +555,7 @@
   </div>
 
   <!-- On-Demand Execution Logs / History / Validation / Evolution Modal -->
-  <dialog id="aux-dialog" class="ic-dialog" aria-labelledby="aux-dialog-title">
+  <dialog id="aux-dialog" class="ic-dialog puma-dialog" aria-labelledby="aux-dialog-title">
     <div class="ic-dialog-head">
       <h2 id="aux-dialog-title">Details</h2>
       <button id="aux-dialog-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
@@ -564,7 +564,7 @@
   </dialog>
 
   <!-- Recorder-Independent Multi-Format Execution Export Dialogue -->
-  <dialog id="export-run-dialog" class="ic-dialog ic-export-dialog" aria-labelledby="export-dialog-title">
+  <dialog id="export-run-dialog" class="ic-dialog ic-export-dialog puma-dialog" aria-labelledby="export-dialog-title">
     <div class="ic-dialog-head">
       <div class="ic-export-head-titles">
         <h2 id="export-dialog-title">Export execution</h2>
@@ -575,7 +575,7 @@
     <div id="export-dialog-body" class="ic-dialog-body"></div>
   </dialog>
 
-  <dialog id="picker-dialog" class="ic-dialog ic-picker-dialog" aria-labelledby="picker-dialog-title">
+  <dialog id="picker-dialog" class="ic-dialog ic-picker-dialog puma-dialog" aria-labelledby="picker-dialog-title">
     <div class="ic-dialog-head">
       <h2 id="picker-dialog-title">Select value</h2>
       <button id="picker-dialog-close" type="button" class="ic-dialog-x" aria-label="Close">×</button>
@@ -584,7 +584,7 @@
   </dialog>
 
   <!-- Unified 6-Tab Device & Test Persona Configuration Modal -->
-  <dialog id="device-config-modal" class="ic-dialog ic-dev-modal" aria-labelledby="dev-modal-title">
+  <dialog id="device-config-modal" class="ic-dialog ic-dev-modal puma-dialog" aria-labelledby="dev-modal-title">
     <div id="dev-modal-shell" class="ic-dev-modal-shell"></div>
   </dialog>
 </body>

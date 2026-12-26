@@ -28,15 +28,63 @@ from tests.test_wave1_exports_markers_ux22 import _build_physical_run_fixture
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CANVAS_CSS = REPO_ROOT / "ui" / "canvas.css"
 CONCEPT_CSS = REPO_ROOT / "ui" / "concept-shell.css"
+TOKENS_CSS = REPO_ROOT / "ui" / "design-tokens.css"
 NOTICE_MD = REPO_ROOT / "ui" / "assets" / "sounds" / "NOTICE.md"
+
+
+def _hex_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    def _rel_lum(h: str) -> float:
+        h = h.strip().lstrip("#")
+        rgb = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    l1, l2 = _rel_lum(fg_hex), _rel_lum(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _extract_css_vars(block: str) -> dict[str, str]:
+    import re
+    return {m.group(1): m.group(2).strip() for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", block)}
 
 
 class TestWave8TrafficLightAndSoundProvenance(unittest.TestCase):
     def test_traffic_light_execution_colours(self) -> None:
+        import re
         css = CANVAS_CSS.read_text(encoding="utf-8")
         concept = CONCEPT_CSS.read_text(encoding="utf-8")
-        self.assertIn("--ic-warn: #ea580c;", css)
-        self.assertIn("--ic-warn: #fb923c;", css)
+        tokens = TOKENS_CSS.read_text(encoding="utf-8")
+
+        # Warning traffic-light token must bind through semantic --puma-warn in both light and dark themes.
+        self.assertGreaterEqual(
+            len(re.findall(r"--ic-warn:\s*var\(--puma-warn,\s*#[0-9a-fA-F]{6}\);", css)),
+            2,
+            "Expected --ic-warn to reference semantic --puma-warn in both light and dark theme blocks.",
+        )
+
+        # Verify light & dark semantic tokens exist, stay distinct across traffic lights, and meet WCAG AA >= 4.5:1.
+        dark_split = tokens.split(':root:not([data-theme="light"])', 1)
+        self.assertEqual(len(dark_split), 2, "Expected dark theme block in design-tokens.css.")
+        light_vars = _extract_css_vars(dark_split[0])
+        dark_vars = _extract_css_vars(dark_split[1])
+
+        for theme_name, tvars in (("light", light_vars), ("dark", dark_vars)):
+            for key in ("--puma-warn", "--puma-warn-pill-bg", "--puma-good", "--puma-bad", "--puma-bg-surface"):
+                self.assertIn(key, tvars, f"Missing {key} in {theme_name} theme")
+            self.assertNotEqual(tvars["--puma-warn"].lower(), tvars["--puma-good"].lower())
+            self.assertNotEqual(tvars["--puma-warn"].lower(), tvars["--puma-bad"].lower())
+            self.assertGreaterEqual(
+                _hex_contrast_ratio(tvars["--puma-warn"], tvars["--puma-bg-surface"]),
+                4.5,
+                f"{theme_name} --puma-warn fails WCAG AA on surface",
+            )
+            self.assertGreaterEqual(
+                _hex_contrast_ratio(tvars["--puma-warn"], tvars["--puma-warn-pill-bg"]),
+                4.5,
+                f"{theme_name} --puma-warn fails WCAG AA on pill background",
+            )
+
         self.assertIn(".ic-node.ic-exec-review", css)
         self.assertIn(".ic-node.ic-exec-returned", css)
         self.assertRegex(

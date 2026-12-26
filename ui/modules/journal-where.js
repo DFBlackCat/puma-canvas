@@ -1,7 +1,8 @@
 // Journal WHERE query presets, client-side validator, local persistence, and API sync.
 // Plain ES module — zero eval / zero new Function. Mirrors backend journal_query.py.
 
-const SAVED_FILTERS_KEY = "puma.journal.wherePresets.v1";
+export const SAVED_FILTERS_KEY = "puma.journal.wherePresets.v1";
+const LEGACY_SAVED_FILTERS_KEY = "puma_journal_saved_filters";
 const RECENT_QUERIES_KEY = "puma.journal.whereRecent.v1";
 const MAX_RECENT_QUERIES = 10;
 const CLOCK_SKEW_SENTINEL = "__clock_skew__";
@@ -610,6 +611,24 @@ function normaliseFilter(item) {
 }
 
 export function loadSavedFiltersLocal() {
+  const storage = getStorage();
+  if (storage) {
+    try {
+      const canonicalRaw = storage.getItem(SAVED_FILTERS_KEY);
+      if (canonicalRaw === null) {
+        const legacyRaw = storage.getItem(LEGACY_SAVED_FILTERS_KEY);
+        if (legacyRaw !== null) {
+          const parsed = JSON.parse(legacyRaw);
+          if (Array.isArray(parsed)) {
+            const migrated = parsed.map(normaliseFilter).filter(Boolean);
+            writeJsonArray(SAVED_FILTERS_KEY, migrated);
+            try { storage.removeItem(LEGACY_SAVED_FILTERS_KEY); } catch { /* ignore */ }
+            return migrated;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
   return readJsonArray(SAVED_FILTERS_KEY)
     .map(normaliseFilter)
     .filter(Boolean);

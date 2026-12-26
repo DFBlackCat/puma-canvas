@@ -1,8 +1,8 @@
 # Roadmap and capability status
 
-This document separates released functionality in PUMA Canvas `0.8.0-beta.7` from experimental components, gated paths, and unimplemented capabilities. Do not treat items listed under **Not implemented / planned** as available features.
+This document separates released functionality in PUMA Canvas `0.8.0-rc.1` from experimental components, gated paths, and unimplemented capabilities. Do not treat items listed under **Not implemented / planned** as available features.
 
-## Released and operational (`0.8.0-beta.7`)
+## Released and operational (`0.8.0-rc.1`)
 
 - Five-workspace shell (`Home`, `Library`, `Build`, `Journal`, `Device Manager`) with unified design tokens and `Ctrl`+`K` Quick Jump.
 - Visual scenario authoring across **Canvas**, **Step stack**, and **Phone lanes** with blueprints, Magic Variables, edge conditions (`always`, `on_success`, `on_failure`), phone roles, and `location` picker (Leaflet `1.9.4`).
@@ -39,4 +39,4 @@ This document separates released functionality in PUMA Canvas `0.8.0-beta.7` fro
 - **Off-host ledger signing and anchoring** for tamper-evident external verification beyond local filesystem hash chaining.
 - **Authenticated cleanup retirement consumer** completing the staged dual-signature cleanup exception path.
 - **Full KDL media verification and import/export conversion.**
-- **Live-theme sync fix in Device Manager**, `help.html` Audio & Sound reference fix, and `maps-calculated-route.yaml` blueprint ID collision fix (tracked in [Known limitations](../KNOWN_LIMITATIONS.md)).
+- **Physical handset acceptance** (deferred pending lift of the Christmas handset freeze before promoting `0.8.0-rc.1` to maintenance mode).

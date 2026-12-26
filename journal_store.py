@@ -2793,6 +2793,7 @@ def retract_entry(entry_id: str, body: dict[str, Any]) -> dict[str, Any]:
             "parameters": latest_dict["parameters"],
             "device_snapshot": latest_dict.get("device_snapshot"),
             **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
+            **({"provenance_dimensions": {k: v for k, v in latest_dict["provenance_dimensions"].items() if k not in {"practitioner_verdict", "observed_evidence"}}} if isinstance(latest_dict.get("provenance_dimensions"), dict) else {}),
             "retrospective": bool(latest_dict.get("retrospective")),
             "data_direction": latest_dict["data_direction"],
             "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -2878,6 +2879,7 @@ def bind_entries_to_session(entry_ids: list[str], session_id: str, reason: str =
                 "parameters": latest_dict["parameters"],
                 "device_snapshot": latest_dict.get("device_snapshot"),
                 **({"synthetic_provenance": latest_dict["synthetic_provenance"]} if isinstance(latest_dict.get("synthetic_provenance"), dict) else {}),
+                **({"provenance_dimensions": {k: v for k, v in latest_dict["provenance_dimensions"].items() if k not in {"practitioner_verdict", "observed_evidence"}}} if isinstance(latest_dict.get("provenance_dimensions"), dict) else {}),
                 "retrospective": bool(latest_dict.get("retrospective")),
                 "data_direction": latest_dict["data_direction"],
                 "counterparty_device_id": latest_dict["counterparty_device_id"],
@@ -2957,13 +2959,15 @@ def set_practitioner_outcome(entry_id: str, body: dict[str, Any]) -> dict[str, A
     outcome = str(body.get("practitioner_outcome") or body.get("outcome") or "").strip().lower()
     if outcome not in VALID_PRACTITIONER_OUTCOMES:
         raise ValueError("Choose confirmed, partial, failed, unable_to_confirm, or unreviewed.")
-    note = str(body.get("practitioner_note") or body.get("note") or "").strip()
     reason = str(body.get("reason") or f"Practitioner outcome set to {outcome}").strip()
     payload: dict[str, Any] = {
         "practitioner_outcome": outcome,
-        "practitioner_note": note,
         "reason": reason,
     }
+    if "practitioner_note" in body:
+        payload["practitioner_note"] = str(body.get("practitioner_note") or "").strip()
+    elif "note" in body:
+        payload["practitioner_note"] = str(body.get("note") or "").strip()
     if "expected_revision" in body:
         payload["expected_revision"] = body["expected_revision"]
     return amend_entry(entry_id, payload)
@@ -3761,10 +3765,34 @@ def _hydrate_with_amendments(
         item["effective_origin_class"] = str(latest.get("origin_class") or item.get("origin_class") or _default_origin_class(str(item.get("entry_kind") or "")))
         item["effective_truth_domain"] = str(latest.get("truth_domain") or item.get("truth_domain") or _default_truth_domain(str(item.get("entry_kind") or "")))
         item["effective_relations"] = list(latest.get("relations") or item.get("relations") or [])
+        item["effective_evidence_refs"] = list(latest.get("evidence_refs") or [])
+        item["evidence_refs"] = list(latest.get("evidence_refs") or [])
+        item["effective_app_name"] = str(latest.get("app_name") or "")
+        item["app_name"] = str(latest.get("app_name") or "")
+        item["effective_app_id"] = str(latest.get("app_id") or "")
+        item["app_id"] = infer_app_id(item["app_name"], str(latest.get("app_id") or ""))
+        orig_device_id = str(item.get("device_id") or "")
+        orig_device_label = str(item.get("device_label") or "")
+        latest_device_id = str(latest.get("device_id") or "")
+        latest_device_label = str(latest.get("device_label") or "")
+        item["effective_device_id"] = latest_device_id
+        item["effective_device_label"] = latest_device_label
+        if latest_device_id != orig_device_id:
+            item["device_snapshot"] = latest.get("device_snapshot")
+        item["_device_label_amended"] = latest_device_label != orig_device_label
+        item["device_id"] = latest_device_id
+        item["device_label"] = latest_device_label
+        item["effective_data_direction"] = str(latest.get("data_direction") or "")
+        item["data_direction"] = str(latest.get("data_direction") or "")
+        item["effective_started_at"] = str(latest.get("started_at") or "")
+        item["started_at"] = str(latest.get("started_at") or "")
+        item["effective_finished_at"] = str(latest.get("finished_at") or "")
+        item["finished_at"] = str(latest.get("finished_at") or "")
         item["amendment_count"] = len(am_sorted)
 
     for item in originals.values():
         did = str(item.get("device_id") or "")
+        device_label_amended = bool(item.pop("_device_label_amended", False))
         item["app_id"] = infer_app_id(str(item.get("app_name") or ""), str(item.get("app_id") or ""))
         item.setdefault("latest_revision_n", int(item.get("revision_n") or 1))
         item.setdefault("effective_practitioner_outcome", item["practitioner_outcome"])
@@ -3782,6 +3810,14 @@ def _hydrate_with_amendments(
         item.setdefault("effective_origin_class", str(item.get("origin_class") or _default_origin_class(str(item.get("entry_kind") or ""))))
         item.setdefault("effective_truth_domain", str(item.get("truth_domain") or _default_truth_domain(str(item.get("entry_kind") or ""))))
         item.setdefault("effective_relations", list(item.get("relations") or []))
+        item.setdefault("effective_evidence_refs", list(item.get("evidence_refs") or []))
+        item.setdefault("effective_app_name", str(item.get("app_name") or ""))
+        item.setdefault("effective_app_id", str(item.get("app_id") or ""))
+        item.setdefault("effective_device_label", str(item.get("device_label") or ""))
+        item.setdefault("effective_device_id", str(item.get("device_id") or ""))
+        item.setdefault("effective_data_direction", str(item.get("data_direction") or ""))
+        item.setdefault("effective_started_at", str(item.get("started_at") or ""))
+        item.setdefault("effective_finished_at", str(item.get("finished_at") or ""))
         item.setdefault("amendment_count", 0)
         item["relationships"] = list(rels_by_root.get(item["id"], []))
         item["derived_relations"] = list(derived_by_root.get(item["id"], []))
@@ -3789,13 +3825,15 @@ def _hydrate_with_amendments(
         short_id = d_short.get(did) or _short_device_id(did)
         item["device_short_id"] = short_id
         snap = item.get("device_snapshot") if isinstance(item.get("device_snapshot"), dict) else None
-        if snap is not None and (snap.get("alias") or snap.get("model")):
+        if snap is not None and not device_label_amended and (snap.get("alias") or snap.get("model")):
             snap_label = str(snap.get("alias") or snap.get("model") or "").strip()
             item["device_label"] = snap_label
             item["device_display_label"] = snap_label
             item["device_snapshot_used"] = True
         else:
-            item["device_display_label"] = d_disp.get(did) or str(item.get("device_label") or did or "")
+            item["device_display_label"] = (
+                str(item.get("device_label") or "") if device_label_amended and item.get("device_label") else (d_disp.get(did) or str(item.get("device_label") or did or ""))
+            )
             item["device_snapshot_used"] = False
         base_pd = item.get("provenance_dimensions") if isinstance(item.get("provenance_dimensions"), dict) else None
         if item.get("amendments"):

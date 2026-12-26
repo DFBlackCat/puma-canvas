@@ -60,9 +60,16 @@ def _launch(cmd, args, smoke):
                         print(f"Canvas {result['app_version']} · isolated Demo smoke passed.")
                         return 0
             finally:
-                proc.terminate()
-                proc.wait(timeout=10)
-                proc.stdout.close()
+                try:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                finally:
+                    if proc.stdout:
+                        proc.stdout.close()
 
 
 def _pack_ledger(args):

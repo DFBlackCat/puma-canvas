@@ -7,6 +7,88 @@ export function createBlueprintLibrary({
   renderBookOptionsHtml, renderCanvas, renderInventory, scheduleValidation, screenToCanvas,
   snapshotHistory, spawnBlueprintNode, switchInventoryTab, lanePlacementView, placePhoneLaneItem, toast
 }) {
+  function confirmDestructiveDialog({
+    title = "Confirm deletion",
+    message = "",
+    detail = "",
+    confirmLabel = "Delete",
+    cancelLabel = "Cancel",
+  } = {}) {
+    let dlg = $("#bp-confirm-dialog");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "bp-confirm-dialog";
+      dlg.className = "puma-dialog";
+      dlg.setAttribute("role", "alertdialog");
+      dlg.setAttribute("aria-modal", "true");
+      dlg.setAttribute("aria-labelledby", "bp-confirm-title");
+      dlg.setAttribute("aria-describedby", "bp-confirm-desc");
+      dlg.innerHTML = `
+        <div class="puma-dialog-head">
+          <h2 id="bp-confirm-title"></h2>
+          <button id="bp-confirm-close" type="button" class="puma-dialog-close" aria-label="Close">×</button>
+        </div>
+        <div class="puma-dialog-body">
+          <p id="bp-confirm-desc" style="margin:0"></p>
+          <p id="bp-confirm-detail" style="margin:8px 0 0;color:var(--puma-text-secondary);font-size:var(--puma-text-sm)"></p>
+        </div>
+        <div class="puma-dialog-foot">
+          <button id="bp-confirm-cancel" type="button" class="puma-btn-secondary"></button>
+          <button id="bp-confirm-ok" type="button" class="puma-btn-danger-solid"></button>
+        </div>
+      `;
+      document.body.appendChild(dlg);
+    }
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dlg.style.width = "min(440px, calc(100vw - 32px))";
+    const titleEl = $("#bp-confirm-title", dlg);
+    const descEl = $("#bp-confirm-desc", dlg);
+    const detailEl = $("#bp-confirm-detail", dlg);
+    const closeBtn = $("#bp-confirm-close", dlg);
+    const cancelBtn = $("#bp-confirm-cancel", dlg);
+    const okBtn = $("#bp-confirm-ok", dlg);
+    if (titleEl) titleEl.textContent = title;
+    if (descEl) descEl.textContent = message;
+    if (detailEl) {
+      detailEl.textContent = detail;
+      detailEl.hidden = !detail;
+    }
+    if (cancelBtn) cancelBtn.textContent = cancelLabel;
+    if (okBtn) okBtn.textContent = confirmLabel;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (confirmed) => {
+        if (settled) return;
+        settled = true;
+        dlg.removeEventListener("cancel", onCancel);
+        dlg.removeEventListener("close", onClose);
+        dlg.removeEventListener("click", onBackdrop);
+        if (dlg.open) dlg.close();
+        if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+          try { prevFocus.focus(); } catch { /* ignore */ }
+        }
+        resolve(Boolean(confirmed));
+      };
+      const onCancel = (ev) => {
+        ev.preventDefault();
+        finish(false);
+      };
+      const onClose = () => finish(false);
+      const onBackdrop = (ev) => {
+        if (ev.target === dlg) finish(false);
+      };
+      dlg.addEventListener("cancel", onCancel);
+      dlg.addEventListener("close", onClose);
+      dlg.addEventListener("click", onBackdrop);
+      if (closeBtn) closeBtn.onclick = () => finish(false);
+      if (cancelBtn) cancelBtn.onclick = () => finish(false);
+      if (okBtn) okBtn.onclick = () => finish(true);
+      if (!dlg.open) dlg.showModal();
+      cancelBtn?.focus();
+    });
+  }
+
   function showAuxDialog() {
     const dlg = $("#aux-dialog");
     if (!dlg) return null;
@@ -102,7 +184,7 @@ export function createBlueprintLibrary({
     const roleInputsHtml = [...slots].map(([key,slot],idx) => {
       const visible = slot.role || (slot.phone ? phoneDisplayName(slot.phone,state.devices) : "Unassigned");
       const label = slot.role || (slots.size===2 ? ["sender","recipient"][idx] : idx===0 ? "primary" : "device_"+(idx+1));
-      return `<div class="ic-field"><label>Role for ${esc(visible)}</label><input type="text" data-savebp-role="${esc(key)}" value="${esc(label)}"></div>`;
+      return `<div class="ic-field"><label for="savebp-role-${idx}">Role for ${esc(visible)}</label><input id="savebp-role-${idx}" type="text" data-savebp-role="${esc(key)}" value="${esc(label)}"></div>`;
     }).join("");
 
     const paramCands = [];
@@ -153,8 +235,8 @@ export function createBlueprintLibrary({
         ${isPartialSelection ? `<button type="button" id="savebp-extract-all-btn" class="ic-btn-xs">Extract all ${state.scenario.nodes.length} nodes</button>` : ""}
       </p>
       <div style="display:grid;grid-template-columns:1fr 120px;gap:8px;">
-        <div class="ic-field"><label>Blueprint name *</label><input id="savebp-name" type="text" value="${esc(defaultName)}"></div>
-        <div class="ic-field"><label>Version</label><input id="savebp-ver" type="text" value="1.0"></div>
+        <div class="ic-field"><label for="savebp-name">Blueprint name *</label><input id="savebp-name" type="text" value="${esc(defaultName)}"></div>
+        <div class="ic-field"><label for="savebp-ver">Version</label><input id="savebp-ver" type="text" value="1.0"></div>
       </div>
       <div class="ic-field">
         <label>Blueprint icons (up to 4 — suggested from actions, click slot to change)</label>
@@ -168,10 +250,10 @@ export function createBlueprintLibrary({
         <select id="savebp-book">${bookOpts}</select>
       </div>
       <div id="savebp-newbook-panel" class="ic-bp-card-section" hidden>
-        <div class="ic-field"><label>New blueprint book name *</label><input id="savebp-newbook-name" type="text" placeholder="e.g. Firefox"></div>
+        <div class="ic-field"><label for="savebp-newbook-name">New blueprint book name *</label><input id="savebp-newbook-name" type="text" placeholder="e.g. Firefox"></div>
         <div class="ic-field"><label>Book icon</label><div id="savebp-newbook-icon-picker"></div></div>
       </div>
-      <div class="ic-field"><label>Description</label><textarea id="savebp-desc" rows="2" placeholder="What experimental sequence does this blueprint capture?"></textarea></div>
+      <div class="ic-field"><label for="savebp-desc">Description</label><textarea id="savebp-desc" rows="2" placeholder="What experimental sequence does this blueprint capture?"></textarea></div>
       ${roleInputsHtml}
       ${paramCands.length ? `<div class="ic-field"><label>Exposed configurable parameters</label><div class="ic-bp-list">${paramCands.map((c) =>
         `<label class="ic-field-inline"><input type="checkbox" data-savebp-param="${esc(c.key)}"${c.checked ? " checked" : ""}> <span>${esc(c.label)}</span>${c.val ? ` <code class="ic-muted">${esc(c.val)}</code>` : ""}</label>`
@@ -437,10 +519,10 @@ export function createBlueprintLibrary({
     $("#aux-dialog-title").textContent = isEdit ? `Edit blueprint book — ${book.name}` : "New blueprint book";
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-muted">Blueprint books organise reusable blueprints and nested books visually in the library without affecting experimental behaviour.</p>
-      <div class="ic-field"><label>Book name *</label><input id="book-modal-name" type="text" value="${esc(isEdit ? book.name : "")}" placeholder="e.g. Firefox"></div>
-      <div class="ic-field"><label>Parent book / library location</label><select id="book-modal-parent">${renderBookOptionsHtml(initParent, isEdit ? book.id : "")}</select></div>
+      <div class="ic-field"><label for="book-modal-name">Book name *</label><input id="book-modal-name" type="text" value="${esc(isEdit ? book.name : "")}" placeholder="e.g. Firefox"></div>
+      <div class="ic-field"><label for="book-modal-parent">Parent book / library location</label><select id="book-modal-parent">${renderBookOptionsHtml(initParent, isEdit ? book.id : "")}</select></div>
       <div class="ic-field"><label>Book icons (up to 4 app or custom marks)</label><div id="book-modal-icons"></div></div>
-      <div class="ic-field"><label>Description</label><textarea id="book-modal-desc" rows="2" placeholder="Optional note about what goes in this book…">${esc(isEdit ? (book.description || "") : "")}</textarea></div>
+      <div class="ic-field"><label for="book-modal-desc">Description</label><textarea id="book-modal-desc" rows="2" placeholder="Optional note about what goes in this book…">${esc(isEdit ? (book.description || "") : "")}</textarea></div>
       <div class="ic-dialog-actions" style="justify-content:${isEdit ? "space-between" : "flex-end"};">
         ${isEdit ? `<button type="button" id="book-modal-export-btn" class="ic-pill">Download book JSON</button>` : ""}
         ${isEdit ? `<button type="button" id="book-modal-del-btn" class="ic-btn-xs ic-btn-danger">Delete book</button>` : ""}
@@ -485,8 +567,14 @@ export function createBlueprintLibrary({
         } catch (err) { toast(err.message, true); }
       };
       $("#book-modal-del-btn").onclick = async () => {
-        const msg = `Delete blueprint book '${book.name}'?\n\nBlueprints and nested books inside it will safely return to the parent library, and existing scenario instances remain pinned and intact.`;
-        if (!window.confirm(msg)) return;
+        const confirmed = await confirmDestructiveDialog({
+          title: "Delete blueprint book?",
+          message: `Delete blueprint book '${book.name}'?`,
+          detail: "Blueprints and nested books inside it will safely return to the parent library, and existing scenario instances remain pinned and intact.",
+          confirmLabel: "Delete book",
+          cancelLabel: "Cancel",
+        });
+        if (!confirmed) return;
         try {
           await api(`blueprint-books/${encodeURIComponent(book.id)}/delete`, { mode: "move_children" });
           if (state.currentBookId === book.id) state.currentBookId = book.parent_book_id || "";
@@ -512,9 +600,9 @@ export function createBlueprintLibrary({
     $("#aux-dialog-title").textContent = `${bp.name} (v${bp.version})`;
     $("#aux-dialog-body").innerHTML = `
       ${starter ? "" : `<p class="ic-muted">Pinned hash: <code>${esc((bp.content_hash || "").slice(0, 14))}</code> · Rev ${Number(bp.revision || 1)}. Renaming, re-iconing, or moving preserves experimental logic and existing scenario instances.</p>
-      <div class="ic-field"><label>Blueprint name *</label><input id="insp-bp-name" type="text" value="${esc(bp.name)}"></div>
+      <div class="ic-field"><label for="insp-bp-name">Blueprint name *</label><input id="insp-bp-name" type="text" value="${esc(bp.name)}"></div>
       <div class="ic-field"><label>Icons (up to 4 app or custom marks)</label><div id="insp-bp-icons"></div></div>
-      <div class="ic-field"><label>Book location</label><select id="insp-bp-book">${renderBookOptionsHtml(bp.book_id || "")}</select></div>
+      <div class="ic-field"><label for="insp-bp-book">Book location</label><select id="insp-bp-book">${renderBookOptionsHtml(bp.book_id || "")}</select></div>
       ` }
       <section class="ic-bp-preview" aria-label="Blueprint preview">
         <h3>Before you place it</h3>
@@ -605,7 +693,14 @@ export function createBlueprintLibrary({
       $("#aux-dialog").close();
     };
     if (!starter) $("#insp-bp-del-btn").onclick = async () => {
-      if (!window.confirm(`Delete library blueprint '${bp.name}'? Pinned scenario instances on existing canvases will not be affected.`)) return;
+      const confirmed = await confirmDestructiveDialog({
+        title: "Delete library blueprint?",
+        message: `Delete library blueprint '${bp.name}'?`,
+        detail: "Pinned scenario instances on existing canvases will not be affected.",
+        confirmLabel: "Delete blueprint",
+        cancelLabel: "Cancel",
+      });
+      if (!confirmed) return;
       try {
         await api(`blueprints/${encodeURIComponent(bp.id)}/delete`, {});
         await refreshBlueprintLibrary();
@@ -777,7 +872,7 @@ export function createBlueprintLibrary({
       $("#aux-dialog-body").innerHTML = `
         ${typeof onBack === "function" ? `<div style="margin-bottom:8px;"><button type="button" id="exp-bp-back-btn" class="ic-btn-xs">← Back to blueprint</button></div>` : ""}
         <p class="ic-muted">Portable PUMA Blueprint (<code>${esc(data.package.format || data.package.schema || "puma-blueprint-v1")}</code>). Secrets and write permissions are removed on export.</p>
-        <div class="ic-field"><label>Portable blueprint string (Factorio-style)</label>
+        <div class="ic-field"><label for="exp-bp-string">Portable blueprint string (Factorio-style)</label>
           <textarea id="exp-bp-string" class="ic-bp-string-box" rows="3" readonly>${esc(data.blueprint_string)}</textarea>
         </div>
         <div class="ic-dialog-actions" style="justify-content:flex-start;">
@@ -810,9 +905,9 @@ export function createBlueprintLibrary({
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-muted">Paste a blueprint string, or select a Blueprint or book JSON file. A book is checked and previewed before it is added. No import runs anything.</p>
       <section class="ic-form-section">
-        <div class="ic-field"><label>Target blueprint book</label><select id="imp-bp-book">${bookOpts}</select></div>
-        <div class="ic-field"><label>Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:… or { &quot;schema&quot;: &quot;puma-blueprint-v1&quot;, … }"></textarea></div>
-        <div class="ic-field"><label>Or load .json file</label><input id="imp-bp-file" type="file" accept=".json,application/json"></div>
+        <div class="ic-field"><label for="imp-bp-book">Target blueprint book</label><select id="imp-bp-book">${bookOpts}</select></div>
+        <div class="ic-field"><label for="imp-bp-payload">Blueprint string or JSON</label><textarea id="imp-bp-payload" class="ic-bp-string-box" rows="6" placeholder="PUMABP1:… or { &quot;format&quot;: &quot;puma-blueprint-v1&quot;, … }"></textarea></div>
+        <div class="ic-field"><label for="imp-bp-file">Or load .json file</label><input id="imp-bp-file" class="puma-file-input" type="file" accept=".json,application/json"></div>
         <div id="imp-bp-warn" class="ic-fail-banner" hidden></div>
         <div id="imp-book-review" aria-live="polite"></div>
         <div class="ic-dialog-actions">
@@ -824,7 +919,9 @@ export function createBlueprintLibrary({
     const input = $("#imp-bp-payload");
     const destination = $("#imp-bp-book");
     const bookReview = $("#imp-book-review");
-    const clearBookReview = () => bookReview.replaceChildren();
+    const warnEl = $("#imp-bp-warn");
+    const clearImportWarn = () => { if (warnEl) { warnEl.textContent = ""; warnEl.hidden = true; } };
+    const clearBookReview = () => { bookReview.replaceChildren(); clearImportWarn(); };
     input.addEventListener("input", clearBookReview);
     destination.addEventListener("change", clearBookReview);
     $("#imp-bp-file").onchange = async (ev) => {
@@ -839,6 +936,7 @@ export function createBlueprintLibrary({
       } catch (err) { toast(err.message, true); }
     };
     $("#imp-bp-submit-btn").onclick = async () => {
+      clearImportWarn();
       const raw = String($("#imp-bp-payload").value || "").trim();
       if (!raw) { toast("Paste a blueprint string or JSON first.", true); return; }
       let payload = raw;
@@ -860,6 +958,7 @@ export function createBlueprintLibrary({
             <button type="button" id="imp-book-confirm" class="ic-pill">Import book as new copies</button>`;
           $("#imp-book-confirm").onclick = async (event) => {
             if (!current()) return;
+            clearImportWarn();
             const button = event.currentTarget;
             button.disabled = true;
             try {

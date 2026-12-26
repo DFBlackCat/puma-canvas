@@ -133,7 +133,7 @@ export function createGraphRenderer({
   }
 
   function renderBlueprintCanvasNode(n, commonMeta) {
-    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true, stageNumber = 0, spectrumIds = [], wantedLongRuns = null } = commonMeta;
+    const { selCls, snapCls, incompleteCls, stInfo, versionFor, density = "detailed", showExecOnCanvas = true, stageNumber = 0, spectrumIds = [], wantedLongRuns = null, connectedInIds = null, connectedOutIds = null, minimapFailedIds = null, minimapPassedIds = null } = commonMeta;
     const densityCls = density === "technical" ? " ic-node-technical" : (density === "compact" ? " ic-node-compact" : " ic-node-detailed");
     const bp = n.blueprint || {};
     const snap = bp.pinned_snapshot || {};
@@ -482,7 +482,7 @@ export function createGraphRenderer({
         const stepFix = expMatches.find((s) => s.fix)?.fix;
         const execInspectAttr = runMatch ? ` data-inspect-exec-node="${esc(runNodeId)}"` : "";
         const fixIdxAttr = !execInspectAttr && stepFix && (hasErr || stepOpBad)
-          ? ` data-fix-bp-step="${esc(JSON.stringify(stepFix))}"`
+          ? ` role="button" tabindex="0" data-fix-bp-step="${esc(JSON.stringify(stepFix))}"`
           : "";
         const tipParts = [
           ...stepIssues,
@@ -520,7 +520,7 @@ export function createGraphRenderer({
     }
 
     const techMetaHtml = density === "technical"
-      ? `<div class="ic-node-tech-meta">` +
+      ? `<div class="ic-node-tech-meta puma-mono">` +
         `<div><code>${esc(bp.blueprint_id || n.id)}</code> · <code>v${esc(ver)}</code>${snap.content_hash ? ` · <code>${esc(String(snap.content_hash).slice(0, 8))}</code>` : ""}</div>` +
         (roles.length ? `<div>Roles: ${roles.slice(0, 3).map((r) => `<code>${esc(r.id)}→${esc(roleBindings[r.id] ? phoneDisplayName(deviceById(roleBindings[r.id]) || {id: roleBindings[r.id]}, state.devices) : "unmapped")}</code>`).join(" ")}</div>` : "") +
         (runEntries.length ? `<div>Steps: ${runEntries.filter(([, v]) => v.state !== "pending").length}/${runEntries.length} done</div>` : "") +
@@ -542,7 +542,19 @@ export function createGraphRenderer({
     const stagePillHtml = stageNumber > 0
       ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
       : "";
-    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
+    const bpHasErr = bpExecAccentCls === " ic-exec-red" || issues.length > 0;
+    const bpHasPass = !bpHasErr && (bpExecAccentCls === " ic-exec-verified" || bpExecAccentCls === " ic-exec-green" || bpExecAccentCls === " ic-exec-returned");
+    if (bpHasErr) minimapFailedIds?.add(n.id);
+    if (bpHasPass) minimapPassedIds?.add(n.id);
+    const bpFailBadgeHtml = bpHasErr
+      ? `<span class="ic-node-fail-badge" aria-hidden="true" title="Blueprint failed or requires attention">` +
+        `<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M8 2.4 14 13.2H2L8 2.4Z" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.1v3.2M8 11.3v.4" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/></svg>` +
+        `</span>`
+      : "";
+    const bpPortCls = `${connectedInIds?.has(n.id) ? " has-port-in" : ""}${connectedOutIds?.has(n.id) ? " has-port-out" : ""}`;
+    const bpStateCls = `${bpHasErr ? " ic-node-has-error" : ""}${bpHasPass ? " ic-node-pass-tint" : ""}`;
+    return `<div class="ic-node ic-node-blueprint${densityCls}${expanded ? " ic-node-bp-expanded" : ""}${bpExecAccentCls}${bpStateCls}${bpPortCls}${bpLongCls || ""}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px">` +
+      bpFailBadgeHtml +
       `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
       `<div class="ic-bp-head">` +
       `<div class="ic-bp-title-block">${headIconHtml}` +
@@ -614,6 +626,8 @@ export function createGraphRenderer({
     const rconf = state.lastValidation?.resolved_configs?.[node.id];
     const inputs = rconf?.inputs || node.inputs || {};
     const keys = Object.keys(inputs).filter((k) => String(inputs[k] ?? "") !== "");
+    const pkg = app?.package ? String(app.package) : "";
+    const timeoutS = node.timing?.timeout_s ?? rconf?.policies?.timeout_s ?? state.scenario.defaults?.timeout_s ?? 120;
     const statePair = stInfo?.expected_entry_state || stInfo?.expected_end_state
       ? `${stInfo.expected_entry_state || "?"} → ${stInfo.expected_end_state || "?"}`
       : "";
@@ -621,10 +635,11 @@ export function createGraphRenderer({
     const runLine = runNode?.run_id || execStage
       ? `<div>${execStage ? `Stage: <code>${esc(execStage)}</code>` : ""}${runNode?.run_id ? ` · <code>${esc(String(runNode.run_id).slice(0, 8))}</code>` : ""}</div>`
       : "";
-    return `<div class="ic-node-tech-meta">` +
-      `<div><code>${esc(node.app_id || node.kind)}.${esc(node.action_id || "")}</code>${app?.version ? ` · pin <code>v${esc(app.version)}</code>` : ""}</div>` +
-      (statePair ? `<div>State: <code>${esc(statePair)}</code></div>` : "") +
-      (keys.length ? `<div>Fields: ${keys.slice(0, 4).map((k) => `<code>${esc(k)}</code>`).join(" ")}${keys.length > 4 ? ` +${keys.length - 4}` : ""}</div>` : "") +
+    return `<div class="ic-node-tech-meta puma-mono">` +
+      `<div><code>${esc(node.app_id || node.kind)}.${esc(node.action_id || "")}</code>${app?.version ? ` · <code>v${esc(app.version)}</code>` : ""}</div>` +
+      (pkg ? `<div>Pkg: <code>${esc(pkg)}</code></div>` : "") +
+      `<div>Timeout: <code>${esc(String(timeoutS))}s</code>${statePair ? ` · State: <code>${esc(statePair)}</code>` : ""}</div>` +
+      (keys.length ? `<div>Params: ${keys.slice(0, 4).map((k) => `<code>${esc(k)}</code>`).join(" ")}${keys.length > 4 ? ` +${keys.length - 4}` : ""}</div>` : "") +
       runLine +
     `</div>`;
   }
@@ -665,24 +680,77 @@ export function createGraphRenderer({
     } catch { return false; }
   }
 
+  function measureFitBounds(boxes, includeChrome) {
+    let left = Math.min(...boxes.map(el => el.offsetLeft));
+    let top = Math.min(...boxes.map(el => el.offsetTop));
+    let right = Math.max(...boxes.map(el => el.offsetLeft + el.offsetWidth));
+    let bottom = Math.max(...boxes.map(el => el.offsetTop + el.offsetHeight));
+    if (includeChrome) {
+      const grpLayer = $("#group-layer");
+      if (grpLayer) {
+        for (const el of $$(".ic-canvas-swimlane, .ic-group-box", grpLayer)) {
+          const sl = Number.parseFloat(el.style.left);
+          const st = Number.parseFloat(el.style.top);
+          const sw = Number.parseFloat(el.style.width);
+          const sh = Number.parseFloat(el.style.height);
+          const elLeft = Number.isFinite(sl) ? sl : el.offsetLeft;
+          const elTop = Number.isFinite(st) ? st : el.offsetTop;
+          const elW = Number.isFinite(sw) ? sw : el.offsetWidth;
+          const elH = Number.isFinite(sh) ? sh : el.offsetHeight;
+          const labelExtraTop = el.classList.contains("ic-group-box") ? 14 : 0;
+          left = Math.min(left, elLeft);
+          top = Math.min(top, elTop - labelExtraTop);
+          right = Math.max(right, elLeft + elW);
+          bottom = Math.max(bottom, elTop + elH);
+        }
+      }
+    }
+    return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
+  }
+
   function fitPlan(selectionOnly = false) {
-    const all = $$(".ic-node", $("#node-layer"));
-    const boxes = all.filter(el => !selectionOnly || state.selectedNodes.has(el.dataset.nodeId));
-    if (!boxes.length) return;
-    const left = Math.min(...boxes.map(el => el.offsetLeft));
-    const top = Math.min(...boxes.map(el => el.offsetTop));
-    const width = Math.max(...boxes.map(el => el.offsetLeft + el.offsetWidth)) - left;
-    const height = Math.max(...boxes.map(el => el.offsetTop + el.offsetHeight)) - top;
     const vp = $("#canvas-viewport");
-    const start = Math.max(100, $(".ic-top-controls").offsetHeight + 32,
-      $("#run-overlay-pill").hidden ? 0 : $("#run-overlay-pill").offsetTop + $("#run-overlay-pill").offsetHeight + 20);
-    const available = Math.max(120, vp.clientHeight - start - 86);
-    const zoom = Math.max(.1, Math.min(1, (vp.clientWidth - 100) / Math.max(width, 1),
-      available / Math.max(height, 1)));
-    state.panX = Math.round((vp.clientWidth - width * zoom) / 2 - left * zoom);
-    state.panY = Math.round(start + (available - height * zoom) / 2 - top * zoom);
-    state.zoom = zoom;
-    renderCanvas();
+    if (!vp) return;
+    const applyFitFromDom = (maxZoom = 1) => {
+      const all = $$(".ic-node", $("#node-layer"));
+      const boxes = all.filter(el => !selectionOnly || state.selectedNodes.has(el.dataset.nodeId));
+      if (!boxes.length) return null;
+      const { left, top, width, height } = measureFitBounds(boxes, !selectionOnly);
+      const topControls = $(".ic-top-controls");
+      const runOverlay = $("#run-overlay-pill");
+      const topPad = (topControls && vp.contains(topControls))
+        ? Math.max(100, topControls.offsetHeight + 32)
+        : 36;
+      const runPad = (runOverlay && !runOverlay.hidden)
+        ? (runOverlay.offsetTop + runOverlay.offsetHeight + 20)
+        : 0;
+      const padTop = Math.max(topPad, runPad);
+      const padLeft = 36;
+      const padRight = 36;
+      const minimapEl = $("#canvas-minimap");
+      const minimapExpanded = Boolean(minimapEl && !minimapEl.hidden && !minimapEl.classList.contains("is-collapsed"));
+      const minimapCollapsed = Boolean(minimapEl && !minimapEl.hidden && minimapEl.classList.contains("is-collapsed"));
+      const padBottom = minimapExpanded
+        ? Math.max(132, (minimapEl.offsetHeight || 124) + 28)
+        : (minimapCollapsed ? Math.max(60, (minimapEl.offsetHeight || 34) + 28) : 48);
+      const availW = Math.max(120, vp.clientWidth - padLeft - padRight);
+      const availH = Math.max(120, vp.clientHeight - padTop - padBottom);
+      const zoom = Math.max(0.1, Math.min(maxZoom, availW / width, availH / height));
+      state.panX = Math.round(padLeft + (availW - width * zoom) / 2 - left * zoom);
+      state.panY = Math.round(padTop + (availH - height * zoom) / 2 - top * zoom);
+      state.zoom = zoom;
+      renderCanvas();
+      return zoom;
+    };
+    const prevDensity = effectiveNodeDensity();
+    const z1 = applyFitFromDom(1);
+    if (z1 === null) return;
+    const nextDensity = effectiveNodeDensity();
+    if (nextDensity !== prevDensity) {
+      // Prevent oscillation across the 0.72 auto-compact threshold.
+      const cap = nextDensity === "compact" ? Math.min(1, 0.71) : z1;
+      applyFitFromDom(cap);
+    }
   }
 
   function zoomAround(next, cx, cy) {
@@ -699,14 +767,249 @@ export function createGraphRenderer({
     zoomAround(Math.min(2, Math.max(.1, state.zoom * factor)), vp.clientWidth / 2, vp.clientHeight / 2);
   }
 
+  const MINIMAP_COLLAPSED_KEY = "canvas:minimap_collapsed";
+  let _minimapMeta = null;
+  let _minimapCollapsed = false;
+  try {
+    _minimapCollapsed = localStorage.getItem(MINIMAP_COLLAPSED_KEY) === "1";
+  } catch { /* Storage may be unavailable. */ }
+
+  function syncMinimapCollapsed(el) {
+    if (!el) return;
+    el.classList.toggle("is-collapsed", _minimapCollapsed);
+    const toggleBtn = $("[data-minimap-toggle]", el);
+    if (toggleBtn) {
+      toggleBtn.textContent = _minimapCollapsed ? "+" : "−";
+      toggleBtn.setAttribute("aria-expanded", String(!_minimapCollapsed));
+      const lbl = _minimapCollapsed ? "Expand minimap" : "Collapse minimap";
+      toggleBtn.title = lbl;
+      toggleBtn.setAttribute("aria-label", lbl);
+    }
+    const fitBtn = $("[data-minimap-fit]", el);
+    if (fitBtn) fitBtn.hidden = _minimapCollapsed;
+    const svgEl = $("#canvas-minimap-svg", el);
+    if (svgEl) svgEl.hidden = _minimapCollapsed;
+    if (!_minimapCollapsed) updateMinimapViewport();
+  }
+
+  function updateMinimapViewport() {
+    const vpRectEl = $("#canvas-minimap-vp");
+    const vp = $("#canvas-viewport");
+    if (!vpRectEl || !vp || !_minimapMeta) return;
+    const { minX, minY, scale, offsetX, offsetY, svgW, svgH } = _minimapMeta;
+    const worldLeft = -state.panX / state.zoom;
+    const worldTop = -state.panY / state.zoom;
+    const worldW = (vp.clientWidth || 800) / state.zoom;
+    const worldH = (vp.clientHeight || 500) / state.zoom;
+    const rx = offsetX + (worldLeft - minX) * scale;
+    const ry = offsetY + (worldTop - minY) * scale;
+    const rw = Math.max(10, worldW * scale);
+    const rh = Math.max(8, worldH * scale);
+    const clampedX = Math.max(1, Math.min(svgW - 11, rx));
+    const clampedY = Math.max(1, Math.min(svgH - 9, ry));
+    const clampedW = Math.max(10, Math.min(svgW - clampedX - 1, rw - Math.max(0, 1 - rx)));
+    const clampedH = Math.max(8, Math.min(svgH - clampedY - 1, rh - Math.max(0, 1 - ry)));
+    vpRectEl.setAttribute("x", clampedX.toFixed(1));
+    vpRectEl.setAttribute("y", clampedY.toFixed(1));
+    vpRectEl.setAttribute("width", clampedW.toFixed(1));
+    vpRectEl.setAttribute("height", clampedH.toFixed(1));
+  }
+
+  function ensureMinimapElement() {
+    const vp = $("#canvas-viewport");
+    if (!vp) return null;
+    let el = $("#canvas-minimap");
+    if (!el) {
+      el = document.createElement("aside");
+      el.id = "canvas-minimap";
+      el.className = "ic-minimap";
+      el.setAttribute("aria-label", "Canvas minimap");
+      el.innerHTML =
+        `<div class="ic-minimap-head">` +
+          `<span class="ic-minimap-title">Minimap</span>` +
+          `<div class="ic-minimap-actions">` +
+            `<button type="button" class="ic-minimap-fit" data-minimap-fit="1" title="Fit plan to view" aria-label="Fit plan to view">` +
+              `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">` +
+                `<path d="M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3"/>` +
+              `</svg>` +
+            `</button>` +
+            `<button type="button" class="ic-minimap-toggle" data-minimap-toggle="1" title="Collapse minimap" aria-label="Collapse minimap" aria-expanded="true">−</button>` +
+          `</div>` +
+        `</div>` +
+        `<svg id="canvas-minimap-svg" class="ic-minimap-svg" viewBox="0 0 176 80" width="176" height="80" role="img" aria-label="Workflow overview"></svg>`;
+      vp.appendChild(el);
+
+      const panToMinimapEvent = (ev) => {
+        const svg = $("#canvas-minimap-svg");
+        if (!svg || !_minimapMeta) return;
+        const r = svg.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const sx = ((ev.clientX - r.left) / r.width) * _minimapMeta.svgW;
+        const sy = ((ev.clientY - r.top) / r.height) * _minimapMeta.svgH;
+        const wx = _minimapMeta.minX + (sx - _minimapMeta.offsetX) / _minimapMeta.scale;
+        const wy = _minimapMeta.minY + (sy - _minimapMeta.offsetY) / _minimapMeta.scale;
+        state.panX = Math.round((vp.clientWidth / 2) - wx * state.zoom);
+        state.panY = Math.round((vp.clientHeight / 2) - wy * state.zoom);
+        applyCamera();
+      };
+
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-minimap-toggle]")) {
+          ev.stopPropagation();
+          _minimapCollapsed = !_minimapCollapsed;
+          try {
+            localStorage.setItem(MINIMAP_COLLAPSED_KEY, _minimapCollapsed ? "1" : "0");
+          } catch { /* Storage may be unavailable. */ }
+          syncMinimapCollapsed(el);
+          return;
+        }
+        if (ev.target.closest("[data-minimap-fit]")) {
+          ev.stopPropagation();
+          fitPlan(false);
+        }
+      });
+
+      const svgEl = $("#canvas-minimap-svg", el);
+      let draggingMini = false;
+      svgEl?.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        draggingMini = true;
+        try { svgEl.setPointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+        panToMinimapEvent(ev);
+      });
+      svgEl?.addEventListener("pointermove", (ev) => {
+        if (!draggingMini) return;
+        ev.preventDefault();
+        panToMinimapEvent(ev);
+      });
+      const stopMiniDrag = (ev) => {
+        if (!draggingMini) return;
+        draggingMini = false;
+        try { svgEl?.releasePointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+      };
+      svgEl?.addEventListener("pointerup", stopMiniDrag);
+      svgEl?.addEventListener("pointercancel", stopMiniDrag);
+    }
+    return el;
+  }
+
+  function renderMinimap(rects, swimlanes, failedIds, passedIds) {
+    const el = ensureMinimapElement();
+    if (!el) return;
+    const nodes = state.scenario.nodes || [];
+    if (!nodes.length || planProjection) {
+      el.hidden = true;
+      _minimapMeta = null;
+      return;
+    }
+    el.hidden = false;
+    syncMinimapCollapsed(el);
+    if (_minimapCollapsed) return;
+    const svg = $("#canvas-minimap-svg", el);
+    if (!svg) return;
+
+    const svgW = 176;
+    const svgH = 80;
+    const pad = 8;
+    const itemsX1 = [];
+    const itemsY1 = [];
+    const itemsX2 = [];
+    const itemsY2 = [];
+    for (const r of Object.values(rects)) {
+      itemsX1.push(r.x);
+      itemsY1.push(r.y);
+      itemsX2.push(r.x + r.w);
+      itemsY2.push(r.y + r.h);
+    }
+    for (const lane of swimlanes) {
+      itemsX1.push(lane.left);
+      itemsY1.push(lane.top);
+      itemsX2.push(lane.left + lane.width);
+      itemsY2.push(lane.top + lane.height);
+    }
+    if (!itemsX1.length) {
+      svg.innerHTML = "";
+      _minimapMeta = null;
+      return;
+    }
+    const minX = Math.min(...itemsX1) - 16;
+    const minY = Math.min(...itemsY1) - 16;
+    const maxX = Math.max(...itemsX2) + 16;
+    const maxY = Math.max(...itemsY2) + 16;
+    const spanW = Math.max(120, maxX - minX);
+    const spanH = Math.max(80, maxY - minY);
+    const scale = Math.min((svgW - pad * 2) / spanW, (svgH - pad * 2) / spanH);
+    const offsetX = (svgW - spanW * scale) / 2;
+    const offsetY = (svgH - spanH * scale) / 2;
+    _minimapMeta = { minX, minY, scale, offsetX, offsetY, svgW, svgH };
+
+    const tx = (x) => offsetX + (x - minX) * scale;
+    const ty = (y) => offsetY + (y - minY) * scale;
+
+    const laneSvg = swimlanes.map((lane) => {
+      const lx = tx(lane.left);
+      const ly = ty(lane.top);
+      const lw = Math.max(16, lane.width * scale);
+      const lh = Math.max(12, lane.height * scale);
+      const hw = Math.max(14, Math.min(24, 110 * scale));
+      return `<rect class="ic-mm-lane" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lw.toFixed(1)}" height="${lh.toFixed(1)}" rx="3"></rect>` +
+        `<rect class="ic-mm-lane-head" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${hw.toFixed(1)}" height="${lh.toFixed(1)}" rx="3"></rect>` +
+        `<text class="ic-mm-lane-letter" x="${(lx + hw / 2).toFixed(1)}" y="${(ly + lh / 2 + 3).toFixed(1)}" text-anchor="middle">${esc(lane.letter)}</text>`;
+    }).join("");
+
+    const edgeSvg = (state.scenario.edges || []).map((e) => {
+      const a = rects[e.from];
+      const b = rects[e.to];
+      if (!a || !b) return "";
+      const x1 = tx(a.x + a.w);
+      const y1 = ty(a.y + a.h / 2);
+      const x2 = tx(b.x);
+      const y2 = ty(b.y + b.h / 2);
+      let d;
+      if (Math.abs(y1 - y2) <= 2 && x2 >= x1) {
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      } else if (x2 >= x1 + 6) {
+        const mx = ((x1 + x2) / 2).toFixed(1);
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${mx} ${y1.toFixed(1)} L ${mx} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      } else {
+        const sx = tx(a.x + a.w / 2);
+        const sy = y2 >= y1 ? ty(a.y + a.h) : ty(a.y);
+        const ym = ((sy + (y2 >= y1 ? ty(b.y) : ty(b.y + b.h))) / 2).toFixed(1);
+        const turnX = (x2 - 5).toFixed(1);
+        d = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${sx.toFixed(1)} ${ym} L ${turnX} ${ym} L ${turnX} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      }
+      return `<path class="ic-mm-edge" d="${d}"></path>`;
+    }).join("");
+
+    const nodeSvg = nodes.map((n) => {
+      const r = rects[n.id];
+      if (!r) return "";
+      const nx = tx(r.x);
+      const ny = ty(r.y);
+      const nw = Math.max(8, r.w * scale);
+      const nh = Math.max(5, r.h * scale);
+      const isSel = state.selectedNodes.has(n.id);
+      const isFail = failedIds.has(n.id);
+      const isPass = passedIds.has(n.id);
+      const cls = isSel ? "ic-mm-node is-selected" : (isFail ? "ic-mm-node is-failed" : (isPass ? "ic-mm-node is-passed" : "ic-mm-node"));
+      return `<rect class="${cls}" x="${nx.toFixed(1)}" y="${ny.toFixed(1)}" width="${nw.toFixed(1)}" height="${nh.toFixed(1)}" rx="2"></rect>`;
+    }).join("");
+
+    svg.innerHTML = `${laneSvg}${edgeSvg}${nodeSvg}<rect id="canvas-minimap-vp" class="ic-mm-viewport" x="2" y="2" width="40" height="24" rx="2"></rect>`;
+    updateMinimapViewport();
+  }
+
   function applyCamera() {
     const vp = $("#canvas-viewport");
     const stage = $("#canvas-stage");
     stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
-    const gridStep = Math.max(8, 24 * state.zoom);
+    const gridStep = Math.max(8, 20 * state.zoom);
     vp.style.backgroundSize = `${gridStep}px ${gridStep}px`;
     vp.style.backgroundPosition = `${state.panX}px ${state.panY}px`;
     $("#zoom-reset-btn").textContent = `${Math.round(state.zoom * 100)}%`;
+    updateMinimapViewport();
     if (state.execPopoverNodeId && !$("#exec-node-popover")?.hidden) {
       positionExecNodePopover(null, state.execPopoverNodeId);
     }
@@ -716,6 +1019,26 @@ export function createGraphRenderer({
   let projectionSignature = "";
   let projectionChoice = null;
   let phoneDefaultUsed = false;
+  let _lastGroupLayerHtml = "";
+  let _lastEdgeLayerHtml = "";
+  let _lastEdgeBadgeLayerHtml = "";
+
+  function syncBoardToolsForView(view) {
+    const isStackView = view === "stack";
+    const appEl = $("#app");
+    if (appEl) {
+      appEl.dataset.planView = view || "canvas";
+      appEl.classList.toggle("ic-plan-view-stack", isStackView);
+    }
+    const boardToolsEl = $("#board-tools");
+    if (boardToolsEl) {
+      boardToolsEl.dataset.planView = view || "canvas";
+      for (const sel of ["#density-control", "#zoom-out-btn", "#zoom-reset-btn", "#zoom-in-btn", "#fit-btn", "#arrange-btn"]) {
+        const ctrl = $(sel, boardToolsEl);
+        if (ctrl) ctrl.hidden = isStackView;
+      }
+    }
+  }
 
   function resetPlanProjection() {
     projectionChoice = null;
@@ -723,6 +1046,7 @@ export function createGraphRenderer({
     projectionSignature = "";
     phoneDefaultUsed = false;
     state.phoneLanePlacement = "";
+    syncBoardToolsForView("");
   }
 
   function projectionPhones(node) {
@@ -1068,10 +1392,21 @@ export function createGraphRenderer({
       const y1 = r1.top - boardRect.top + r1.height / 2;
       const x2 = r2.left - boardRect.left;
       const y2 = r2.top - boardRect.top + r2.height / 2;
-      const dx = Math.max(28, Math.abs(x2 - x1) * 0.45);
-      const stroke = /^#[a-f0-9]{6}$/i.test(edge.color || "") ? edge.color : "#64748b";
+      const stroke = edge.crossTrack ? "var(--puma-primary, #1C4286)" : (/^#[a-f0-9]{6}$/i.test(edge.color || "") ? edge.color : "var(--puma-primary, #1C4286)");
       const cls = edge.crossTrack ? "ic-timeline-link-path is-cross-track" : "ic-timeline-link-path";
-      paths.push(`<path class="${cls}" d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" style="stroke:${stroke}"></path>`);
+      let d;
+      if (Math.abs(y2 - y1) <= 4 && x2 >= x1) {
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      } else if (x2 >= x1 + 20) {
+        const mx = (x1 + x2) / 2;
+        const r = Math.min(8, Math.abs(y2 - y1) / 2, (x2 - x1) / 4);
+        const dirY = y2 > y1 ? 1 : -1;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${(mx - r).toFixed(1)} ${y1.toFixed(1)} Q ${mx.toFixed(1)} ${y1.toFixed(1)} ${mx.toFixed(1)} ${(y1 + dirY * r).toFixed(1)} L ${mx.toFixed(1)} ${(y2 - dirY * r).toFixed(1)} Q ${mx.toFixed(1)} ${y2.toFixed(1)} ${(mx + r).toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      } else {
+        const ym = (y1 + y2) / 2;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${(x1 + 14).toFixed(1)} ${y1.toFixed(1)} L ${(x1 + 14).toFixed(1)} ${ym.toFixed(1)} L ${(x2 - 14).toFixed(1)} ${ym.toFixed(1)} L ${(x2 - 14).toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      }
+      paths.push(`<path class="${cls}" d="${d}" style="stroke:${stroke}"></path>`);
     }
     svg.innerHTML = paths.join("");
   }
@@ -1287,7 +1622,10 @@ export function createGraphRenderer({
     const ids = [...new Set(projNodes.flatMap(projectionPhones))];
     const spectrumIds = orderedSpectrumDeviceIds(ids);
     const colorOfPhone = (id) => resolvePhoneColor(id, spectrumIds, "#64748b");
-    if (planProjection === "lanes" && ids.length < 2) planProjection = "";
+    if (planProjection === "lanes" && ids.length < 2) {
+      planProjection = "";
+      projectionChoice = "";
+    }
     if (ids.length >= 2 && projectionChoice === null && !phoneDefaultUsed &&
         !state.activeRun && !state.activeConfigNodeId) {
       planProjection = "lanes";
@@ -1302,6 +1640,7 @@ export function createGraphRenderer({
     }
     panel.hidden = !planProjection;
     panel.dataset.view = planProjection;
+    syncBoardToolsForView(planProjection);
     const lanes = planProjection === "lanes";
     if (!lanes || !ids.includes(state.phoneLanePlacement) || !devices.has(state.phoneLanePlacement)) {
       state.phoneLanePlacement = "";
@@ -1538,15 +1877,17 @@ export function createGraphRenderer({
         `<div class="ic-timeline-stage-head is-add-stage"><span>+ Next stage</span><small>Drop to chain</small></div>` +
         `</div>`;
 
-      const tracksHtml = orderedIds.map((id) => {
+      const tracksHtml = orderedIds.map((id, laneIdx) => {
         const phone = devices.get(id);
         const name = labels.get(id) || id;
+        const laneLetter = String.fromCharCode(65 + (laneIdx % 26));
         const laneRole = assignedLaneRole(state.scenario, id);
         const laneRoleColor = laneRole ? roleColorFor(laneRole.role_id, state.scenario.phone_roles) : "";
         const color = laneRoleColor || colorOfPhone(id);
         const laneRoleChip = laneRole
           ? `<span class="ic-role-chip" data-role-id="${esc(laneRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;color:${esc(laneRoleColor)};border:1px solid ${esc(laneRoleColor)};background:color-mix(in srgb,${esc(laneRoleColor)} 10%,transparent);">${esc(laneRole.label)}</span>`
           : "";
+        const phoneGlyphSvg = `<svg class="ic-lane-phone-glyph" viewBox="0 0 16 20" width="14" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.2" y="1.5" width="11.6" height="17" rx="2"/><circle cx="8" cy="15.3" r="0.9" fill="currentColor" stroke="none"/></svg>`;
         const tc = getTrackControl(id);
         const trackStateCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
         const cells = [];
@@ -1571,7 +1912,8 @@ export function createGraphRenderer({
           `<button type="button" class="ic-tl-track-ctrl ic-tl-mute-btn" data-lane-mute="${esc(id)}" aria-pressed="${Boolean(tc.muted)}" title="${tc.muted ? "Unmute phone track" : "Mute phone track (mark skipped)"}" aria-label="${tc.muted ? "Unmute" : "Mute"} ${esc(name)} track">M</button>` +
         `</div>`;
         return `<section class="ic-phone-lane ic-timeline-track${trackStateCls}"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${esc(color)};grid-template-columns:${colTemplate}">` +
-          `<div class="ic-phone-lane-head"${laneRoleColor ? ` style="border-left:4px solid ${esc(laneRoleColor)};"` : ""}>` +
+          `<div class="ic-phone-lane-head">` +
+            `<div class="ic-phone-lane-brand">${phoneGlyphSvg}<span class="ic-phone-lane-badge">${esc(laneLetter)}</span></div>` +
             `<h3><span class="ic-phone-lane-dot" style="background:${esc(color)}" aria-hidden="true"></span><span>${esc(name)}</span>${laneRoleChip}</h3>` +
             `<span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>` +
             (tc.muted ? `<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>` : "") +
@@ -1660,6 +2002,12 @@ export function createGraphRenderer({
     $("#fit-btn").disabled = !state.scenario.nodes.length;
     $("#clear-btn").setAttribute("aria-disabled", String(!state.scenario.nodes.length));
     $("#edit-selected-node").disabled = state.selectedNodes.size !== 1;
+    const undoBtn = $("#undo-btn");
+    if (undoBtn) undoBtn.disabled = !(state.undoStack?.length > 0);
+    const redoBtn = $("#redo-btn");
+    if (redoBtn) redoBtn.disabled = !(state.redoStack?.length > 0);
+    const dupBtn = $("#dup-btn");
+    if (dupBtn) dupBtn.disabled = !(state.selectedNodes?.size > 0);
     $("#scenario-name").value = state.scenario.name;
     const roles = new Set(state.scenario.nodes.flatMap(projectionPhones)).size;
     const boxes = state.scenario.nodes;
@@ -1699,6 +2047,10 @@ export function createGraphRenderer({
     const versionByTarget = new Map(versions.map(row => [versionKey(row.device_id, row.app_id), row]));
     const versionFor = (did, app) => versionByTarget.get(versionKey(did, app));
     const spectrumIds = orderedSpectrumDeviceIds(state.scenario.nodes.flatMap(projectionPhones));
+    const connectedInIds = new Set((state.scenario.edges || []).map((e) => e.to));
+    const connectedOutIds = new Set((state.scenario.edges || []).map((e) => e.from));
+    const minimapFailedIds = new Set();
+    const minimapPassedIds = new Set();
     const wantedLongRuns = new Map();
     const existingNodeEls = new Map();
     let hasMountedLongRunFloat = false;
@@ -1732,7 +2084,7 @@ export function createGraphRenderer({
         ? `<span class="ic-node-stage-pill" title="Planned execution stage ${stageNumber}">S${stageNumber}</span>`
         : "";
       if (n.kind === "blueprint") {
-        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas, stageNumber, spectrumIds, wantedLongRuns });
+        return renderBlueprintCanvasNode(n, { selCls, snapCls, incompleteCls, stInfo, versionFor, density, showExecOnCanvas, stageNumber, spectrumIds, wantedLongRuns, connectedInIds, connectedOutIds, minimapFailedIds, minimapPassedIds });
       }
       const densityCls = density === "technical" ? " ic-node-technical" : (density === "detailed" ? " ic-node-detailed" : " ic-node-compact");
       const appColor = appColorFor(n.app_id || n.inputs?.application || "", state.apps);
@@ -1879,11 +2231,39 @@ export function createGraphRenderer({
       const runningSliverHtml = runNode?.state === "running"
         ? `<div class="ic-node-run-sliver" aria-hidden="true"><div class="ic-node-run-sliver-bar"></div></div>`
         : "";
-      const compactHeadIcon = (density === "compact" && appIcon) ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
-      return `<div class="ic-node${densityCls}${execAccentCls}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
+      const nodeLastStateVal = state.lastValidation?.latest_execution?.node_states?.[n.id] || "";
+      const nodeLastRevVal = state.lastValidation?.latest_execution?.node_review_outcomes?.[n.id] || "";
+      const verStatusVal = state.lastValidation?.verification_status || "";
+      const hasStepError = Boolean(
+        runNode?.state === "failed" ||
+        (runNode && ["failed", "rejected"].includes(deriveExecNodeBadge(runNode).key)) ||
+        testStepRes?.status === "failed" ||
+        nodeLastStateVal === "failed" ||
+        nodeLastRevVal === "contradicted" ||
+        issues.length > 0
+      );
+      const hasStepPass = !hasStepError && Boolean(
+        (runNode && ["passed", "returned", "confirmed", "verified"].includes(deriveExecNodeBadge(runNode).key)) ||
+        testStepRes?.status === "passed" ||
+        nodeLastStateVal === "passed" ||
+        verStatusVal === "verified_passed" ||
+        verStatusVal === "confirmed_passed"
+      );
+      if (hasStepError) minimapFailedIds.add(n.id);
+      if (hasStepPass) minimapPassedIds.add(n.id);
+      const failBadgeHtml = hasStepError
+        ? `<span class="ic-node-fail-badge" aria-hidden="true" title="Step failed or requires attention">` +
+          `<svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M8 2.4 14 13.2H2L8 2.4Z" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.1v3.2M8 11.3v.4" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/></svg>` +
+          `</span>`
+        : "";
+      const stateToneCls = `${hasStepError ? " ic-node-has-error" : ""}${hasStepPass ? " ic-node-pass-tint" : ""}`;
+      const portCls = `${connectedInIds.has(n.id) ? " has-port-in" : ""}${connectedOutIds.has(n.id) ? " has-port-out" : ""}`;
+      const headIconHtml = appIcon ? `<span class="ic-node-head-icon">${appIcon}</span>` : "";
+      return `<div class="ic-node${densityCls}${execAccentCls}${stateToneCls}${portCls}${selCls}${snapCls}${incompleteCls}${trackCls}" tabindex="0" data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
+        failBadgeHtml +
         `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
-        `<div class="ic-node-head">${compactHeadIcon}${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
-        `<div class="ic-node-meta"><span class="ic-with-logo">${appIcon}<span>${esc(appLabel)}</span></span>` +
+        `<div class="ic-node-head">${headIconHtml}${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${repBadge}</div>` +
+        `<div class="ic-node-meta"><span class="ic-with-logo"><span>${esc(appLabel)}</span></span>` +
         `<button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}"${roleColor ? ` data-role-color="${esc(roleColor)}"` : ""}${rolePillStyle} aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
         summaryHtml +
         versionHtml +
@@ -1973,10 +2353,79 @@ export function createGraphRenderer({
       };
     }
 
-    // Render Groups behind nodes
+    // Compute Device Swimlane Containers (Wada 179 Paper White lanes with solid Deep Lyons Blue left header block)
+    const nodesByDevice = new Map();
+    for (const n of state.scenario.nodes || []) {
+      const r = rects[n.id];
+      if (!r) continue;
+      const devId = n.device_id || (n.kind === "blueprint" ? Object.values(n.blueprint?.role_bindings || {}).find(Boolean) : "");
+      if (!devId) continue;
+      if (!nodesByDevice.has(devId)) nodesByDevice.set(devId, []);
+      nodesByDevice.get(devId).push(r);
+    }
+    let swimlanes = [];
+    if (nodesByDevice.size > 0) {
+      const rawBands = [];
+      for (const [devId, boxes] of nodesByDevice.entries()) {
+        const minX = Math.min(...boxes.map((b) => b.x));
+        const minY = Math.min(...boxes.map((b) => b.y));
+        const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+        const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+        const dev = deviceById(devId);
+        const role = assignedLaneRole(state.scenario, devId);
+        const alias = dev ? phoneDisplayName(dev, state.devices) : (role?.label || devId);
+        const linkDeviceId = dev?.id
+          ? String(dev.id)
+          : (devId && devId !== "__unassigned__" && !String(devId).startsWith("role:") ? String(devId) : "");
+        rawBands.push({ devId, linkDeviceId, alias, minX, minY, maxX, maxY });
+      }
+      rawBands.sort((a, b) => a.minY - b.minY);
+      const laneHeaderW = 112;
+      const padLeft = 24;
+      const padRight = 30;
+      const padY = 22;
+      let hasVerticalOverlap = false;
+      for (let i = 1; i < rawBands.length; i++) {
+        if (rawBands[i].minY - padY < rawBands[i - 1].maxY + padY - 12) {
+          hasVerticalOverlap = true;
+          break;
+        }
+      }
+      if (!hasVerticalOverlap) {
+        const sharedLeft = Math.min(...rawBands.map((b) => b.minX)) - laneHeaderW - padLeft;
+        const sharedRight = Math.max(...rawBands.map((b) => b.maxX)) + padRight;
+        const sharedWidth = Math.max(260, sharedRight - sharedLeft);
+        swimlanes = rawBands.map((band, idx) => {
+          const top = band.minY - padY;
+          const height = Math.max(108, (band.maxY - band.minY) + padY * 2);
+          const letter = String.fromCharCode(65 + (idx % 26));
+          return { ...band, left: sharedLeft, top, width: sharedWidth, height, letter };
+        });
+      }
+    }
+
+    const phoneGlyphSvg = `<svg class="ic-canvas-swimlane-phone" viewBox="0 0 16 20" width="15" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.2" y="1.5" width="11.6" height="17" rx="2"/><circle cx="8" cy="15.3" r="0.9" fill="currentColor" stroke="none"/></svg>`;
+    const swimlanesHtml = swimlanes.map((lane) => {
+      const deviceHeadHtml = lane.linkDeviceId
+        ? `<button type="button" class="ic-canvas-swimlane-device-link" data-open-device-manager="${esc(lane.linkDeviceId)}" title="Open ${esc(lane.alias)} in Device Manager" aria-label="Open ${esc(lane.alias)} in Device Manager">` +
+            phoneGlyphSvg +
+            `<span class="ic-canvas-swimlane-alias">${esc(lane.alias)}</span>` +
+            `<span class="ic-canvas-swimlane-link-arrow" aria-hidden="true">↗</span>` +
+          `</button>`
+        : phoneGlyphSvg +
+          `<span class="ic-canvas-swimlane-alias" title="${esc(lane.alias)}">${esc(lane.alias)}</span>`;
+      return `<div class="ic-canvas-swimlane" data-canvas-lane="${esc(lane.devId)}" style="left:${lane.left}px;top:${lane.top}px;width:${lane.width}px;height:${lane.height}px">` +
+        `<div class="ic-canvas-swimlane-head">` +
+          deviceHeadHtml +
+          `<span class="ic-canvas-swimlane-badge">${esc(lane.letter)}</span>` +
+        `</div>` +
+      `</div>`;
+    }).join("");
+
+    // Render Swimlanes & Groups behind nodes
     const grpLayer = $("#group-layer");
     const editingGroupId = String(state.editingGroupId || "");
-    grpLayer.innerHTML = (state.scenario.groups || []).map((g) => {
+    const groupsHtml = (state.scenario.groups || []).map((g) => {
       const boxes = (g.node_ids || []).map((id) => rects[id]).filter(Boolean);
       if (!boxes.length) return "";
       const minX = Math.min(...boxes.map((b) => b.x)) - 16;
@@ -1990,15 +2439,90 @@ export function createGraphRenderer({
       return `<div class="ic-group-box" data-group-id="${esc(g.id)}" style="left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px">` +
         `<span class="ic-group-label">${headerHtml}</span></div>`;
     }).join("");
+    const nextGroupHtml = swimlanesHtml + groupsHtml;
+    if (nextGroupHtml !== _lastGroupLayerHtml || (nextGroupHtml && !grpLayer.childNodes.length)) {
+      grpLayer.innerHTML = nextGroupHtml;
+      _lastGroupLayerHtml = nextGroupHtml;
+    }
 
     renderEdges(rects);
+    renderMinimap(rects, swimlanes, minimapFailedIds, minimapPassedIds);
     renderStatusIndicators();
     renderRunOverlayPill();
   }
 
-  function bezierPath(x1, y1, x2, y2) {
-    const dx = Math.max(48, Math.abs(x2 - x1) * 0.5);
-    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  function orthogonalWirePath(x1, y1, x2, y2) {
+    if (Math.abs(y2 - y1) <= 4 && x2 >= x1) {
+      return `M ${x1} ${y1} L ${x2} ${y2}`;
+    }
+    const midX = x2 >= x1 + 24 ? (x1 + x2) / 2 : x1 + 22;
+    const r = Math.min(8, Math.abs(y2 - y1) / 2, Math.max(0, Math.abs(midX - x1) / 2));
+    const dirY = y2 >= y1 ? 1 : -1;
+    if (x2 >= x1 + 24) {
+      return `M ${x1} ${y1} L ${midX - r} ${y1} Q ${midX} ${y1} ${midX} ${y1 + dirY * r} L ${midX} ${y2 - dirY * r} Q ${midX} ${y2} ${midX + r} ${y2} L ${x2} ${y2}`;
+    }
+    const yMid = (y1 + y2) / 2;
+    const tx = x2 - 22;
+    return `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${yMid} L ${tx} ${yMid} L ${tx} ${y2} L ${x2} ${y2}`;
+  }
+
+  function orthogonalEdgePath(a, b, ox = 4000, oy = 4000) {
+    const x1 = a.x + a.w + ox;
+    const y1 = a.y + a.h / 2 + oy;
+    const x2 = b.x + ox;
+    const y2 = b.y + b.h / 2 + oy;
+
+    // 1. Same horizontal lane (straight or slight step)
+    if (Math.abs(y2 - y1) <= 6 && x2 >= x1 + 4) {
+      return { d: `M ${x1} ${y1} L ${x2} ${y2}`, mx: (a.x + a.w + b.x) / 2, my: (a.y + a.h / 2 + b.y + b.h / 2) / 2 };
+    }
+
+    // 2. Forward orthogonal 2-bend step
+    if (x2 >= x1 + 32) {
+      const midX = (x1 + x2) / 2;
+      const r = Math.min(8, Math.abs(y2 - y1) / 2, (x2 - x1) / 4);
+      const dirY = y2 > y1 ? 1 : -1;
+      const d = `M ${x1} ${y1} L ${midX - r} ${y1} Q ${midX} ${y1} ${midX} ${y1 + dirY * r} L ${midX} ${y2 - dirY * r} Q ${midX} ${y2} ${midX + r} ${y2} L ${x2} ${y2}`;
+      return { d, mx: (a.x + a.w + b.x) / 2, my: (a.y + a.h / 2 + b.y + b.h / 2) / 2 };
+    }
+
+    // 3. Cross-lane wrap-back drop (e.g., Send on Lane A -> Check notification on Lane B)
+    if (Math.abs(y2 - y1) >= 44) {
+      const goingDown = y2 > y1;
+      const sx = a.x + a.w / 2 + ox;
+      const sy = goingDown ? (a.y + a.h + oy) : (a.y + oy);
+      const corridorY = goingDown
+        ? ((a.y + a.h + b.y) / 2) + oy
+        : ((b.y + b.h + a.y) / 2) + oy;
+      const turnX = x2 - 26;
+      const dirY = goingDown ? 1 : -1;
+      const dirX = turnX < sx ? -1 : 1;
+      const r1 = Math.min(8, Math.abs(corridorY - sy) / 2, Math.abs(turnX - sx) / 2);
+      const r2 = Math.min(8, Math.abs(y2 - corridorY) / 2, Math.abs(turnX - sx) / 2);
+      const r3 = Math.min(8, Math.abs(y2 - corridorY) / 2, 13);
+      const d =
+        `M ${sx} ${sy} ` +
+        `L ${sx} ${corridorY - dirY * r1} ` +
+        `Q ${sx} ${corridorY} ${sx + dirX * r1} ${corridorY} ` +
+        `L ${turnX - dirX * r2} ${corridorY} ` +
+        `Q ${turnX} ${corridorY} ${turnX} ${corridorY + dirY * r2} ` +
+        `L ${turnX} ${y2 - dirY * r3} ` +
+        `Q ${turnX} ${y2} ${turnX + r3} ${y2} ` +
+        `L ${x2} ${y2}`;
+      return { d, mx: ((sx + turnX) / 2) - ox, my: corridorY - oy };
+    }
+
+    // 4. Same-lane wrap-back loop cleanly below both nodes
+    const outX = x1 + 22;
+    const inX = x2 - 22;
+    const loopY = Math.max(a.y + a.h, b.y + b.h) + 28 + oy;
+    const r = 8;
+    const d =
+      `M ${x1} ${y1} L ${outX - r} ${y1} Q ${outX} ${y1} ${outX} ${y1 + r} ` +
+      `L ${outX} ${loopY - r} Q ${outX} ${loopY} ${outX - r} ${loopY} ` +
+      `L ${inX + r} ${loopY} Q ${inX} ${loopY} ${inX} ${loopY - r} ` +
+      `L ${inX} ${y2 + r} Q ${inX} ${y2} ${inX + r} ${y2} L ${x2} ${y2}`;
+    return { d, mx: ((outX + inX) / 2) - ox, my: loopY - oy };
   }
 
   function resolveCanvasEndpointExecState(nodeId, srun, edgeRole) {
@@ -2056,16 +2580,15 @@ export function createGraphRenderer({
     const srun = (state.activeRun && !isRunHistoricalAgainstCanvas(state.activeRun)) ? state.activeRun : null;
     const edgeEval = new Map();
 
+    const edgeMids = new Map();
     const paths = state.scenario.edges.map((e) => {
       const a = rects[e.from];
       const b = rects[e.to];
       if (!a || !b) return "";
-      const x1 = a.x + a.w;
-      const y1 = a.y + a.h / 2;
-      const x2 = b.x;
-      const y2 = b.y + b.h / 2;
       const sel = e.id === state.selectedEdgeId;
-      const d = bezierPath(x1 + 4000, y1 + 4000, x2 + 4000, y2 + 4000);
+      const geom = orthogonalEdgePath(a, b, 4000, 4000);
+      const d = geom.d;
+      edgeMids.set(e.id, { mx: geom.mx, my: geom.my });
 
       let execCls = "";
       let markerId = sel ? "arrow-active" : "arrow";
@@ -2110,26 +2633,32 @@ export function createGraphRenderer({
       if (a) {
         const x1 = a.x + a.w + 4000;
         const y1 = a.y + a.h / 2 + 4000;
-        wireSvg = `<path class="ic-edge-wire" d="${bezierPath(x1, y1, wireTemp.toX + 4000, wireTemp.toY + 4000)}"></path>`;
+        wireSvg = `<path class="ic-edge-wire" d="${orthogonalWirePath(x1, y1, wireTemp.toX + 4000, wireTemp.toY + 4000)}"></path>`;
       }
     }
-    svg.innerHTML = defs + paths + wireSvg;
+    const nextEdgeHtml = defs + paths + wireSvg;
+    if (nextEdgeHtml !== _lastEdgeLayerHtml || (nextEdgeHtml && !svg.childNodes.length)) {
+      svg.innerHTML = nextEdgeHtml;
+      _lastEdgeLayerHtml = nextEdgeHtml;
+    }
 
     const badgeLayer = $("#edge-badge-layer");
     if (badgeLayer) {
-      badgeLayer.innerHTML = state.scenario.edges.map((e) => {
+      const nextBadgeHtml = state.scenario.edges.map((e) => {
         const a = rects[e.from];
         const b = rects[e.to];
         if (!a || !b) return "";
         const sel = e.id === state.selectedEdgeId;
         const hasCondBadge = sel || (e.condition && e.condition !== "always");
-        const mx = (a.x + a.w + b.x) / 2;
-        const my = (a.y + a.h / 2 + b.y + b.h / 2) / 2;
+        const mid = edgeMids.get(e.id) || { mx: (a.x + a.w + b.x) / 2, my: (a.y + a.h / 2 + b.y + b.h / 2) / 2 };
+        const mx = mid.mx;
+        const my = mid.my;
         let htmlOut = "";
         if (hasCondBadge) {
+          const condLabel = ({ always: "Always", on_success: "If returned", on_failure: "If failed" })[e.condition || "always"] || String(e.condition);
           htmlOut += `<button type="button" class="ic-edge-badge" data-edge-badge="${esc(e.id)}" ` +
-            `style="left:${mx}px;top:${my}px" title="Click to cycle condition (${esc(e.condition || "always")})">` +
-            `${esc(({on_success: "If returned", on_failure: "If failed"})[e.condition] || "Always")}</button>`;
+            `style="left:${mx}px;top:${my}px" title="${esc(`Click or press Enter to cycle condition (${condLabel})`)}">` +
+            `${esc(condLabel)}</button>`;
         }
         const ev = edgeEval.get(e.id);
         if (ev?.execMarkerKind === "tick") {
@@ -2145,6 +2674,10 @@ export function createGraphRenderer({
         }
         return htmlOut;
       }).join("");
+      if (nextBadgeHtml !== _lastEdgeBadgeLayerHtml || (nextBadgeHtml && !badgeLayer.childNodes.length)) {
+        badgeLayer.innerHTML = nextBadgeHtml;
+        _lastEdgeBadgeLayerHtml = nextBadgeHtml;
+      }
     }
   }
 

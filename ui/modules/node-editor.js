@@ -327,16 +327,138 @@ export function createNodeEditor({
     `</div>`;
   }
 
+  function confirmUnavailableParamRemoval(keyName, openerEl = null) {
+    return new Promise((resolve) => {
+      let dlg = document.getElementById("unavail-param-confirm-dialog");
+      if (!dlg) {
+        dlg = document.createElement("dialog");
+        dlg.id = "unavail-param-confirm-dialog";
+        dlg.className = "puma-dialog ic-unavail-confirm-dialog";
+        dlg.setAttribute("aria-labelledby", "unavail-param-dlg-title");
+        document.body.appendChild(dlg);
+      }
+      dlg.innerHTML =
+        `<div class="puma-dialog-head">` +
+          `<h2 id="unavail-param-dlg-title">Remove unavailable parameter?</h2>` +
+          `<button type="button" class="puma-dialog-close" data-dlg-cancel aria-label="Close">×</button>` +
+        `</div>` +
+        `<div class="puma-dialog-body">` +
+          `<p style="margin:0 0 8px;">Remove unavailable parameter <code class="puma-mono">${esc(keyName)}</code>?</p>` +
+          `<p class="ic-muted" style="margin:0;font-size:12px;">Its preserved value will be permanently deleted when you click Apply.</p>` +
+        `</div>` +
+        `<div class="puma-dialog-foot">` +
+          `<button type="button" class="puma-btn" data-dlg-cancel>Cancel</button>` +
+          `<button type="button" class="puma-btn-danger-solid" data-dlg-confirm>Remove parameter</button>` +
+        `</div>`;
+
+      let settled = false;
+      const finish = (confirmed) => {
+        if (settled) return;
+        settled = true;
+        dlg.removeEventListener("cancel", onCancel);
+        if (dlg.open) dlg.close();
+        openerEl?.focus?.({ preventScroll: true });
+        resolve(confirmed);
+      };
+      const onCancel = (ev) => {
+        ev.preventDefault();
+        finish(false);
+      };
+      dlg.addEventListener("cancel", onCancel);
+      for (const el of dlg.querySelectorAll("[data-dlg-cancel]")) {
+        el.addEventListener("click", () => finish(false));
+      }
+      dlg.querySelector("[data-dlg-confirm]")?.addEventListener("click", () => finish(true));
+      if (!dlg.open) dlg.showModal();
+      dlg.querySelector("[data-dlg-cancel]")?.focus?.({ preventScroll: true });
+    });
+  }
+
+  function buildStepJournalSectionHtml(node) {
+    if (!node) return "";
+    const activeRun = state.activeRun || null;
+    const latestExec = state.lastValidation?.latest_execution || null;
+    const runId = String(activeRun?.id || latestExec?.id || state.activeRunId || state.lastRunId || "").trim();
+    if (!runId) return "";
+
+    let stepState = "";
+    let nodeRunId = "";
+    let reviewOutcome = "";
+    if (activeRun?.nodes) {
+      if (node.kind === "blueprint") {
+        const prefix = `${node.id}__`;
+        const entries = Object.entries(activeRun.nodes).filter(([k]) =>
+          k === node.id || k.startsWith(prefix) || activeRun.node_meta?.[k]?.blueprint_node_id === node.id
+        );
+        const failEntry = entries.find(([, v]) => v?.state === "failed");
+        const revEntry = entries.find(([, v]) => v?.state === "inconclusive" || v?.review?.practitioner_review?.verification_outcome === "contradicted");
+        const pick = failEntry || revEntry || entries[entries.length - 1];
+        if (pick) {
+          stepState = pick[1]?.state || "";
+          nodeRunId = pick[1]?.run_id || "";
+          reviewOutcome = pick[1]?.review?.practitioner_review?.verification_outcome || "";
+        }
+      } else if (activeRun.nodes[node.id]) {
+        const rn = activeRun.nodes[node.id];
+        stepState = rn?.state || "";
+        nodeRunId = rn?.run_id || "";
+        reviewOutcome = rn?.review?.practitioner_review?.verification_outcome || "";
+      }
+    }
+    if (!stepState && latestExec) {
+      stepState = latestExec.node_states?.[node.id] || latestExec.state || "";
+      reviewOutcome = latestExec.node_review_outcomes?.[node.id] || "";
+    }
+
+    const seqNum = activeRun?.run_number ?? latestExec?.run_number ?? "";
+    const shortRunTag = seqNum !== "" && seqNum !== null && seqNum !== undefined
+      ? String(seqNum).padStart(3, "0")
+      : (runId.length > 10 ? runId.slice(-6) : runId);
+
+    let toneCls = "is-neutral";
+    let statusLabel = "Recorded";
+    if (reviewOutcome === "contradicted") {
+      toneCls = "is-bad";
+      statusLabel = "Rejected";
+    } else if (stepState === "failed" || state.lastValidation?.verification_status === "failed") {
+      toneCls = "is-bad";
+      statusLabel = "Failed";
+    } else if (stepState === "running") {
+      toneCls = "is-accent";
+      statusLabel = "Running";
+    } else if (stepState === "inconclusive" || reviewOutcome === "inconclusive" || state.lastValidation?.verification_status === "needs_review") {
+      toneCls = "is-warn";
+      statusLabel = "Review";
+    } else if (reviewOutcome === "confirmed" || state.lastValidation?.verification_status === "verified_passed" || state.lastValidation?.verification_status === "confirmed_passed") {
+      toneCls = "is-good";
+      statusLabel = state.lastValidation?.verification_status === "verified_passed" ? "Verified" : "Passed";
+    } else if (stepState === "passed" || stepState === "completed") {
+      toneCls = "is-good";
+      statusLabel = "Passed";
+    } else if (stepState === "skipped" || stepState === "cancelled") {
+      toneCls = "is-neutral";
+      statusLabel = stepState === "cancelled" ? "Cancelled" : "Skipped";
+    }
+
+    const pillText = `${shortRunTag} · ${statusLabel}`;
+    const extIcon = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7.5 8.5"/><path d="M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/></svg>`;
+    return `<div class="ic-sc-last-run-section" data-step-last-run="${esc(node.id)}">` +
+      `<div class="ic-sc-last-run-row">` +
+        `<span class="ic-sc-last-run-lbl">Last run</span>` +
+        `<span class="puma-pill ${toneCls} puma-num">${esc(pillText)}</span>` +
+      `</div>` +
+      `<button type="button" class="ic-sc-journal-cta puma-btn-primary" data-open-step-journal="${esc(node.id)}" data-journal-run-id="${esc(runId)}" data-journal-node-run-id="${esc(nodeRunId)}"><span>View in Journal</span>${extIcon}</button>` +
+    `</div>`;
+  }
+
   function bindUnavailableParamRemoval(form) {
     form._removedUnavailable = new Set();
     for (const btn of $$("[data-remove-unavail]", form)) {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const token = btn.dataset.removeUnavail || "";
         if (!token) return;
         const keyName = token.replace(/^(in|sess|bp_param):/, "");
-        const ok = window.confirm(
-          `Remove unavailable parameter "${keyName}"? Its preserved value will be permanently deleted when you click Apply.`
-        );
+        const ok = await confirmUnavailableParamRemoval(keyName, btn);
         if (!ok) return;
         form._removedUnavailable.add(token);
         btn.closest("[data-unavail-row]")?.remove();
@@ -712,6 +834,7 @@ export function createNodeEditor({
             </div>
           </div>
         </details>
+        ${buildStepJournalSectionHtml(node)}
       </div>
       <div class="ic-sc-actions">
         <span id="sc-foot-status" class="ic-sc-foot-note">${bp.instance_mode === "independent" ? "Unlinked snapshot" : `Blueprint v${esc(ver)} (rev ${rev})`}</span>
@@ -1449,9 +1572,14 @@ export function createNodeEditor({
     ];
     const actionUnavailableHtml = renderUnavailableParamsHtml(actionUnavailableEntries);
 
+    const stepDescText = String(act?.description || act?.summary || "").trim();
+    const stepDescHtml = stepDescText
+      ? `<p class="ic-sc-step-desc">${esc(stepDescText)}</p>`
+      : "";
     $("#node-config-form").innerHTML = `
       <div class="ic-sc-body">
         <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
+        ${stepDescHtml}
         <p class="ic-inspector-help">Edit this step’s inputs, then select Apply.</p>
         <div id="sc-acct-strip-wrap">${buildAccountStripHtml(resolved)}</div>
         <div id="sc-recip-warn-wrap">${buildRecipWarningHtml(resolved)}</div>
@@ -1480,6 +1608,7 @@ export function createNodeEditor({
             <button type="button" id="sc-add-ovr-btn" class="ic-sc-add-ovr-btn">+ Add override</button>
           </div>
         </details>
+        ${buildStepJournalSectionHtml(node)}
       </div>
 
       <div class="ic-sc-actions">

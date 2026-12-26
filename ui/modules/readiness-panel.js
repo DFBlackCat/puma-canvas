@@ -149,7 +149,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         const fIdx = fix ? state.activeFixList.push(fix) - 1 : -1;
         const btn = fix ? `<button type="button" class="ic-btn-xs" data-fix-idx="${fIdx}">${esc(fix.label || "Resolve")}</button>` : "";
         const countPill = count > 1
-          ? ` <span class="ic-muted" style="display:inline-block;padding:1px 6px;border-radius:999px;background:var(--ic-surface-muted);border:1px solid var(--ic-border);font-size:11px;margin-left:4px;">${count} steps</span>`
+          ? ` <span class="puma-pill is-neutral puma-readiness-count-pill">${count} steps</span>`
           : "";
         return `<div class="ic-check-row"><span class="ic-issue-mark ${tone === "warn" ? "ic-mark-warn" : "ic-mark-bad"}" aria-hidden="true"></span>` +
           `<span class="ic-check-copy"><strong>${esc((first.device_id ? reviewedPhone(first.device_id) + ": " : "") + detail)}</strong><span class="ic-muted">${esc(kindLabel)}</span>${countPill}</span>${btn}</div>`;
@@ -178,9 +178,14 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
     const serverLabels = { ready:"Appium reports ready", not_ready:"Appium not ready",
       not_reachable:"Appium not reachable", not_checked:"Host status not checked", demo_no_driver:"Demo · no device driver" };
     const driverCards = (op.devices || []).map(d => `<li><strong>${esc(reviewedPhone(d.device_id))}</strong>
-      <span>${d.receiving_only ? "Receiving phone · no steps run on this phone" : (d.online ? "Phone has a connected record" : "Phone not connected in the record")}</span>
-      <span>${esc(serverLabels[d.server_status] || "Host status not checked")}${d.server_version ? " · " + esc(d.server_version) : ""}</span>${d.transport_qualification === "not_qualified" ? "<span>Driver session not qualified</span>" : ""}
-      ${d.recorded_device_kind === "physical" ? (d.test_device_pledge === "recorded" ? "<span>Test phone confirmed</span>" : `<button type="button" class="ic-btn-xs" data-pledge-phone="${esc(d.device_id)}">Confirm test phone</button>`) : ""}
+      ${d.receiving_only
+        ? `<span class="puma-ep-badge" data-epistemic="not_attempted">Receiving phone · no steps run on this phone</span>`
+        : (d.online
+          ? `<span class="puma-ep-badge" data-epistemic="verified_observed">Phone has a connected record</span>`
+          : `<span class="puma-ep-badge" data-epistemic="inconclusive">Phone not connected in the record</span>`)}
+      <span class="puma-pill is-neutral">${esc(serverLabels[d.server_status] || "Host status not checked")}${d.server_version ? " · " + esc(d.server_version) : ""}</span>
+      ${d.transport_qualification === "not_qualified" ? `<span class="puma-ep-badge" data-epistemic="failed">Driver session not qualified</span>` : ""}
+      ${d.recorded_device_kind === "physical" ? (d.test_device_pledge === "recorded" ? `<span class="puma-ep-badge" data-epistemic="verified_observed">Test phone confirmed</span>` : `<button type="button" class="ic-btn-xs" data-pledge-phone="${esc(d.device_id)}">Confirm test phone</button>`) : ""}
       ${d.has_saved_test_device_pledge ? `<button type="button" class="ic-btn-xs" data-remove-pledge-phone="${esc(d.device_id)}">Remove confirmation</button>` : ""}</li>`).join("");
 
     const appPins = op.recorded_app_pins || [];
@@ -211,7 +216,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
     const runLabel = {not_run:"Not started", running:"Running", completed:"Runner finished", completed_with_review:"Awaiting review", failed:"Run failed"};
     const outcomeLabel = {untested:"Not checked", needs_review:"Awaiting review", returned_unconfirmed:"Returned; not confirmed", verified_passed:"Independently checked", confirmed_passed:"Practitioner confirmed"};
     const teardownWarnings = Array.isArray(val.normal_run_readiness?.teardown_warnings) ? val.normal_run_readiness.teardown_warnings : [];
-    const teardownHtml = teardownWarnings.length ? `<section class="ic-quick-run-teardown-notice" role="status" aria-label="Previous session notice" style="background:var(--ic-warn-wash);border:1px solid var(--ic-warn-border);color:var(--ic-warn-ink);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12.5px;">
+    const teardownHtml = teardownWarnings.length ? `<section class="puma-banner is-warn puma-readiness-teardown ic-quick-run-teardown-notice" role="status" aria-label="Previous session notice">
       ${teardownWarnings.map((item) => {
         if (item && typeof item === "object") {
           const phoneName = item.phone || item.alias || (item.device_id ? reviewedPhone(item.device_id) : "this phone");
@@ -219,9 +224,11 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         }
         return `<div>${esc(String(item || "Previous Appium session didn't close cleanly — check the screen is idle, then continue."))}</div>`;
       }).join("")}
-      <div style="margin-top:4px;opacity:0.9;">Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active.</div>
+      <div class="ic-muted">Normal runs never wipe or reset phones. Formal cleanup checks only block reuse when a strict bench profile is active.</div>
     </section>` : "";
 
+    const execEpistemic = { not_run: "not_attempted", running: "running", completed: "succeeded", completed_with_review: "unreviewed", failed: "failed" }[val.execution_status] || "not_attempted";
+    const verifyEpistemic = { untested: "not_attempted", needs_review: "unreviewed", returned_unconfirmed: "inconclusive", verified_passed: "verified_observed", confirmed_passed: "verified_observed" }[val.verification_status] || "not_attempted";
 
     $("#aux-dialog-body").innerHTML = `
       <p class="ic-check-next"><strong>Next:</strong> ${esc(nextStep)}</p>
@@ -231,11 +238,11 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         <div><div class="ic-check-kicker">Configuration</div><div class="ic-check-count ${cfgIssues ? "ic-check-bad" : "ic-check-ok"}">${esc(cfgLine)}</div></div>
         <div><div class="ic-check-kicker">Device readiness</div><div class="ic-check-count ${opErrs || opWarns || !operationalReady ? "ic-check-warn" : "ic-check-ok"}">${esc(devLine)}</div></div>
       </div>
-      <div class="ic-check-meta">
-        <span>Logical: ${val.logical_valid ? "Valid" : "Blocked"}</span>
-        <span>Operational: ${operationalReady ? "Ready" : "Not established"}</span>
-        <span>Execution: ${esc(runLabel[val.execution_status] || "Not started")}</span>
-        <span>Verification: ${esc(outcomeLabel[val.verification_status] || "Not checked")}</span>
+      <div class="puma-readiness-meta-strip">
+        <span class="puma-ep-badge" data-epistemic="${val.logical_valid ? "succeeded" : "failed"}">Logical: ${val.logical_valid ? "Valid" : "Blocked"}</span>
+        <span class="puma-ep-badge" data-epistemic="${operationalReady ? "verified_observed" : "inconclusive"}">Operational: ${operationalReady ? "Ready" : "Not established"}</span>
+        <span class="puma-ep-badge" data-epistemic="${execEpistemic}">Execution: ${esc(runLabel[val.execution_status] || "Not started")}</span>
+        <span class="puma-ep-badge" data-epistemic="${verifyEpistemic}">Verification: ${esc(outcomeLabel[val.verification_status] || "Not checked")}</span>
       </div>
       ${blueprintReview}
       ${renderLayer("Order of actions", sem)}
@@ -270,7 +277,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       <small id="test-pledge-consent-error" class="ic-evidence-error" hidden></small>
       <div class="ic-dialog-actions"><button type="button" class="ic-pill" id="test-pledge-cancel">${guided ? "Back to run review" : "Cancel"}</button>
       <button type="button" class="ic-pill ic-pill-run" id="test-pledge-save">Confirm test phone</button></div>
-      <p id="test-pledge-result" role="status"></p>`;
+      <p id="test-pledge-result" class="puma-banner puma-status-banner" role="status"></p>`;
     $("#test-pledge-cancel").onclick = () => guided ? guided.recheck() : $("#aux-dialog").close();
     const identifier = $("#test-pledge-id"), consent = $("#test-pledge-consent");
     const setError = (input, message) => {
@@ -301,9 +308,13 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         }
         state.lastValidation = null;
         try { await validateCurrentScenario(true); } catch { /* the saved pledge is independent of this refresh */ }
-        if (result.isConnected) result.textContent = "Test phone confirmed.";
+        if (result.isConnected) {
+          result.className = "puma-banner is-good puma-status-banner";
+          result.textContent = "Test phone confirmed.";
+        }
       } catch (error) {
         if (result.isConnected) {
+          result.className = "puma-banner is-bad puma-status-banner";
           result.textContent = error.message;
           if (String(error.message).includes("exact phone identifier")) {
             setError(identifier, "Use the exact ADB serial number for this phone, not one from a different connection.");
@@ -321,7 +332,7 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
       <p>Remove the saved test-phone confirmation for this device?</p>
       <div class="ic-dialog-actions"><button type="button" id="pledge-remove-cancel" class="ic-pill">Cancel</button>
       <button type="button" id="pledge-remove-confirm" class="ic-pill ic-pill-danger">Remove confirmation</button></div>
-      <p id="pledge-remove-result" role="status"></p>`;
+      <p id="pledge-remove-result" class="puma-banner puma-status-banner" role="status"></p>`;
     $("#pledge-remove-cancel").onclick = () => $("#aux-dialog").close();
     $("#pledge-remove-cancel").focus();
     $("#pledge-remove-confirm").onclick = async () => {
@@ -332,9 +343,15 @@ export function createReadinessPanel({ $, esc, state, api, validateCurrentScenar
         await api(`devices/${encodeURIComponent(deviceId)}/revoke-test-device-pledge`, {confirm:true});
         state.lastValidation = null;
         try { await validateCurrentScenario(true); } catch { /* the recorded action already succeeded */ }
-        if (result.isConnected) result.textContent = "Test phone confirmation removed.";
+        if (result.isConnected) {
+          result.className = "puma-banner is-good puma-status-banner";
+          result.textContent = "Test phone confirmation removed.";
+        }
       } catch (error) {
-        if (result.isConnected) result.textContent = error.message;
+        if (result.isConnected) {
+          result.className = "puma-banner is-bad puma-status-banner";
+          result.textContent = error.message;
+        }
         if (button.isConnected) button.disabled = false;
       }
     };

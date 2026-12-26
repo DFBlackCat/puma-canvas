@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -238,7 +238,12 @@ def _save_run(run: dict, *, job_id: str = "", execution_state: str | None = None
         db.execute("BEGIN IMMEDIATE")
         run_id = uuid.uuid5(uuid.NAMESPACE_URL, os.path.normcase(run["source"])).hex
         run.pop("attempt_id", None)
-        previous = db.execute("SELECT body FROM runs WHERE id = ?", (run_id,)).fetchone()
+        previous = db.execute("SELECT id, source, body FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if not previous:
+            previous = db.execute("SELECT id, source, body FROM runs WHERE source = ?", (run["source"],)).fetchone()
+            if previous:
+                run_id = str(previous["id"])
+        source_to_store = str(previous["source"]) if previous else run["source"]
         run["record_origin"] = "external_import" if external_import else "canvas_run"
         if previous:
             old = row_data(previous, "body")
@@ -251,10 +256,16 @@ def _save_run(run: dict, *, job_id: str = "", execution_state: str | None = None
                     run[key] = run.get(key) or old.get(key)
         ts = now()
         farm_domain.index_run_records(db, run_id, run, ts, job_id=job_id, execution_state=execution_state)
-        db.execute(
-            "INSERT INTO runs VALUES (?, ?, ?, ?) ON CONFLICT(source) DO UPDATE SET body = excluded.body",
-            (run_id, run["source"], ts, json.dumps(run, ensure_ascii=False)),
-        )
+        if previous:
+            db.execute(
+                "UPDATE runs SET source = ?, body = ? WHERE id = ?",
+                (source_to_store, json.dumps(run, ensure_ascii=False), run_id),
+            )
+        else:
+            db.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?) ON CONFLICT(source) DO UPDATE SET body = excluded.body",
+                (run_id, source_to_store, ts, json.dumps(run, ensure_ascii=False)),
+            )
         if run["attempt_id"]:
             observations.sync_attempt(db, run_id, run, run["attempt_id"])
     return run_id
@@ -1999,19 +2010,23 @@ def process_exists(pid: int | None) -> bool:
         return False
     if os.name == "nt":
         import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ctypes.set_last_error(0)
+        handle = k32.OpenProcess(0x1000, False, int(pid))
         if not handle:
-            return False
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: process exists
         try:
             code = ctypes.c_ulong()
-            return bool(ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            k32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def _claim():

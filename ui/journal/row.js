@@ -484,35 +484,73 @@ function fallbackOriginChip(entry) {
   return { label: "Auto", tone: "accent", title: "Automated execution synthesis" };
 }
 
+function resolveEpistemicState(entry, retracted, outcome, pill) {
+  if (retracted) return "retracted";
+  if (entry?.clock_discrepancy) return "discrepancy";
+  const orig = String(entry?.effective_origin_class || entry?.origin_class || "").trim().toLowerCase();
+  const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
+  const po = String(outcome || "unreviewed").trim().toLowerCase();
+  if (ro === "failed" || ro === "error" || ro === "timeout" || po === "failed") return "failed";
+  if (ro === "running" || ro === "pending") return "running";
+  if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "not_attempted" || ro === "cancelled" || ro === "planned") return "not_attempted";
+  if (ro === "partial" || po === "partial") return "partial";
+  if (ro === "uncertain" || ro === "inconclusive" || po === "unable_to_confirm") return "inconclusive";
+  if (entry?.entry_kind === "manual_activity" || orig === "manual_observation" || ro === "manual") return "manual_user";
+  if (orig === "synthetic_generated" || entry?.provenance_dimensions?.content_origin === "generated") return "synthetic_generated";
+  if (po === "confirmed") return "verified_observed";
+  if (ro === "passed" || ro === "completed" || ro === "ok" || ro === "success" || ro === "succeeded") return "succeeded";
+  if (pill?.tone === "bad") return "failed";
+  if (pill?.tone === "good") return "succeeded";
+  if (pill?.tone === "warn") return "inconclusive";
+  if (pill?.tone === "violet") return "manual_user";
+  if (pill?.tone === "accent") return "running";
+  return "unreviewed";
+}
+
 function fallbackStatePill(entry, retracted, outcome) {
-  if (retracted) return { label: "Removed", tone: "bad", title: "Entry removed (original preserved in ledger)" };
+  if (retracted) return { label: "Removed", tone: "bad", epistemic: "retracted", title: "Entry removed (original preserved in ledger)" };
   const ro = String(entry?.run_outcome || "").trim().toLowerCase();
   const po = String(outcome || "unreviewed").trim().toLowerCase();
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
-    return { label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" };
+    return { label: "Not run (skipped)", tone: "slate", epistemic: "not_attempted", title: "Never dispatched to the phone" };
   }
   if (ro === "failed" || ro === "error") {
-    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+    return { label: "Attempted · failed", tone: "bad", epistemic: "failed", title: "Dispatched to the phone and failed during execution" };
   }
-  if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed" || ro === "partial") {
-    return { label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" };
+  if (ro === "partial") {
+    return { label: "Partial", tone: "warn", epistemic: "partial", title: "Partially completed or partially verified" };
+  }
+  if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed") {
+    if (po === "confirmed") {
+      return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed", title: "Ran on the phone and confirmed by practitioner review" };
+    }
+    if (po === "partial") {
+      return { label: "Ran · partial", tone: "warn", epistemic: "partial", title: "Ran on the phone; practitioner recorded partial confirmation" };
+    }
+    if (po === "failed") {
+      return { label: "Ran · failed review", tone: "bad", epistemic: "failed", title: "Ran on the phone; practitioner recorded failure" };
+    }
+    if (po === "unable_to_confirm") {
+      return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive", title: "Ran on the phone; practitioner could not confirm outcome" };
+    }
+    return { label: "Ran · awaiting review", tone: "warn", epistemic: "inconclusive", title: "Ran on the phone; awaiting practitioner confirmation" };
   }
   if (ro === "running" || ro === "pending") {
-    return { label: "Running", tone: "accent", title: "Currently executing on the phone" };
+    return { label: "Running", tone: "accent", epistemic: "running", title: "Currently executing on the phone" };
   }
   if (entry?.entry_kind === "manual_activity" && (!ro || ro === "manual")) {
-    return { label: "Manual entry", tone: "violet", title: "Recorded manually by practitioner" };
+    return { label: "Manual entry", tone: "violet", epistemic: "manual_user", title: "Recorded manually by practitioner" };
   }
   if (ro === "passed" || ro === "completed" || ro === "ok" || ro === "success") {
-    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
+    return { label: "Ran · passed", tone: "good", epistemic: po === "confirmed" ? "verified_observed" : "succeeded", title: "Completed on the phone" };
   }
   if (po === "failed") {
-    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+    return { label: "Attempted · failed", tone: "bad", epistemic: "failed", title: "Dispatched to the phone and failed during execution" };
   }
   if (po === "confirmed") {
-    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
+    return { label: "Ran · passed", tone: "good", epistemic: "verified_observed", title: "Completed on the phone" };
   }
-  return { label: ro ? ro.charAt(0).toUpperCase() + ro.slice(1) : "Recorded", tone: "slate", title: "Recorded execution state" };
+  return { label: ro ? ro.charAt(0).toUpperCase() + ro.slice(1) : "Recorded", tone: "slate", epistemic: "unreviewed", title: "Recorded execution state" };
 }
 
 function normaliseDensity(density) {
@@ -834,7 +872,7 @@ export function renderEntryRow(entry, ctx = {}) {
     ? Math.max(0, Math.min(cols.length, Number.isFinite(ctx.focusedColIndex) ? Math.trunc(ctx.focusedColIndex) : 0))
     : -1;
   const tz = ctx.tz;
-  const devColorFor = typeof ctx.devColorFor === "function" ? ctx.devColorFor : () => "#3b82f6";
+  const devColorFor = typeof ctx.devColorFor === "function" ? ctx.devColorFor : () => "#1C4286";
   const safeAppIcon = typeof ctx.safeAppIcon === "function" ? ctx.safeAppIcon : () => "";
   const directions = ctx.directions && typeof ctx.directions === "object" ? ctx.directions : DEFAULT_DIRECTIONS;
   const verdictOptions = resolveVerdictOptions(ctx.verdictOptions);
@@ -915,8 +953,8 @@ export function renderEntryRow(entry, ctx = {}) {
     const resizedCls = explicitWidth ? " is-col-resized" : "";
     switch (col.id) {
       case "id": {
-        const m = cellMetaAttrs(col.id, dispId);
-        return `<td role="gridcell" class="is-${esc(col.id)} is-mono${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-id-pill">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
+        const m = cellMetaAttrs(col.id, dispId, colIndex);
+        return `<td role="gridcell" class="is-${esc(col.id)} is-mono puma-num${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-id-pill puma-num">${esc(dispId)}</span>${revN > 1 ? ` <span class="ov-pill is-violet" title="Version ${esc(revN)} of this entry — original preserved">v${esc(revN)}</span>` : ""}</td>`;
       }
 
       case "ts":
@@ -926,12 +964,12 @@ export function renderEntryRow(entry, ctx = {}) {
         const timeTitle = [tsStr, dateStr, timeStr].filter(Boolean).join(" · ") || String(rawTs || "");
         const m = cellMetaAttrs(col.id, rawTs || timeStr, colIndex);
         if (density === "clean") {
-          const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
-          const durHtml = durStr ? `<span class="ov-ts-sub">${esc(durStr)}</span>` : "";
-          return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
+          const dateHtml = dateStr ? `<span class="ov-ts-date puma-num">${esc(dateStr)}</span>` : "";
+          const durHtml = durStr ? `<span class="ov-ts-sub puma-num">${esc(durStr)}</span>` : "";
+          return `<td role="gridcell" class="is-${esc(col.id)} is-ts ov-time-cell puma-num${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean puma-num">${esc(timeStr)}</span>${durHtml}${clockOffsetHtml}</div></td>`;
         }
-        const dateHtml = dateStr ? `<span class="ov-ts-date">${esc(dateStr)}</span>` : "";
-        return `<td role="gridcell" class="is-${esc(col.id)} is-ts${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean">${esc(timeStr)}</span><span class="ov-ts-sub">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
+        const dateHtml = dateStr ? `<span class="ov-ts-date puma-num">${esc(dateStr)}</span>` : "";
+        return `<td role="gridcell" class="is-${esc(col.id)} is-ts ov-time-cell puma-num${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(timeTitle)}"${m.styleAttr}><div class="ov-ts-stack">${dateHtml}<span class="ov-ts-clean puma-num">${esc(timeStr)}</span><span class="ov-ts-sub puma-num">${durStr ? `${esc(durStr)} · ` : ""}${esc(dir.arrow)} ${esc(dir.label)}</span>${clockOffsetHtml}</div></td>`;
       }
 
       case "phone":
@@ -988,8 +1026,9 @@ export function renderEntryRow(entry, ctx = {}) {
       case "execution": {
         const stateCls = col.id === "state" ? "is-state" : `is-${esc(col.id)} is-state`;
         const stTitle = st?.title ? ` title="${esc(st.title)}"` : "";
+        const epState = st?.epistemic || resolveEpistemicState(entry, retracted, po, st);
         const m = cellMetaAttrs(col.id, plainLabel(st.label), colIndex);
-        return `<td role="gridcell" class="${stateCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-pill is-${esc(st.tone)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
+        return `<td role="gridcell" class="${stateCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-pill puma-ep-badge is-${esc(st.tone)}" data-epistemic="${esc(epState)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
       }
 
       case "relations": {
@@ -1021,10 +1060,11 @@ export function renderEntryRow(entry, ctx = {}) {
         if (density === "clean") {
           const hasNonZeroExit = entry?.exit_code !== null && entry?.exit_code !== undefined && entry?.exit_code !== "" && Number.isFinite(Number(entry.exit_code)) && Number(entry.exit_code) !== 0;
           const cleanExecPill = !retracted && hasNonZeroExit && st?.tone !== "bad"
-            ? { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" }
+            ? { label: "Attempted · failed", tone: "bad", epistemic: "failed", title: "Dispatched to the phone and failed during execution" }
             : st;
+          const cleanEp = cleanExecPill?.epistemic || resolveEpistemicState(entry, retracted, po, cleanExecPill);
           const execTitle = cleanExecPill?.title ? ` title="${esc(cleanExecPill.title)}"` : "";
-          const execChipHtml = `<span class="ov-pill ov-clean-exec-pill is-${esc(cleanExecPill.tone)}"${execTitle}>${esc(plainLabel(cleanExecPill.label))}</span>`;
+          const execChipHtml = `<span class="ov-pill puma-ep-badge ov-clean-exec-pill is-${esc(cleanExecPill.tone)}" data-epistemic="${esc(cleanEp)}"${execTitle}>${esc(plainLabel(cleanExecPill.label))}</span>`;
           return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}</div></td>`;
         }
         return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${wrapHtml}</td>`;

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0-rc.1 — 2026-12-25
+
+Release candidate consolidating the Sanzo Wada No. 179 transformation, Operation Ecosystem, Operation Convergence Canvas improvements, and final maturation reliability, packaging, UX, and accessibility fixes (`preliminary_v1_candidate` stage).
+
+### Reliability, Recovery & Blueprint Integrity
+- **Single active lease invariant & port pool hygiene (`puma_canvas/farm_service.py`):** Added partial unique index `idx_farm_leases_one_active` enforcing at most one active lease per device; updated `_allocate_appium_port_locked()` to reclaim `external` ports once they are no longer busy; re-read fresh DB rows inside `reconnect_device()` before writing so concurrent leases/details are preserved.
+- **Peer lease cleanup & scheduler cancellation (`puma_canvas/farm_provider.py`, `puma_canvas/engine/scheduler.py`):** Continued releasing remaining leases in `release_reservation()` if an earlier release fails (re-raising the first error), and called `cancel_event.set()` when a scheduler task raises `first_error`.
+- **Process checks & graceful shutdown (`workbench.py`, `puma_canvas/cli.py`, `server.py`):** Handled Windows `ERROR_ACCESS_DENIED (5)` and POSIX `PermissionError` in `process_exists()`, added `TimeoutExpired -> proc.kill()` + inner `finally:` stdout close in CLI smoke check, and added `SIGTERM`/`SIGBREAK` handlers, bounded `worker.join(timeout=15)`, and clean-exit passive WAL checkpointing in `server.py`.
+- **Blueprint seeding, hashing & book creation (`blueprints.py`):** Guarded `maps-calculated-route.yaml` with `_has_actions("google_maps", "search_place", "calculate_route")` to prevent `bp-builtin-maps-route` collision, included `condition` in edge sorting and preserved numeric `0` defaults in `compute_content_hash()`, and stripped `new_book_name` before truthiness checks.
+
+### Packaging, UX, Theme & Accessibility
+- **Version & allowlist alignment (`VERSION`, `pyproject.toml`, `Install-PUMA-Canvas-Native.ps1`, `Review-PUMA-Canvas-Install.ps1`, `New-PUMA-Canvas-NativeArchive.ps1`, `Start-PUMA-Canvas-Native.ps1`, `puma_canvas/synthetic_studio.py`):** Set version to `0.8.0-rc.1` (`0.8.0rc1`), added `puma_canvas.ecosystem` and `puma_canvas.interop` to `pyproject.toml`, synchronized all 10 live `puma_canvas/` files across installer and review allowlists, excluded `convergence/` and standalone `START_HERE.html` / `CONVERGENCE_START_HERE.html` from release archives, read `VERSION` dynamically in `synthetic_studio.py`, and replaced hardcoded `'Canvas 1.0.0'` in `Start-PUMA-Canvas-Native.ps1`.
+- **Theme sync, Command Palette, docs & modal a11y (`ui/modules/journal-workspace.js`, `ui/modules/workbench-settings.js`, `ui/help.html`, `ui/canvas.css`, `ui/modules/blueprint-library.js`):** Honoured root `data-theme` inside Journal overlays and `Ctrl+K` Command Palette, grouped Command Palette `ACTIONS` contiguously, added explicit dark-theme selectors for the Blueprint board skin, updated Settings (`0.8.0-rc.1`, `· RC`, 5-workspace text) and Help (`Settings → Audio & Sound`), corrected blueprint import placeholder to `"format"`, cleared stale `#imp-bp-warn` banners on retry, and added `for=` associations on blueprint modal labels.
+
 ## 0.8.0-beta.7 — 2026-12-21
 
 Major usability release introducing the Steam-style **Library** and **Datasets & Packs** workspace, **Device Manager** operational states and guided **Reset Readiness**, inline **GTL** log viewing inside **Journal**, and direct failure-to-Journal navigation from **Build**.

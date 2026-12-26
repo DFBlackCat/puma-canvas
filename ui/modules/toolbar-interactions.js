@@ -187,7 +187,15 @@ export function bindToolbarInteractions({
   const closeExport = bindCommandMenu($("#plan-export-btn"), $("#plan-export-popover"));
 
   const toolsMenu = $("#more-popover");
-  const closeTools = bindCommandMenu($("#more-btn"), toolsMenu);
+  const syncMoreMenuButtons = () => {
+    const dupBtn = $("#dup-btn");
+    if (dupBtn) dupBtn.disabled = !(state.selectedNodes?.size > 0);
+    const undoBtn = $("#undo-btn");
+    if (undoBtn) undoBtn.disabled = !(state.undoStack?.length > 0);
+    const redoBtn = $("#redo-btn");
+    if (redoBtn) redoBtn.disabled = !(state.redoStack?.length > 0);
+  };
+  const closeTools = bindCommandMenu($("#more-btn"), toolsMenu, syncMoreMenuButtons);
   // Close before any existing command runs so a native modal can return to the opener.
   toolsMenu.addEventListener("click", (e) => {
     if (!toolsMenu.hidden && e.target.closest('[role="menuitem"]')) closeTools(true);
@@ -337,7 +345,12 @@ export function bindToolbarInteractions({
     focusTarget: () => $("[data-run-mode]:checked:enabled", runOptions) || $("#run-mode-close") }).dismiss;
   $("#run-mode-close").addEventListener("click", () => closeRunOptions(true));
   for (const button of $$(".ic-view-switch [data-plan-view]")) button.addEventListener("click", () => {
-    if (button.getAttribute("aria-disabled") === "true") return;
+    if (button.getAttribute("aria-disabled") === "true") {
+      if (button.dataset.planView === "lanes") {
+        toast("Assign steps to at least two phones to open Phone lanes.");
+      }
+      return;
+    }
     closePopovers();
     setPlanProjection(button.dataset.planView);
     renderPlanProjection();
@@ -515,7 +528,27 @@ export function bindToolbarInteractions({
       } catch (err) { toast(err.message, true); }
     });
   });
-  $("#zoom-reset-btn").addEventListener("click", () => { state.zoom = 1; state.panX = 0; state.panY = 0; renderCanvas(); });
+  $("#zoom-reset-btn").addEventListener("click", () => {
+    state.zoom = 1;
+    let minX = Infinity;
+    let minY = Infinity;
+    const laneEls = $("#group-layer")?.querySelectorAll(".ic-canvas-swimlane") || [];
+    laneEls.forEach((el) => {
+      const lx = parseFloat(el.style.left);
+      const ly = parseFloat(el.style.top);
+      if (Number.isFinite(lx)) minX = Math.min(minX, lx);
+      if (Number.isFinite(ly)) minY = Math.min(minY, ly);
+    });
+    if (!Number.isFinite(minX)) {
+      for (const n of state.scenario.nodes || []) {
+        if (Number.isFinite(n.x)) minX = Math.min(minX, n.x - 156);
+        if (Number.isFinite(n.y)) minY = Math.min(minY, n.y);
+      }
+    }
+    state.panX = Number.isFinite(minX) && minX < 36 ? Math.round(36 - minX) : 0;
+    state.panY = Number.isFinite(minY) && minY < 36 ? Math.round(36 - minY) : 0;
+    renderCanvas();
+  });
   $("#density-control")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-density]");
     if (!btn) return;
@@ -776,10 +809,14 @@ export function bindToolbarInteractions({
   $("#export-json-btn").addEventListener("click", () => {
     closeExport(true);
     const blob = new Blob([JSON.stringify(state.scenario, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${state.scenario.name.replace(/[^a-z0-9_-]/gi, "_")}.json`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   });
   let portablePreviewRequest = 0;
   $("#export-portable-btn")?.addEventListener("click", async () => {
@@ -872,10 +909,14 @@ export function bindToolbarInteractions({
       $("#port-exp-dl-btn").onclick = () => {
         if (!currentPreview()) return;
         const blob = new Blob([jsonTxt], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
+        a.href = url;
         a.download = filename;
+        document.body.appendChild(a);
         a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
       };
     } catch (err) {
       if (request === portablePreviewRequest && sameDraft()) toast(portablePreviewError(err), true);

@@ -67,7 +67,17 @@ from puma_canvas.synthetic_core import (
     sha256_bytes as _sha256_bytes,
 )
 
-STUDIO_VERSION = "0.8.0-b4"
+def _read_canvas_version() -> str:
+    try:
+        text = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    return "0.8.0-rc.1"
+
+
+STUDIO_VERSION = _read_canvas_version()
 STUDIO_SOURCE = "puma_canvas.synthetic_studio"
 STUDIO_SOURCE_CONTEXT = f"Synthetic Core {CORE_VERSION} (offline deterministic generator)"
 STUDIO_SCHEMA = "puma-synthetic-studio-config-v1"

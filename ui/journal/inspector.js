@@ -79,45 +79,45 @@ function humaniseEnum(raw, labelMap, fallback) {
 }
 
 const CONTENT_ORIGIN_META = {
-  generated: { label: "Generated", tone: "accent" },
-  user_supplied: { label: "User-supplied", tone: "violet" },
-  template_derived: { label: "Template-derived", tone: "warn" },
-  real_observed: { label: "Real observed", tone: "good" },
-  unknown: { label: "Unknown", tone: "slate" },
+  generated: { label: "Generated", tone: "accent", epistemic: "synthetic_generated" },
+  user_supplied: { label: "User-supplied", tone: "violet", epistemic: "manual_user" },
+  template_derived: { label: "Template-derived", tone: "warn", epistemic: "synthetic_generated" },
+  real_observed: { label: "Real observed", tone: "good", epistemic: "verified_observed" },
+  unknown: { label: "Unknown", tone: "slate", epistemic: "unreviewed" },
 };
 
 const EXECUTION_METHOD_META = {
-  puma_behavioural: { label: "PUMA behavioural", tone: "accent" },
-  farm_provisioned: { label: "Farm provisioned", tone: "violet" },
-  manual_user: { label: "Manual user", tone: "slate" },
-  assisted_hybrid: { label: "Assisted hybrid", tone: "warn" },
-  service_api: { label: "Service API", tone: "slate" },
-  not_executed: { label: "Not executed", tone: "slate" },
+  puma_behavioural: { label: "PUMA behavioural", tone: "accent", epistemic: "succeeded" },
+  farm_provisioned: { label: "Farm provisioned", tone: "violet", epistemic: "synthetic_generated" },
+  manual_user: { label: "Manual user", tone: "slate", epistemic: "manual_user" },
+  assisted_hybrid: { label: "Assisted hybrid", tone: "warn", epistemic: "partial" },
+  service_api: { label: "Service API", tone: "slate", epistemic: "succeeded" },
+  not_executed: { label: "Not executed", tone: "slate", epistemic: "not_attempted" },
 };
 
 const DEVICE_ENV_META = {
-  virtual: { label: "Virtual", tone: "violet" },
-  physical: { label: "Physical", tone: "accent" },
-  none: { label: "None", tone: "slate" },
-  unknown: { label: "Unknown", tone: "slate" },
+  virtual: { label: "Virtual", tone: "violet", epistemic: "synthetic_generated" },
+  physical: { label: "Physical", tone: "accent", epistemic: "verified_observed" },
+  none: { label: "None", tone: "slate", epistemic: "not_attempted" },
+  unknown: { label: "Unknown", tone: "slate", epistemic: "unreviewed" },
 };
 
 const ACTIVITY_OUTCOME_META = {
-  succeeded: { label: "Succeeded", tone: "good", hint: "Attempted and completed." },
-  failed: { label: "Failed", tone: "bad", hint: "Attempted and failed (distinct from not attempted)." },
-  partial: { label: "Partial", tone: "warn", hint: "Attempted with partial completion." },
-  uncertain: { label: "Uncertain", tone: "warn", hint: "Attempted; outcome could not be confirmed automatically." },
-  skipped: { label: "Skipped", tone: "slate", hint: "Not attempted (skipped by plan or operator)." },
-  not_attempted: { label: "Not attempted", tone: "slate", hint: "Not attempted (distinct from attempted and failed)." },
-  planned: { label: "Planned", tone: "accent", hint: "Not attempted yet (planned step)." },
+  succeeded: { label: "Succeeded", tone: "good", epistemic: "succeeded", hint: "Attempted and completed." },
+  failed: { label: "Failed", tone: "bad", epistemic: "failed", hint: "Attempted and failed (distinct from not attempted)." },
+  partial: { label: "Partial", tone: "warn", epistemic: "partial", hint: "Attempted with partial completion." },
+  uncertain: { label: "Uncertain", tone: "warn", epistemic: "inconclusive", hint: "Attempted; outcome could not be confirmed automatically." },
+  skipped: { label: "Skipped", tone: "slate", epistemic: "not_attempted", hint: "Not attempted (skipped by plan or operator)." },
+  not_attempted: { label: "Not attempted", tone: "slate", epistemic: "not_attempted", hint: "Not attempted (distinct from attempted and failed)." },
+  planned: { label: "Planned", tone: "accent", epistemic: "not_attempted", hint: "Not attempted yet (planned step)." },
 };
 
 const PRACTITIONER_VERDICT_DIM_META = {
-  unreviewed: { label: "Unreviewed", tone: "accent" },
-  confirmed: { label: "Confirmed", tone: "good" },
-  discrepancy: { label: "Discrepancy", tone: "bad" },
-  inconclusive: { label: "Inconclusive", tone: "warn" },
-  not_applicable: { label: "Not applicable", tone: "slate" },
+  unreviewed: { label: "Unreviewed", tone: "accent", epistemic: "unreviewed" },
+  confirmed: { label: "Confirmed", tone: "good", epistemic: "verified_observed" },
+  discrepancy: { label: "Discrepancy", tone: "bad", epistemic: "discrepancy" },
+  inconclusive: { label: "Inconclusive", tone: "warn", epistemic: "inconclusive" },
+  not_applicable: { label: "Not applicable", tone: "slate", epistemic: "not_attempted" },
 };
 
 const LIFECYCLE_EVENT_LABELS = {
@@ -347,12 +347,12 @@ function renderProvenanceSectionHtml({ entry, enrichedMeta, esc, formatTs }) {
         <span class="ov-kv-muted" style="font-size:11px;">6 dimensions</span>
       </div>
       <div class="ov-prov-grid">
-        ${chipRow("Content origin", `<span class="ov-pill is-${co.tone}" title="${esc(co.label)}">${esc(co.label)}</span>`)}
-        ${chipRow("Execution method", `<span class="ov-pill is-${em.tone}" title="${esc(em.label)}">${esc(em.label)}</span>`)}
-        ${chipRow("Device environment", `<span class="ov-pill is-${de.tone}" title="${esc(de.label)}">${esc(de.label)}</span>`)}
-        ${chipRow("Activity outcome", `<span class="ov-pill is-${ao.tone}" title="${esc(ao.label)} — ${esc(ao.hint)}">${esc(ao.label)}</span>`)}
-        ${chipRow("Observed evidence", `<span class="ov-pill is-${dims.evCount > 0 ? "good" : "slate"}" title="${esc(evText)}">${esc(evText)}</span>`)}
-        ${chipRow("Practitioner verdict", `<span class="ov-pill is-${pv.tone}" title="${esc(pv.label)}">${esc(pv.label)}</span>`)}
+        ${chipRow("Content origin", `<span class="ov-pill puma-ep-badge is-${co.tone}" data-epistemic="${co.epistemic}" title="${esc(co.label)}">${esc(co.label)}</span>`)}
+        ${chipRow("Execution method", `<span class="ov-pill puma-ep-badge is-${em.tone}" data-epistemic="${em.epistemic}" title="${esc(em.label)}">${esc(em.label)}</span>`)}
+        ${chipRow("Device environment", `<span class="ov-pill puma-ep-badge is-${de.tone}" data-epistemic="${de.epistemic}" title="${esc(de.label)}">${esc(de.label)}</span>`)}
+        ${chipRow("Activity outcome", `<span class="ov-pill puma-ep-badge is-${ao.tone}" data-epistemic="${ao.epistemic}" title="${esc(ao.label)} — ${esc(ao.hint)}">${esc(ao.label)}</span>`)}
+        ${chipRow("Observed evidence", `<span class="ov-pill puma-ep-badge is-${dims.evCount > 0 ? "good" : "slate"}" data-epistemic="${dims.evCount > 0 ? "verified_observed" : "not_attempted"}" title="${esc(evText)}">${esc(evText)}</span>`)}
+        ${chipRow("Practitioner verdict", `<span class="ov-pill puma-ep-badge is-${pv.tone}" data-epistemic="${pv.epistemic}" title="${esc(pv.label)}">${esc(pv.label)}</span>`)}
       </div>
       ${(dims.actOutcome === "failed" || dims.actOutcome === "not_attempted" || dims.actOutcome === "skipped")
         ? `<div class="ov-kv-muted" style="font-size:11px;margin-bottom:8px;">${esc(ao.hint)}</div>`
@@ -362,7 +362,7 @@ function renderProvenanceSectionHtml({ entry, enrichedMeta, esc, formatTs }) {
         <span class="ov-kv-val">
           <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="ov-pill is-${eoBadge.tone}" data-ov-eo-status="${esc(eo.status)}">${esc(eoBadge.label)}</span>
-            ${eo.sha ? `<span class="ov-hash-mono" style="font-size:11px;" title="${esc(eo.sha)}">${esc(shortEoSha)}</span><button type="button" class="ov-btn ov-btn-xs" data-ov-copy-sha="${esc(eo.sha)}" title="Copy full SHA-256 hash">Copy</button>` : ""}
+            ${eo.sha ? `<span class="ov-hash-mono puma-mono" style="font-size:11px;" title="${esc(eo.sha)}">${esc(shortEoSha)}</span><button type="button" class="ov-btn ov-btn-xs" data-ov-copy-sha="${esc(eo.sha)}" title="Copy full SHA-256 hash">Copy</button>` : ""}
           </span>
           ${eo.negCount > 0 ? `<div class="ov-kv-muted" style="font-size:11px;margin-top:3px;">Negative controls (${esc(eo.negCount)}): ${esc(eo.negSummary)}</div>` : ""}
         </span>
@@ -493,12 +493,16 @@ function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
   })
     .then(async (resp) => {
       if (!resp.ok) {
-        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        if (resp.status === 404) {
+          cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        } else {
+          inspectorMetaCache.delete(cacheKey);
+        }
         return null;
       }
       const data = await resp.json().catch(() => null);
       if (!data || typeof data !== "object") {
-        cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+        inspectorMetaCache.delete(cacheKey);
         return null;
       }
       cacheInspectorMeta(cacheKey, { status: "done", data });
@@ -517,7 +521,7 @@ function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
       }
     })
     .catch(() => {
-      cacheInspectorMeta(cacheKey, { status: "missing", data: null });
+      inspectorMetaCache.delete(cacheKey);
     });
 }
 
@@ -750,33 +754,52 @@ function defaultFormatDur(ms) {
   return `${(n / 1000).toFixed(2)} s`;
 }
 
-function executionOutcomeBadge(entry, retracted) {
-  if (retracted) return { label: "Removed", tone: "bad" };
+function executionOutcomeBadge(entry, retracted, outcome = "") {
+  if (retracted) return { label: "Removed", tone: "bad", epistemic: "retracted" };
   const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
+  const po = String(outcome || entry?.effective_practitioner_outcome || entry?.practitioner_outcome || "unreviewed").trim().toLowerCase();
+  const reviewedBadge = () => {
+    if (po === "confirmed") return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed" };
+    if (po === "partial") return { label: "Ran · partial", tone: "warn", epistemic: "partial" };
+    if (po === "failed") return { label: "Ran · failed review", tone: "bad", epistemic: "failed" };
+    if (po === "unable_to_confirm") return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive" };
+    return null;
+  };
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
-    return { label: "Not run (skipped)", tone: "slate" };
+    return { label: "Not run (skipped)", tone: "slate", epistemic: "not_attempted" };
   }
   if (ro === "failed" || ro === "error" || ro === "timeout") {
-    return { label: "Attempted · failed", tone: "bad" };
+    return { label: "Attempted · failed", tone: "bad", epistemic: "failed" };
   }
-  if (ro === "inconclusive" || ro === "partial" || ro === "uncertain" || ro === "returned" || ro === "returned, unconfirmed") {
-    return { label: "Ran · awaiting review", tone: "warn" };
+  if (ro === "partial") {
+    return reviewedBadge() || { label: "Partial", tone: "warn", epistemic: "partial" };
+  }
+  if (ro === "inconclusive" || ro === "uncertain" || ro === "returned" || ro === "returned, unconfirmed") {
+    return reviewedBadge() || { label: "Ran · awaiting review", tone: "warn", epistemic: "inconclusive" };
   }
   if (ro === "passed" || ro === "completed" || ro === "succeeded" || ro === "success" || ro === "ok") {
-    return { label: "Ran · passed", tone: "good" };
+    return { label: "Ran · passed", tone: "good", epistemic: po === "confirmed" ? "verified_observed" : "succeeded" };
   }
   if (ro === "manual" || entry?.entry_kind === "manual_activity") {
-    return { label: "Manual entry", tone: "violet" };
+    return { label: "Manual entry", tone: "violet", epistemic: "manual_user" };
   }
   if (ro === "running" || ro === "pending") {
-    return { label: "Running", tone: "accent" };
+    return { label: "Running", tone: "accent", epistemic: "running" };
   }
-  return { label: "Ran · awaiting review", tone: "warn" };
+  return reviewedBadge() || { label: "Ran · awaiting review", tone: "warn", epistemic: "unreviewed" };
 }
 
 function practitionerVerdictBadge(outcomeKey) {
   const k = String(outcomeKey || "unreviewed").trim().toLowerCase();
-  return VERDICT_META[k] || VERDICT_META.unreviewed;
+  const base = VERDICT_META[k] || VERDICT_META.unreviewed;
+  const epMap = {
+    confirmed: "verified_observed",
+    partial: "partial",
+    failed: "failed",
+    unable_to_confirm: "inconclusive",
+    unreviewed: "unreviewed",
+  };
+  return { ...base, epistemic: epMap[k] || "unreviewed" };
 }
 
 function resolveDeviceAlias(deviceId, entry, deviceLabelById) {
@@ -1239,7 +1262,7 @@ export function renderInspector(opts = {}) {
   let bodyHtml = "";
 
   if (activeTab === "record") {
-    const execBadge = executionOutcomeBadge(entry, retracted);
+    const execBadge = executionOutcomeBadge(entry, retracted, e.outcome);
     const verdictBadge = practitionerVerdictBadge(e.outcome);
     const sourceText = formatCalmSource(e.truthDomain, e.origin, e.outcome);
     const devId = String(entry.device_id || "");
@@ -1312,15 +1335,50 @@ export function renderInspector(opts = {}) {
     const showPhoneTime = Boolean(phoneTimeRaw || phoneTz || hasPhoneOffset);
     const showDirection = Boolean(counterpartyAlias || (dirKey && dirKey !== "local"));
     const shortLedgerHead = metaLedgerHead.length > 20 ? `${metaLedgerHead.slice(0, 20)}…` : metaLedgerHead;
+    const isFailedEntry = execBadge.tone === "bad" || Boolean(errorText) || e.outcome === "failed";
+    const failBannerText = errorText
+      || (retracted && e.retractionReason ? `Marked invalid: ${e.retractionReason}` : "")
+      || `${attemptedText || intendedText || "Check"} failed${startFormatted ? ` at ${startFormatted}` : ""}`;
+
+    // Find first inline screenshot artefact for quick editorial preview in Summary
+    let inlineShotHtml = "";
+    for (const { ref, origIdx } of indexedRefs) {
+      const k = String(ref?.kind || ref?.type || "").toLowerCase();
+      const rPath = String(ref?.path || ref?.file_path || "");
+      const rUrlClean = cleanCaptureUrl(String(ref?.url || "").trim());
+      const isImg = k === "screenshot" || k === "image" || IMAGE_EXT_RE.test(rPath) || IMAGE_EXT_RE.test(rUrlClean);
+      if (!isImg) continue;
+      const safePath = Boolean(rPath && !isRejectedScheme(rPath));
+      const shotUrl = safePath ? resolveSafeThumbUrl(rPath, safeCaptureUrl) : (rUrlClean || "");
+      if (!shotUrl) continue;
+      inlineShotHtml = `
+        <section class="ov-kv-section ov-insp-shot-sec">
+          <div class="ov-kv-section-head">
+            <span class="ov-kv-section-title">Screenshot</span>
+            <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}">Open viewer</button>
+          </div>
+          <button type="button" class="ov-ev-thumb-btn ov-insp-shot-frame" data-j-ev-chip data-j-entry-id="${esc(entry.id)}" data-j-ev-index="${origIdx}" title="Click to open screenshot in full viewer">
+            <img src="${esc(shotUrl)}" alt="Entry screenshot preview" loading="lazy">
+          </button>
+        </section>
+      `;
+      break;
+    }
 
     bodyHtml = `
+      ${isFailedEntry ? `
+        <div class="ov-insp-fail-banner" role="alert">
+          <span class="ov-insp-fail-icon" aria-hidden="true">✕</span>
+          <span class="ov-insp-fail-text">${esc(failBannerText)}</span>
+        </div>
+      ` : ""}
       <section class="ov-kv-section">
         <div class="ov-kv-row">
           <span class="ov-kv-key">Outcome</span>
           <span class="ov-kv-val">
             <span class="ov-kv-inline">
-              <span class="ov-pill is-${esc(execBadge.tone)}" data-ov-exec-outcome>${esc(execBadge.label)}</span>
-              ${entry.exit_code !== null && entry.exit_code !== undefined ? `<span class="ov-kv-muted">exit ${esc(entry.exit_code)}</span>` : ""}
+              <span class="ov-pill puma-ep-badge is-${esc(execBadge.tone)}" data-epistemic="${esc(execBadge.epistemic)}" data-ov-exec-outcome>${esc(execBadge.label)}</span>
+              ${entry.exit_code !== null && entry.exit_code !== undefined ? `<span class="ov-kv-muted puma-num">exit ${esc(entry.exit_code)}</span>` : ""}
             </span>
             ${retracted && e.retractionReason ? `<div class="ov-insp-error-text">Reason: ${esc(e.retractionReason)}</div>` : ""}
           </span>
@@ -1329,7 +1387,7 @@ export function renderInspector(opts = {}) {
           <span class="ov-kv-key">Verdict</span>
           <span class="ov-kv-val">
             <span class="ov-kv-inline">
-              <span class="ov-pill is-${esc(verdictBadge.tone)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
+              <span class="ov-pill puma-ep-badge is-${esc(verdictBadge.tone)}" data-epistemic="${esc(verdictBadge.epistemic)}" data-ov-verdict-badge>${esc(verdictBadge.label)}</span>
               ${sourceText ? `<span class="ov-kv-muted" title="Source">${esc(sourceText)}</span>` : ""}
             </span>
           </span>
@@ -1456,6 +1514,7 @@ export function renderInspector(opts = {}) {
           <button type="button" class="ov-insp-inline-add" data-ov-action="open-amend" title="Add observation or media note"${retracted ? " disabled" : ""}>+ Add observation / media note</button>
         </div>`}
       </section>
+      ${inlineShotHtml}
       <div data-ov-prov-slot="1">${renderProvenanceSectionHtml({ entry, enrichedMeta: effectiveInspectorMeta, esc, formatTs })}</div>
     `;
   } else if (activeTab === "evidence") {
@@ -1726,7 +1785,19 @@ export function renderInspector(opts = {}) {
     { id: "lineage", label: "History", title: "Record history, versions, and linked activities" },
   ];
 
-  const footerHtml = retracted ? "" : `
+  const hasBuildOrigin = Boolean(
+    entry?.scenario_run_id || entry?.run_id || entry?.scenario_id || entry?.node_id || entry?.step_id,
+  );
+  const buildCtaHtml = hasBuildOrigin ? `
+    <div class="ov-insp-build-cta-wrap">
+      <button type="button" class="ov-btn ov-btn-primary ov-insp-build-cta" data-ov-action="jump-canvas-step" data-ov-entry="${esc(entry.id)}" data-run-id="${esc(entry.scenario_run_id || entry.run_id || "")}" data-scenario-id="${esc(entry.scenario_id || "")}" data-step-id="${esc(entry.node_id || entry.step_id || "")}" title="Open this step in Build workspace">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M9.5 2H14v4.5"/><path d="M7.5 8.5 14 2"/></svg>
+        <span>Show step in Build</span>
+      </button>
+    </div>
+  ` : "";
+
+  const footerHtml = retracted ? buildCtaHtml : `
     <footer class="ov-insp-footer" style="font-family:var(--ov-font-sans);">
       <form class="ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
         <div class="ov-insp-footer-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -1737,26 +1808,31 @@ export function renderInspector(opts = {}) {
           ${buttons.map((b) => `<button type="button" class="ov-act-btn" style="display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 10px;font-family:var(--ov-font-sans);font-size:12px;font-weight:600;line-height:1;white-space:nowrap;box-sizing:border-box;" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${effectiveDraftOutcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
         </div>
         <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(effectiveDraftOutcome)}">
-        <textarea class="ov-textarea ov-insp-review-note" style="font-family:var(--ov-font-sans);font-size:12.5px;font-weight:400;line-height:1.4;min-height:48px;padding:6px 10px;box-sizing:border-box;" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(effectiveDraftNote)}</textarea>
+        <textarea class="ov-textarea ov-insp-review-note" style="font-family:var(--ov-font-sans);font-size:12.5px;font-weight:400;line-height:1.4;min-height:44px;padding:6px 10px;box-sizing:border-box;" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(effectiveDraftNote)}</textarea>
         <div class="ov-insp-footer-btns" style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:6px;">
           <button type="submit" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);">Save</button>
           <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-action="insp-save-exit">Save &amp; exit</button>
         </div>
       </form>
+      ${buildCtaHtml}
     </footer>
   `;
 
   const html = `
     <div class="ov-insp-head">
-      <span class="ov-insp-id">
+      <span class="ov-insp-id puma-num">
         <span>${esc(e.displayId)}</span>
         <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
       </span>
       <div class="ov-insp-head-actions">
-        <button type="button" class="ov-btn ov-btn-xs" data-ov-action="open-bind-single" title="Link this entry to a recording session"${retracted ? " disabled" : ""}>Add to session…</button>
+        <div class="ov-insp-stepper" role="group" aria-label="Step between entries">
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-step-btn" data-ov-action="insp-prev" aria-label="Previous entry" title="Previous entry (k)">‹</button>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-step-btn" data-ov-action="insp-next" aria-label="Next entry" title="Next entry (j)">›</button>
+        </div>
         <div class="ov-insp-more-wrap" style="position:relative;display:inline-flex;">
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-more-btn" data-ov-action="toggle-insp-more" aria-haspopup="menu" aria-expanded="${moreOpen ? "true" : "false"}" aria-label="More entry actions" title="More entry actions">⋯</button>
           <div class="ov-insp-more-menu" role="menu"${moreOpen ? "" : " hidden"}>
+            <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-action="open-bind-single" title="Link this entry to a recording session"${retracted ? " disabled" : ""}>Add to session…</button>
             <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-copy-summary="${esc(entry.id)}" title="Copy entry summary to clipboard">Copy summary</button>
             ${entry.scenario_run_id ? `<button type="button" class="ov-insp-more-item" role="menuitem" data-ov-dup-run="${esc(entry.scenario_run_id)}" title="Duplicate this run into Build">Duplicate to Build</button>` : ""}
             ${entry.scenario_run_id ? `<button type="button" class="ov-insp-more-item" role="menuitem" data-ov-run-logs="${esc(entry.scenario_run_id)}" title="Open runner logs for this run">Runner logs</button>` : ""}

@@ -522,6 +522,15 @@ def generate_text_document(
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _neutralize_csv_cell(value: Any) -> Any:
+    if isinstance(value, str) and value and value[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
 def generate_csv_document(
     headers: Sequence[str],
     rows: Sequence[Sequence[Any]],
@@ -531,9 +540,9 @@ def generate_csv_document(
     """Render a deterministic UTF-8 CSV document using LF line endings."""
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(list(headers))
+    writer.writerow([_neutralize_csv_cell(h) for h in headers])
     for row in rows:
-        writer.writerow(list(row))
+        writer.writerow([_neutralize_csv_cell(v) for v in row])
     raw = buf.getvalue().encode("utf-8")
     return raw, {
         "asset_id": doc_id,

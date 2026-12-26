@@ -88,7 +88,7 @@ export function bindNodeEditorInteractions({
   closePopovers, getBlueprintParamMeta, openBlueprintDiffModal, openCardMoreMenu, openDeviceConfigModal,
   openInheritedSettingsModal, openOverridePicker, openVariablePicker, playSound, refreshNextCompat,
   renderCanvas, requestCloseNodeCard, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
-  spawnActionNode, syncNodeCardDirtyIndicator, toast, toggleBlueprintExpanded, validateCurrentScenario
+  spawnActionNode, syncDirtyIndicator = () => {}, syncNodeCardDirtyIndicator, toast, toggleBlueprintExpanded, validateCurrentScenario
 }) {
   // Node config form submit, exception overrides, Magic Variable picker & header menu
   $("#node-card-close")?.addEventListener("click", () => requestCloseNodeCard(null, { restoreFocus: true }));
@@ -659,6 +659,18 @@ export function bindNodeEditorInteractions({
       requestCloseNodeCard(null, { restoreFocus: true });
       return;
     }
+    const openJournalBtn = e.target.closest("[data-open-step-journal]");
+    if (openJournalBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const stepId = openJournalBtn.dataset.openStepJournal || form.dataset.nodeId || "";
+      const runId = openJournalBtn.dataset.journalRunId || "";
+      const nodeRunId = openJournalBtn.dataset.journalNodeRunId || "";
+      window.dispatchEvent(new CustomEvent("puma:open-step-in-journal", {
+        detail: { runId, stepId, nodeRunId, focusTab: "evidence" },
+      }));
+      return;
+    }
     if (e.target.id === "sc-add-ovr-btn") {
       openOverridePicker(e.target);
       return;
@@ -847,6 +859,8 @@ export function bindNodeEditorInteractions({
       snapshotHistory();
       state.scenario.defaults = { ...(state.scenario.defaults || {}), writes_authorized: true };
       e.target.closest(".ic-sc-safety-bar")?.remove();
+      syncDirtyIndicator();
+      renderCanvas();
       scheduleValidation(20);
       toast("Allowed data-changing actions for this plan.");
       return;

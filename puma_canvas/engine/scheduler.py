@@ -1216,145 +1216,162 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         try:
                             fut.result()
                         except BaseException as exc:
+                            cancel_event.set()
                             if first_error is None:
                                 first_error = exc
             if first_error is not None:
                 raise first_error
     finally:
-        for nid, result in node_results.items():
-            if cancel_event.is_set() and result["state"] == "pending":
-                seq_counter += 1
-                result["state"] = "cancelled"
-                _update_node_db(srun_id, nid, node_map[nid]["device_id"], 1, "cancelled", "", wb.now(), "Stopped before dispatch")
-                _record_unattempted(
-                    max(1, completed_iters), seq_counter, nid, "cancelled", "Stopped before dispatch",
-                    stage="pre_dispatch", termination_reason="cancelled",
+        try:
+            for nid, result in node_results.items():
+                if cancel_event.is_set() and result["state"] == "pending":
+                    seq_counter += 1
+                    result["state"] = "cancelled"
+                    _update_node_db(srun_id, nid, node_map[nid]["device_id"], 1, "cancelled", "", wb.now(), "Stopped before dispatch")
+                    _record_unattempted(
+                        max(1, completed_iters), seq_counter, nid, "cancelled", "Stopped before dispatch",
+                        stage="pre_dispatch", termination_reason="cancelled",
+                    )
+            states = {nr["state"] for nr in node_results.values()}
+            latest_iter_states: dict[tuple[str, int, int], str] = {}
+            for entry in attempt_history:
+                ikey = (
+                    str(entry.get("node_id") or ""),
+                    int(entry.get("iteration") or 1),
+                    int(entry.get("action_iteration") or 1),
                 )
-        states = {nr["state"] for nr in node_results.values()}
-        latest_iter_states: dict[tuple[str, int, int], str] = {}
-        for entry in attempt_history:
-            ikey = (
-                str(entry.get("node_id") or ""),
-                int(entry.get("iteration") or 1),
-                int(entry.get("action_iteration") or 1),
+                latest_iter_states[ikey] = str(entry.get("state") or "")
+            any_rep_failed = "failed" in latest_iter_states.values()
+            any_rep_inconclusive = "inconclusive" in latest_iter_states.values()
+            any_rep_cancelled = "cancelled" in latest_iter_states.values()
+            if cancel_event.is_set() and any(
+                entry["outcome_status"] in {"uncertain_outcome", "partial_completion"} for entry in attempt_history
+            ):
+                overall = "completed_with_review"
+            elif cancel_event.is_set() or "cancelled" in states or any_rep_cancelled:
+                overall = "cancelled"
+            elif "failed" in states or any_rep_failed or any(
+                result.get("outcome_status") == "uncertain_outcome"
+                and (result.get("diagnostics") or {}).get("exception_type") == "InterruptionError"
+                for result in node_results.values()
+            ):
+                overall = "failed"
+            elif _global_transport_failed() or any(device_transport_failed.values()) or "inconclusive" in states or any_rep_inconclusive:
+                overall = "completed_with_review"
+            elif "skipped" in states or not states:
+                # An unattempted branch is not a passed check, even when intentional.
+                overall = "completed_with_review"
+            elif states == {"passed"}:
+                overall = "completed"
+            else:
+                overall = "failed"
+            verif_status = (
+                "failed" if overall == "failed" else
+                "needs_review" if overall in {"completed_with_review", "cancelled"} else
+                "checks_passed"
             )
-            latest_iter_states[ikey] = str(entry.get("state") or "")
-        any_rep_failed = "failed" in latest_iter_states.values()
-        any_rep_inconclusive = "inconclusive" in latest_iter_states.values()
-        any_rep_cancelled = "cancelled" in latest_iter_states.values()
-        if cancel_event.is_set() and any(
-            entry["outcome_status"] in {"uncertain_outcome", "partial_completion"} for entry in attempt_history
-        ):
-            overall = "completed_with_review"
-        elif cancel_event.is_set() or "cancelled" in states or any_rep_cancelled:
-            overall = "cancelled"
-        elif "failed" in states or any_rep_failed or any(
-            result.get("outcome_status") == "uncertain_outcome"
-            and (result.get("diagnostics") or {}).get("exception_type") == "InterruptionError"
-            for result in node_results.values()
-        ):
-            overall = "failed"
-        elif _global_transport_failed() or any(device_transport_failed.values()) or "inconclusive" in states or any_rep_inconclusive:
-            overall = "completed_with_review"
-        elif "skipped" in states or not states:
-            # An unattempted branch is not a passed check, even when intentional.
-            overall = "completed_with_review"
-        elif states == {"passed"}:
-            overall = "completed"
-        else:
-            overall = "failed"
-        verif_status = (
-            "failed" if overall == "failed" else
-            "needs_review" if overall in {"completed_with_review", "cancelled"} else
-            "checks_passed"
-        )
-        from .evolution import _outcome_counts
-        per_device_summary: dict[str, dict[str, Any]] = {}
-        device_nodes: dict[str, list[str]] = {}
-        for nid in [*ordered_ids, *(n["id"] for n in active_nodes if n["id"] not in order_rank)]:
-            did = str(node_map[nid].get("device_id") or "")
-            device_nodes.setdefault(did, []).append(nid)
-        for did, nids in device_nodes.items():
-            per_device_summary[did] = {
-                "device_id": did,
-                "node_ids": list(nids),
-                "outcome_counts": _outcome_counts(node_results[nid]["state"] for nid in nids if nid in node_results),
-                "transport_failed": bool(device_transport_failed.get(did)),
-                "halted_reason": str(
-                    device_halted.get(did) or (global_halt_reason if global_halted else "")
-                ),
-                "run_ids": list(dict.fromkeys(per_device_run_ids.get(did, ()))),
-                "receipt_ids": list(dict.fromkeys(per_device_receipt_ids.get(did, ()))),
-            }
-        import rehearsal
-        fitness = evaluate_fitness(run_scn, node_results) | {
-            "canvas_build": wb.CANVAS_BUILD,
-            "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
-            "rehearsal_fixture": rehearsal.FIXTURE if exec_fn is rehearsal.execute else "",
-            "execution_mode": mode,
-            "execution_channel": execution_channel,
-            "is_synthetic_simulation": execution_channel == "synthetic",
-            "iterations_requested": total_iters,
-            "shared_transport_failed": _global_transport_failed(),
-            "per_device_summary": per_device_summary,
-            "stop_requested": cancel_event.is_set(),
-            "iterations_completed": completed_iters,
-            "selected_node_ids": list(selected_node_ids or []),
-            "excluded_node_ids": excluded_node_ids,
-            "excluded_nodes": excluded_nodes,
-            "fingerprint": fingerprint,
-            "exploratory_version_drift": bool(exploratory_scope),
-            "authorised_fingerprint": fingerprint if exploratory_scope else "",
-            "exploratory_scope": exploratory_scope,
-            "verification_status": verif_status,
-            "unconditional_pass": False,
-            "blueprint_nodes": {
-                n["id"]: n["blueprint_provenance"]
-                for n in run_scn["nodes"]
-                if isinstance(n.get("blueprint_provenance"), dict)
-            },
-            "node_descriptors": {
-                n["id"]: {
-                    "label": str(n.get("label") or ""),
-                    "app_id": str(n.get("app_id") or ""),
-                    "action_id": str(n.get("action_id") or ""),
+            from .evolution import _outcome_counts
+            per_device_summary: dict[str, dict[str, Any]] = {}
+            device_nodes: dict[str, list[str]] = {}
+            for nid in [*ordered_ids, *(n["id"] for n in active_nodes if n["id"] not in order_rank)]:
+                did = str(node_map[nid].get("device_id") or "")
+                device_nodes.setdefault(did, []).append(nid)
+            for did, nids in device_nodes.items():
+                per_device_summary[did] = {
+                    "device_id": did,
+                    "node_ids": list(nids),
+                    "outcome_counts": _outcome_counts(node_results[nid]["state"] for nid in nids if nid in node_results),
+                    "transport_failed": bool(device_transport_failed.get(did)),
+                    "halted_reason": str(
+                        device_halted.get(did) or (global_halt_reason if global_halted else "")
+                    ),
+                    "run_ids": list(dict.fromkeys(per_device_run_ids.get(did, ()))),
+                    "receipt_ids": list(dict.fromkeys(per_device_receipt_ids.get(did, ()))),
                 }
-                for n in run_scn["nodes"]
-                if isinstance(n, dict) and n.get("id")
-            },
-            "provenance": provenance_map,
-            "recording_session_id": recording_session_id,
-            "ordered_node_ids": ordered_ids,
-            "attempt_history": sorted(
-                attempt_history,
-                key=lambda item: (item["iteration"], item["started_at"], item["sequence"], item.get("action_iteration", 1), item["attempt"]),
-            ),
-            "node_repetition_outcomes": node_repetition_outcomes,
-            "node_diagnostics": {nid: result["diagnostics"] for nid, result in node_results.items()
-                                 if result.get("diagnostics")},
-            **({"device_snapshots": eff_device_snapshots} if eff_device_snapshots else {}),
-            **({"device_epochs": eff_device_epochs} if eff_device_epochs else {}),
-            **({"synthetic_provenance": eff_syn_prov} if eff_syn_prov is not None else {}),
-            **({"produced_file_receipts": produced_file_receipts_by_node} if produced_file_receipts_by_node else {}),
-            **({"direct_local_run": True} if direct_local_run else {}),
-        }
-        if independent_reviewed_pair:
-            from .parallel_timing import compare_intervals
-            fitness["parallel_timing"] = compare_intervals(srun_id, {
-                nid: (result.get("diagnostics") or {}).get("supervised_interval") for nid, result in node_results.items()
-            })
-        iter_note = f" ({completed_iters}/{total_iters} iters)" if total_iters > 1 else ""
-        with wb.transaction() as db:
-            validation = json.loads(db.execute(
-                "SELECT validation_json FROM scenario_runs WHERE id=?", (srun_id,)
-            ).fetchone()[0])
-            validation["execution_status"] = overall
-            db.execute(
-                """UPDATE scenario_runs SET state=?, ended_at=?, summary=?, log_text=?, fitness_json=?, run_ids_json=?, validation_json=?
-                   WHERE id=?""",
-                (overall, wb.now(),
-                 _execution_summary(fitness["outcome_counts"]) + iter_note,
-                 "\n".join(logs)[-32000:], json.dumps(fitness), json.dumps(imported_run_ids), json.dumps(validation), srun_id),
-            )
-        with _SCENARIO_LOCK:
-            _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)
+            import rehearsal
+            fitness = evaluate_fitness(run_scn, node_results) | {
+                "canvas_build": wb.CANVAS_BUILD,
+                "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
+                "rehearsal_fixture": rehearsal.FIXTURE if exec_fn is rehearsal.execute else "",
+                "execution_mode": mode,
+                "execution_channel": execution_channel,
+                "is_synthetic_simulation": execution_channel == "synthetic",
+                "iterations_requested": total_iters,
+                "shared_transport_failed": _global_transport_failed(),
+                "per_device_summary": per_device_summary,
+                "stop_requested": cancel_event.is_set(),
+                "iterations_completed": completed_iters,
+                "selected_node_ids": list(selected_node_ids or []),
+                "excluded_node_ids": excluded_node_ids,
+                "excluded_nodes": excluded_nodes,
+                "fingerprint": fingerprint,
+                "exploratory_version_drift": bool(exploratory_scope),
+                "authorised_fingerprint": fingerprint if exploratory_scope else "",
+                "exploratory_scope": exploratory_scope,
+                "verification_status": verif_status,
+                "unconditional_pass": False,
+                "blueprint_nodes": {
+                    n["id"]: n["blueprint_provenance"]
+                    for n in run_scn["nodes"]
+                    if isinstance(n.get("blueprint_provenance"), dict)
+                },
+                "node_descriptors": {
+                    n["id"]: {
+                        "label": str(n.get("label") or ""),
+                        "app_id": str(n.get("app_id") or ""),
+                        "action_id": str(n.get("action_id") or ""),
+                    }
+                    for n in run_scn["nodes"]
+                    if isinstance(n, dict) and n.get("id")
+                },
+                "provenance": provenance_map,
+                "recording_session_id": recording_session_id,
+                "ordered_node_ids": ordered_ids,
+                "attempt_history": sorted(
+                    attempt_history,
+                    key=lambda item: (item["iteration"], item["started_at"], item["sequence"], item.get("action_iteration", 1), item["attempt"]),
+                ),
+                "node_repetition_outcomes": node_repetition_outcomes,
+                "node_diagnostics": {nid: result["diagnostics"] for nid, result in node_results.items()
+                                     if result.get("diagnostics")},
+                **({"device_snapshots": eff_device_snapshots} if eff_device_snapshots else {}),
+                **({"device_epochs": eff_device_epochs} if eff_device_epochs else {}),
+                **({"synthetic_provenance": eff_syn_prov} if eff_syn_prov is not None else {}),
+                **({"produced_file_receipts": produced_file_receipts_by_node} if produced_file_receipts_by_node else {}),
+                **({"direct_local_run": True} if direct_local_run else {}),
+            }
+            if independent_reviewed_pair:
+                from .parallel_timing import compare_intervals
+                fitness["parallel_timing"] = compare_intervals(srun_id, {
+                    nid: (result.get("diagnostics") or {}).get("supervised_interval") for nid, result in node_results.items()
+                })
+            iter_note = f" ({completed_iters}/{total_iters} iters)" if total_iters > 1 else ""
+            with wb.transaction() as db:
+                row = db.execute(
+                    "SELECT fitness_json, validation_json FROM scenario_runs WHERE id=?", (srun_id,)
+                ).fetchone()
+                existing_fit = json.loads(row["fitness_json"] or "{}") if row and row["fitness_json"] else {}
+                if not isinstance(existing_fit, dict):
+                    existing_fit = {}
+                merged_fit = {**existing_fit, **fitness}
+                if (
+                    isinstance(existing_fit.get("synthetic_provenance"), dict)
+                    and isinstance(existing_fit["synthetic_provenance"].get("device_claims"), dict)
+                    and isinstance(merged_fit.get("synthetic_provenance"), dict)
+                    and "device_claims" not in merged_fit["synthetic_provenance"]
+                ):
+                    sp_merged = dict(merged_fit["synthetic_provenance"])
+                    sp_merged["device_claims"] = copy.deepcopy(existing_fit["synthetic_provenance"]["device_claims"])
+                    merged_fit["synthetic_provenance"] = sp_merged
+                validation = json.loads(row["validation_json"] or "{}") if row and row["validation_json"] else {}
+                validation["execution_status"] = overall
+                db.execute(
+                    """UPDATE scenario_runs SET state=?, ended_at=?, summary=?, log_text=?, fitness_json=?, run_ids_json=?, validation_json=?
+                       WHERE id=?""",
+                    (overall, wb.now(),
+                     _execution_summary(merged_fit["outcome_counts"]) + iter_note,
+                     "\n".join(logs)[-32000:], json.dumps(merged_fit), json.dumps(imported_run_ids), json.dumps(validation), srun_id),
+                )
+        finally:
+            with _SCENARIO_LOCK:
+                _ACTIVE_SCENARIO_RUNS.pop(srun_id, None)

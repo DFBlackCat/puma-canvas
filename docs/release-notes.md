@@ -1,8 +1,19 @@
 # Release notes
 
-The current release of PUMA Canvas is **`0.8.0-beta.7`** (`21 December 2026`, tag `v0.8.0-beta.7`). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
+The current release candidate of PUMA Canvas is **`0.8.0-rc.1`** (`25 December 2026`, branch `rc/puma-canvas-0.8.0-rc1`, stage `preliminary_v1_candidate`). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
 
-## Current release: `0.8.0-beta.7` (`public_beta`)
+## Current release candidate: `0.8.0-rc.1` (`preliminary_v1_candidate`)
+
+### Highlights
+
+- **Sanzo Wada No. 179 design system:** Consistent colour tokens, typography, and shell navigation across **Home**, **Library**, **Build**, **Journal**, and **Device Manager**.
+- **Reliability and concurrency hardening:** Enforced one active lease per device (`idx_farm_leases_one_active`), reclaimed idle `external` Appium ports (`4725–4799`), prevented stale `reconnect_device` overwrites, kept releasing peer leases after an error, cancelled unstarted peer nodes on first scheduler failure, handled permission-denied errors in `process_exists()`, added `SIGTERM`/`SIGBREAK` bounded shutdown with passive WAL checkpointing, and closed CLI smoke subprocesses cleanly after timeout.
+- **Blueprint and packaging integrity:** Guarded `maps-calculated-route.yaml` behind `search_place` and `calculate_route` (removing the `bp-builtin-maps-route` collision on NFI PUMA `7.1.0`), fixed `compute_content_hash()` edge sorting and numeric `0` defaults, ignored whitespace-only `new_book_name`, added `puma_canvas.ecosystem` and `puma_canvas.interop` to `pyproject.toml`, and synchronised all 10 live `puma_canvas/` modules across `Install-PUMA-Canvas-Native.ps1` and `Review-PUMA-Canvas-Install.ps1`.
+- **UX, theme, and accessibility fixes:** Synced the **Journal** `Ctrl+K` Command Palette and overlays to root `data-theme`, grouped `ACTIONS` under one header, added explicit dark-theme rules for the Blueprint board skin, aligned **Settings** (`0.8.0-rc.1`, `· RC`, five-workspace copy) and **Help** (`Settings > Audio & Sound`), fixed the blueprint import placeholder (`"format": "puma-blueprint-v1"`), cleared stale `#imp-bp-warn` banners on retry, and added `for=` labels to blueprint modal controls.
+- **Practitioner UX polish (499/499 tests):** Updated **Journal** status pills from **Ran · awaiting review** to **Ran · confirmed** (or the matching verdict) after review; calmed fully reviewed failures to an outlined **failed · reviewed** filter pill; fixed the **Inspector** toggle (toolbar sync, Export Hub close, and auto-focus on first entry); linked **Build** swimlane phone headers directly to **Device Manager**; and added **Rename scenario…** in **Library** with a restart-Canvas warning when that scenario is open in **Build**.
+- **Readiness status:** Ready for authorised physical handset acceptance (deferred under the Christmas handset freeze) before tagging `0.8.0` and moving to maintenance mode. See [Release-readiness report](RELEASE_READINESS_REPORT_0.8.0_RC1.md).
+
+## Prior milestone: `0.8.0-beta.7` (`public_beta`)
 
 ### Highlights
 
@@ -15,6 +26,7 @@ The current release of PUMA Canvas is **`0.8.0-beta.7`** (`21 December 2026`, ta
 
 | Tag / version | Date | Summary |
 | --- | --- | --- |
+| `0.8.0-rc.1` (RC branch) | 26 December 2026 | Final maturation RC: Wada 179 UI, reliability/shutdown hardening, blueprint and allowlist fixes, Journal/Build/Library UX polish (`499/499` tests) |
 | `v0.8.0-beta.7` | 21 December 2026 | Library, Datasets & Packs, Device Manager states & Reset Readiness, inline GTL viewer, halted-run failure jumps, Cycle 7 hardening |
 | `0.8.0-beta.6` (branch) | 21 December 2026 | ADB refresh coalescing, Journal verdict/inspector/peek/`WHERE` fixes, context-menu clamping, Windows RAM headroom checks |
 | `0.8.0-beta.5` (branch) | 21 December 2026 | Unified design tokens, Home launchpad, Farm profile/audit/live-ops rework, Journal polish |

@@ -47,11 +47,12 @@ export function createRunInspector({
       const name=alias ? alias+" · "+check.device_id.slice(-n) : (check.device_id.length>24?"Canvas ID …"+check.device_id.slice(-n):check.device_id);
       const role=check.role==="actor"?"Action phone":"Target phone";
       section.title="Recorded Canvas device ID: "+check.device_id;
-      const last=check.history.at(-1);
+      const history = Array.isArray(check.history) ? check.history : [];
+      const last = history.at(-1);
       section.innerHTML=`<p><strong>${esc(role)} · ${esc(name)}</strong><br><span>${esc(phoneStates[check.outcome] || "Not checked")}</span></p>`;
       if(check.history_status==="unbound") section.insertAdjacentHTML("beforeend","<p>The saved observation no longer matches this attempt. It is not counted.</p>");
       const prior=document.createElement("div"); prior.hidden=true;
-      for(const item of check.history) {
+      for(const item of history) {
         const entry=document.createElement("p");
         entry.textContent=(item.corrects?"Correction: ":"")+ (phoneStates[item.outcome] || "Not checked")+" · "+item.what+
           " · "+item.observer+" · Observed: "+(item.observed_at || "time unknown")+" · Recorded: "+item.recorded_at+
@@ -899,6 +900,8 @@ export function createRunInspector({
       }
     };
 
+    const hasAttemptReceipts = (nodeId) => (run.attempt_receipts || []).some((r) => r?.node_id === nodeId);
+
     for (const nodeId of order) {
       const node = nodes[nodeId];
       const meta = run.node_meta?.[nodeId] || {};
@@ -913,7 +916,7 @@ export function createRunInspector({
       row.className = "ic-insp-step-row";
       row.dataset.inspStepRow = nodeId;
 
-      if (!interrupted && node.review?.available) {
+      if (!interrupted && node.review?.available && !hasAttemptReceipts(nodeId)) {
         const cbWrap = document.createElement("label");
         cbWrap.className = "ic-insp-step-check";
         const cb = document.createElement("input");
@@ -984,7 +987,7 @@ export function createRunInspector({
     shell.append(split);
 
     // Docked batch confirmation footer
-    const reviewableIds = interrupted ? [] : order.filter((nid) => nodes[nid]?.review?.available);
+    const reviewableIds = interrupted ? [] : order.filter((nid) => nodes[nid]?.review?.available && !hasAttemptReceipts(nid));
     if (reviewableIds.length > 0) {
       const batchBar = document.createElement("div");
       batchBar.className = "ic-exec-batch-bar ic-insp-footer-batch";
@@ -1077,7 +1080,9 @@ export function createRunInspector({
       if (!actor) { toast("Enter your reviewer name or ID.", true); return; }
       const observed_note = ($("#exec-batch-note", body)?.value || "").trim();
       const items = selectedCbs.map((cb) => {
-        const rev = nodes[cb.dataset.batchReviewNode]?.review;
+        const nid = cb.dataset.batchReviewNode;
+        if (hasAttemptReceipts(nid)) return null;
+        const rev = nodes[nid]?.review;
         if (!rev?.available) return null;
         return {
           run_id: rev.run_id,

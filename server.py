@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -753,12 +754,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if receipt:
             fields = ("status", "package_sha256", "listed_files", "linked_artefacts", "chains_checked")
             self.send_header("X-Canvas-Receipt", json.dumps({k: receipt[k] for k in fields}))
         if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            safe_filename = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", str(filename)).strip(" .") or "download"
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_filename}"')
         try:
             self.end_headers()
             if status not in (204, 304) and self.command != "HEAD":
@@ -776,6 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         if csp:
             self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         try:
             self.end_headers()
@@ -988,6 +992,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(entry["raw"], media, cache=cache, etag=entry["etag"],
                        gzip_body=entry["gzip"], vary_encoding=_is_compressible(media))
             return
+        if route == "/index.html":
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            return
         if route in SERVE:
             filename, media = SERVE[route]
             file_path = STATIC / filename
@@ -1024,6 +1038,62 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/overview":
             self._json(farm_domain.overview_summary())
+            return
+
+        if route == "/api/ecosystem/summary":
+            from puma_canvas.ecosystem import build_capability_maturity_matrix
+            from puma_canvas.ecosystem.blueprint_library import summarize_blueprint_library
+            from puma_canvas.interop import CANVAS_INTEROP_CAPABILITIES
+            self._json({
+                "app_maturity_matrix": build_capability_maturity_matrix(),
+                "blueprint_library": summarize_blueprint_library(),
+                "quest_v3_interop": CANVAS_INTEROP_CAPABILITIES,
+            })
+            return
+
+        if route == "/api/ecosystem/apps":
+            from puma_canvas.ecosystem import list_application_audits, list_candidate_integrations
+            self._json({
+                "applications": list_application_audits(
+                    category=str(query.get("category") or "") or None,
+                    tier=str(query.get("tier") or "") or None,
+                ),
+                "candidate_integrations": list_candidate_integrations(),
+            })
+            return
+
+        if route == "/api/ecosystem/blueprints":
+            from puma_canvas.ecosystem.blueprint_library import list_research_blueprints, summarize_blueprint_library
+            self._json({
+                "summary": summarize_blueprint_library(),
+                "blueprints": list_research_blueprints(
+                    domain=str(query.get("domain") or "") or None,
+                    maturity_state=str(query.get("maturity_state") or "") or None,
+                ),
+            })
+            return
+
+        m_diag_trace = re.fullmatch(r"/api/runs/([^/]+)/diagnostics-trace", route)
+        if m_diag_trace:
+            from puma_canvas.engine.diagnostics_bundle import build_execution_diagnostics_trace
+            run_id = unquote(m_diag_trace.group(1))
+            srun = scenario_engine.get_scenario_run(run_id)
+            if not srun:
+                raise LookupError(f"Scenario run '{run_id}' not found.")
+            je_res = journal_store.list_entries(scenario_run_id=run_id, limit=500)
+            self._json(build_execution_diagnostics_trace(srun, journal_entries=je_res.get("entries") or []))
+            return
+
+        m_fail_bundle = re.fullmatch(r"/api/runs/([^/]+)/failure-bundle", route)
+        if m_fail_bundle:
+            from puma_canvas.engine.diagnostics_bundle import export_reproducible_failure_bundle
+            run_id = unquote(m_fail_bundle.group(1))
+            srun = scenario_engine.get_scenario_run(run_id)
+            if not srun:
+                raise LookupError(f"Scenario run '{run_id}' not found.")
+            je_res = journal_store.list_entries(scenario_run_id=run_id, limit=500)
+            fname, zbytes = export_reproducible_failure_bundle(srun, journal_entries=je_res.get("entries") or [])
+            self._send(zbytes, "application/zip", filename=fname)
             return
 
         if route == "/api/farm/summary":
@@ -1073,6 +1143,14 @@ class Handler(BaseHTTPRequestHandler):
             kwargs = {}
             if raw_port not in (None, ""):
                 kwargs["port"] = int(raw_port)
+            else:
+                try:
+                    avd_home = self._resolve_farm_avd_home(avd_name)
+                    resolved_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=None)
+                    if resolved_port is not None:
+                        kwargs["port"] = resolved_port
+                except Exception:
+                    pass
             self._call_avd_manager("list_snapshots", **kwargs)
             return
 
@@ -1813,6 +1891,9 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, route: str, query: dict) -> None:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
             self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
+            return
+        if self.headers.get("Transfer-Encoding") and "Content-Length" not in self.headers:
+            self._json({"error": "Content-Length header is required."}, 411)
             return
         size = int(self.headers.get("Content-Length", "-1"))
         max_body = UPLOAD_DATASET_MAX_BODY_BYTES if route == "/api/synthetic/upload-dataset" else 24 * 1024 * 1024
@@ -2818,6 +2899,10 @@ class Handler(BaseHTTPRequestHandler):
                 revision=int(body.get("revision") or 0),
                 trial_index=int(body.get("trial_index") or 1),
             ))
+        elif route.startswith("/api/scenarios/") and route.endswith("/rename"):
+            if not isinstance(body, dict):
+                raise ValueError("Rename request body must be a JSON object.")
+            self._json(scenario_engine.rename_scenario(route.split("/")[3], str(body.get("name") or "")))
         elif route.startswith("/api/scenarios/") and route.endswith("/delete"):
             scenario_engine.delete_scenario(route.split("/")[3])
             self._json({"ok": True})
@@ -3298,6 +3383,18 @@ class Handler(BaseHTTPRequestHandler):
             kwargs = {}
             if body.get("port") not in (None, ""):
                 kwargs["port"] = int(body["port"])
+            else:
+                # Allocate a free even emulator console port (starting at 5556) to avoid multi-AVD collisions.
+                from puma_canvas import avd_manager as _am
+                used_ports = {
+                    int(item["port"])
+                    for item in _am.list_avds(probe_live=True)
+                    if item.get("running") and item.get("port")
+                }
+                for cand in range(5556, 5680, 2):
+                    if cand not in used_ports:
+                        kwargs["port"] = cand
+                        break
             if isinstance(body.get("headless"), bool):
                 kwargs["headless"] = body["headless"]
             avd_home = self._resolve_farm_avd_home(avd_name)
@@ -3327,6 +3424,22 @@ class Handler(BaseHTTPRequestHandler):
                         details={"avd_name": avd_name, "avd_home": str(avd_home), "port": verified_port},
                         allow_missing=True,
                     )
+        elif route == "/api/ecosystem/scenarios/rehearse":
+            from puma_canvas.engine.authoring_advanced import rehearse_scenario
+            scn_in = body.get("scenario") if isinstance(body.get("scenario"), dict) else body
+            devs = {d["id"]: d for d in wb.devices()}
+            self._json(rehearse_scenario(
+                scn_in,
+                param_values=body.get("param_values") if isinstance(body.get("param_values"), dict) else None,
+                device_map=devs,
+            ))
+        elif route == "/api/ecosystem/scenarios/diff":
+            from puma_canvas.engine.authoring_advanced import diff_scenario_revisions
+            rev_a = body.get("from_revision") if isinstance(body.get("from_revision"), dict) else body.get("rev_a")
+            rev_b = body.get("to_revision") if isinstance(body.get("to_revision"), dict) else body.get("rev_b")
+            if not isinstance(rev_a, dict) or not isinstance(rev_b, dict):
+                raise ValueError("Provide both 'from_revision' and 'to_revision' scenario objects.")
+            self._json(diff_scenario_revisions(rev_a, rev_b))
         elif re.fullmatch(r"/api/farm/avds/([^/]+)/snapshot", route):
             self._require_live("Manage AVD snapshot")
             avd_name = unquote(route.split("/")[4])
@@ -3340,7 +3453,7 @@ class Handler(BaseHTTPRequestHandler):
             requested_port = int(body["port"]) if body.get("port") not in (None, "") else None
             verified_port = self._resolve_disposable_avd_port(avd_name, avd_home, port=requested_port)
             if verified_port is not None:
-                kwargs = {"port": verified_port, "avd_name": avd_name}
+                kwargs = {"port": verified_port, "avd_name": avd_name, "disposable": True}
                 if action == "restore":
                     if self._call_avd_manager("load_snapshot", snap_name, **kwargs):
                         farm_service.record_device_event(
@@ -3350,6 +3463,15 @@ class Handler(BaseHTTPRequestHandler):
                             details={"avd_name": avd_name, "snapshot_name": snap_name, "port": verified_port},
                             allow_missing=True,
                         )
+                        try:
+                            farm_service.record_environment_transition(
+                                avd_name,
+                                "snapshot_restored",
+                                snapshot_name=snap_name,
+                                details={"avd_name": avd_name, "port": verified_port},
+                            )
+                        except Exception:
+                            pass
                 else:
                     if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
                         farm_service.record_device_event(
@@ -3543,17 +3665,51 @@ def main() -> None:
                 opened = False
             if not opened:
                 print("Browser did not open. Copy the new address above into your browser.", flush=True)
+        prev_handlers = {}
+        shutdown_started = threading.Event()
+
+        def _handle_shutdown_signal(_signum, _frame):
+            if not shutdown_started.is_set():
+                shutdown_started.set()
+                threading.Thread(target=server.shutdown, name="canvas-signal-shutdown", daemon=True).start()
+
+        for sig_name in ("SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None and threading.current_thread() is threading.main_thread():
+                try:
+                    prev_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, _handle_shutdown_signal)
+                except (ValueError, OSError):
+                    pass
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
             wb.STOP.set()
             wb.WAKE.set()
+            worker_finished = True
             if worker:
                 if worker.is_alive():
                     print("Closing PUMA Canvas. Active scripts finish cleanup before shutdown.", flush=True)
-                worker.join()
+                worker.join(timeout=15)
+                if worker.is_alive():
+                    worker_finished = False
+                    print("Shutdown wait elapsed (15s); background worker is still finishing cleanup.", flush=True)
+            if not args.preview and worker_finished:
+                try:
+                    conn = wb.connect()
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    finally:
+                        conn.close()
+                except (sqlite3.Error, OSError):
+                    pass
 
 
 if __name__ == "__main__":

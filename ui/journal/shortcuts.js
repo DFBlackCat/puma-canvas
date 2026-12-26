@@ -74,6 +74,9 @@ function isFocusedOnRow(target) {
  * @param {() => void} [handlers.closeAliasEdit]
  * @param {() => boolean} [handlers.isInspectorOpen]
  * @param {() => void} [handlers.closeInspector]
+ * @param {() => boolean} [handlers.isQuickRecordOpen]
+ * @param {() => void} [handlers.closeQuickRecord]
+ * @param {() => void} [handlers.focusSearch]
  * @returns {() => void} unbind cleanup function
  */
 export function bindJournalShortcuts(handlers = {}) {
@@ -111,16 +114,8 @@ export function bindJournalShortcuts(handlers = {}) {
     }
 
     // Strict Escape dismissal stack:
-    // Popovers -> Hover -> Lightbox -> Palette -> Settings -> Alias Edit -> WHERE Drawer -> Modal -> Inspector
-    // Escape inside a gridcell inner control exits cell-edit mode and returns focus to the gridcell.
+    // Popovers -> Hover -> Lightbox -> Palette -> Modal -> Quick Record -> Settings -> Alias Edit -> WHERE Drawer -> Gridcell edit exit -> Inspector
     if (key === "Escape") {
-      const activeTd = e.target?.closest?.('td[role="gridcell"]');
-      if (activeTd && e.target !== activeTd && isInteractiveControl(e.target)) {
-        e.preventDefault();
-        if (typeof e.target.setAttribute === "function") e.target.setAttribute("tabindex", "-1");
-        if (typeof activeTd.focus === "function") activeTd.focus();
-        return;
-      }
       if (handlers.onClosePopovers?.()) {
         e.preventDefault();
         return;
@@ -140,6 +135,16 @@ export function bindJournalShortcuts(handlers = {}) {
         handlers.closePalette?.();
         return;
       }
+      if (handlers.isModalOpen?.()) {
+        e.preventDefault();
+        handlers.closeModal?.();
+        return;
+      }
+      if (handlers.isQuickRecordOpen?.()) {
+        e.preventDefault();
+        handlers.closeQuickRecord?.();
+        return;
+      }
       if (handlers.isSettingsOpen?.()) {
         e.preventDefault();
         handlers.closeSettings?.();
@@ -155,9 +160,11 @@ export function bindJournalShortcuts(handlers = {}) {
         handlers.closeWhere?.();
         return;
       }
-      if (handlers.isModalOpen?.()) {
+      const activeTd = e.target?.closest?.('td[role="gridcell"]');
+      if (activeTd && e.target !== activeTd && isInteractiveControl(e.target)) {
         e.preventDefault();
-        handlers.closeModal?.();
+        if (typeof e.target.setAttribute === "function") e.target.setAttribute("tabindex", "-1");
+        if (typeof activeTd.focus === "function") activeTd.focus();
         return;
       }
       if (handlers.isInspectorOpen?.()) {
@@ -220,6 +227,12 @@ export function bindJournalShortcuts(handlers = {}) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableTarget(e.target)) return;
     if (handlers.isLightboxOpen?.() || handlers.isPaletteOpen?.() || handlers.isModalOpen?.()) return;
+
+    if (!e.shiftKey && key === "/") {
+      e.preventDefault();
+      handlers.focusSearch?.();
+      return;
+    }
 
     if (gridCellTarget && e.target === gridCellTarget) {
       const cells = rowCellsOf(gridCellTarget.closest("tr[data-ov-row]"));

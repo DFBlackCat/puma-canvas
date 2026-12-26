@@ -833,7 +833,7 @@ export function renderGrid({
   }
 
   const baseCtx = { ...ctx, esc: safeEsc };
-  const devColorFor = typeof baseCtx.devColorFor === "function" ? baseCtx.devColorFor : () => "#3b82f6";
+  const devColorFor = typeof baseCtx.devColorFor === "function" ? baseCtx.devColorFor : () => "#1C4286";
   const safeAppIcon = typeof baseCtx.safeAppIcon === "function" ? baseCtx.safeAppIcon : () => "";
   const collapsedGroups = baseCtx.collapsedGroups;
   const runs = Array.isArray(baseCtx.runs) ? baseCtx.runs : [];

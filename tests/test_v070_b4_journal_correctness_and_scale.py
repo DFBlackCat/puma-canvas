@@ -310,7 +310,20 @@ class TestStreamingXlsxAndExportReconciliation(unittest.TestCase):
         _, _, zip_bytes = export.export_journal_bundle(scope="all_phones", formats=["package"], tz_name="Europe/London")
 
         book = load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        self.assertEqual(book.sheetnames, ["Overview", "Journal Activities", "Phones & Directions", "Amendments"])
+        self.assertEqual(
+            book.sheetnames,
+            [
+                "Overview",
+                "Journal Activities",
+                "Phones & Directions",
+                "Amendments",
+                "Phone Profiles",
+                "Installed Apps",
+                "Accounts",
+                "State Records",
+                "Phone Audit Logs",
+            ],
+        )
 
         # Check Overview discloses 32,767-char truncation.
         ws_ov = book["Overview"]

@@ -1,0 +1,151 @@
+{
+  "experiment_id": "CONVERGENCE-REF-EXP-001",
+  "executed_at_utc": "2026-12-25T14:03:22.630655+00:00",
+  "elapsed_ms": 1286.5,
+  "offline_stages_passed": 7,
+  "offline_stages_total": 7,
+  "all_offline_stages_passed": true,
+  "physical_acceptance_claimed": false,
+  "commercial_parser_verified": false,
+  "shared_exhibit_summary": {
+    "expected_total_rows": 5,
+    "immutable_visible_rows": 3,
+    "wal_hidden_rows": 2,
+    "files": {
+      "msgstore.db": {
+        "bytes": 8192,
+        "sha256": "deadfe418732e5ad7ad62d6fbd89d84a0af35cb716a0cb94930bd2b1a167e9d3"
+      },
+      "msgstore.db-wal": {
+        "bytes": 4152,
+        "sha256": "547835a8bab9c3a1e919a4e9caae1ceac5dc5e7be4fbdc62bee0c7ac9a2e195d"
+      },
+      "msgstore.db-shm": {
+        "bytes": 32768,
+        "sha256": "c188fb9a6ccfe0e158635454292fb7d7075b043ec70b7d0627b882ea124a1007"
+      }
+    }
+  },
+  "stages": [
+    {
+      "stage": "1_puma_canvas",
+      "passed": true,
+      "blueprint_id": "bp-res-message-lifecycle",
+      "maturity_tier": "compiled",
+      "pumabp1_prefix": "PUMABP1:eNqtVU2P2zgM_SuC",
+      "pumabp1_sha256": "3a52ac5db6b55b6452fb1079a008de2db0790716b5b9778f0ca3533e98eaae3e",
+      "rehearsal_steps": 2,
+      "rehearsal_ready_to_execute": true,
+      "quest_negotiation_compatible": true,
+      "hybrid_gt_schema": "hybrid-gt-v1",
+      "hybrid_gt_events": 5,
+      "synod_experiment_schema_version": "1.0.0"
+    },
+    {
+      "stage": "2_puma_quest",
+      "passed": true,
+      "synod_schemas_validated": [
+        "examination_manifest",
+        "experiment_definition",
+        "observation_record",
+        "verification_receipt"
+      ],
+      "schema_validation_clean": true,
+      "epistemic_invariants_clean": true,
+      "ecdh_p256_shared_secret_match": true,
+      "device_code_proof_mutual_auth_ok": true,
+      "device_code_proof_wrong_code_rejected": true,
+      "courtroom_overclaim_rejected_count": 3
+    },
+    {
+      "stage": "3_openval",
+      "passed": true,
+      "sqlite_immutability_triggers": 31,
+      "direct_sql_tamper_blocked": true,
+      "timezone_in_range_tz": "Europe/London",
+      "timezone_2045_source": "zoneinfo",
+      "timezone_2045_honest": true,
+      "case_uco_valid": true,
+      "case_uco_node_count": 3,
+      "evidence_bundle_zip_valid": true,
+      "evidence_bundle_zip_sha256": "d86c280c1fe7919f2d6df9af30ea081924614fa525426bf3a5804ef54728e619"
+    },
+    {
+      "stage": "4_verdict_genesis_killa",
+      "passed": true,
+      "shared_exhibit_source_preserved": true,
+      "hickman_ios17_biome_segb": {
+        "present": true,
+        "file_name": "709935406748706",
+        "segb_version": "segb_v1",
+        "total_records": 4943,
+        "written_records": 767,
+        "deleted_records": 4176,
+        "written_crc_valid": 767,
+        "unique_bundle_ids": 70,
+        "source_preserved": true,
+        "sha256": "e3883f2c50945e2962e00d7809215e0c7b6a166e27f7c299b8796a12b53b57ed"
+      },
+      "openval_real_dataset_eval": {
+        "present": true,
+        "dataset_id": "OV-SYNTH-ANDROID-001",
+        "source_preserved": true,
+        "manifest_hashes_all_match": true,
+        "matched_count": 7,
+        "missed_count": 0,
+        "expected_count": 7,
+        "recall_on_supported": 1.0,
+        "unsupported_count": 0
+      }
+    },
+    {
+      "stage": "5_synod",
+      "passed": true,
+      "double_counted_bytes": 0,
+      "authoritative_source": null,
+      "wal_omissions_detected": 2,
+      "ach_verdict": "SUPPORTED_UNFALSIFIED",
+      "hash_verify_passed": true,
+      "semantic_correctness_status": "NOT_ESTABLISHED_BY_HASH",
+      "manifest_sha256": "8e3809d13650747b294f2719cd5be7eaafb104572cbf1420f567b96a07c16bec"
+    },
+    {
+      "stage": "6_ten_heads_ring0",
+      "passed": true,
+      "exhibit_total_bytes_verified": 45112,
+      "valid_byte_sum_accepted": true,
+      "contradictory_byte_sum_rejected": true,
+      "signed_clock_offset_accepted": true,
+      "undefined_div0_rejected": true,
+      "live_llm_calls": 0
+    },
+    {
+      "stage": "7_technical_atlas",
+      "passed": true,
+      "built_pages_present": {
+        "dist\\dex\\ios-biome-segb\\index.html": true,
+        "dist\\dex\\sqlite-wal-forensics\\index.html": true,
+        "dist\\writeups\\exp-003-portfolio-convergence-reference\\index.html": true
+      },
+      "hygiene_exit_code": 0,
+      "hygiene_stdout": "HYGIENE OK (8 markdown entries, 1 public files checked, 0 issues)."
+    }
+  ],
+  "human_gated_stages": [
+    {
+      "stage": "H1_physical_moto_g32_acceptance",
+      "status": "NOT_EXECUTED_HUMAN_GATE",
+      "reason": "Christmas hardware freeze \u2014 zero physical handset mutations allowed; execute docs/convergence/PHYSICAL_ACCEPTANCE_PROTOCOL.md when authorized."
+    },
+    {
+      "stage": "H2_commercial_forensic_parsers",
+      "status": "NOT_EXECUTED_HUMAN_GATE",
+      "reason": "Requires licensed Cellebrite PA / Magnet AXIOM / MSAB XRY outputs from an authorized practitioner (all local commercial fixtures are vendor_verified=false)."
+    },
+    {
+      "stage": "H3_external_independent_replication",
+      "status": "NOT_EXECUTED_HUMAN_GATE",
+      "reason": "Requires third-party laboratory replication and blinded peer review."
+    }
+  ]
+}

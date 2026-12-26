@@ -57,6 +57,23 @@
     return { lat, lon };
   }
 
+  function isDarkThemeActive() {
+    const docTheme = document.documentElement?.getAttribute("data-theme")
+      || document.getElementById("app")?.getAttribute("data-theme");
+    if (docTheme === "dark") return true;
+    if (docTheme === "light") return false;
+    return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  }
+
+  function readThemeToken(name, fallback) {
+    try {
+      const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return val || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   function makeOfflineGridLayer() {
     if (!window.L) return null;
     const OfflineGrid = window.L.GridLayer.extend({
@@ -67,18 +84,18 @@
         tile.height = size.y;
         const ctx = tile.getContext("2d");
         if (ctx) {
-          const isDark = Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
-          ctx.fillStyle = isDark ? "#151e2e" : "#f4f6f8";
+          const isDark = isDarkThemeActive();
+          ctx.fillStyle = readThemeToken("--puma-bg-canvas", isDark ? "#0E1522" : "#F5F8FC");
           ctx.fillRect(0, 0, size.x, size.y);
-          ctx.strokeStyle = isDark ? "#243248" : "#e2e8f0";
+          ctx.strokeStyle = readThemeToken("--puma-border", isDark ? "#283A54" : "#D4DFEE");
           ctx.lineWidth = 1;
           ctx.strokeRect(0.5, 0.5, size.x - 1, size.y - 1);
-          ctx.strokeStyle = isDark ? "#1b2638" : "#edf2f7";
+          ctx.strokeStyle = readThemeToken("--puma-bg-subtle", isDark ? "#111A2B" : "#ECF2F9");
           for (let g = 64; g < size.x; g += 64) {
             ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, size.y); ctx.stroke();
             ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(size.x, g); ctx.stroke();
           }
-          ctx.fillStyle = isDark ? "#8fa1b8" : "#94a3b8";
+          ctx.fillStyle = readThemeToken("--puma-text-muted", isDark ? "#8DA2BF" : "#5E6F87");
           ctx.font = "10px system-ui, sans-serif";
           ctx.fillText(`z${coords.z} (${coords.x},${coords.y})`, 8, 16);
         }
@@ -214,8 +231,17 @@
 
     let map = null;
     let marker = null;
+    let gridLayer = null;
+    const onThemeChange = () => {
+      if (gridLayer && typeof gridLayer.redraw === "function") {
+        gridLayer.redraw();
+      }
+    };
+    window.addEventListener("puma:appearance-changed", onThemeChange);
 
     const cleanup = () => {
+      window.removeEventListener("puma:appearance-changed", onThemeChange);
+      gridLayer = null;
       if (map) {
         try { map.remove(); } catch { /* ignore */ }
         map = null;
@@ -374,7 +400,7 @@
       const resEl = document.getElementById("lp-results");
       if (!q || !resEl) return;
       resEl.hidden = false;
-      resEl.innerHTML = `<div class="ic-muted" style="padding:6px 8px;">Searching locations…</div>`;
+      resEl.innerHTML = `<div class="ic-muted ic-lp-status">Searching locations…</div>`;
       try {
         const data = await ctx.api(`pickers/location/search?q=${encodeURIComponent(q)}&limit=6`);
         if (!data.available) {
@@ -388,7 +414,7 @@
         setFallback(false);
         const list = data.results || [];
         if (!list.length) {
-          resEl.innerHTML = `<div class="ic-muted" style="padding:6px 8px;">No matching places found — try broader terms or type manually below.</div>`;
+          resEl.innerHTML = `<div class="ic-muted ic-lp-status">No matching places found — try broader terms or type manually below.</div>`;
           return;
         }
         resEl.innerHTML = list.map((item, idx) =>
@@ -439,6 +465,7 @@
         const cZoom = hasInitialPin ? initZoom : (cfg.default_zoom ?? 5);
         map = window.L.map(mapContainer, { attributionControl: false, zoomControl: true }).setView([cLat, cLon], cZoom);
         const grid = makeOfflineGridLayer();
+        gridLayer = grid;
         if (grid) grid.addTo(map);
         if (cfg.tiles_enabled && cfg.proxy_tile_url) {
           const tiles = window.L.tileLayer(cfg.proxy_tile_url, {

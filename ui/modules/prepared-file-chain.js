@@ -93,12 +93,18 @@ export function bindPreparedFileChain({ $, state, api, isScenarioDirty, closePop
       try {
         const res=await fetch("/api/prepared-files/pack",{method:"POST",headers:{
           "Content-Type":"application/json","X-PUMA-Token":state.config.token},body:JSON.stringify({scope,receipt:ref})});
-        if (!res.ok) throw new Error((await res.json()).error || "The image could not be checked.");
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => null);
+          throw new Error(errBody?.error || "The image could not be checked.");
+        }
         const blob=await res.blob();
         if (!current(nr,scope)||choose.value!==ref.preparation_id) return;
         const url=URL.createObjectURL(blob), a=document.createElement("a");
         a.href=url; a.download="prepared-image-"+ref.preparation_id+".zip";
-        a.click(); setTimeout(()=>URL.revokeObjectURL(url),1500);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1500);
         status.textContent="The saved bytes matched; your reference ZIP download was requested. No phone activity was recorded.";
       } catch(e) { if(current(nr,scope)) status.textContent=e.message; }
       finally { if(current(nr,scope)) pack.disabled=!receipts.has(choose.value); }

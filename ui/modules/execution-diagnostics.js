@@ -76,6 +76,12 @@ export function createExecutionDiagnostics({
       const resp = await fetch(ev.url);
       if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const contentType = String(resp.headers?.get?.("content-type") || "").toLowerCase();
+      const isTextual = !contentType || contentType.startsWith("text/") || contentType.includes("json") || contentType.includes("xml") || contentType.includes("javascript") || contentType.includes("csv");
+      if (!isTextual) {
+        containerEl.innerHTML = `${headHtml}<div class="ic-muted">Binary file (${esc(contentType)}) cannot be previewed inline. Open full tab or download to inspect it.</div>`;
+        return;
+      }
       const txt = await resp.text();
       if (containerEl.dataset.previewSeq !== seq || containerEl.dataset.activeUrl !== ev.url) return;
       const pre = document.createElement("pre");
@@ -445,35 +451,28 @@ export function createExecutionDiagnostics({
     if (!menu) {
       menu = document.createElement("div");
       menu.id = "exec-step-ctx-menu";
-      menu.className = "exec-step-ctx-menu";
+      menu.className = "puma-ctx-menu exec-step-ctx-menu";
       menu.setAttribute("role", "menu");
       document.body.append(menu);
-    } else if (menu.parentElement !== document.body) {
-      document.body.append(menu);
+    } else {
+      menu.classList.add("puma-ctx-menu", "exec-step-ctx-menu");
+      if (menu.parentElement !== document.body) {
+        document.body.append(menu);
+      }
     }
     menu.hidden = false;
     menu.setAttribute("aria-label", `Actions for ${actionLabel}`);
-    menu.style.cssText = "position:fixed;z-index:9900;min-width:min(220px, calc(100vw - 16px));max-width:min(320px, calc(100vw - 16px));max-height:calc(100vh - 56px);overflow-y:auto;padding:6px;border-radius:var(--puma-radius-panel,10px);background:var(--puma-bg-elevated,var(--ic-surface,#1e2127));color:var(--puma-text-primary,var(--ic-ink,#e5e9f0));border:1px solid var(--puma-border-strong,var(--ic-border,#464e5b));box-shadow:var(--puma-shadow-md,0 10px 26px rgba(0,0,0,0.34));font:500 12.5px/1.35 var(--puma-font-sans,system-ui,sans-serif);";
 
     const actionMap = new Map();
     menu.innerHTML = items.map((item) => {
       actionMap.set(item.id, item.action);
-      const toneStyle = item.tone === "bad"
-        ? "color:var(--puma-bad,var(--ic-bad-ink,#9b1c26));font-weight:600;"
-        : (item.tone === "warn" ? "color:var(--puma-warn,var(--ic-warn-ink,#7a4a06));font-weight:600;" : "");
-      return `<button type="button" class="exec-step-ctx-item" role="menuitem" data-exec-ctx-item="${esc(item.id)}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:6px 10px;border:0;border-radius:var(--puma-radius-xs,5px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;${toneStyle}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.label)}</span></button>`;
+      const toneClass = item.tone === "bad" ? " is-danger" : (item.tone === "warn" ? " is-warn" : "");
+      return `<button type="button" class="puma-ctx-item exec-step-ctx-item${toneClass}" role="menuitem" data-exec-ctx-item="${esc(item.id)}"><span>${esc(item.label)}</span></button>`;
     }).join("");
     menu._execStepCtxActions = actionMap;
 
     if (createdFresh || !menu.dataset.execCtxBound) {
       menu.dataset.execCtxBound = "1";
-      menu.addEventListener("pointerover", (ev) => {
-        const btn = ev.target.closest?.(".exec-step-ctx-item");
-        if (!btn) return;
-        for (const b of menu.querySelectorAll(".exec-step-ctx-item")) {
-          b.style.background = b === btn ? "var(--puma-bg-hover,rgba(128,128,128,0.14))" : "transparent";
-        }
-      });
       menu.addEventListener("click", (ev) => {
         const btn = ev.target.closest?.("[data-exec-ctx-item]");
         if (!btn) return;
@@ -765,7 +764,41 @@ export function createExecutionDiagnostics({
     }
   }
 
+  function renderDiagnosticsTraceSummaryHtml(trace) {
+    if (!trace || !Array.isArray(trace.steps)) return "";
+    const summary = trace.failure_summary_three_way || {};
+    const maxMs = Math.max(1, ...trace.steps.map((s) => Number(s?.timing_waterfall_ms?.total_ms || 0)));
+    const rows = trace.steps.map((st) => {
+      const cat = String(st?.failure_classification?.category || "none");
+      const badgeTone = cat === "automation_failure"
+        ? "ic-tone-bad"
+        : (cat === "application_behaviour" ? "ic-tone-warn" : (cat === "forensic_interpretation" ? "ic-tone-violet" : "ic-tone-good"));
+      const catLabel = cat === "automation_failure"
+        ? "Automation failure"
+        : (cat === "application_behaviour" ? "App behaviour" : (cat === "forensic_interpretation" ? "Forensic interpretation" : "No fault"));
+      const ms = Number(st?.timing_waterfall_ms?.total_ms || 0);
+      const pct = Math.max(4, Math.min(100, Math.round((ms / maxMs) * 100)));
+      const selHint = st?.selector_diagnostics?.recommendations?.[0] || "";
+      return `<div class="ic-trace-row">` +
+        `<div class="ic-trace-head"><strong>${esc(st.label || st.node_id)}</strong> ` +
+        `<span class="ic-pill ${badgeTone}">${esc(catLabel)}</span> ` +
+        `<span class="ic-muted">${esc(ms.toFixed(0))} ms</span></div>` +
+        `<div class="ic-trace-bar-track"><div class="ic-trace-bar-fill" style="width:${pct}%"></div></div>` +
+        (selHint ? `<div class="ic-muted" style="font-size:11.5px;">Selector hint: ${esc(selHint)}</div>` : "") +
+        `</div>`;
+    }).join("");
+    const bundleUrl = trace.run_id ? `/api/runs/${encodeURIComponent(trace.run_id)}/failure-bundle` : "";
+    return `<section class="ic-trace-panel" aria-label="Execution diagnostics trace">` +
+      `<div class="ic-trace-summary">` +
+      `<span>Automation faults: <strong>${Number(summary.automation_failure || 0)}</strong></span> · ` +
+      `<span>App behaviour: <strong>${Number(summary.application_behaviour || 0)}</strong></span> · ` +
+      `<span>Forensic interpretation: <strong>${Number(summary.forensic_interpretation || 0)}</strong></span>` +
+      (bundleUrl ? ` · <a href="${esc(bundleUrl)}" download>Download reproducible failure bundle (.zip)</a>` : "") +
+      `</div>${rows}</section>`;
+  }
+
   return { collectNodeEvidence, renderEvidenceBarHtml, showEvidencePreview, renderTimingGridHtml,
     buildConciseDiagnosticText, copyDiagnosticSummary, renderConfigSnapshotHtml, renderStepReviewFormHtml,
-    submitStepReview, execToneClassForBadge, openExecNodePopover, openExecStepContextMenu, closeExecStepContextMenu };
+    submitStepReview, execToneClassForBadge, openExecNodePopover, openExecStepContextMenu, closeExecStepContextMenu,
+    renderDiagnosticsTraceSummaryHtml };
 }

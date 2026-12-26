@@ -159,6 +159,52 @@ def get_scenario(scenario_id: str) -> dict:
     return scn
 
 
+def rename_scenario(scenario_id: str, new_name: str) -> dict:
+    """Rename a saved scenario in place while preserving its revision history."""
+    sid = str(scenario_id or "").strip()
+    if not sid:
+        raise ValueError("Scenario ID is required.")
+    clean_name = str(new_name or "").strip()
+    if not clean_name:
+        raise ValueError("Scenario name cannot be empty.")
+    if len(clean_name) > 120:
+        raise ValueError("Scenario name must be 120 characters or fewer.")
+    farm_domain.reject_secrets({"name": clean_name})
+    ts = wb.now()
+    with wb.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT id, name, revision, body FROM scenarios WHERE id = ?",
+            (sid,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("Scenario not found.")
+        dup = db.execute(
+            """SELECT id, name FROM scenarios
+               WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ?
+               LIMIT 1""",
+            (clean_name, sid),
+        ).fetchone()
+        if dup is not None:
+            raise wb.ConflictError(f"A scenario named '{dup['name']}' already exists in Library.")
+        old_name = str(row["name"] or "")
+        body = json.loads(row["body"]) if row["body"] else {}
+        body["name"] = clean_name
+        body["updated_at"] = ts
+        payload = json.dumps(body, ensure_ascii=False)
+        db.execute(
+            "UPDATE scenarios SET name = ?, body = ?, updated_at = ? WHERE id = ?",
+            (clean_name, payload, ts, sid),
+        )
+        return {
+            "id": sid,
+            "name": clean_name,
+            "previous_name": old_name,
+            "revision": int(row["revision"]),
+            "updated_at": ts,
+        }
+
+
 def delete_scenario(scenario_id: str) -> None:
     with wb.transaction() as db:
         if not db.execute("DELETE FROM scenarios WHERE id = ?", (scenario_id,)).rowcount:

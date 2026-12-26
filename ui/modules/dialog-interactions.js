@@ -270,8 +270,8 @@ export function bindDialogInteractions({
             <div class="ic-layer-head"><span>Custom app onboarding kit (ONBOARDING_AGENT.md)</span>
               <button type="button" id="int-import-scaffold-btn" class="ic-btn-xs">Import scaffold</button>
             </div>
-            <p class="ic-muted" style="margin:6px 0 8px;">Custom integrations are welcome here — use this starter kit to add support for apps not yet included in the built-in catalogue. Once reviewed and tested, importing the scaffold makes it available straight away in your local workspace.</p>
-            <p class="ic-capability-note" style="margin:0 0 8px;"><strong>Optional — consider sharing back:</strong> If you build an integration that could help other practitioners, you are warmly encouraged to consider submitting it to <a href="${NFI_PUMA_REPO_URL}" target="_blank" rel="noopener noreferrer">NFI / PUMA on GitHub</a> so it can be considered for native support. Sharing is completely optional.</p>
+            <p class="ic-muted puma-int-note">Custom integrations are welcome here — use this starter kit to add support for apps not yet included in the built-in catalogue. Once reviewed and tested, importing the scaffold makes it available straight away in your local workspace.</p>
+            <p class="ic-capability-note puma-int-note"><strong>Optional — consider sharing back:</strong> If you build an integration that could help other practitioners, you are warmly encouraged to consider submitting it to <a href="${NFI_PUMA_REPO_URL}" target="_blank" rel="noopener noreferrer">NFI / PUMA on GitHub</a> so it can be considered for native support. Sharing is completely optional.</p>
             <pre class="ic-log-pre">${esc(res.agent_prompt)}\n\nCommands:\n${esc((res.commands || []).join("\n"))}</pre>
           </div>
         `;
@@ -304,7 +304,14 @@ export function bindDialogInteractions({
         const route = `integrations/${encodeURIComponent(aid)}/remove`;
         const review = await api(route + "-preview", {});
         if (!review.review_digest) { toast(review.reason, true); return; }
-        if (!window.confirm(`Retire ${review.app_id} from the active catalogue? Its files and history will be retained.`)) return;
+        const confirmed = await window.pumaConfirmDialog({
+          title: "Retire integration?",
+          message: `Retire ${review.app_id} from the active catalogue? Its files and history will be retained.`,
+          confirmLabel: "Retire integration",
+          cancelLabel: "Cancel",
+          destructive: true,
+        });
+        if (!confirmed) return;
         await api(route, { review_digest: review.review_digest });
         await refreshBootstrapCatalog();
         toast(`Removed '${aid}' integration from active inventory.`);
@@ -358,7 +365,7 @@ export function bindDialogInteractions({
           `<span class="ic-badge-pill">${esc(reg.batch_status || reg.status_label || reg.status)}</span></div>` +
           `<div class="ic-muted">${esc(reg.version_status_label || "")} · Pinned: <code>${esc(reg.pinned_version)}</code> · Installed: <code>${esc(reg.installed_version)}</code></div>` +
           `<div class="ic-muted">Passed: ${reg.passing_actions.length} · Failed: ${reg.failing_actions.length} · Blocked: ${(reg.blocked_actions || []).length} · Pending/Unattempted: ${(reg.pending_actions || []).length}</div>` +
-          `<div style="margin-top:8px;max-height:240px;overflow-y:auto;">${rowsHtml}</div></div>`;
+          `<div class="puma-int-list-scroll">${rowsHtml}</div></div>`;
         return;
       }
       if (e.target.id === "int-commission-btn") {
