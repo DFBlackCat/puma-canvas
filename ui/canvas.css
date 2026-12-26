@@ -8468,6 +8468,44 @@ ul.ic-quick-run-checklist,
   opacity: 0.94;
 }
 
+#group-layer .ic-canvas-swimlane-device-link {
+  pointer-events: auto;
+  cursor: pointer;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  padding: 4px 5px;
+  margin: -4px -5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font: inherit;
+}
+
+#group-layer .ic-canvas-swimlane-device-link:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+#group-layer .ic-canvas-swimlane-device-link:hover .ic-canvas-swimlane-alias {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+#group-layer .ic-canvas-swimlane-device-link:focus-visible {
+  outline: 2px solid var(--puma-playhead, #F3A257);
+  outline-offset: 2px;
+}
+
+#group-layer .ic-canvas-swimlane-link-arrow {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.78;
+}
+
 #group-layer .ic-canvas-swimlane-alias {
   font-size: 12.5px;
   font-weight: 700;

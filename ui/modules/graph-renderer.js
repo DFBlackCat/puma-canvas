@@ -2374,7 +2374,10 @@ export function createGraphRenderer({
         const dev = deviceById(devId);
         const role = assignedLaneRole(state.scenario, devId);
         const alias = dev ? phoneDisplayName(dev, state.devices) : (role?.label || devId);
-        rawBands.push({ devId, alias, minX, minY, maxX, maxY });
+        const linkDeviceId = dev?.id
+          ? String(dev.id)
+          : (devId && devId !== "__unassigned__" && !String(devId).startsWith("role:") ? String(devId) : "");
+        rawBands.push({ devId, linkDeviceId, alias, minX, minY, maxX, maxY });
       }
       rawBands.sort((a, b) => a.minY - b.minY);
       const laneHeaderW = 112;
@@ -2402,15 +2405,22 @@ export function createGraphRenderer({
     }
 
     const phoneGlyphSvg = `<svg class="ic-canvas-swimlane-phone" viewBox="0 0 16 20" width="15" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.2" y="1.5" width="11.6" height="17" rx="2"/><circle cx="8" cy="15.3" r="0.9" fill="currentColor" stroke="none"/></svg>`;
-    const swimlanesHtml = swimlanes.map((lane) =>
-      `<div class="ic-canvas-swimlane" data-canvas-lane="${esc(lane.devId)}" style="left:${lane.left}px;top:${lane.top}px;width:${lane.width}px;height:${lane.height}px">` +
+    const swimlanesHtml = swimlanes.map((lane) => {
+      const deviceHeadHtml = lane.linkDeviceId
+        ? `<button type="button" class="ic-canvas-swimlane-device-link" data-open-device-manager="${esc(lane.linkDeviceId)}" title="Open ${esc(lane.alias)} in Device Manager" aria-label="Open ${esc(lane.alias)} in Device Manager">` +
+            phoneGlyphSvg +
+            `<span class="ic-canvas-swimlane-alias">${esc(lane.alias)}</span>` +
+            `<span class="ic-canvas-swimlane-link-arrow" aria-hidden="true">↗</span>` +
+          `</button>`
+        : phoneGlyphSvg +
+          `<span class="ic-canvas-swimlane-alias" title="${esc(lane.alias)}">${esc(lane.alias)}</span>`;
+      return `<div class="ic-canvas-swimlane" data-canvas-lane="${esc(lane.devId)}" style="left:${lane.left}px;top:${lane.top}px;width:${lane.width}px;height:${lane.height}px">` +
         `<div class="ic-canvas-swimlane-head">` +
-          phoneGlyphSvg +
-          `<span class="ic-canvas-swimlane-alias" title="${esc(lane.alias)}">${esc(lane.alias)}</span>` +
+          deviceHeadHtml +
           `<span class="ic-canvas-swimlane-badge">${esc(lane.letter)}</span>` +
         `</div>` +
-      `</div>`
-    ).join("");
+      `</div>`;
+    }).join("");
 
     // Render Swimlanes & Groups behind nodes
     const grpLayer = $("#group-layer");

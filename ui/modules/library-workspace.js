@@ -1053,6 +1053,7 @@ export function createLibraryWorkspace({
   onOpenDeviceManager,
   onStageToVm,
   onCreateScenario,
+  getOpenBuildScenarioId,
 } = {}) {
   const esc = typeof injectedEsc === "function" ? injectedEsc : defaultEsc;
   const notify = (msg, kind = "") => {
@@ -1103,9 +1104,15 @@ export function createLibraryWorkspace({
     confirmDeleteColId: "",
     history: [],
     historyIdx: -1,
-    // Modals: null | "launch" | "generate" | "import" | "create_collection"
+    // Modals: null | "launch" | "generate" | "import" | "create_collection" | "rename_scenario"
     modal: null,
     modalError: "",
+    rename: {
+      item: null,
+      value: "",
+      openInBuild: false,
+      submitting: false,
+    },
     launch: {
       item: null,
       targetMode: "virtual",
@@ -1715,6 +1722,29 @@ export function createLibraryWorkspace({
     focusActiveModal();
   }
 
+  function openRenameScenarioModal(item) {
+    if (!item || item.kind !== "scenario") return;
+    captureModalFocus();
+    ls.openMenuKey = "";
+    const openBuildId = typeof getOpenBuildScenarioId === "function"
+      ? String(getOpenBuildScenarioId() || "")
+      : "";
+    ls.rename = {
+      item,
+      value: String(item.title || ""),
+      openInBuild: Boolean(openBuildId && item.entity_id && openBuildId === String(item.entity_id)),
+      submitting: false,
+    };
+    ls.modal = "rename_scenario";
+    ls.modalError = "";
+    renderBodyOnly();
+    renderInspectorOnly();
+    renderModal();
+    focusActiveModal();
+    const inp = qEl("[data-lib-rename-input]");
+    if (inp) { inp.focus(); inp.select?.(); }
+  }
+
   function openGenerateDataset() {
     if (!ls.visible || !ls.initialized) {
       void open({ tab: "datasets", openGenerate: true });
@@ -1765,7 +1795,8 @@ export function createLibraryWorkspace({
           ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-open-build="${esc(item.item_key)}">Open in Build</button>`
           : ""}
         ${item.kind === "scenario"
-          ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-launch-item="${esc(item.item_key)}">Launch scenario…</button>`
+          ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-launch-item="${esc(item.item_key)}">Launch scenario…</button>
+             <button type="button" class="puma-ctx-item" role="menuitem" data-lib-rename-scenario="${esc(item.item_key)}">Rename scenario…</button>`
           : ""}
         ${item.kind === "blueprint"
           ? `<button type="button" class="puma-ctx-item" role="menuitem" data-lib-dup-bp="${esc(item.item_key)}">Duplicate blueprint</button>`
@@ -2567,6 +2598,7 @@ export function createLibraryWorkspace({
       actionLeft = `
         <button type="button" class="lib-btn lib-btn-primary" data-lib-open-build="${esc(item.item_key)}">${UI_SVG.play}<span>Open in Build</span></button>
         <button type="button" class="lib-btn lib-btn-launch" data-lib-launch-item="${esc(item.item_key)}">Launch scenario</button>
+        <button type="button" class="lib-btn" data-lib-rename-scenario="${esc(item.item_key)}">Rename</button>
         <span class="lib-pill puma-num">Rev ${esc(item.revision || 1)}</span>
       `;
       kpis = `
@@ -3251,8 +3283,43 @@ export function createLibraryWorkspace({
     `;
   }
 
+  function renderRenameScenarioModal() {
+    const r = ls.rename || {};
+    const item = r.item;
+    if (!item) return "";
+    return `
+      <div class="lib-modal-backdrop" data-lib-modal-backdrop>
+        <div class="lib-modal is-narrow puma-dialog" role="dialog" aria-modal="true" aria-labelledby="lib-rename-title">
+          <div class="lib-modal-head">
+            <div>
+              <h2 id="lib-rename-title">Rename scenario</h2>
+              <p>Update the scenario name in PUMA Library without altering its revision history.</p>
+            </div>
+            <button type="button" class="lib-btn lib-btn-ghost lib-btn-icon" data-lib-close-modal aria-label="Close">×</button>
+          </div>
+          <form data-lib-rename-form>
+            <div class="lib-modal-body">
+              ${r.openInBuild
+                ? `<div class="lib-callout is-warn" role="alert"><strong>Currently open in Build.</strong> You can still rename this scenario in Library, but you must restart Canvas for the change to take effect in Build.</div>`
+                : ""}
+              <label class="lib-field">New scenario name
+                <input type="text" class="lib-input" data-lib-rename-input maxlength="120" value="${esc(r.value || "")}" required>
+              </label>
+              ${ls.modalError ? `<div class="lib-callout is-bad" role="alert">${esc(ls.modalError)}</div>` : ""}
+            </div>
+            <div class="lib-modal-foot">
+              <button type="button" class="lib-btn" data-lib-close-modal ${r.submitting ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="lib-btn lib-btn-primary" ${r.submitting ? "disabled" : ""}>${r.submitting ? "Renaming…" : "Rename scenario"}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
   function renderModalHtml() {
     if (ls.modal === "create_collection") return renderCreateCollectionModal();
+    if (ls.modal === "rename_scenario") return renderRenameScenarioModal();
     if (ls.modal === "launch") return renderLaunchModal();
     if (ls.modal === "generate") return renderGenerateModal();
     if (ls.modal === "import") return renderImportModal();
@@ -3488,6 +3555,46 @@ export function createLibraryWorkspace({
       render();
     } catch (err) {
       notify(`Could not update collection: ${err.message}`, "warn");
+    }
+  }
+
+  async function handleRenameScenario() {
+    const r = ls.rename || {};
+    const item = r.item;
+    if (!item || item.kind !== "scenario" || r.submitting) return;
+    const clean = String(r.value || "").trim();
+    if (!clean) {
+      ls.modalError = "Scenario name cannot be empty.";
+      renderModal();
+      return;
+    }
+    ls.rename.submitting = true;
+    ls.modalError = "";
+    renderModal();
+    try {
+      const res = await requestJson(`scenarios/${encodeURIComponent(item.entity_id)}/rename`, {
+        method: "POST",
+        body: { name: clean },
+      });
+      const updatedName = String(res?.name || clean);
+      const wasOpenInBuild = Boolean(r.openInBuild);
+      closeModal();
+      await loadBootstrap({ applySavedUi: false });
+      ls.selectedItemKey = item.item_key;
+      if (ls.detailViewOpen) {
+        await selectItem(item.item_key, { openFullDetail: true, recordHistory: false });
+      } else {
+        render();
+      }
+      if (wasOpenInBuild) {
+        notify(`Renamed scenario to '${updatedName}'. Because it is open in Build, restart Canvas for the change to take effect.`, "warn");
+      } else {
+        notify(`Renamed scenario to '${updatedName}'.`);
+      }
+    } catch (err) {
+      ls.rename.submitting = false;
+      ls.modalError = err?.message || "Could not rename scenario.";
+      renderModal();
     }
   }
 
@@ -3791,7 +3898,7 @@ export function createLibraryWorkspace({
         return;
       }
 
-      if (target.closest("[data-lib-stop]") && !target.closest("[data-lib-open-build],[data-lib-launch-item],[data-lib-open-full],[data-lib-toggle-fav],[data-lib-dup-bp],[data-lib-ask-del-ds],[data-lib-confirm-del-ds],[data-lib-cancel-del-ds]")) {
+      if (target.closest("[data-lib-stop]") && !target.closest("[data-lib-open-build],[data-lib-launch-item],[data-lib-rename-scenario],[data-lib-open-full],[data-lib-toggle-fav],[data-lib-dup-bp],[data-lib-ask-del-ds],[data-lib-confirm-del-ds],[data-lib-cancel-del-ds]")) {
         ev.stopPropagation();
         return;
       }
@@ -3999,6 +4106,14 @@ export function createLibraryWorkspace({
         const key = launchBtn.getAttribute("data-lib-launch-item");
         const it = (ls.detail?.item?.item_key === key ? ls.detail.item : null) || ls.itemMap.get(key);
         openLaunchModal(it);
+        return;
+      }
+      const renameBtn = target.closest("[data-lib-rename-scenario]");
+      if (renameBtn) {
+        ev.stopPropagation();
+        const key = renameBtn.getAttribute("data-lib-rename-scenario");
+        const it = (ls.detail?.item?.item_key === key ? ls.detail.item : null) || ls.itemMap.get(key);
+        openRenameScenarioModal(it);
         return;
       }
       const openBuildBtn = target.closest("[data-lib-open-build]");
@@ -4275,6 +4390,9 @@ export function createLibraryWorkspace({
       if (form instanceof Element && form.matches("[data-lib-new-col-form]")) {
         ev.preventDefault();
         void handleCreateCollection(ls.newCollectionName);
+      } else if (form instanceof Element && form.matches("[data-lib-rename-form]")) {
+        ev.preventDefault();
+        void handleRenameScenario();
       }
     });
 
@@ -4290,6 +4408,9 @@ export function createLibraryWorkspace({
         renderBodyOnly();
       } else if (t.matches("[data-lib-new-col-input]")) {
         ls.newCollectionName = t.value;
+        if (ls.modalError) ls.modalError = "";
+      } else if (t.matches("[data-lib-rename-input]")) {
+        ls.rename.value = t.value;
         if (ls.modalError) ls.modalError = "";
       } else if (t.matches("[data-lib-note-input]")) {
         ls.noteDraft = t.value;

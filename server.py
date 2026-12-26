@@ -2899,6 +2899,10 @@ class Handler(BaseHTTPRequestHandler):
                 revision=int(body.get("revision") or 0),
                 trial_index=int(body.get("trial_index") or 1),
             ))
+        elif route.startswith("/api/scenarios/") and route.endswith("/rename"):
+            if not isinstance(body, dict):
+                raise ValueError("Rename request body must be a JSON object.")
+            self._json(scenario_engine.rename_scenario(route.split("/")[3], str(body.get("name") or "")))
         elif route.startswith("/api/scenarios/") and route.endswith("/delete"):
             scenario_engine.delete_scenario(route.split("/")[3])
             self._json({"ok": True})

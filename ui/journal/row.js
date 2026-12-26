@@ -521,6 +521,18 @@ function fallbackStatePill(entry, retracted, outcome) {
     return { label: "Partial", tone: "warn", epistemic: "partial", title: "Partially completed or partially verified" };
   }
   if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed") {
+    if (po === "confirmed") {
+      return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed", title: "Ran on the phone and confirmed by practitioner review" };
+    }
+    if (po === "partial") {
+      return { label: "Ran · partial", tone: "warn", epistemic: "partial", title: "Ran on the phone; practitioner recorded partial confirmation" };
+    }
+    if (po === "failed") {
+      return { label: "Ran · failed review", tone: "bad", epistemic: "failed", title: "Ran on the phone; practitioner recorded failure" };
+    }
+    if (po === "unable_to_confirm") {
+      return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive", title: "Ran on the phone; practitioner could not confirm outcome" };
+    }
     return { label: "Ran · awaiting review", tone: "warn", epistemic: "inconclusive", title: "Ran on the phone; awaiting practitioner confirmation" };
   }
   if (ro === "running" || ro === "pending") {

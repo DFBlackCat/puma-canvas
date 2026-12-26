@@ -5007,6 +5007,28 @@ dialog.ov-modal textarea {
   background: var(--ov-bad-solid-hover, #A82814);
   border-color: var(--ov-bad-solid-hover, #A82814);
 }
+.ov-run-fail-pill.is-reviewed {
+  background: var(--ov-bg-surface, #FFFFFF);
+  border-color: var(--ov-border-strong, #C4D0E2);
+  color: var(--ov-text-secondary, #475569);
+  font-weight: 600;
+}
+.ov-run-fail-pill.is-reviewed:hover {
+  background: var(--ov-bg-hover, #EEF2F7);
+  border-color: var(--ov-bad-graphic, #DD4027);
+  color: var(--ov-text, #14243B);
+}
+.ov-run-fail-pill .ov-fail-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ov-bad-graphic, #DD4027);
+  flex-shrink: 0;
+}
+.ov-run-fail-pill.is-filter-active {
+  outline: 2px solid var(--ov-accent, #1C4286);
+  outline-offset: 2px;
+}
 .ov-run-header-meta {
   display: inline-flex;
   align-items: center;

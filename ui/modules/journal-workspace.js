@@ -413,6 +413,7 @@ function originChipInfo(entry) {
 function statePillInfo(entry) {
   if (effRetracted(entry)) return { label: "Removed", tone: "bad", title: "Entry removed (original preserved in ledger)" };
   const ro = String(entry?.run_outcome || "").trim().toLowerCase();
+  const po = String(effOutcome(entry) || "unreviewed").trim().toLowerCase();
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
     return { label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" };
   }
@@ -420,6 +421,18 @@ function statePillInfo(entry) {
     return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
   }
   if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed" || ro === "partial") {
+    if (po === "confirmed") {
+      return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed", title: "Ran on the phone and confirmed by practitioner review" };
+    }
+    if (po === "partial") {
+      return { label: "Ran · partial", tone: "warn", epistemic: "partial", title: "Ran on the phone; practitioner recorded partial confirmation" };
+    }
+    if (po === "failed") {
+      return { label: "Ran · failed review", tone: "bad", epistemic: "failed", title: "Ran on the phone; practitioner recorded failure" };
+    }
+    if (po === "unable_to_confirm") {
+      return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive", title: "Ran on the phone; practitioner could not confirm outcome" };
+    }
     return { label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" };
   }
   if (ro === "running" || ro === "pending") {
@@ -3204,6 +3217,7 @@ export function createJournalWorkspace({
         playheadMs: jState.playheadMs,
         timezone: getDisplayTimezone(),
         deviceLabelById: buildDeviceLabelByIdMap(),
+        failedFilterActive: jState.quickResultFilter === "failed",
       });
     }
     if (secEl) {
@@ -4518,6 +4532,7 @@ export function createJournalWorkspace({
     jState.focusedEntryId = entry.id;
     jState.focusedEntry = entry;
     if (jState.timelineLinked) snapPlayheadToEntry(entry);
+    jState.exportOpen = false;
     jState.inspectorOpen = true;
     jState.inspMoreOpen = false;
     if (focusNote) jState.inspectorTab = "record";
@@ -4525,6 +4540,7 @@ export function createJournalWorkspace({
     renderShellVisibility();
     renderCtxBar();
     renderTimeline();
+    renderInspector();
     const mount = getMount();
     if (mount) {
       mount.querySelectorAll("[data-ov-row]").forEach((tr) => {
@@ -5008,8 +5024,16 @@ export function createJournalWorkspace({
   function toggleInspector() {
     if (jState.inspectorOpen) void inspAutoSave?.flush?.();
     jState.inspectorOpen = !jState.inspectorOpen;
+    if (jState.inspectorOpen) {
+      jState.exportOpen = false;
+      if (!findEntryById(jState.focusedEntryId) && jState.entries.length > 0) {
+        jState.focusedEntryId = jState.entries[0].id;
+        jState.focusedEntry = jState.entries[0];
+      }
+    }
     schedulePersistPrefs();
     renderShellVisibility();
+    renderCtxBar();
     renderToolbar();
     renderInspector();
   }

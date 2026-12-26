@@ -19,6 +19,7 @@ export function bindBoardInteractions({
   adjustNodeWaitMs = () => false,
   rippleDeleteNodes = () => 0,
   toggleTimelineRippleMode = () => {},
+  onOpenDeviceManager = () => {},
 }) {
   const LOCKED_TRACK_TOAST = "Unlock this phone track before editing or moving its steps.";
   const vp = $("#canvas-viewport");
@@ -543,6 +544,14 @@ export function bindBoardInteractions({
         return;
       }
     }
+    const devLinkBtn = event.target.closest("[data-open-device-manager]");
+    if (devLinkBtn) {
+      event.stopPropagation();
+      event.preventDefault();
+      const deviceId = String(devLinkBtn.dataset.openDeviceManager || "").trim();
+      if (deviceId) onOpenDeviceManager({ deviceId });
+      return;
+    }
     const renameBtn = event.target.closest("[data-rename-group]");
     if (renameBtn) {
       event.stopPropagation();
@@ -968,7 +977,7 @@ export function bindBoardInteractions({
 
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen], .ic-minimap")) return;
+    if (e.target.closest("[data-open-device-manager], .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen], .ic-minimap")) return;
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection, .ic-minimap")) {
       return;
     }
@@ -1238,7 +1247,7 @@ export function bindBoardInteractions({
 
   // Double-click box -> contextual configuration card; double-click empty canvas -> quick action search
   vp.addEventListener("dblclick", (e) => {
-    if (e.target.closest("[data-assign-blueprint-role], .ic-node-phone-picker, [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) {
+    if (e.target.closest("[data-open-device-manager], .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], .ic-node-phone-picker, [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) {
       e.stopPropagation();
       return;
     }

@@ -324,5 +324,132 @@ class TestRC1UiAndA11yFixes(unittest.TestCase):
         self.assertIn('for="insp-bp-name"', bp_txt)
 
 
+class TestRC1UxFollowUpFixes(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="puma-rc1-ux-")
+        self._old_data = wb.DATA
+        self._old_preview = wb.PREVIEW_ONLY
+        wb.DATA = Path(self._tmp.name)
+        wb.PREVIEW_ONLY = False
+        wb.setup()
+
+    def tearDown(self) -> None:
+        wb.DATA = self._old_data
+        wb.PREVIEW_ONLY = self._old_preview
+        self._tmp.cleanup()
+
+    def test_rename_scenario_store_validation_and_http_route(self) -> None:
+        import json
+        import threading
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        import scenario_engine
+        import server as srv
+
+        a = scenario_engine.save_scenario({"name": "Alpha Scenario", "nodes": [], "edges": []})
+        b = scenario_engine.save_scenario({"name": "Beta Scenario", "nodes": [], "edges": []})
+        rev_a = a["revision"]
+
+        # Happy path: updates name + body JSON while preserving revision
+        res = scenario_engine.rename_scenario(a["id"], "  Alpha Renamed  ")
+        self.assertEqual(res["id"], a["id"])
+        self.assertEqual(res["name"], "Alpha Renamed")
+        self.assertEqual(res["previous_name"], "Alpha Scenario")
+        self.assertEqual(res["revision"], rev_a)
+        loaded = scenario_engine.get_scenario(a["id"])
+        self.assertEqual(loaded["name"], "Alpha Renamed")
+        self.assertEqual(loaded["revision"], rev_a)
+
+        # Validation & conflict guards
+        with self.assertRaises(ValueError):
+            scenario_engine.rename_scenario(a["id"], "   ")
+        with self.assertRaises(ValueError):
+            scenario_engine.rename_scenario(a["id"], "x" * 121)
+        with self.assertRaises(LookupError):
+            scenario_engine.rename_scenario("scn-does-not-exist", "New Name")
+        with self.assertRaises(wb.ConflictError):
+            scenario_engine.rename_scenario(a["id"], "beta scenario")
+
+        # HTTP POST /api/scenarios/<id>/rename
+        httpd = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+        httpd.preview = False
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            def post(path: str, payload: dict) -> tuple[int, dict]:
+                req = Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PUMA-Token": srv.TOKEN,
+                    },
+                )
+                try:
+                    with urlopen(req, timeout=10) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
+
+            status_ok, body_ok = post(f"/api/scenarios/{b['id']}/rename", {"name": "Beta HTTP Renamed"})
+            self.assertEqual(status_ok, 200, msg=body_ok)
+            self.assertEqual(body_ok["name"], "Beta HTTP Renamed")
+            self.assertEqual(scenario_engine.get_scenario(b["id"])["name"], "Beta HTTP Renamed")
+
+            status_dup, _ = post(f"/api/scenarios/{b['id']}/rename", {"name": "alpha renamed"})
+            self.assertEqual(status_dup, 409)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_journal_badges_fail_pill_inspector_device_link_and_rename_ui(self) -> None:
+        jtxt = (REPO_ROOT / "ui" / "modules" / "journal-workspace.js").read_text(encoding="utf-8")
+        row_txt = (REPO_ROOT / "ui" / "journal" / "row.js").read_text(encoding="utf-8")
+        insp_txt = (REPO_ROOT / "ui" / "journal" / "inspector.js").read_text(encoding="utf-8")
+        shell_txt = (REPO_ROOT / "ui" / "journal" / "shell.js").read_text(encoding="utf-8")
+        jcss_txt = (REPO_ROOT / "ui" / "journal" / "tokens.css").read_text(encoding="utf-8")
+        graph_txt = (REPO_ROOT / "ui" / "modules" / "graph-renderer.js").read_text(encoding="utf-8")
+        board_txt = (REPO_ROOT / "ui" / "modules" / "board-interactions.js").read_text(encoding="utf-8")
+        ccss_txt = (REPO_ROOT / "ui" / "canvas.css").read_text(encoding="utf-8")
+        canvas_txt = (REPO_ROOT / "ui" / "canvas.js").read_text(encoding="utf-8")
+        lib_txt = (REPO_ROOT / "ui" / "modules" / "library-workspace.js").read_text(encoding="utf-8")
+
+        # 1. Reviewed status pill transitions off "Ran · awaiting review" while keeping unreviewed wording
+        for txt in (jtxt, row_txt, insp_txt):
+            self.assertIn("Ran · confirmed", txt)
+            self.assertIn("Ran · awaiting review", txt)
+        self.assertIn("executionOutcomeBadge(entry, retracted, e.outcome)", insp_txt)
+
+        # 2. Failed checks pill splits reviewed vs unreviewed
+        self.assertIn("unreviewedFailedCount", shell_txt)
+        self.assertIn("is-reviewed", shell_txt)
+        self.assertIn("failedFilterActive", jtxt)
+        self.assertIn(".ov-run-fail-pill.is-reviewed", jcss_txt)
+        self.assertIn(".ov-run-fail-pill.is-filter-active", jcss_txt)
+
+        # 3. Inspector toggle updates #ov-bar-1 and closes export hub
+        toggle_match = re.search(r"function toggleInspector\(\) \{(.*?)\n  \}", jtxt, flags=re.DOTALL)
+        self.assertIsNotNone(toggle_match)
+        self.assertIn("renderCtxBar()", toggle_match.group(1))
+        self.assertIn("jState.exportOpen = false", toggle_match.group(1))
+        self.assertIn("jState.entries[0]", toggle_match.group(1))
+
+        # 4. Build swimlane header hyperlink to Device Manager
+        self.assertIn("data-open-device-manager=", graph_txt)
+        self.assertIn("ic-canvas-swimlane-device-link", graph_txt)
+        self.assertIn("ic-canvas-swimlane-device-link", ccss_txt)
+        self.assertIn("data-open-device-manager", board_txt)
+        self.assertIn("onOpenDeviceManager:", canvas_txt)
+
+        # 5. Library scenario rename modal + open-in-Build restart warning
+        self.assertIn("getOpenBuildScenarioId", canvas_txt)
+        self.assertIn("data-lib-rename-scenario", lib_txt)
+        self.assertIn("data-lib-rename-form", lib_txt)
+        self.assertIn("restart Canvas for the change to take effect", lib_txt)
+
+
 if __name__ == "__main__":
     unittest.main()

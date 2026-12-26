@@ -3722,6 +3722,7 @@ async function ensureLibraryWorkspace() {
         onLaunchScenario: (payload) => launchScenarioFromLibrary(payload),
         onOpenInJournal: (payload) => onOpenStepInJournal(payload),
         onOpenDeviceManager: ({ deviceId } = {}) => openWorkspaceMode("farm", deviceId ? { deviceId } : {}),
+        getOpenBuildScenarioId: () => String(state.scenario?.id || ""),
         onStageToVm: ({ bundleId, localPath, contentOrigin } = {}) => {
           openWorkspaceMode("farm", {
             tab: "devices",
@@ -4692,6 +4693,7 @@ function setupEvents() {
     toggleBlueprintExpanded, validateCurrentScenario, zoomAround,
     dismissLongRunPrompt, reopenLongRunPrompt,
     getTrackControl, toggleTrackControl, retimeTimelineNode, adjustNodeWaitMs, rippleDeleteNodes, toggleTimelineRippleMode,
+    onOpenDeviceManager: ({ deviceId } = {}) => openWorkspaceMode("farm", deviceId ? { deviceId } : {}),
   });
 
   // Delegated context menu on executed steps across Canvas, Step stack, and Phone lanes

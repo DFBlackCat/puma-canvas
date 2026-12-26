@@ -1100,6 +1100,7 @@ export function renderTimelinePanel({
   playheadMs = null,
   timezone = "UTC",
   deviceLabelById = null,
+  failedFilterActive = false,
 } = {}) {
   if (!el) return;
   const rows = asArray(entries);
@@ -1120,8 +1121,9 @@ export function renderTimelinePanel({
     }
   }
 
-  // Count failed checks & unique devices & time span
+  // Count failed checks (splitting unreviewed vs already-reviewed) & unique devices & time span
   let failedCount = 0;
+  let unreviewedFailedCount = 0;
   const laneMap = new Map();
   let minMs = Infinity;
   let maxMs = -Infinity;
@@ -1129,7 +1131,11 @@ export function renderTimelinePanel({
 
   for (const row of rows) {
     const tone = classifyTimelineBarTone(row);
-    if (tone === "failed") failedCount += 1;
+    if (tone === "failed") {
+      failedCount += 1;
+      const po = String(row?.effective_practitioner_outcome || row?.practitioner_outcome || "").trim().toLowerCase();
+      if (!po || po === "unreviewed") unreviewedFailedCount += 1;
+    }
     const tMs = parseEntryTimeMs(row);
     const durMs = Math.max(0, Number(row?.duration_ms || 0));
     if (Number.isFinite(tMs)) {
@@ -1325,7 +1331,20 @@ export function renderTimelinePanel({
       <div class="ov-run-header-left">
         <span class="ov-run-doc-icon" aria-hidden="true">${DOC_SVG_ICON}</span>
         <h2 class="ov-run-title puma-num" title="${esc(scopeTitle)}">${esc(scopeTitle)}</h2>
-        ${failedCount > 0 ? `<button type="button" class="ov-run-fail-pill" data-ov-action="filter-failed-checks" title="Filter to failed checks"><span aria-hidden="true">✕</span> ${failedCount} ${failedCount === 1 ? "failed check" : "failed checks"}</button>` : ""}
+        ${failedCount > 0 ? (() => {
+          const allReviewed = unreviewedFailedCount === 0;
+          const label = allReviewed
+            ? `${failedCount} failed · reviewed`
+            : (unreviewedFailedCount < failedCount
+              ? `${unreviewedFailedCount} unreviewed · ${failedCount} failed`
+              : `${failedCount} ${failedCount === 1 ? "failed check" : "failed checks"}`);
+          const tip = failedFilterActive
+            ? "Showing failed checks — click to show all entries"
+            : (allReviewed
+              ? "All failed checks have been reviewed — click to filter"
+              : "Click to filter to failed checks");
+          return `<button type="button" class="ov-run-fail-pill${allReviewed ? " is-reviewed" : ""}${failedFilterActive ? " is-filter-active" : ""}" data-ov-action="filter-failed-checks" aria-pressed="${failedFilterActive ? "true" : "false"}" title="${esc(tip)}">${allReviewed ? '<span class="ov-fail-dot" aria-hidden="true"></span>' : '<span aria-hidden="true">✕</span>'} ${esc(label)}</button>`;
+        })() : ""}
       </div>
       <div class="ov-run-header-meta puma-num">
         <span>${deviceCount} ${deviceCount === 1 ? "phone" : "phones"}</span>

@@ -754,9 +754,17 @@ function defaultFormatDur(ms) {
   return `${(n / 1000).toFixed(2)} s`;
 }
 
-function executionOutcomeBadge(entry, retracted) {
+function executionOutcomeBadge(entry, retracted, outcome = "") {
   if (retracted) return { label: "Removed", tone: "bad", epistemic: "retracted" };
   const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
+  const po = String(outcome || entry?.effective_practitioner_outcome || entry?.practitioner_outcome || "unreviewed").trim().toLowerCase();
+  const reviewedBadge = () => {
+    if (po === "confirmed") return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed" };
+    if (po === "partial") return { label: "Ran · partial", tone: "warn", epistemic: "partial" };
+    if (po === "failed") return { label: "Ran · failed review", tone: "bad", epistemic: "failed" };
+    if (po === "unable_to_confirm") return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive" };
+    return null;
+  };
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
     return { label: "Not run (skipped)", tone: "slate", epistemic: "not_attempted" };
   }
@@ -764,13 +772,13 @@ function executionOutcomeBadge(entry, retracted) {
     return { label: "Attempted · failed", tone: "bad", epistemic: "failed" };
   }
   if (ro === "partial") {
-    return { label: "Partial", tone: "warn", epistemic: "partial" };
+    return reviewedBadge() || { label: "Partial", tone: "warn", epistemic: "partial" };
   }
   if (ro === "inconclusive" || ro === "uncertain" || ro === "returned" || ro === "returned, unconfirmed") {
-    return { label: "Ran · awaiting review", tone: "warn", epistemic: "inconclusive" };
+    return reviewedBadge() || { label: "Ran · awaiting review", tone: "warn", epistemic: "inconclusive" };
   }
   if (ro === "passed" || ro === "completed" || ro === "succeeded" || ro === "success" || ro === "ok") {
-    return { label: "Ran · passed", tone: "good", epistemic: "succeeded" };
+    return { label: "Ran · passed", tone: "good", epistemic: po === "confirmed" ? "verified_observed" : "succeeded" };
   }
   if (ro === "manual" || entry?.entry_kind === "manual_activity") {
     return { label: "Manual entry", tone: "violet", epistemic: "manual_user" };
@@ -778,7 +786,7 @@ function executionOutcomeBadge(entry, retracted) {
   if (ro === "running" || ro === "pending") {
     return { label: "Running", tone: "accent", epistemic: "running" };
   }
-  return { label: "Ran · awaiting review", tone: "warn", epistemic: "unreviewed" };
+  return reviewedBadge() || { label: "Ran · awaiting review", tone: "warn", epistemic: "unreviewed" };
 }
 
 function practitionerVerdictBadge(outcomeKey) {
@@ -1254,7 +1262,7 @@ export function renderInspector(opts = {}) {
   let bodyHtml = "";
 
   if (activeTab === "record") {
-    const execBadge = executionOutcomeBadge(entry, retracted);
+    const execBadge = executionOutcomeBadge(entry, retracted, e.outcome);
     const verdictBadge = practitionerVerdictBadge(e.outcome);
     const sourceText = formatCalmSource(e.truthDomain, e.origin, e.outcome);
     const devId = String(entry.device_id || "");

@@ -112,6 +112,7 @@ from puma_canvas.engine.scenario_store import (
     delete_scenario,
     get_scenario,
     list_scenarios,
+    rename_scenario,
     save_scenario,
     template_to_scenario,
 )
