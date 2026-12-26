@@ -49,7 +49,7 @@ PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture 
 - **Plan export and import:** Export **Canvas draft (`.json`)**, authority-stripped **Portable plan (`.json`)**, or inspection-only **Python source (`.py`)**. Canvas does not run exported `.py` files.
 
 <p align="center">
-  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build workspace showing a five-step multi-phone graph with updated application icons across nodes and sidebar" width="900" />
+  <img src="docs/media/01_canvas_authoring.png" alt="PUMA Canvas Build workspace showing a nine-step two-phone graph with Native NFI PUMA 7.1.0 application icons, orthogonal connectors, and minimap" width="900" />
 </p>
 
 <p align="center">
@@ -85,7 +85,7 @@ Detailed guides: [Scenario authoring](docs/scenario-authoring.md) and [Execution
 - **Identity reconciliation and AVD management:** Prevents silent auto-merging of ambiguous endpoints (`device_reconciliations`), manages local Appium (`127.0.0.1:4723`) and execution leases, lists/creates/starts/stops/checkpoints Android Virtual Devices (`avd_manager.py`, protecting `Medium_Phone_API_35`), and checks Windows host RAM headroom before booting emulators.
 
 <p align="center">
-  <img src="docs/media/07_device_manager_light.png" alt="PUMA Device Manager profile drill-down displaying hardware metadata, OS and primary account details, operational state controls, and Reset Readiness" width="900" />
+  <img src="docs/media/07_device_manager_light.png" alt="PUMA Device Manager displaying the Bench connections topology diagram, capability matrix, and right-side inspector for synthetic demonstration handsets" width="900" />
 </p>
 
 Detailed guide: [Device management](docs/device-management.md).
@@ -101,7 +101,7 @@ Detailed guide: [Device management](docs/device-management.md).
 </p>
 
 <p align="center">
-  <img src="docs/media/09_datasets_and_packs.png" alt="Generate test data modal inside Library Datasets and Packs displaying Two-person chat, Web and media pack, and Quick smoke pack presets" width="900" />
+  <img src="docs/media/09_datasets_and_packs.png" alt="Generate test data modal inside Library Datasets and Packs displaying Two-person chat, Web and media dataset, and Quick smoke dataset presets" width="900" />
 </p>
 
 Detailed guide: [Library and Datasets & Packs](docs/library.md).
@@ -133,15 +133,15 @@ Detailed guide: [Execution and recovery](docs/execution-and-recovery.md).
 - **Exports and offline verification:** Export **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, or a **Full package (`.zip`)** across 419 offline IANA timezones (`Europe/London` default). Also includes `.pumax/1` packages, regression diffs, KDL `v0.6` text chain checks, and the standalone `check_package.py` verifier.
 
 <p align="center">
-  <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing the new Journal logo, five updated application icons, filters, WHERE toggle, Record activity, and Export" width="900" />
+  <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing the synchronised timeline, calm failed reviewed pill, Ran confirmed and skipped status badges, filters, WHERE toggle, Record activity, and Export" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal in Dark mode with the Forensic Inspector open on Evidence showing inline synthetic GTL log preview, Verify SHA-256, updated application icons, and verdict controls" width="900" />
+  <img src="docs/media/04_journal_split_dark.png" alt="PUMA Journal in Dark mode with the Forensic Inspector open on Evidence showing inline synthetic GTL log preview, verified SHA-256 match, Native application icons, and verdict controls" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/media/13_journal_export_hub.png" alt="PUMA Journal Export Hub displaying eight export scopes, seven export formats, and Europe/London timezone default" width="900" />
+  <img src="docs/media/13_journal_export_hub.png" alt="PUMA Journal Export Hub displaying nine matching entries, eight export scopes, seven export formats, and both synthetic demonstration phones" width="900" />
 </p>
 
 Detailed guide: [PUMA Journal](docs/journal.md).
