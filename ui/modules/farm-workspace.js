@@ -336,6 +336,254 @@ function availabilityPillHtml(avail, esc) {
   return `<span class="fm-pill ${cls}">${esc(label)}</span>`;
 }
 
+const READINESS_PILLARS = [
+  { key: "application_available", label: "Application" },
+  { key: "runtime_ready", label: "Runtime" },
+  { key: "node_readiness", label: "Node" },
+  { key: "device_detection", label: "Device" },
+  { key: "mission_compatibility", label: "Mission" },
+];
+
+const HOST_READINESS_PILLARS = [
+  { key: "application_available", label: "Application" },
+  { key: "node_readiness", label: "Node" },
+  { key: "device_detection", label: "Device" },
+  { key: "session_health", label: "Session" },
+  { key: "mission_compatibility", label: "Mission" },
+];
+
+const DOCTOR_DOMAINS = [
+  { id: "all", label: "All domains" },
+  { id: "host", label: "Host" },
+  { id: "python", label: "Python" },
+  { id: "android", label: "Android" },
+  { id: "ios", label: "iOS" },
+  { id: "canvas", label: "Canvas" },
+];
+
+const DOCTOR_STATUSES = [
+  { id: "all", label: "All statuses" },
+  { id: "failed", label: "Failed" },
+  { id: "blocked", label: "Blocked" },
+  { id: "unknown", label: "Unknown" },
+  { id: "not_tested", label: "Not tested" },
+  { id: "warning", label: "Warning" },
+  { id: "passed", label: "Passed" },
+  { id: "not_applicable", label: "Not applicable" },
+];
+
+const NON_PASSING_BLOCKING_STATUSES = new Set(["failed", "blocked", "unknown", "not_tested"]);
+
+const STATUS_PRECEDENCE = {
+  failed: 6,
+  blocked: 5,
+  unknown: 4,
+  not_tested: 3,
+  warning: 2,
+  passed: 1,
+  not_applicable: 0,
+};
+
+const ONBOARDING_STEPS = [
+  { num: 1, title: "Install", required: true, detail: "Install PUMA Canvas into an isolated Python 3.12 virtual environment with pinned pumapy 7.1.0." },
+  { num: 2, title: "Discover", required: true, detail: "Verify connected workstations, USB devices, and registered remote node endpoints without opening device sessions." },
+  { num: 3, title: "Diagnose", required: true, detail: "Select Run Doctor to inspect all 43 checks across host, Python, Android, iOS, and Canvas domains." },
+  { num: 4, title: "Authorised remediation", required: false, detail: "Only when Doctor flags an automation-eligible item, preview the dry run first and apply only after explicit confirmation." },
+  { num: 5, title: "Connect", required: false, detail: "Add and probe remote execution nodes (for example, a Mac mini for iOS) over SSH port forwarding or pinned TLS. Optional for local-only Android." },
+  { num: 6, title: "Qualify", required: true, detail: "Select Qualify on each host to confirm the five readiness indicators before scheduling missions." },
+  { num: 7, title: "Native smoke test", required: true, detail: "Run the standalone native smoke check for the target platform (for example, puma_canvas.ios_smoke on macOS) and record evidence." },
+  { num: 8, title: "Canvas smoke mission", required: true, detail: "Run a minimal non-destructive mission in Canvas and confirm Journal records, SHA-256 hashes, and screenshots." },
+  { num: 9, title: "Normal operation", required: true, detail: "Proceed to approved workflows and re-run Doctor or Qualify whenever operating system, Xcode, app versions, or signing profiles change." },
+];
+
+function bannerToneClass(tone) {
+  if (tone === "good") return "is-good";
+  if (tone === "bad") return "is-bad";
+  if (tone === "accent") return "is-accent";
+  return "is-warn";
+}
+
+function hostQualificationPillHtml(qState, esc) {
+  const val = String(qState || "unqualified").trim().toLowerCase();
+  const map = {
+    discovered: ["Discovered", "is-accent"],
+    registered: ["Registered", "is-accent"],
+    unqualified: ["Unqualified", ""],
+    qualifying: ["Qualifying…", "is-accent"],
+    qualified: ["Qualified", "is-good"],
+    degraded: ["Degraded", "is-warn"],
+    busy: ["Busy", "is-warn"],
+    offline: ["Offline", "is-muted"],
+    blocked: ["Blocked", "is-bad"],
+  };
+  const [label, cls] = map[val] || [val.replaceAll("_", " "), ""];
+  return `<span class="fm-pill ${cls}" data-fm-qual-state="${esc(val)}">${esc(label)}</span>`;
+}
+
+function readinessStatusMeta(rawStatus) {
+  const val = String(rawStatus || "not_tested").trim().toLowerCase();
+  const map = {
+    passed: { key: "passed", label: "Passed", cls: "is-good" },
+    warning: { key: "warning", label: "Warning", cls: "is-warn" },
+    failed: { key: "failed", label: "Failed", cls: "is-bad" },
+    blocked: { key: "blocked", label: "Blocked", cls: "is-bad" },
+    unknown: { key: "unknown", label: "Unknown", cls: "is-warn" },
+    not_tested: { key: "not_tested", label: "Not tested", cls: "" },
+    not_applicable: { key: "not_applicable", label: "Not applicable", cls: "is-muted" },
+  };
+  return map[val] || { key: val, label: val.replaceAll("_", " "), cls: "" };
+}
+
+function readinessPillHtml(rawStatus, esc, extraAttr = "") {
+  const meta = readinessStatusMeta(rawStatus);
+  return `<span class="fm-pill ${meta.cls}" data-fm-status="${esc(meta.key)}"${extraAttr ? ` ${extraAttr}` : ""}>${esc(meta.label)}</span>`;
+}
+
+function computeHonestOverallReadiness(report) {
+  if (!report || !Array.isArray(report.checks) || !report.checks.length) {
+    return "not_tested";
+  }
+  let worstBlocking = "";
+  let worstRank = 0;
+  for (const check of report.checks) {
+    if (!check || !check.blocking) continue;
+    const st = String(check.status || "unknown").trim().toLowerCase();
+    if (NON_PASSING_BLOCKING_STATUSES.has(st)) {
+      const rank = STATUS_PRECEDENCE[st] ?? 4;
+      if (rank > worstRank) {
+        worstRank = rank;
+        worstBlocking = st;
+      }
+    }
+  }
+  const readiness = report.readiness && typeof report.readiness === "object" ? report.readiness : {};
+  for (const p of READINESS_PILLARS) {
+    const st = String(readiness[p.key]?.status || "not_tested").trim().toLowerCase();
+    if (NON_PASSING_BLOCKING_STATUSES.has(st)) {
+      const rank = STATUS_PRECEDENCE[st] ?? 4;
+      if (rank > worstRank) {
+        worstRank = rank;
+        worstBlocking = st;
+      }
+    }
+  }
+  if (worstBlocking) return worstBlocking;
+
+  const reportedOverall = String(report.overall_status || "").trim().toLowerCase();
+  if (NON_PASSING_BLOCKING_STATUSES.has(reportedOverall)) {
+    return reportedOverall;
+  }
+  const hasWarning = reportedOverall === "warning"
+    || report.checks.some((c) => String(c?.status || "").toLowerCase() === "warning")
+    || READINESS_PILLARS.some((p) => String(readiness[p.key]?.status || "").toLowerCase() === "warning");
+  return hasWarning ? "warning" : "passed";
+}
+
+function formatObservedValue(val) {
+  if (val === null || val === undefined || val === "") return "None";
+  if (typeof val === "string") return val;
+  if (typeof val === "boolean" || typeof val === "number") return String(val);
+  if (Array.isArray(val)) {
+    if (!val.length) return "None";
+    const items = val.map((item) => (item && typeof item === "object" ? JSON.stringify(item) : String(item)));
+    const text = items.join(", ");
+    return text.length > 220 ? `${text.slice(0, 217)}…` : text;
+  }
+  if (typeof val === "object") {
+    const entries = Object.entries(val);
+    if (!entries.length) return "None";
+    const lines = entries.map(([k, v]) => {
+      const rendered = (v === null || v === undefined || v === "")
+        ? "None"
+        : (typeof v === "object" ? JSON.stringify(v) : String(v));
+      return `${k}: ${rendered}`;
+    });
+    const text = lines.join("\n");
+    return text.length > 360 ? `${text.slice(0, 357)}…` : text;
+  }
+  return String(val);
+}
+
+function validateHostEndpointForUi(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  if (!value) return "";
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "Endpoint URL must be a valid http:// or https:// URL.";
+  }
+  const scheme = parsed.protocol.toLowerCase();
+  if (scheme !== "http:" && scheme !== "https:") {
+    return "Endpoint URL must use https:// for remote hosts or http:// for loopback.";
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (scheme === "http:" && !isLoopback) {
+    return "Plain http:// is only allowed on loopback (127.0.0.1, ::1, localhost). Switch to https:// with TLS pinning or tunnel over SSH to localhost.";
+  }
+  return "";
+}
+
+function buildTechnicalDetailsText(report, hosts, selectedReadiness) {
+  const lines = [];
+  const overall = computeHonestOverallReadiness(report);
+  lines.push(`PUMA Canvas Qualification Summary`);
+  lines.push(`Doctor schema: ${report?.schema_version || "not_run"}`);
+  lines.push(`Overall readiness: ${overall}`);
+  if (report?.readiness && typeof report.readiness === "object") {
+    for (const p of READINESS_PILLARS) {
+      const entry = report.readiness[p.key] || {};
+      lines.push(`- ${p.label}: ${entry.status || "not_tested"}${entry.summary ? ` — ${entry.summary}` : ""}`);
+    }
+  }
+  if (Array.isArray(report?.checks) && report.checks.length) {
+    const nonPassing = report.checks.filter((c) => {
+      const st = String(c?.status || "").toLowerCase();
+      return st !== "passed" && st !== "not_applicable";
+    });
+    lines.push(`Checks: ${report.checks.length} total, ${nonPassing.length} needing attention`);
+    for (const c of nonPassing.slice(0, 30)) {
+      lines.push(`  [${c.status}] ${c.id} (${c.domain}${c.blocking ? ", blocking" : ""}): ${c.explanation || ""}`);
+    }
+  }
+  if (Array.isArray(hosts) && hosts.length) {
+    lines.push(`Registered hosts (${hosts.length}):`);
+    for (const h of hosts) {
+      lines.push(`- ${h.id || "local"} (${h.platform || "unknown"}): status=${h.status || "unknown"}, qualification=${h.qualification_state || "unqualified"}`);
+    }
+  }
+  if (selectedReadiness && selectedReadiness.host_id) {
+    lines.push(`Last qualified host detail: ${selectedReadiness.host_id} (${selectedReadiness.qualification_state || "unqualified"})`);
+  }
+  return lines.join("\n");
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below for restricted local contexts.
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 function accountStatusPillHtml(status, esc) {
   const val = String(status || "unprepared").toLowerCase();
   const map = {
@@ -818,6 +1066,23 @@ export function createFarmWorkspace({
     appium: null,
     hosts: [],
     hostsMessage: "",
+    hostsMessageTone: "warn",
+    qualifyingHostId: "",
+    hostReadinessById: {},
+    selectedReadinessHostId: "",
+    doctorLoading: false,
+    doctorReport: null,
+    doctorMessage: "",
+    doctorMessageTone: "warn",
+    doctorDomainFilter: "all",
+    doctorStatusFilter: "all",
+    doctorShowAllChecks: false,
+    doctorChecksOpen: false,
+    exportBusy: false,
+    diagnosticsBundle: null,
+    remediationBusyId: "",
+    remediationPreviewById: {},
+    remediationResult: null,
     timezones: FALLBACK_TIMEZONES,
 
     // Request deduplication & freshness guards
@@ -1462,13 +1727,22 @@ export function createFarmWorkspace({
     }
   }
 
-  async function loadHosts() {
+  async function loadHosts({ preserveMessage = false } = {}) {
     try {
       const resp = await api("farm/hosts");
       fState.hosts = Array.isArray(resp) ? resp : (Array.isArray(resp?.hosts) ? resp.hosts : []);
-      fState.hostsMessage = "";
+      if (!fState.selectedReadinessHostId) {
+        const qualifiedOrLocal = fState.hosts.find((h) => h.qualification && Object.keys(h.qualification).length > 0)
+          || fState.hosts.find((h) => h.id === "local");
+        if (qualifiedOrLocal?.id) fState.selectedReadinessHostId = qualifiedOrLocal.id;
+      }
+      if (!preserveMessage) {
+        fState.hostsMessage = "";
+        fState.hostsMessageTone = "warn";
+      }
     } catch (err) {
       fState.hosts = [];
+      fState.hostsMessageTone = err.status === 404 || err.status === 501 ? "warn" : "bad";
       fState.hostsMessage = err.status === 404 || err.status === 501
         ? "Host registry endpoint is not enabled in this build yet."
         : (err.message || "Could not load host nodes.");
@@ -2314,7 +2588,8 @@ export function createFarmWorkspace({
           <h4 class="fm-quick-info-title">Quick info</h4>
           <dl class="fm-quick-info-grid">
             <div class="fm-quick-info-row"><dt>Model</dt><dd>${esc(modelDisplay)}</dd></div>
-            <div class="fm-quick-info-row"><dt>Device ID (ADB)</dt><dd class="puma-mono">${esc(dev.serial || dev.id || "—")}</dd></div>
+            <div class="fm-quick-info-row"><dt>Execution host</dt><dd class="puma-mono">${esc(dev.host_id && dev.host_id !== "local" ? `Remote · ${dev.host_id}` : "local")}</dd></div>
+            <div class="fm-quick-info-row"><dt>${String(dev.platform || "").toLowerCase() === "ios" ? "Device ID (UDID)" : "Device ID (ADB)"}</dt><dd class="puma-mono">${esc(dev.serial || dev.id || "—")}</dd></div>
             <div class="fm-quick-info-row"><dt>Serial number</dt><dd class="puma-mono">${esc(hwSerial || "—")}</dd></div>
             <div class="fm-quick-info-row"><dt>Transport</dt><dd>${esc(transport || "—")}</dd></div>
           </dl>
@@ -3451,6 +3726,241 @@ export function createFarmWorkspace({
       </div>`;
   }
 
+  function renderQualificationPanel(displayHosts) {
+    const report = fState.doctorReport;
+    const hasReport = Boolean(report && Array.isArray(report.checks));
+    const overallStatus = computeHonestOverallReadiness(report);
+    const readiness = report?.readiness && typeof report.readiness === "object" ? report.readiness : {};
+
+    const pillarCardsHtml = READINESS_PILLARS.map((p) => {
+      const entry = readiness[p.key] || null;
+      const st = hasReport ? String(entry?.status || "not_tested") : "not_tested";
+      const blockingList = Array.isArray(entry?.blocking_checks) ? entry.blocking_checks : [];
+      const summaryText = hasReport
+        ? String(entry?.summary || "No detail supplied.")
+        : "Run Doctor to inspect this dimension.";
+      return `
+        <div data-fm-readiness-pillar="${esc(p.key)}" data-fm-readiness-status="${esc(st)}" style="border:1px solid var(--fm-border);border-radius:var(--fm-radius-sm);background:var(--fm-bg-elevated);padding:9px 10px;display:flex;flex-direction:column;gap:5px;min-width:0;">
+          <div class="fm-inline-between" style="gap:6px;">
+            <strong style="font-size:12px;color:var(--fm-text);">${esc(p.label)}</strong>
+            ${readinessPillHtml(st, esc)}
+          </div>
+          <span class="fm-muted" style="font-size:11.5px;line-height:1.35;overflow-wrap:anywhere;">${esc(summaryText)}</span>
+          ${blockingList.length ? `<span class="fm-mono" style="font-size:10.5px;color:var(--fm-text-secondary);overflow-wrap:anywhere;">Blocking: ${esc(blockingList.join(", "))}</span>` : ""}
+        </div>`;
+    }).join("");
+
+    const allChecks = hasReport ? report.checks : [];
+    const nonPassingCount = allChecks.filter((c) => {
+      const st = String(c?.status || "").toLowerCase();
+      return st !== "passed" && st !== "not_applicable";
+    }).length;
+    const filteredChecks = allChecks.filter((c) => {
+      const domain = String(c?.domain || "").toLowerCase();
+      const status = String(c?.status || "").toLowerCase();
+      if (fState.doctorDomainFilter !== "all" && domain !== fState.doctorDomainFilter) return false;
+      if (fState.doctorStatusFilter !== "all") return status === fState.doctorStatusFilter;
+      if (fState.doctorShowAllChecks) return true;
+      return (status !== "passed" && status !== "not_applicable") || (Boolean(c?.blocking) && status !== "passed");
+    });
+
+    const domainOpts = DOCTOR_DOMAINS.map((d) => `<option value="${esc(d.id)}"${fState.doctorDomainFilter === d.id ? " selected" : ""}>${esc(d.label)}</option>`).join("");
+    const statusOpts = DOCTOR_STATUSES.map((s) => `<option value="${esc(s.id)}"${fState.doctorStatusFilter === s.id ? " selected" : ""}>${esc(s.label)}</option>`).join("");
+
+    const checkRowsHtml = filteredChecks.map((c) => {
+      const st = String(c?.status || "unknown").toLowerCase();
+      const rid = String(c?.remediation_id || "").trim();
+      const eligible = c?.automation_eligible === true && Boolean(rid);
+      const actionHtml = eligible
+        ? `<div class="fm-inline-row" style="gap:4px;flex-wrap:wrap;">
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-remediate-preview="${esc(rid)}" data-fm-remediate-check="${esc(c.id)}"${fState.remediationBusyId ? " disabled" : ""}>Preview remediation</button>
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-remediate-confirm="${esc(rid)}" data-fm-remediate-check="${esc(c.id)}"${fState.remediationBusyId ? " disabled" : ""}>Apply (authorised)</button>
+          </div>`
+        : `<span class="fm-muted" style="font-size:11px;">${st === "passed" || st === "not_applicable" ? "None" : "Manual"}</span>`;
+      return `
+        <tr data-fm-doctor-check-row="${esc(c.id)}">
+          <td style="vertical-align:top;min-width:130px;">
+            <div style="display:flex;flex-direction:column;gap:3px;align-items:flex-start;">
+              <span class="fm-mono">${esc(c.id || "Unknown")}</span>
+              ${c.blocking ? `<span class="fm-pill is-warn">Blocking</span>` : `<span class="fm-muted" style="font-size:10.5px;">Optional</span>`}
+            </div>
+          </td>
+          <td style="vertical-align:top;">${esc(c.domain === "ios" ? "iOS" : (c.domain ? c.domain.charAt(0).toUpperCase() + c.domain.slice(1) : "Unknown"))}</td>
+          <td style="vertical-align:top;">${readinessPillHtml(st, esc, `data-fm-check-status="${esc(st)}"`)}</td>
+          <td style="vertical-align:top;max-width:240px;overflow-wrap:anywhere;">
+            <div style="font-size:11.5px;"><strong>Observed:</strong> <span class="fm-mono" style="white-space:pre-line;display:inline-block;vertical-align:top;">${esc(formatObservedValue(c.observed))}</span></div>
+            <div class="fm-muted" style="font-size:11px;margin-top:2px;"><strong>Expected:</strong> ${esc(c.expected || "Not specified")}</div>
+          </td>
+          <td style="vertical-align:top;max-width:280px;overflow-wrap:anywhere;">
+            <div style="font-size:11.5px;">${esc(c.explanation || "None")}</div>
+            ${c.remediation ? `<div class="fm-muted" style="font-size:11px;margin-top:2px;">${esc(c.remediation)}</div>` : ""}
+          </td>
+          <td style="vertical-align:top;min-width:140px;">${actionHtml}</td>
+        </tr>`;
+    }).join("");
+
+    const rem = fState.remediationResult;
+    const remTone = rem
+      ? (rem.status === "failed" || rem.status === "error"
+        ? "is-bad"
+        : (rem.status === "applied" || rem.status === "checked" || rem.status === "no_op")
+          ? "is-good"
+          : "is-accent")
+      : "";
+    const remBannerHtml = rem ? `
+      <div class="fm-banner fm-banner-inline ${remTone}" data-fm-remediation-result role="status" style="align-items:flex-start;">
+        <div style="display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere;">
+          <strong>${esc(rem.dry_run ? "Remediation preview" : "Remediation result")}: <span class="fm-mono">${esc(rem.remediation_id || "")}</span> (${esc(rem.status || "unknown")})</strong>
+          <span>${esc(rem.message || rem.summary || "Completed.")}</span>
+          ${rem.rollback_hint ? `<span class="fm-muted" style="font-size:11px;">Rollback: ${esc(rem.rollback_hint)}</span>` : ""}
+        </div>
+        <button type="button" class="fm-btn fm-btn-xs" data-fm-dismiss-remediation>Dismiss</button>
+      </div>` : "";
+
+    const diag = fState.diagnosticsBundle;
+    const diagSha = diag ? String(diag.bundle_sha256 || diag.sanitised_sha256 || "") : "";
+    const diagPayload = diag ? (diag.bundle || diag) : null;
+    const diagRedactions = diagPayload?.redaction_counts && typeof diagPayload.redaction_counts === "object"
+      ? Object.entries(diagPayload.redaction_counts).map(([k, v]) => `${k}: ${v}`).join(", ")
+      : "";
+    const diagJsonText = diagPayload ? JSON.stringify(diagPayload, null, 2) : "";
+    const diagHtml = diag ? `
+      <div class="fm-banner fm-banner-inline is-accent" data-fm-diagnostics-bundle role="status" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="fm-inline-between" style="flex-wrap:wrap;gap:6px;">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere;">
+            <strong>Sanitised diagnostics bundle ready</strong>
+            <span class="fm-mono" style="font-size:11px;">SHA-256: ${esc(diagSha || "Unavailable")}</span>
+            ${diagRedactions ? `<span class="fm-muted" style="font-size:11px;">Redacted fields: ${esc(diagRedactions)}</span>` : `<span class="fm-muted" style="font-size:11px;">No sensitive fields required redaction.</span>`}
+          </div>
+          <div class="fm-inline-row" style="gap:4px;flex-wrap:wrap;">
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-download-bundle>Download JSON</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-copy-bundle-sha>Copy SHA-256</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-copy-bundle-json>Copy JSON</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-dismiss-bundle>Dismiss</button>
+          </div>
+        </div>
+        <details class="fm-details">
+          <summary>Preview sanitised JSON</summary>
+          <pre class="fm-mono" style="margin:6px 0 0;max-height:220px;overflow:auto;padding:8px;background:var(--fm-bg-surface);border:1px solid var(--fm-border);border-radius:var(--fm-radius-sm);font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;">${esc(diagJsonText.slice(0, 12000))}${diagJsonText.length > 12000 ? "\n…(truncated in preview; use Download JSON for the full file)" : ""}</pre>
+        </details>
+      </div>` : "";
+
+    const selHostId = fState.selectedReadinessHostId;
+    const selHostObj = displayHosts.find((h) => h.id === selHostId);
+    const cachedHostReadiness = selHostId ? fState.hostReadinessById[selHostId] : null;
+    const fallbackQualReadiness = selHostObj?.qualification?.readiness && typeof selHostObj.qualification.readiness === "object"
+      ? { host_id: selHostObj.id, qualification_state: selHostObj.qualification_state, pillars: selHostObj.qualification.readiness, constraints: selHostObj.qualification.constraints || [], tls_pinned: Boolean(selHostObj.tls_fingerprint_sha256), last_heartbeat_at: selHostObj.last_heartbeat_at || "" }
+      : null;
+    const hostDetail = cachedHostReadiness || fallbackQualReadiness;
+    const hostDetailPillars = hostDetail?.pillars || hostDetail?.readiness || null;
+    const hostDetailHtml = hostDetail && hostDetailPillars ? `
+      <details class="fm-details fm-details-boxed" data-fm-host-readiness-details>
+        <summary>Last host qualification: ${esc(selHostObj?.name || hostDetail.host_id)} (${esc(hostDetail.qualification_state || "unqualified")})</summary>
+        <div class="fm-details-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;">
+            ${HOST_READINESS_PILLARS.map((p) => {
+              const entry = hostDetailPillars[p.key] || {};
+              return `
+                <div style="border:1px solid var(--fm-border);border-radius:var(--fm-radius-sm);background:var(--fm-bg-surface);padding:7px 9px;display:flex;flex-direction:column;gap:4px;min-width:0;">
+                  <div class="fm-inline-between" style="gap:4px;">
+                    <strong style="font-size:11.5px;">${esc(p.label)}</strong>
+                    ${readinessPillHtml(entry.status || "not_tested", esc)}
+                  </div>
+                  <span class="fm-muted" style="font-size:11px;overflow-wrap:anywhere;">${esc(entry.summary || "Not tested yet.")}</span>
+                </div>`;
+            }).join("")}
+          </div>
+          <div class="fm-inline-row" style="gap:8px;flex-wrap:wrap;font-size:11px;">
+            <span class="fm-muted">Last heartbeat: <span class="fm-mono">${esc(hostDetail.last_heartbeat_at || "None")}</span></span>
+            <span class="fm-pill ${hostDetail.tls_pinned ? "is-good" : "is-muted"}">${hostDetail.tls_pinned ? "TLS pinned" : "No TLS pin"}</span>
+          </div>
+          ${Array.isArray(hostDetail.constraints) && hostDetail.constraints.length ? `<ul class="fm-readiness-list fm-muted">${hostDetail.constraints.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+        </div>
+      </details>` : "";
+
+    const onboardingRowsHtml = ONBOARDING_STEPS.map((s) => `
+      <li style="display:flex;flex-direction:column;gap:2px;padding:4px 0;">
+        <div class="fm-inline-row" style="gap:6px;flex-wrap:wrap;">
+          <strong>${esc(s.num)}. ${esc(s.title)}</strong>
+          <span class="fm-pill ${s.required ? "is-accent" : "is-muted"}">${s.required ? "Mandatory" : "Optional"}</span>
+        </div>
+        <span class="fm-muted" style="font-size:11.5px;">${esc(s.detail)}</span>
+      </li>`).join("");
+
+    return `
+      <section class="fm-card" data-fm-qualification-panel aria-labelledby="fm-qual-panel-title">
+        <div class="fm-card-head" style="gap:8px;">
+          <div class="fm-inline-row" style="gap:8px;flex-wrap:wrap;">
+            <h3 id="fm-qual-panel-title">Qualification &amp; onboarding</h3>
+            ${readinessPillHtml(overallStatus, esc, 'data-fm-overall-readiness-pill=""')}
+          </div>
+          <div class="fm-inline-row" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-run-doctor${fState.doctorLoading ? " disabled" : ""}>${fState.doctorLoading ? "Running Doctor…" : "Run Doctor"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-export-diagnostics${fState.exportBusy ? " disabled" : ""}>${fState.exportBusy ? "Exporting…" : "Export sanitised diagnostics"}</button>
+            <button type="button" class="fm-btn fm-btn-xs" data-fm-copy-tech-details>Copy technical details</button>
+          </div>
+        </div>
+        <p class="fm-muted">Five independent readiness indicators for this workstation. Overall status never reads passed while any blocking check is failed, blocked, unknown, or not tested.</p>
+        ${fState.doctorMessage ? `<div class="fm-banner fm-banner-inline ${bannerToneClass(fState.doctorMessageTone)}" role="status" data-fm-doctor-message>${esc(fState.doctorMessage)}</div>` : ""}
+        <div data-fm-readiness-grid style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;">
+          ${pillarCardsHtml}
+        </div>
+        ${remBannerHtml}
+        ${diagHtml}
+        ${hostDetailHtml}
+        <details class="fm-details fm-details-boxed" data-fm-doctor-checks-section${fState.doctorChecksOpen ? " open" : ""}>
+          <summary>${hasReport ? `Doctor checks (${nonPassingCount} needing attention of ${allChecks.length} total)` : "Doctor checks (select Run Doctor to inspect all 43 checks)"}</summary>
+          <div class="fm-details-body">
+            ${hasReport ? `
+              <div class="fm-inline-between" style="flex-wrap:wrap;gap:8px;">
+                <div class="fm-inline-row" style="flex-wrap:wrap;gap:8px;">
+                  <label class="fm-inline-row" style="gap:4px;font-size:11.5px;">Domain
+                    <select class="fm-select" style="height:26px;font-size:11.5px;padding:0 6px;" data-fm-doctor-domain aria-label="Filter Doctor checks by domain">${domainOpts}</select>
+                  </label>
+                  <label class="fm-inline-row" style="gap:4px;font-size:11.5px;">Status
+                    <select class="fm-select" style="height:26px;font-size:11.5px;padding:0 6px;" data-fm-doctor-status aria-label="Filter Doctor checks by status">${statusOpts}</select>
+                  </label>
+                  <label class="fm-toggle-label" style="font-size:11.5px;">
+                    <input type="checkbox" data-fm-doctor-show-all${fState.doctorShowAllChecks ? " checked" : ""}>
+                    Show all ${esc(allChecks.length)} checks
+                  </label>
+                </div>
+                <span class="fm-muted" style="font-size:11px;">Showing ${esc(filteredChecks.length)} of ${esc(allChecks.length)} checks</span>
+              </div>
+              ${filteredChecks.length ? `
+                <div class="fm-table-scroll">
+                  <table class="fm-table">
+                    <thead><tr><th>Check</th><th>Domain</th><th>Status</th><th>Observed / Expected</th><th>Guidance</th><th>Action</th></tr></thead>
+                    <tbody>${checkRowsHtml}</tbody>
+                  </table>
+                </div>` : `<p class="fm-muted">No checks match the current filters. Turn on Show all ${esc(allChecks.length)} checks to inspect passing and not-applicable items.</p>`}
+            ` : `<p class="fm-muted">No Doctor report loaded yet. Select <strong>Run Doctor</strong> to execute read-only checks without contacting connected phones.</p>`}
+          </div>
+        </details>
+        <details class="fm-details fm-details-boxed" data-fm-onboarding-steps>
+          <summary>Guided onboarding steps (9 steps: mandatory and optional)</summary>
+          <div class="fm-details-body">
+            <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;list-style:none;">
+              ${onboardingRowsHtml}
+            </ol>
+          </div>
+        </details>
+        <details class="fm-details fm-details-boxed" data-fm-apple-signing-guide>
+          <summary>Apple signing and WebDriverAgent guide (optional, physical iOS only)</summary>
+          <div class="fm-details-body">
+            <p class="fm-muted">Canvas does not modify Xcode, keychains, or Apple accounts. Complete these manual steps on the macOS execution host before qualifying physical iOS devices:</p>
+            <ol class="fm-readiness-list" style="font-size:12px;">
+              <li>Install Xcode on macOS, confirm selection with <span class="fm-mono">xcode-select -p</span>, and run <span class="fm-mono">xcodebuild -runFirstLaunch</span> if prompted.</li>
+              <li>Inspect available signing identities with <span class="fm-mono">security find-identity -v -p codesigning</span>, then set your Apple Team ID and a unique WebDriverAgent bundle identifier in Xcode.</li>
+              <li>Connect the iPhone by USB, turn on <strong>Developer Mode</strong> (<span class="fm-mono">Settings &gt; Privacy &amp; Security &gt; Developer Mode</span>), and trust both the macOS host and developer certificate on the handset.</li>
+              <li>Note the <strong>7-day free-account expiry</strong>: signing profiles created with a free personal Apple ID expire after seven days and must be re-signed in Xcode. Paid Apple Developer Program membership avoids weekly expiry.</li>
+              <li>Build WebDriverAgent for the target device and verify loopback health on port <span class="fm-mono">8100</span> before running <span class="fm-mono">puma_canvas.ios_smoke</span>.</li>
+            </ol>
+          </div>
+        </details>
+      </section>`;
+  }
+
   function renderLiveHostsSubTab() {
     const hosts = Array.isArray(fState.hosts) ? fState.hosts : [];
     const hasLocal = hosts.some((h) => h.id === "local" || String(h.role || h.kind || "").toLowerCase() === "local" || h.is_local);
@@ -3459,24 +3969,32 @@ export function createFarmWorkspace({
       platform: "windows",
       endpoint_url: "http://127.0.0.1",
       status: fState.appium?.any_reachable ? "online" : "offline",
+      qualification_state: "unqualified",
       capabilities: ["android_adb", "appium", "avd"],
     };
     const displayRows = hasLocal ? hosts : [localRow, ...hosts];
 
     const trs = displayRows.map((h) => {
-      const capsText = Array.isArray(h.capabilities) ? h.capabilities.join(", ") : (h.capabilities || h.role || "—");
+      const capsText = Array.isArray(h.capabilities) ? h.capabilities.join(", ") : (h.capabilities || h.role || "None");
+      const hostId = String(h.id || "local");
+      const isQualifying = Boolean(h.id) && (fState.qualifyingHostId === hostId || String(h.qualification_state || "").toLowerCase() === "qualifying");
+      const rawQState = isQualifying ? "qualifying" : (h.qualification_state || (String(h.status || "").toLowerCase() === "offline" ? "offline" : "unqualified"));
+      const probeBtn = `<button type="button" class="fm-btn fm-btn-xs" data-fm-probe-host="${esc(hostId)}"${h.id ? "" : " disabled"}>Probe</button>`;
+      const qualifyBtn = `<button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-qualify-host="${esc(hostId)}"${h.id && !isQualifying ? "" : " disabled"}>${isQualifying ? "Qualifying…" : "Qualify"}</button>`;
       return `
-      <tr>
+      <tr data-fm-host-row="${esc(hostId)}">
         <td>
           <div class="fm-dev-primary">
             <span class="fm-dev-name">${esc(h.name || h.hostname || h.id || "Host")}</span>
             ${h.notes ? `<span class="fm-muted" style="font-size:11px;">${esc(h.notes)}</span>` : ""}
           </div>
         </td>
-        <td>${esc(h.platform || h.os || "—")}</td>
-        <td class="fm-mono">${esc(h.endpoint_url || h.endpoint || h.address || h.host || "—")}</td>
+        <td>${esc(h.platform || h.os || "Unknown")}</td>
+        <td class="fm-mono" style="overflow-wrap:anywhere;">${esc(h.endpoint_url || h.endpoint || h.address || h.host || "Local")}</td>
         <td>${availabilityPillHtml(h.status || (h.id === "local" ? "online" : "offline"), esc)}</td>
-        <td>${esc(capsText || "—")}</td>
+        <td>${hostQualificationPillHtml(rawQState, esc)}</td>
+        <td style="max-width:200px;overflow-wrap:anywhere;">${esc(capsText || "None")}</td>
+        <td><div class="fm-inline-row" style="gap:4px;flex-wrap:nowrap;">${probeBtn}${qualifyBtn}</div></td>
       </tr>`;
     }).join("");
 
@@ -3486,15 +4004,16 @@ export function createFarmWorkspace({
           <h3>Hosts &amp; nodes</h3>
           <button type="button" class="fm-btn fm-btn-xs fm-btn-primary" data-fm-open-modal="add-host">+ Add host node…</button>
         </div>
-        <p class="fm-muted">Tracks this workstation alongside planned remote hosts (for example a Mac mini for iOS testing).</p>
-        ${fState.hostsMessage ? `<div class="fm-banner fm-banner-inline is-warn">${esc(fState.hostsMessage)}</div>` : ""}
+        <p class="fm-muted">Tracks this workstation alongside remote execution nodes (for example, a Mac mini for iOS testing).</p>
+        ${fState.hostsMessage ? `<div class="fm-banner fm-banner-inline ${bannerToneClass(fState.hostsMessageTone)}" data-fm-hosts-message role="status">${esc(fState.hostsMessage)}</div>` : ""}
         <div class="fm-table-scroll">
           <table class="fm-table">
-            <thead><tr><th>Host</th><th>Platform</th><th>Address</th><th>Status</th><th>Capabilities</th></tr></thead>
+            <thead><tr><th>Host</th><th>Platform</th><th>Address</th><th>Status</th><th>Qualification</th><th>Capabilities</th><th>Check</th></tr></thead>
             <tbody>${trs}</tbody>
           </table>
         </div>
-      </div>`;
+      </div>
+      ${renderQualificationPanel(displayRows)}`;
   }
 
   function renderLiveCanvasMiniView() {
@@ -3948,7 +4467,7 @@ export function createFarmWorkspace({
               <div class="fm-form-grid">
                 <label class="fm-field">Host name<input name="name" class="fm-input" required placeholder="Lab Mac mini (iOS)"></label>
                 <label class="fm-field">Platform<input name="platform" class="fm-input" required placeholder="macos"></label>
-                <label class="fm-field">Endpoint URL<input name="endpoint_url" class="fm-input fm-mono" placeholder="https://mac-node.local:8443"></label>
+                <label class="fm-field">Endpoint URL<input name="endpoint_url" class="fm-input fm-mono" placeholder="https://mac-node.local:8443"><span class="fm-muted" style="font-size:10.5px;">Use https:// for remote hosts. Plain http:// is restricted to loopback (127.0.0.1, ::1, localhost).</span></label>
                 <label class="fm-field">Status
                   <select name="status" class="fm-select">
                     <option value="planned">Planned</option>
@@ -3965,6 +4484,36 @@ export function createFarmWorkspace({
               <button type="submit" class="fm-btn fm-btn-primary">Save host node</button>
             </div>
           </form>
+        </div>`;
+    }
+
+    if (m.type === "confirm-remediation" && m.remediationId) {
+      const preview = fState.remediationPreviewById[m.remediationId] || null;
+      const busy = Boolean(fState.remediationBusyId);
+      return `
+        <div class="fm-modal-backdrop" data-fm-close-modal-backdrop>
+          <div class="fm-modal" role="dialog" aria-modal="true" aria-label="Confirm authorised remediation" data-fm-remediation-modal>
+            <div class="fm-modal-head">
+              <h2>Confirm authorised remediation</h2>
+              <button type="button" class="fm-btn fm-btn-xs" data-fm-close-modal${busy ? " disabled" : ""}>Cancel</button>
+            </div>
+            <div class="fm-modal-body" style="display:flex;flex-direction:column;gap:8px;">
+              <p class="fm-muted">You are about to authorise a scoped Doctor remediation action. The attempt and outcome are logged to <span class="fm-mono">doctor_remediation.jsonl</span>.</p>
+              <div class="fm-kv-row"><span class="fm-muted">Remediation ID</span><strong class="fm-mono">${esc(m.remediationId)}</strong></div>
+              ${m.checkId ? `<div class="fm-kv-row"><span class="fm-muted">Triggered by check</span><span class="fm-mono">${esc(m.checkId)}</span></div>` : ""}
+              ${preview ? `
+                <div class="fm-banner fm-banner-inline is-accent" style="flex-direction:column;align-items:flex-start;gap:3px;">
+                  <strong>Dry-run preview (${esc(preview.status || "dry_run")})</strong>
+                  <span>${esc(preview.message || preview.summary || "No changes reported.")}</span>
+                  ${preview.rollback_hint ? `<span class="fm-muted" style="font-size:11px;">Rollback: ${esc(preview.rollback_hint)}</span>` : ""}
+                </div>` : `<p class="fm-muted" style="font-size:11.5px;">Select <strong>Preview only (dry run)</strong> first to inspect planned changes and obtain a scoped approval token before applying.</p>`}
+            </div>
+            <div class="fm-modal-foot">
+              <button type="button" class="fm-btn" data-fm-close-modal${busy ? " disabled" : ""}>Cancel</button>
+              <button type="button" class="fm-btn" data-fm-remediate-preview="${esc(m.remediationId)}" data-fm-remediate-check="${esc(m.checkId || "")}"${busy ? " disabled" : ""}>${busy ? "Working…" : "Preview only (dry run)"}</button>
+              <button type="button" class="fm-btn fm-btn-primary" data-fm-remediate-apply="${esc(m.remediationId)}" data-fm-remediate-check="${esc(m.checkId || "")}"${busy ? " disabled" : ""}>${busy ? "Applying…" : "Authorise and apply"}</button>
+            </div>
+          </div>
         </div>`;
     }
 
@@ -4340,7 +4889,32 @@ export function createFarmWorkspace({
       }
     });
 
+    mount.addEventListener("toggle", (e) => {
+      const target = e.target;
+      if (target && target.matches?.("[data-fm-doctor-checks-section]")) {
+        fState.doctorChecksOpen = Boolean(target.open);
+      }
+    }, true);
+
     mount.addEventListener("change", async (e) => {
+      if (e.target.dataset?.fmDoctorDomain !== undefined) {
+        fState.doctorDomainFilter = String(e.target.value || "all");
+        fState.doctorChecksOpen = true;
+        render();
+        return;
+      }
+      if (e.target.dataset?.fmDoctorStatus !== undefined) {
+        fState.doctorStatusFilter = String(e.target.value || "all");
+        fState.doctorChecksOpen = true;
+        render();
+        return;
+      }
+      if (e.target.dataset?.fmDoctorShowAll !== undefined) {
+        fState.doctorShowAllChecks = Boolean(e.target.checked);
+        fState.doctorChecksOpen = true;
+        render();
+        return;
+      }
       if (e.target.id === "fm-select-all") {
         const rows = filteredDevices();
         if (e.target.checked) {
@@ -4666,6 +5240,12 @@ export function createFarmWorkspace({
 
       if (form.id === "fm-modal-host-form") {
         const fd = new FormData(form);
+        const endpointUrl = String(fd.get("endpoint_url") || "").trim();
+        const endpointError = validateHostEndpointForUi(endpointUrl);
+        if (endpointError) {
+          toast?.(endpointError, true);
+          return;
+        }
         const capsRaw = String(fd.get("capabilities") || "").trim();
         const capabilities = capsRaw
           ? capsRaw.split(",").map((c) => c.trim()).filter(Boolean)
@@ -4674,7 +5254,7 @@ export function createFarmWorkspace({
           await api("farm/hosts", {
             name: String(fd.get("name") || "").trim(),
             platform: String(fd.get("platform") || "").trim(),
-            endpoint_url: String(fd.get("endpoint_url") || "").trim(),
+            endpoint_url: endpointUrl,
             status: String(fd.get("status") || "planned"),
             capabilities,
             notes: String(fd.get("notes") || "").trim(),
@@ -4924,6 +5504,242 @@ export function createFarmWorkspace({
           } finally {
             fState.opStateBusy = false;
             render();
+          }
+          return;
+        }
+        if (btn.dataset.fmProbeHost !== undefined) {
+          const hid = btn.dataset.fmProbeHost;
+          if (hid) {
+            fState.hostsMessage = `Probing host '${hid}'…`;
+            fState.hostsMessageTone = "accent";
+            render();
+            try {
+              const res = await api(`farm/hosts/${encodeURIComponent(hid)}/probe`, {});
+              const missing = Array.isArray(res?.capabilities?.missing_prerequisites) ? res.capabilities.missing_prerequisites : [];
+              if (res?.reachable) {
+                const pidNote = res?.health?.pid ? ` (PID ${res.health.pid})` : "";
+                const missNote = missing.length ? ` Missing: ${missing.join(", ")}.` : "";
+                fState.hostsMessage = `Host '${hid}' online${pidNote}.${missNote}`;
+                fState.hostsMessageTone = missing.length ? "warn" : "good";
+              } else {
+                fState.hostsMessage = `Host '${hid}' offline: ${res?.error || "unreachable"}.`;
+                fState.hostsMessageTone = "warn";
+              }
+            } catch (err) {
+              fState.hostsMessage = `Probe failed for '${hid}': ${err?.message || err}`;
+              fState.hostsMessageTone = "bad";
+            }
+            await loadHosts({ preserveMessage: true });
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmQualifyHost !== undefined) {
+          const hid = btn.dataset.fmQualifyHost;
+          if (hid && !fState.qualifyingHostId) {
+            fState.qualifyingHostId = hid;
+            fState.selectedReadinessHostId = hid;
+            fState.hostsMessage = `Qualifying host '${hid}'…`;
+            fState.hostsMessageTone = "accent";
+            render();
+            try {
+              const res = await api(`farm/hosts/${encodeURIComponent(hid)}/qualify`, {});
+              const qState = String(res?.qualification_state || res?.host?.qualification_state || res?.qualification?.qualification_state || "unqualified").toLowerCase();
+              if (res?.readiness) fState.hostReadinessById[hid] = res.readiness;
+              const constraints = Array.isArray(res?.qualification?.constraints) ? res.qualification.constraints : [];
+              const errNote = res?.error ? ` ${res.error}` : "";
+              const conNote = !errNote && constraints.length ? ` ${constraints[0]}` : "";
+              const fullyQualified = qState === "qualified" && res?.readiness?.overall_qualified !== false;
+              fState.hostsMessage = `Host '${hid}' qualification: ${qState}.${errNote}${conNote}`;
+              fState.hostsMessageTone = fullyQualified ? "good" : (qState === "blocked" ? "bad" : "warn");
+            } catch (err) {
+              fState.hostsMessage = `Qualification failed for '${hid}': ${err?.message || err}`;
+              fState.hostsMessageTone = "bad";
+            } finally {
+              fState.qualifyingHostId = "";
+            }
+            await loadHosts({ preserveMessage: true });
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmRunDoctor !== undefined) {
+          if (fState.doctorLoading) return;
+          fState.doctorLoading = true;
+          fState.doctorMessage = "Running read-only Doctor checks…";
+          fState.doctorMessageTone = "accent";
+          render();
+          try {
+            const report = await api("doctor/full");
+            fState.doctorReport = report;
+            fState.doctorChecksOpen = true;
+            const overall = computeHonestOverallReadiness(report);
+            const total = Array.isArray(report?.checks) ? report.checks.length : 0;
+            const blockingNonPass = Array.isArray(report?.checks)
+              ? report.checks.filter((c) => c?.blocking && NON_PASSING_BLOCKING_STATUSES.has(String(c.status || "").toLowerCase())).length
+              : 0;
+            fState.doctorMessage = `Doctor completed (${total} checks): overall ${overall.replaceAll("_", " ")}${blockingNonPass ? `, ${blockingNonPass} blocking check${blockingNonPass === 1 ? "" : "s"} not passed` : ""}.`;
+            fState.doctorMessageTone = overall === "passed" ? "good" : ((overall === "failed" || overall === "blocked") ? "bad" : "warn");
+          } catch (err) {
+            fState.doctorMessage = err?.status === 404 || err?.status === 501
+              ? "Doctor endpoint (/api/doctor/full) is not enabled in this build yet."
+              : `Doctor failed: ${err?.message || err}`;
+            fState.doctorMessageTone = err?.status === 404 || err?.status === 501 ? "warn" : "bad";
+          } finally {
+            fState.doctorLoading = false;
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmExportDiagnostics !== undefined) {
+          if (fState.exportBusy) return;
+          fState.exportBusy = true;
+          render();
+          try {
+            const resp = await api("doctor/export", {});
+            fState.diagnosticsBundle = resp;
+            const sha = String(resp?.bundle_sha256 || resp?.sanitised_sha256 || "");
+            if (sha) {
+              const copied = await copyTextToClipboard(sha);
+              toast?.(copied ? "Sanitised diagnostics exported and SHA-256 copied." : "Sanitised diagnostics bundle ready.");
+            } else {
+              toast?.("Sanitised diagnostics bundle ready.");
+            }
+          } catch (err) {
+            toast?.(err?.message || "Could not export sanitised diagnostics.", true);
+            fState.doctorMessage = `Diagnostics export failed: ${err?.message || err}`;
+            fState.doctorMessageTone = "bad";
+          } finally {
+            fState.exportBusy = false;
+            render();
+          }
+          return;
+        }
+        if (btn.dataset.fmDownloadBundle !== undefined) {
+          const diag = fState.diagnosticsBundle;
+          if (!diag) return;
+          const payload = diag.bundle || diag;
+          const text = JSON.stringify(payload, null, 2);
+          const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "puma-doctor-sanitised.json";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30_000);
+          toast?.("Downloaded sanitised diagnostics JSON.");
+          return;
+        }
+        if (btn.dataset.fmCopyBundleSha !== undefined) {
+          const sha = String(fState.diagnosticsBundle?.bundle_sha256 || fState.diagnosticsBundle?.sanitised_sha256 || "");
+          if (sha) {
+            const ok = await copyTextToClipboard(sha);
+            toast?.(ok ? "Diagnostics SHA-256 copied." : "Could not copy SHA-256.", !ok);
+          }
+          return;
+        }
+        if (btn.dataset.fmCopyBundleJson !== undefined) {
+          const payload = fState.diagnosticsBundle?.bundle || fState.diagnosticsBundle;
+          if (payload) {
+            const ok = await copyTextToClipboard(JSON.stringify(payload, null, 2));
+            toast?.(ok ? "Sanitised diagnostics JSON copied." : "Could not copy diagnostics JSON.", !ok);
+          }
+          return;
+        }
+        if (btn.dataset.fmDismissBundle !== undefined) {
+          fState.diagnosticsBundle = null;
+          render();
+          return;
+        }
+        if (btn.dataset.fmDismissRemediation !== undefined) {
+          fState.remediationResult = null;
+          render();
+          return;
+        }
+        if (btn.dataset.fmCopyTechDetails !== undefined) {
+          const selReadiness = fState.selectedReadinessHostId ? fState.hostReadinessById[fState.selectedReadinessHostId] : null;
+          const text = buildTechnicalDetailsText(fState.doctorReport, fState.hosts, selReadiness);
+          const ok = await copyTextToClipboard(text);
+          toast?.(ok ? "Technical qualification details copied." : "Could not copy technical details.", !ok);
+          return;
+        }
+        if (btn.dataset.fmRemediatePreview !== undefined) {
+          const rid = btn.dataset.fmRemediatePreview;
+          if (rid && !fState.remediationBusyId) {
+            fState.remediationBusyId = rid;
+            render();
+            try {
+              const res = await api("doctor/remediate", { remediation_id: rid, authorize: false, dry_run: true });
+              fState.remediationPreviewById[rid] = res;
+              fState.remediationResult = res;
+              toast?.(`Preview ready for '${rid}'.`);
+            } catch (err) {
+              fState.remediationResult = { remediation_id: rid, status: "failed", dry_run: true, message: err?.message || String(err) };
+              toast?.(err?.message || "Could not preview remediation.", true);
+            } finally {
+              fState.remediationBusyId = "";
+              render();
+            }
+          }
+          return;
+        }
+        if (btn.dataset.fmRemediateConfirm !== undefined) {
+          const rid = btn.dataset.fmRemediateConfirm;
+          const checkId = btn.dataset.fmRemediateCheck || "";
+          if (rid) {
+            const safeRid = CSS.escape ? CSS.escape(rid) : rid;
+            captureModalFocus(`[data-fm-remediate-confirm="${safeRid}"]`);
+            fState.modal = { type: "confirm-remediation", remediationId: rid, checkId };
+            render();
+            focusActiveModal();
+          }
+          return;
+        }
+        if (btn.dataset.fmRemediateApply !== undefined) {
+          const rid = btn.dataset.fmRemediateApply;
+          if (rid && !fState.remediationBusyId) {
+            const isGuidance = rid.startsWith("guidance_");
+            const approvalToken = String(fState.remediationPreviewById[rid]?.approval?.approval_token || "");
+            if (!isGuidance && !approvalToken) {
+              fState.remediationResult = {
+                remediation_id: rid,
+                status: "preview_required",
+                dry_run: true,
+                message: "Run Preview only (dry run) first to obtain a scoped approval token bound to the current host state.",
+              };
+              toast?.("Run Preview only (dry run) first to obtain an approval token.", true);
+              render();
+              return;
+            }
+            fState.remediationBusyId = rid;
+            render();
+            try {
+              const res = await api("doctor/remediate", {
+                remediation_id: rid,
+                authorize: true,
+                dry_run: false,
+                approval_token: approvalToken,
+              });
+              delete fState.remediationPreviewById[rid];
+              fState.remediationResult = res;
+              fState.modal = null;
+              toast?.(`Remediation '${rid}' finished: ${res?.status || "completed"}.`);
+              try {
+                const updatedReport = await api("doctor/full");
+                fState.doctorReport = updatedReport;
+              } catch {
+                // Leave prior report intact if refresh fails; banner shows remediation outcome.
+              }
+            } catch (err) {
+              delete fState.remediationPreviewById[rid];
+              fState.remediationResult = { remediation_id: rid, status: "failed", dry_run: false, message: err?.message || String(err) };
+              fState.modal = null;
+              toast?.(err?.message || "Remediation failed.", true);
+            } finally {
+              fState.remediationBusyId = "";
+              render();
+            }
           }
           return;
         }

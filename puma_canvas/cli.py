@@ -147,6 +147,30 @@ def main():
     doctor = subs.add_parser("doctor")
     doctor.add_argument("--research-root", type=Path)
     doctor.add_argument("--recorded-locale", help="Classify an existing language record; do not query a phone")
+    doctor.add_argument("--full", action="store_true", help="Run full canvas.doctor/2 diagnostics across all five domains")
+    doctor.add_argument("--json", action="store_true", help="Print JSON output (default)")
+    doctor.add_argument("--data-dir", type=Path, help="Inspect Journal and output paths inside this data directory")
+    doctor.add_argument("--platform", choices=("all", "android", "ios"), default="all")
+    doctor.add_argument("--export", type=Path, help="Write a sanitised diagnostic bundle JSON file")
+    doctor.add_argument("--remediate", help="Apply or preview a scoped remediation action ID")
+    doctor.add_argument("--authorize", action="store_true", help="Explicitly authorise a remediation action")
+    doctor.add_argument("--dry-run", action="store_true", help="Preview remediation without making changes")
+    rt_cmd = subs.add_parser("runtime", help="Inspect, verify, or generate SBOM for the managed runtime")
+    rt_cmd.add_argument("action", choices=("status", "probe", "verify-bundle", "sbom"))
+    rt_cmd.add_argument("--bundle", type=Path, help="Offline bundle directory for verify-bundle")
+    rt_cmd.add_argument("--lock-file", type=Path, help="Optional lock file for status or sbom")
+    rt_cmd.add_argument("--output", type=Path, help="Optional output file for generated SBOM JSON")
+    smoke_cmd = subs.add_parser("ios-smoke", help="Run the native NFI PUMA Safari smoke harness or emit an honest pending packet")
+    smoke_cmd.add_argument("--udid", required=True, help="Target iOS device or simulator UDID")
+    smoke_cmd.add_argument("--url", default="https://example.test/", help="Benign URL to open in a new Safari tab")
+    smoke_cmd.add_argument("--output", type=Path, required=True, help="Output directory for smoke_result.json and logs")
+    smoke_cmd.add_argument("--appium-url", default="http://127.0.0.1:4723", help="Appium server URL")
+    smoke_cmd.add_argument("--xcode-org-id", default="", help="Optional Apple Development Team ID")
+    smoke_cmd.add_argument("--xcode-signing-id", default="", help="Optional signing identity label")
+    smoke_cmd.add_argument("--updated-wda-bundle-id", default="", help="Optional custom WebDriverAgent bundle ID")
+    smoke_cmd.add_argument("--simulator", action="store_true", help="Mark target as an iOS Simulator")
+    smoke_cmd.add_argument("--compare-canvas", action="store_true", help="Include Canvas comparison block")
+    smoke_cmd.add_argument("--dry-run", action="store_true", help="Emit a dry-run pending packet without contacting Appium")
     observe = subs.add_parser("observe-normal-phone", help="Explicit Windows metadata readback for one registered lab phone; never opens Appium")
     observe.add_argument("--data-dir",type=Path,required=True)
     observe.add_argument("--device-id",required=True)
@@ -488,10 +512,80 @@ def main():
             trust.error(str(exc))
     if args.cmd=="doctor":
         sys.path.insert(0, str(_source()))
-        from puma_canvas.doctor import diagnose
+        from puma_canvas.doctor import diagnose, run_full_doctor
+        from puma_canvas.doctor_remediation import apply_remediation, export_sanitised_bundle
         root = args.research_root or Path(os.environ.get("PUMA_RESEARCH_ROOT") or _source().parent)
+        if args.remediate:
+            try:
+                rem = apply_remediation(
+                    args.remediate,
+                    authorize=args.authorize,
+                    dry_run=args.dry_run,
+                    context={"data_dir": str(args.data_dir) if args.data_dir else "", "research_root": str(root)},
+                )
+            except PermissionError as exc:
+                print(json.dumps({"error": str(exc), "status": "refused"}, indent=2))
+                return 4
+            print(json.dumps(rem, indent=2))
+            return 0 if rem.get("status") in {"applied", "dry_run", "guidance", "noop", "passed"} else 2
+        if args.full or args.export:
+            report = run_full_doctor(
+                research_root=root,
+                recorded_locale=args.recorded_locale,
+                data_dir=args.data_dir,
+                platform_filter=args.platform,
+            )
+            if args.export:
+                export_sanitised_bundle(report, output_path=args.export)
+            print(json.dumps(report, indent=2))
+            summary = report.get("summary") or {}
+            if summary.get("blocking_failed_count", 0) > 0:
+                return 2
+            if summary.get("blocking_unknown_count", 0) > 0:
+                return 3
+            return 0
         print(json.dumps(diagnose(research_root=root, recorded_locale=args.recorded_locale),indent=2))
         return 0
+    if args.cmd == "runtime":
+        sys.path.insert(0, str(_source()))
+        from puma_canvas import runtime_manager
+        if args.action == "probe":
+            print(json.dumps(runtime_manager.probe_python_platform_metadata(), indent=2))
+            return 0
+        if args.action == "status":
+            res = runtime_manager.diagnose_runtime(project_root=_source(), lock_file=args.lock_file)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") in {"ok", "ready", "passed"} else 2
+        if args.action == "verify-bundle":
+            if not args.bundle:
+                parser.error("--bundle is required for runtime verify-bundle")
+            res = runtime_manager.verify_offline_bundle(args.bundle)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("valid") else 2
+        if args.action == "sbom":
+            sbom = runtime_manager.generate_sbom(_source(), lock_file=args.lock_file)
+            raw = json.dumps(sbom, indent=2)
+            if args.output:
+                args.output.write_text(raw + "\n", encoding="utf-8")
+            print(raw)
+            return 0
+    if args.cmd == "ios-smoke":
+        sys.path.insert(0, str(_source()))
+        from puma_canvas import ios_smoke
+        argv = ["--udid", args.udid, "--url", args.url, "--output", str(args.output), "--appium-url", args.appium_url]
+        if args.xcode_org_id:
+            argv.extend(["--xcode-org-id", args.xcode_org_id])
+        if args.xcode_signing_id:
+            argv.extend(["--xcode-signing-id", args.xcode_signing_id])
+        if args.updated_wda_bundle_id:
+            argv.extend(["--updated-wda-bundle-id", args.updated_wda_bundle_id])
+        if args.simulator:
+            argv.append("--simulator")
+        if args.compare_canvas:
+            argv.append("--compare-canvas")
+        if args.dry_run:
+            argv.append("--dry-run")
+        return ios_smoke.main(argv)
     if args.run_dir.suffix.lower() == ".pumax":
         from puma_canvas.pumax import verify_package
         result = verify_package(args.run_dir, expect_hash=args.expect_hash,

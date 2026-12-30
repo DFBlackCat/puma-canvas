@@ -976,7 +976,16 @@ export function renderEntryRow(entry, ctx = {}) {
       case "device": {
         const m = cellMetaAttrs(col.id, devLabel, colIndex);
         if (!devLabel) return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-muted-cell">—</span></td>`;
-        return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(devLabel)}"${m.styleAttr}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" tabindex="-1" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
+        const _execHost = String(entry?.execution_host_id || "").trim();
+        const _devPlat = String(entry?.device_platform || "").trim().toLowerCase();
+        const _platLabel = _devPlat === "ios" ? "iOS" : (_devPlat === "android" ? "Android" : _devPlat);
+        const _hostText = _execHost === "local"
+          ? (_platLabel ? `Local · ${_platLabel}` : "Local")
+          : (_platLabel ? `Remote · ${_platLabel}` : "Remote");
+        const _hostBadge = _execHost
+          ? ` <span class="ov-pill${_execHost === "local" ? "" : " is-accent"}" style="font-size:10px;padding:1px 5px;flex:0 0 auto;white-space:nowrap;" title="Execution host: ${esc(_execHost)}${_platLabel ? ` (${esc(_platLabel)})` : ""}">${esc(_hostText)}</span>`
+          : "";
+        return `<td role="gridcell" class="is-${esc(col.id)} is-phone${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(devLabel)}"${m.styleAttr}><span class="ov-device-cell">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span>${_hostBadge}<button type="button" class="ov-alias-edit-btn" tabindex="-1" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span></td>`;
       }
 
       case "app": {
@@ -985,8 +994,13 @@ export function renderEntryRow(entry, ctx = {}) {
       }
 
       case "phone_app": {
+        const _execHost = String(entry?.execution_host_id || "").trim();
+        const _devPlat = String(entry?.device_platform || "").trim().toLowerCase();
+        const _hostMeta = _execHost
+          ? `<div style="margin-top:2px;"><span class="ov-pill${_execHost === "local" ? "" : " is-accent"}" style="font-size:10px;padding:0 5px;" title="Execution host: ${esc(_execHost)}${_devPlat ? ` (${esc(_devPlat)})` : ""}">${esc(_execHost === "local" ? "Local" : "Remote")}${_devPlat ? ` · ${esc(_devPlat === "ios" ? "iOS" : (_devPlat === "android" ? "Android" : _devPlat))}` : ""}</span></div>`
+          : "";
         const phoneLine = devLabel
-          ? `<span class="ov-clean-phone">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" tabindex="-1" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span>`
+          ? `<span class="ov-clean-phone">${platformIconHtml}<span class="ov-dev-dot" style="background:${esc(devColorFor(devId))}" aria-hidden="true"></span><span class="ov-device-alias">${esc(devLabel)}</span><button type="button" class="ov-alias-edit-btn" tabindex="-1" data-ov-edit-alias="${esc(devId)}" aria-label="Rename phone ${esc(devLabel)}" title="Rename phone alias">${PENCIL_ICON_SVG}</button></span>${_hostMeta}`
           : '<span class="ov-muted-cell">—</span>';
         const appLine = !hideAppInCombined && appLabel
           ? `<span class="ov-clean-app"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>`

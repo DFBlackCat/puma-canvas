@@ -1444,6 +1444,29 @@ export function renderInspector(opts = {}) {
               : `<span class="ov-ts-part ov-kv-muted" title="Phone clock offset relative to host clock (${esc(phoneClockSrcLabel)})">offset ${esc(phoneOffsetLabel)}</span>`) : ""}
           </span>
         </div>` : ""}
+        ${entry.execution_host_id || entry.correlation_id ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Execution host</span>
+          <span class="ov-kv-val">
+            <span class="ov-pill${entry.execution_host_id && entry.execution_host_id !== "local" ? " is-accent" : ""}">${esc(entry.execution_host_id === "local" ? "Local controller" : (entry.execution_host_id ? `Remote · ${entry.execution_host_id}` : "Local"))}</span>
+            ${entry.device_platform ? ` <span class="ov-kv-muted">${esc(entry.device_platform === "ios" ? "iOS" : (entry.device_platform === "android" ? "Android" : entry.device_platform))}</span>` : ""}
+            ${entry.source_monotonic_seq !== null && entry.source_monotonic_seq !== undefined ? ` <span class="ov-kv-muted puma-num">seq ${esc(entry.source_monotonic_seq)}</span>` : ""}
+          </span>
+        </div>` : ""}
+        ${entry.correlation_id ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Correlation ID</span>
+          <span class="ov-kv-val is-mono">${esc(entry.correlation_id)}</span>
+        </div>` : ""}
+        ${entry.source_occurred_at || entry.controller_received_at ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Source / receipt</span>
+          <span class="ov-kv-val is-ts" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;">
+            ${entry.source_occurred_at ? `<span class="ov-ts-part" style="white-space:normal;overflow-wrap:anywhere;">${esc(entry.execution_host_id === "local" ? "Local" : "Node")}: ${esc(entry.source_occurred_at)}</span>` : ""}
+            ${entry.controller_received_at ? `<span class="ov-ts-part ov-kv-muted" style="white-space:normal;overflow-wrap:anywhere;">Controller: ${esc(entry.controller_received_at)}</span>` : ""}
+            ${entry.clock_offset_ms !== null && entry.clock_offset_ms !== undefined ? `<span class="ov-ts-part ov-kv-muted" style="white-space:normal;">offset ${esc(entry.clock_offset_ms)} ms${entry.clock_uncertainty_ms !== null && entry.clock_uncertainty_ms !== undefined ? ` ±${esc(entry.clock_uncertainty_ms)} ms` : ""}</span>` : (entry.clock_uncertainty_ms !== null && entry.clock_uncertainty_ms !== undefined ? `<span class="ov-ts-part ov-kv-muted" style="white-space:normal;">±${esc(entry.clock_uncertainty_ms)} ms</span>` : "")}
+          </span>
+        </div>` : ""}
         ${sameAction || !intendedText || !attemptedText ? `
         <div class="ov-kv-row">
           <span class="ov-kv-key">Action</span>

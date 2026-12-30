@@ -257,7 +257,7 @@ function settingsSoundPanelHtml() {
 
 export function createWorkbenchSettings({
   $, state, api, autoArrange, closePopovers, insertSuggestedIntermediate, installCatalog,
-  onStackLinksChanged, openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
+  onOpenFarmHosts, onStackLinksChanged, openDefaultsModal, openNodeConfig, openQuickDevicePicker, refreshNextCompat, renderCanvas,
   renderDeviceControl, renderInventory, scenarioDirtyFingerprint, scheduleValidation, snapshotHistory,
   toast, validateCurrentScenario, getAppearancePreference = () => "auto", applyAppearancePreference = () => {}
 }) {
@@ -310,11 +310,11 @@ export function createWorkbenchSettings({
     result.textContent = "Python " + pre.python + " (Windows expects 3.12) · PUMA " +
       (pre.puma_installed_distribution || "not found") + " (" + stateLabel +
       (pre.puma_expected ? ", expected " + pre.puma_expected : "") + "). " +
-      "Nothing was changed — this just compares local versions.";
+      "Nothing was changed; this compares local versions only.";
     const lock = pre.windows_lock;
     if (!lock || lock.status === "not_configured") { detail.replaceChildren(); return; }
     if (lock.status === "unavailable") {
-      detail.textContent = "Couldn't read the Windows package list, so versions weren't checked.";
+      detail.textContent = "Could not read the Windows package list, so versions were not checked.";
       return;
     }
     const rows = (lock.deltas || []).map(row => `<tr><th scope="row">${esc(row.package)}</th><td>${esc(row.installed || "Not installed")}</td><td>${esc(row.expected)}</td></tr>`).join("");
@@ -322,7 +322,7 @@ export function createWorkbenchSettings({
       ${rows ? `<table class="ic-runtime-table"><caption>Version differences</caption>
         <thead><tr><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Expected</th></tr></thead><tbody>${rows}</tbody></table>`
         : "<p>All listed packages match the expected versions.</p>"}
-      <p class="ic-muted">Matching version numbers don't verify file checksums or how apps behave on a phone.</p>
+      <p class="ic-muted">Matching version numbers do not verify file checksums or how apps behave on a phone.</p>
       ${pre.puma_required_revision ? `<details class="ic-rec-disclosure"><summary>Expected PUMA source details</summary>
         <p>Expected commit <code>${esc(pre.puma_required_revision)}</code>; tree <code>${esc(pre.puma_required_tree || "not supplied")}</code>. These are the target values, not verified local copies.</p></details>` : ""}`;
   }
@@ -702,11 +702,11 @@ export function createWorkbenchSettings({
     const cfg = state.config || {};
     const native = cfg.native_distribution || {};
     const modeLabel = cfg.preview
-      ? "Demo mode (safe local fixtures — no phones are contacted)"
+      ? "Demo mode (safe local fixtures; no phones are contacted)"
       : native.revision
         ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
-    const versionLabel = cfg.app_version || "0.8.0-rc.1";
+    const versionLabel = cfg.app_version || "0.9.0-rc.2";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
       ? " · Beta"
       : cfg.release_stage === "preliminary_v1_candidate"
@@ -718,11 +718,11 @@ export function createWorkbenchSettings({
       ? `${native.version} (${String(native.revision || "").slice(0, 8)})`
       : (cfg.pin || "Unknown");
     const platforms = Array.isArray(cfg.supported_platforms) && cfg.supported_platforms.length
-      ? cfg.supported_platforms.join("; ")
+      ? cfg.supported_platforms.map((entry) => String(entry || "").trim().replace(/[.;\s]+$/, "")).filter(Boolean).join("; ")
       : "Windows x64 (Python 3.12)";
     const registeredChoices = state.devices.filter(d => d.recorded_device_kind === "physical" && !d.is_synthetic)
       .map(d => `<option value="${esc(d.id)}">${esc(phoneDisplayName(d, state.devices))}</option>`).join("");
-    const identityNote = "Can't see your test phone? Run a scan in Phones and confirm any pending match. Emulators and unconfirmed ADB entries don't count as physical test phones.";
+    const identityNote = "Cannot see your test phone? Run a scan in Phones and confirm any pending match. Emulators and unconfirmed ADB entries do not count as physical test phones.";
     const tabMeta = [
       ["general", "General & Timezone"],
       ["sound", "Audio & Sound"],
@@ -817,16 +817,27 @@ export function createWorkbenchSettings({
             <div id="settings-stage-guide" hidden>
               <ol>
                 <li>Leave this installation and its records untouched. Grab the approved Canvas archive and its SHA-256 checksum from a trusted source.</li>
-                <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Pick a fresh folder and run the installer with <code>-ReviewOnly</code> first — it checks inputs without installing or changing your current setup.</li>
-                <li>If you install into the new folder, open it in Demo mode first and try your usual workflows. Keep the original until you're happy with the new copy.</li>
-                <li>Need to roll back? Just close the new copy and reopen your original launcher. Don't copy the new database over your original records.</li>
+                <li>Follow <code>docs/CANVAS_NATIVE_INSTALL.md</code>. Pick a fresh folder and run the installer with <code>-ReviewOnly</code> first; it checks inputs without installing or changing your current setup.</li>
+                <li>If you install into the new folder, open it in Demo mode first and try your usual workflows. Keep the original until you are happy with the new copy.</li>
+                <li>Need to roll back? Close the new copy and reopen your original launcher. Do not copy the new database over your original records.</li>
               </ol>
-              <p class="ic-muted">Canvas doesn't download or install updates from this screen.</p>
+              <p class="ic-muted">Canvas does not download or install updates from this screen.</p>
+            </div>
+          </section>
+          <section class="ic-layer-card" data-settings-card="runtime-identity" aria-labelledby="settings-section-runtime-identity">
+            <h3 id="settings-section-runtime-identity" tabindex="-1">Runtime identity &amp; qualification</h3>
+            <dl class="ic-settings-facts">
+              <dt>Canvas version</dt><dd><code>${esc(versionLabel)}</code>${esc(stageLabel)}</dd>
+              <dt>Active runtime</dt><dd id="settings-runtime-status-summary" role="status">Checking runtime…</dd>
+              <dt>Qualification</dt><dd>Inspect host qualification, Doctor checks, and the five readiness indicators in Device Manager &gt; Live operations &gt; Hosts &amp; nodes.</dd>
+            </dl>
+            <div class="ic-settings-btn-row">
+              <button type="button" id="settings-open-host-qualification" class="ic-btn-xs" data-settings-open-hosts>Open Hosts &amp; qualification</button>
             </div>
           </section>
           ${cfg.preview ? "" : `<section class="ic-layer-card" data-settings-card="setup" aria-labelledby="settings-section-setup">
             <h3 id="settings-section-setup" tabindex="-1">Strict bench setup review</h3>
-            <p class="ic-muted">Optional — ordinary Quick Run doesn't need this. Only use it if your team works with locked strict bench profiles.</p>
+            <p class="ic-muted">Optional: ordinary Quick Run does not need this. Only use it if your team works with locked strict bench profiles.</p>
             <button type="button" id="settings-normal-open" class="ic-btn-xs" aria-expanded="false">Review strict bench setup</button>
             <div id="settings-normal-fields" hidden><p>${esc(identityNote)}</p>
               <p>For each role, pick the setup observation from <code>ComposeObservation</code>. See the <a href="/help.html#strict-bench" target="_blank" rel="noopener">help guide</a> for details.</p>
@@ -838,12 +849,12 @@ export function createWorkbenchSettings({
                   "Use the observation captured after checking the app's starting state.")}
                 ${evidenceField("normal-sha-" + i, "Saved observation SHA-256", HASH_INPUT, RETAINED_DIGEST)}
                 ${evidenceField("normal-before-" + i, "Matching before-state JSON", JSON_FILE,
-                  "Original paired file from ComposeObservation — only needed to download launch inputs.")}
+                  "Original paired file from ComposeObservation; only needed to download launch inputs.")}
               </fieldset>`).join("")}
               <button type="button" id="settings-normal-check" class="ic-btn-xs">Check setup files</button>
               <div class="ic-evidence-field"><label class="ic-field-inline"><input type="checkbox" id="settings-normal-approve" aria-describedby="settings-normal-approve-error"><span>I approve the standard Appium lifecycle on these test phones for this scope, including any temporary helper changes.</span></label><span id="settings-normal-approve-error" class="ic-evidence-error" hidden></span></div>
               <button type="button" id="settings-normal-generate" class="ic-btn-xs">Download launch profile</button>
-              <p class="ic-muted">Keep the downloaded files unchanged. You'll still confirm before any run starts.</p>
+              <p class="ic-muted">Keep the downloaded files unchanged. You will still confirm before any run starts.</p>
               <div role="status" id="settings-normal-result"></div>
             </div>
           </section>
@@ -869,10 +880,10 @@ export function createWorkbenchSettings({
             <h3 id="settings-section-compatibility" tabindex="-1">Known limitations</h3>
             <ul class="ic-settings-limitations">
               <li><strong>Android:</strong> Full action catalogue included. Formal physical-device acceptance for this build is still pending.</li>
-              <li><strong>iOS:</strong> Action catalogue included for planning and export. This build hasn't been tested on an iPhone yet.</li>
+              <li><strong>iOS:</strong> Action catalogue included for planning and export. This build has not been tested on an iPhone yet.</li>
               <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> expects <code>26.47.00</code>; version <code>26.49.00</code> fails <code>home_state</code> detection.</li>
               <li><strong>Motorola Android 13 (Settings &amp; messaging):</strong> Check installed app versions and test accounts locally before relying on automation.</li>
-              <li><strong>Multi-phone runs:</strong> You can plan independent steps side by side, though simultaneous handset use hasn't been formally qualified in this build.</li>
+              <li><strong>Multi-phone runs:</strong> You can plan independent steps side by side, though simultaneous handset use has not been formally qualified in this build.</li>
             </ul>
           </section>
           <section class="ic-layer-card" data-settings-card="help" aria-labelledby="settings-section-help">
@@ -880,7 +891,7 @@ export function createWorkbenchSettings({
             <p class="ic-muted">Canvas is an independent tool for building test plans and recording runs. It runs on top of the Netherlands Forensic Institute's PUMA runtime.</p>
             <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
             <p class="ic-muted puma-settings-note"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
-            <p class="ic-muted puma-settings-note">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce — never attach live case data, serial numbers, or credentials.</p>
+            <p class="ic-muted puma-settings-note">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce. Never attach live case data, serial numbers, or credentials.</p>
           </section>
         </div>
       </section>
@@ -989,6 +1000,68 @@ export function createWorkbenchSettings({
       dlg.close();
       $("#device-pill").click();
     };
+    const openHostsBtn = $("#settings-open-host-qualification");
+    if (openHostsBtn) {
+      openHostsBtn.onclick = () => {
+        dlg.close();
+        if (typeof onOpenFarmHosts === "function") {
+          onOpenFarmHosts();
+          return;
+        }
+        const farmModeBtn = document.querySelector('#workspace-mode-switch [data-workspace-mode="farm"]')
+          || $("#popover-open-device-manager");
+        farmModeBtn?.click?.();
+        const deadline = Date.now() + 2500;
+        let clickedLive = false;
+        const step = () => {
+          const mount = document.querySelector("#farm-workspace");
+          if (mount && mount.dataset.farmOpen === "true") {
+            if (!clickedLive) {
+              const liveBtn = mount.querySelector('[data-fm-surface="live-ops"]');
+              if (liveBtn) {
+                liveBtn.click();
+                clickedLive = true;
+              }
+            }
+            const hostsBtn = mount.querySelector('[data-fm-live-sub="hosts"]');
+            if (hostsBtn) {
+              hostsBtn.click();
+              return;
+            }
+          }
+          if (Date.now() < deadline) setTimeout(step, 50);
+        };
+        setTimeout(step, 20);
+      };
+    }
+    const runtimeStatusEl = $("#settings-runtime-status-summary");
+    if (runtimeStatusEl) {
+      void (async () => {
+        try {
+          const rt = await api("runtime/status");
+          if (!runtimeStatusEl.isConnected || !dlg.open) return;
+          const rtStatus = String(rt?.status || rt?.summary_status || "unknown");
+          const interp = typeof rt?.interpreter === "string"
+            ? rt.interpreter
+            : (rt?.interpreter?.version ? `Python ${rt.interpreter.version}` : "");
+          const uvInfo = rt?.uv_path
+            ? "uv available"
+            : (rt?.uv?.present ? "uv available" : "uv not detected");
+          const lockRaw = rt?.lock_file;
+          const lockInfo = typeof lockRaw === "string"
+            ? lockRaw.split(/[\\/]/).pop()
+            : (lockRaw?.exists
+              ? `${Number(lockRaw.package_count || 0)} pinned packages${lockRaw.all_pinned_and_hashed ? " (hashed)" : ""}`
+              : "");
+          runtimeStatusEl.textContent = [rtStatus, interp, uvInfo, lockInfo].filter(Boolean).join(" · ");
+        } catch (err) {
+          if (!runtimeStatusEl.isConnected || !dlg.open) return;
+          runtimeStatusEl.textContent = err?.status === 404 || err?.status === 501
+            ? "Runtime status endpoint unavailable in this build."
+            : "Could not read runtime status.";
+        }
+      })();
+    }
     $("#settings-doctor").onclick = async () => {
       const dst = $("#settings-doctor-results");
       dst.textContent = "Checking local tools…";

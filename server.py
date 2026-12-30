@@ -811,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             "mode": "demonstration" if self.server.preview else "normal",
             "supported_platforms": [
                 "Host: Windows 10/11 (x64, Python 3.12)",
-                "Android: prior alpha exercised on a Moto G32, Android 13. This candidate still needs physical acceptance.",
+                "Android: prior alpha exercised on a Moto G32, Android 13. This candidate still needs physical acceptance",
                 "iOS: Action catalogue included; physical-device execution has not been tested for this release",
             ],
             "default_import": "" if native else str(wb.RESEARCH / "exploration"),
@@ -1407,7 +1407,22 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fixtures": farm_domain.list_fixtures,
             "/api/timezones": lambda: {"default": canvas_tz.DEFAULT_TIMEZONE, "timezones": canvas_tz.list_timezones()},
         }
-        if route in getters:
+        if route in ("/api/doctor/full", "/api/runtime/status"):
+            if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
+                self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
+                return
+            if route == "/api/doctor/full":
+                from puma_canvas import doctor as _doctor
+                self._json(_doctor.run_full_doctor(
+                    research_root=wb.RESEARCH,
+                    recorded_locale=(query.get("recorded_locale") or None),
+                    data_dir=wb.DATA,
+                    platform_filter=str(query.get("platform") or "all"),
+                ))
+            else:
+                from puma_canvas import runtime_manager as _rm
+                self._json(_rm.diagnose_runtime(project_root=Path(__file__).resolve().parent))
+        elif route in getters:
             self._json(getters[route]())
         elif route == "/api/reconciliations":
             self._json(farm_domain.list_reconciliations(str(query.get("status", "pending"))))
@@ -2871,6 +2886,54 @@ class Handler(BaseHTTPRequestHandler):
             self._json(library_service.update_ui_state(body))
         elif farm_routes.handle_post(self, route, body):
             return
+        elif route == "/api/doctor/export":
+            from puma_canvas import doctor as _doctor
+            from puma_canvas import doctor_remediation as _dr
+            report = _doctor.run_full_doctor(
+                research_root=wb.RESEARCH,
+                recorded_locale=(body.get("recorded_locale") or None),
+                data_dir=wb.DATA,
+                platform_filter=str(body.get("platform") or "all"),
+            )
+            self._json(_dr.export_sanitised_bundle(report))
+        elif route == "/api/doctor/remediate":
+            from puma_canvas import doctor as _doctor
+            from puma_canvas import doctor_remediation as _dr
+            remediation_id = str(body.get("remediation_id") or "").strip()
+            if not remediation_id:
+                raise ValueError("remediation_id is required.")
+            is_dry_run = body.get("dry_run") is True
+            is_guidance = remediation_id.startswith("guidance_")
+            if self.server.preview and not is_dry_run and not is_guidance:
+                raise PermissionError(
+                    "Mutating Doctor remediations are disabled in Demo mode. "
+                    "Use dry_run=True to preview planned changes safely."
+                )
+            rem_ctx = {"data_dir": str(wb.DATA), "research_root": str(wb.RESEARCH)}
+            if remediation_id == "export_diagnostics":
+                rem_ctx["report"] = _doctor.run_full_doctor(research_root=wb.RESEARCH, data_dir=wb.DATA)
+            res = _dr.apply_remediation(
+                remediation_id,
+                authorize=body.get("authorize") is True,
+                dry_run=is_dry_run,
+                log_path=(None if is_dry_run else wb.DATA / "doctor_remediation.jsonl"),
+                context=rem_ctx,
+                approval_token=str(body.get("approval_token") or ""),
+                require_approval_token=(not is_dry_run and not is_guidance),
+            )
+            self._json(res)
+        elif route == "/api/capability/preflight":
+            from puma_canvas import capability_model as _cm
+            mission = body.get("mission") if isinstance(body.get("mission"), dict) else (
+                body.get("scenario") if isinstance(body.get("scenario"), dict) else body
+            )
+            self._json(_cm.preflight_mission(
+                mission,
+                target_platform=str(body.get("target_platform") or body.get("platform") or "android"),
+                node_capabilities=body.get("node_capabilities") if isinstance(body.get("node_capabilities"), list) else None,
+                device_info=body.get("device_info") if isinstance(body.get("device_info"), dict) else None,
+                puma_version=body.get("puma_version"),
+            ))
         elif route == "/api/scenarios/unlink-blueprint":
             self._json(scenario_engine.unlink_blueprint_node(
                 body.get("scenario") or body,

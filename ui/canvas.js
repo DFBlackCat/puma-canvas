@@ -1452,11 +1452,14 @@ function toast(msg, error = false) {
 }
 
 async function api(route, data) {
-  const opts = data === undefined ? {} : {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-PUMA-Token": state.config?.token || "" },
-    body: JSON.stringify(data),
-  };
+  const token = state.config?.token || "";
+  const opts = data === undefined
+    ? (token ? { headers: { "X-PUMA-Token": token } } : {})
+    : {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-PUMA-Token": token },
+      body: JSON.stringify(data),
+    };
   const resp = await fetch("/api/" + route, opts);
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -3767,7 +3770,7 @@ const syntheticDrawer = createSyntheticDrawer({
     const headers = {
       ...(options.headers || {}),
       "Content-Type": "application/json",
-      ...(method === "GET" ? {} : { "X-PUMA-Token": state.config?.token || "" }),
+      ...(state.config?.token ? { "X-PUMA-Token": state.config.token } : {}),
     };
     const res = await fetch(url, { ...options, method, headers });
     const text = await res.text();
