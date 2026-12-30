@@ -272,6 +272,19 @@ def _harden_puma_popups(app) -> list[str]:
     """Quarantine unconditional permission-granting handlers in both platform globals and app instances."""
     quarantined = []
     grant_re = re.compile(r"(?i)(permission_allow|permissioncontroller|@text=['\"]allow|@text=['\"]grant)")
+    ios_grant_labels = frozenset({"allow while using app", "allow full access", "allow", "ok"})
+
+    def _permission_grant_desc(handler) -> str | None:
+        rec_xps = list(getattr(handler, "recognize_xpaths", None) or [])
+        dis_xps = list(getattr(handler, "dismiss_xpaths", None) or [])
+        click_btns = list(getattr(handler, "click_buttons", None) or [])
+        joined = " ".join(str(v) for v in (rec_xps + dis_xps + click_btns))
+        if grant_re.search(joined):
+            return joined[:80]
+        if any(str(btn).strip().casefold() in ios_grant_labels for btn in click_btns):
+            return joined[:80]
+        return None
+
     try:
         import puma.state_graph.popup_handler as ph
         for list_name in ("known_android_popups", "known_ios_popups"):
@@ -279,9 +292,9 @@ def _harden_puma_popups(app) -> list[str]:
             if isinstance(lst, list):
                 kept = []
                 for h in lst:
-                    xps = " ".join((getattr(h, "recognize_xpaths", None) or []) + (getattr(h, "dismiss_xpaths", None) or []) + (getattr(h, "click_buttons", None) or []))
-                    if grant_re.search(xps):
-                        quarantined.append(f"{list_name}:{xps[:80]}")
+                    matched = _permission_grant_desc(h)
+                    if matched is not None:
+                        quarantined.append(f"{list_name}:{matched}")
                     else:
                         kept.append(h)
                 lst[:] = kept
@@ -291,9 +304,9 @@ def _harden_puma_popups(app) -> list[str]:
     if isinstance(app_popups, list):
         kept_app = []
         for h in app_popups:
-            xps = " ".join((getattr(h, "recognize_xpaths", None) or []) + (getattr(h, "dismiss_xpaths", None) or []))
-            if grant_re.search(xps):
-                quarantined.append(f"app_popup:{xps[:80]}")
+            matched = _permission_grant_desc(h)
+            if matched is not None:
+                quarantined.append(f"app_popup:{matched}")
             else:
                 kept_app.append(h)
         app_popups[:] = kept_app
@@ -959,7 +972,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         ledger = None
 
     ctx = {
-        "platform": "android",
+        "platform": str(config.get("platform") or "android").strip().lower(),
         "app_id": config["id"],
         "app_package": config["package"],
         "package": config["package"],
@@ -1913,6 +1926,52 @@ def _native_parameter_bounds_error(config):
     return ""
 
 
+def _ios_execution_blockers(config, *, allow_ios_execution: bool = False) -> list[str]:
+    """Return honest host and prerequisite blockers before attempting live iOS execution."""
+    if sys.platform != "darwin":
+        return [
+            f"iOS execution requires macOS, Xcode, and WebDriverAgent (current host platform: {sys.platform}). "
+            "Use --validate for offline checks on non-macOS hosts."
+        ]
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    blockers: list[str] = []
+    if not shutil.which("xcrun"):
+        blockers.append("Required macOS tool 'xcrun' was not found on PATH.")
+    if not shutil.which("xcodebuild"):
+        blockers.append(
+            "Required macOS tool 'xcodebuild' was not found on PATH "
+            "(install Xcode and select it with xcode-select)."
+        )
+    appium_url = str(config.get("appium") or "http://127.0.0.1:4723").strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(appium_url)
+    safe_url = f"{parsed.scheme}://{parsed.hostname or ''}{f':{parsed.port}' if parsed.port else ''}{parsed.path}"
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        blockers.append(f"Invalid Appium server URL configured for iOS execution: {_redact_text(safe_url or appium_url)}.")
+    else:
+        status_url = f"{appium_url}/status"
+        try:
+            with urllib.request.urlopen(status_url, timeout=2.0) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+            payload = json.loads(raw_body) if raw_body.strip() else {}
+            if isinstance(payload, dict) and isinstance(payload.get("value"), dict):
+                if payload["value"].get("ready") is False:
+                    blockers.append(f"Appium server at {safe_url}/status reported ready=false.")
+        except (OSError, urllib.error.URLError, ValueError) as exc:
+            blockers.append(
+                f"Appium server is not reachable at {safe_url}/status ({type(exc).__name__}). "
+                "Start Appium with the XCUITest driver before live iOS execution."
+            )
+    if not allow_ios_execution:
+        blockers.append(
+            "Live iOS execution requires explicit --allow-ios-execution after macOS, Xcode, "
+            "and WebDriverAgent qualification. Use --validate for offline checks."
+        )
+    return blockers
+
+
 def main(config):
     parser = argparse.ArgumentParser(description="Run the generated PUMA template.")
     parser.add_argument("--device", help="ADB serial of the authorized test device")
@@ -1921,12 +1980,16 @@ def main(config):
     parser.add_argument("--validate", action="store_true", help="Resolve the pinned code and validate the action signatures offline")
     parser.add_argument("--confirm-synthetic", action="store_true",
                         help="Confirm the device, accounts, targets and data are reserved for this test")
+    parser.add_argument("--allow-ios-execution", action="store_true",
+                        help="Explicitly permit live iOS execution on a qualified macOS host with Xcode, WebDriverAgent, and Appium")
     args = parser.parse_args()
-    if str(config.get("platform") or "") == "ios" and not args.validate:
-        parser.error(
-            "iOS execution needs macOS, Xcode and WebDriverAgent. "
-            "This workspace has no iOS execution environment."
+    if str(config.get("platform") or "").strip().lower() == "ios" and not args.validate:
+        ios_blockers = _ios_execution_blockers(
+            config,
+            allow_ios_execution=bool(getattr(args, "allow_ios_execution", False)),
         )
+        if ios_blockers:
+            parser.error(" ".join(ios_blockers))
     if not args.validate and (not args.device or not args.output or not args.confirm_synthetic):
         parser.error("Use --device, --output and --confirm-synthetic to run actions.")
     reviewed_bench = None
@@ -2007,6 +2070,19 @@ def main(config):
         if args.validate:
             print(f"Validated {len(config['steps'])} actions on {config['name']} {config['version']} without a device.")
             return 0
+        out_root = args.output.resolve()
+        platform_name = str(config.get("platform") or "android").strip().lower()
+        if platform_name == "ios":
+            # Skip Android ADB shell preflight on iOS; upstream IOSPumaDriver handles app inspection over XCUITest.
+            try:
+                _check_cancelled(out_root)
+            except RunnerCancelledError:
+                return _write_preflight_rejection(config, out_root, "Stopped before application startup.", "")
+            try:
+                return _execute(config, cls, session, args.device, out_root, "", "", direct_hw_sha=direct_hw_sha)
+            finally:
+                _copy_native_gtl(isolation, out_root)
+                logging.shutdown()
         prefix = ["adb", "-s", args.device, "shell"]
         expected_hw_sha = reviewed_bench["hardware_serial_sha256"] if reviewed_bench else direct_hw_sha
         if expected_hw_sha:
@@ -2033,7 +2109,6 @@ def main(config):
                                           text=True, encoding="utf-8", errors="replace", timeout=15)
         version = re.search(r"(?m)^\s*versionName=(.+)$", package)
         req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
-        out_root = args.output.resolve()
         observed = version.group(1).strip() if version else ""
         if not observed or (req_ver and observed != config["version"]):
             return _write_preflight_rejection(
