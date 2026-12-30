@@ -294,6 +294,13 @@ def _resolve_execution_channel_and_executor(
             rehearsal.check_plan(active_nodes, devs)
     if channel == "synthetic":
         sim_exec = explicit_arg or get_simulation_executor()
+        if sim_exec is None and active_nodes and all(
+            n.get("app_id") == "synthetic"
+            for n in active_nodes
+            if isinstance(n, dict) and n.get("kind") == "action"
+        ):
+            from puma_canvas.remote_client import execute_local_synthetic_step
+            sim_exec = execute_local_synthetic_step
         if sim_exec is None:
             raise PermissionError(
                 "Synthetic fixture execution requires an explicitly configured deterministic simulation executor; "

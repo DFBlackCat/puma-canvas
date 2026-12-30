@@ -1,6 +1,6 @@
 """Store outcomes and partial evidence without changing the meaning of attempts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import sqlite3
@@ -180,6 +180,7 @@ class _ExecutionResult:
     verification_subject_sha256: str = ""
     returned: Any = None
     screenshot_path: str = ""
+    remote_meta: dict[str, Any] = field(default_factory=dict)
 
 
 def _persist_partial_evidence_on_exception(
@@ -383,6 +384,37 @@ def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, el
     elif not diag.get("outcome_status") and disposition:
         diag["outcome_status"] = disposition
     result = _ExecutionResult(verdict, disposition, message, diag)
+    raw_meta: dict[str, Any] = {}
+    if report_file and report_file.is_file():
+        try:
+            _rep_obj = json.loads(report_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(_rep_obj, dict) and isinstance(_rep_obj.get("metadata"), dict):
+                raw_meta = dict(_rep_obj["metadata"])
+        except (OSError, ValueError, TypeError):
+            raw_meta = {}
+    if norm is not None and isinstance(norm.get("metadata"), dict):
+        for _k, _v in norm["metadata"].items():
+            raw_meta.setdefault(_k, _v)
+    if raw_meta.get("execution_host_id") or raw_meta.get("payload_sha256"):
+        result.remote_meta = {
+            "execution_host_id": str(raw_meta.get("execution_host_id") or ""),
+            "device_platform": str(raw_meta.get("device_platform") or ""),
+            "correlation_id": str(raw_meta.get("correlation_id") or ""),
+            "source_occurred_at": str(raw_meta.get("source_occurred_at") or ""),
+            "source_finished_at": str(raw_meta.get("source_finished_at") or ""),
+            "controller_received_at": str(raw_meta.get("controller_received_at") or ""),
+            "source_monotonic_seq": raw_meta.get("source_monotonic_seq"),
+            "clock_offset_ms": raw_meta.get("clock_offset_ms"),
+            "clock_uncertainty_ms": raw_meta.get("clock_uncertainty_ms"),
+            "payload_sha256": str(raw_meta.get("payload_sha256") or ""),
+            "remote_pid": raw_meta.get("remote_pid"),
+            "controller_pid": raw_meta.get("controller_pid"),
+            "host_boot_id": str(raw_meta.get("host_boot_id") or ""),
+            "remote_job_id": str(raw_meta.get("remote_job_id") or ""),
+            "deduplicated": bool(raw_meta.get("deduplicated")),
+            "verified_artifacts": list(raw_meta.get("verified_artifacts") or []),
+            "is_synthetic_simulation": bool(raw_meta.get("is_synthetic_simulation")),
+        }
     if norm is not None:
         try:
             norm.setdefault("metadata", {})["variable_provenance"] = prov

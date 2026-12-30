@@ -336,6 +336,26 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             sem_errors.append({"node_id": vis_nid, "message": MANUAL_RUN_BLOCKED, "fix": fix})
             continue
 
+        if node.get("app_id") == "synthetic":
+            from puma_canvas.remote_node import ALLOWLISTED_ACTIONS
+            if str(node.get("action_id") or "").strip() not in ALLOWLISTED_ACTIONS:
+                msg = f"Synthetic action '{node.get('action_id')}' is not in the allowlisted remote-node catalogue."
+                exp_issues[nid].append(msg)
+                node_issues[vis_nid].append(msg)
+                fix = {"kind": "select_node", "node_id": vis_nid, "label": "Inspect box"}
+                node_fixes.setdefault(vis_nid, fix)
+                sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {msg}", "fix": fix})
+                continue
+            syn_dev = devs.get(node.get("device_id") or "")
+            if syn_dev and not syn_dev.get("is_synthetic") and str(syn_dev.get("device_origin") or "").lower() != "synthetic":
+                msg = f"Synthetic action '{node.get('action_id')}' cannot be assigned to non-synthetic device '{syn_dev.get('alias') or node.get('device_id')}'."
+                exp_issues[nid].append(msg)
+                node_issues[vis_nid].append(msg)
+                fix = {"kind": "configure_node", "node_id": vis_nid, "label": "Assign synthetic fixture"}
+                node_fixes.setdefault(vis_nid, fix)
+                sem_errors.append({"node_id": vis_nid, "message": f"{node['label']}: {msg}", "fix": fix})
+            continue
+
         app_def = defs.get(node["app_id"])
         if not app_def:
             msg = f"Application '{node['app_id']}' is not in the local PUMA integration registry."

@@ -64,7 +64,18 @@ VALID_ACCOUNT_STATUSES = ("unprepared", "pending", "ready", "needs_attention", "
 VALID_PROFILE_PLATFORMS = ("android", "ios", "virtual")
 VALID_PRIMARY_ACCOUNT_TYPES = ("google", "apple", "other")
 VALID_HOST_STATUSES = ("planned", "offline", "online")
-VALID_HOST_URL_SCHEMES = ("http", "https", "ssh", "tcp")
+VALID_HOST_QUALIFICATION_STATES: tuple[str, ...] = (
+    "discovered",
+    "registered",
+    "unqualified",
+    "qualifying",
+    "qualified",
+    "degraded",
+    "busy",
+    "offline",
+    "blocked",
+)
+VALID_HOST_URL_SCHEMES = ("http", "https")
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _EMAIL_REDACT_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -226,6 +237,7 @@ CREATE TABLE IF NOT EXISTS farm_devices (
     timezone TEXT NOT NULL DEFAULT '',
     clock_offset_ms INTEGER,
     prep_profile_id TEXT NOT NULL DEFAULT '',
+    host_id TEXT NOT NULL DEFAULT 'local',
     appium_port INTEGER,
     active_lease_id TEXT NOT NULL DEFAULT '',
     last_seen_at TEXT NOT NULL DEFAULT '',
@@ -343,6 +355,11 @@ CREATE TABLE IF NOT EXISTS farm_hosts (
     endpoint_url TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'planned'
         CHECK (status IN ('online', 'offline', 'planned')),
+    qualification_state TEXT NOT NULL DEFAULT 'unqualified',
+    qualification_json TEXT NOT NULL DEFAULT '{}',
+    tls_fingerprint_sha256 TEXT NOT NULL DEFAULT '',
+    tls_ca_file TEXT NOT NULL DEFAULT '',
+    last_heartbeat_at TEXT NOT NULL DEFAULT '',
     capabilities_json TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
     builtin INTEGER NOT NULL DEFAULT 0,
@@ -508,12 +525,31 @@ def _migrate_account_aliases_locked(db: sqlite3.Connection) -> None:
 
 
 def _migrate_operational_state_locked(db: sqlite3.Connection) -> None:
-    """Idempotently add operational_state to existing farm_devices tables."""
+    """Idempotently add operational_state and host_id to existing farm_devices tables."""
     cols = {str(r["name"]) for r in db.execute("PRAGMA table_info(farm_devices)").fetchall()}
     if "operational_state" not in cols:
         db.execute(
             "ALTER TABLE farm_devices ADD COLUMN operational_state TEXT NOT NULL DEFAULT 'available'"
         )
+    if "host_id" not in cols:
+        db.execute(
+            "ALTER TABLE farm_devices ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'"
+        )
+
+
+def _migrate_farm_hosts_locked(db: sqlite3.Connection) -> None:
+    """Idempotently add qualification and TLS metadata columns to farm_hosts."""
+    cols = {str(r["name"]) for r in db.execute("PRAGMA table_info(farm_hosts)").fetchall()}
+    additions = (
+        ("qualification_state", "TEXT NOT NULL DEFAULT 'unqualified'"),
+        ("qualification_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("tls_fingerprint_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ("tls_ca_file", "TEXT NOT NULL DEFAULT ''"),
+        ("last_heartbeat_at", "TEXT NOT NULL DEFAULT ''"),
+    )
+    for col_name, col_ddl in additions:
+        if col_name not in cols:
+            db.execute(f"ALTER TABLE farm_hosts ADD COLUMN {col_name} {col_ddl}")
 
 
 def ensure_schema(db: sqlite3.Connection | None = None) -> None:
@@ -523,6 +559,7 @@ def ensure_schema(db: sqlite3.Connection | None = None) -> None:
         conn.executescript(_SCHEMA_SQL)
         _migrate_operational_state_locked(conn)
         _migrate_account_aliases_locked(conn)
+        _migrate_farm_hosts_locked(conn)
         ts = _iso_utc()
         for profile in _BUILTIN_PROFILES:
             conn.execute(
@@ -813,6 +850,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "timezone": str(row["timezone"] or ""),
         "clock_offset_ms": row["clock_offset_ms"],
         "prep_profile_id": str(row["prep_profile_id"] or ""),
+        "host_id": str(row["host_id"] or "local") if "host_id" in keys else "local",
         "appium_port": row["appium_port"],
         "active_lease_id": str(row["active_lease_id"] or ""),
         "canvas_role": canvas_role,
@@ -2153,6 +2191,9 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
     clock_offset_ms = _safe_int(payload.get("clock_offset_ms"), field="clock_offset_ms")
     packages = _normalize_packages(payload.get("packages"))
     prep_profile_id = str(payload.get("prep_profile_id") or "").strip()
+    host_id = str(payload.get("host_id") or "local").strip() or "local"
+    if len(host_id) > 80 or not re.fullmatch(r"[A-Za-z0-9._:-]+", host_id):
+        raise ValueError("host_id must contain only letters, numbers, '.', '_', ':', or '-'.")
     ts = _iso_utc()
     last_seen_at = str(payload.get("last_seen_at") or (ts if availability == "ready" else "")).strip()
 
@@ -2167,10 +2208,10 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
                 id, friendly_name, environment_kind, serial, manufacturer, model,
                 android_version, build_fingerprint, connection_type, availability,
                 battery_pct, charging, storage_free_mb, resolution, locale, timezone,
-                clock_offset_ms, prep_profile_id, appium_port, active_lease_id,
+                clock_offset_ms, prep_profile_id, host_id, appium_port, active_lease_id,
                 last_seen_at, notes, archived, packages_json, details_json,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?)""",
             (
                 dev_id,
                 friendly_name,
@@ -2190,6 +2231,7 @@ def register_device(payload: dict[str, Any]) -> dict[str, Any]:
                 str(payload.get("timezone") or "").strip()[:80],
                 clock_offset_ms,
                 prep_profile_id,
+                host_id,
                 last_seen_at,
                 str(payload.get("notes") or "").strip()[:1200],
                 archived,
@@ -2299,6 +2341,11 @@ def update_device(device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             if pid and not db.execute("SELECT 1 FROM farm_prep_profiles WHERE id = ?", (pid,)).fetchone():
                 raise ValueError(f"Prep profile '{pid}' was not found.")
             updates["prep_profile_id"] = pid
+        if "host_id" in payload:
+            hid = str(payload.get("host_id") or "local").strip() or "local"
+            if len(hid) > 80 or not re.fullmatch(r"[A-Za-z0-9._:-]+", hid):
+                raise ValueError("host_id must contain only letters, numbers, '.', '_', ':', or '-'.")
+            updates["host_id"] = hid
         if "notes" in payload:
             notes = str(payload.get("notes") or "").strip()
             if len(notes) > 1200:
@@ -6235,14 +6282,69 @@ def get_screenshot_file(shot_id: str) -> tuple[dict[str, Any], bytes]:
     return meta, candidate.read_bytes()
 
 
+_HOST_READINESS_PILLARS: tuple[str, ...] = (
+    "application_available",
+    "node_readiness",
+    "device_detection",
+    "session_health",
+    "mission_compatibility",
+)
+_HOST_NON_PASSING_BLOCKING: frozenset[str] = frozenset({"failed", "blocked", "unknown", "not_tested"})
+_HOST_STATUS_RANK: dict[str, int] = {
+    "failed": 6,
+    "blocked": 5,
+    "unknown": 4,
+    "not_tested": 3,
+    "warning": 2,
+    "passed": 1,
+    "not_applicable": 0,
+}
+
+
+def _normalize_tls_fingerprint(raw: str) -> str:
+    cleaned = str(raw or "").strip().replace(":", "").replace(" ", "").lower()
+    if not cleaned:
+        return ""
+    if not re.fullmatch(r"[0-9a-f]{64}", cleaned):
+        raise ValueError("tls_fingerprint_sha256 must be a 64-character hexadecimal SHA-256 digest.")
+    return cleaned
+
+
+def _validate_tls_ca_file(raw: str) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if len(val) > 500 or "\x00" in val:
+        raise ValueError("tls_ca_file must be a valid path string of 500 characters or fewer.")
+    if "-----BEGIN" in val:
+        raise ValueError("tls_ca_file must be a filesystem path, not inline PEM material.")
+    return val
+
+
 def _row_to_host(row: sqlite3.Row) -> dict[str, Any]:
     caps = json.loads(row["capabilities_json"] or "[]")
+    keys = set(row.keys())
+    qstate = str(row["qualification_state"] or "unqualified").strip().lower() if "qualification_state" in keys else "unqualified"
+    if qstate not in VALID_HOST_QUALIFICATION_STATES:
+        qstate = "unqualified"
+    raw_qjson = str(row["qualification_json"] or "{}") if "qualification_json" in keys else "{}"
+    try:
+        qobj = json.loads(raw_qjson)
+        if not isinstance(qobj, dict):
+            qobj = {}
+    except (ValueError, TypeError):
+        qobj = {}
     return {
         "id": str(row["id"]),
         "name": str(row["name"]),
         "platform": str(row["platform"] or "windows"),
         "endpoint_url": str(row["endpoint_url"] or ""),
         "status": str(row["status"] or "planned"),
+        "qualification_state": qstate,
+        "qualification": qobj,
+        "tls_fingerprint_sha256": str(row["tls_fingerprint_sha256"] or "") if "tls_fingerprint_sha256" in keys else "",
+        "tls_ca_file": str(row["tls_ca_file"] or "") if "tls_ca_file" in keys else "",
+        "last_heartbeat_at": str(row["last_heartbeat_at"] or "") if "last_heartbeat_at" in keys else "",
         "capabilities": list(caps) if isinstance(caps, list) else [],
         "notes": str(row["notes"] or ""),
         "builtin": bool(row["builtin"]),
@@ -6252,20 +6354,9 @@ def _row_to_host(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _validate_host_endpoint_url(raw_url: str) -> str:
-    url = str(raw_url or "").strip()
-    if not url:
-        return ""
-    if len(url) > 300:
-        raise ValueError("endpoint_url must be 300 characters or fewer.")
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    if scheme not in VALID_HOST_URL_SCHEMES:
-        raise ValueError(
-            f"Unsupported endpoint_url scheme {scheme!r}. Allowed schemes: {', '.join(VALID_HOST_URL_SCHEMES)}."
-        )
-    if not parsed.netloc:
-        raise ValueError("endpoint_url must include a host.")
-    return url
+    from puma_canvas.remote_client import validate_remote_endpoint_url
+
+    return validate_remote_endpoint_url(raw_url, allow_empty=True)
 
 
 def list_hosts() -> list[dict[str, Any]]:
@@ -6279,6 +6370,9 @@ def upsert_host(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     if not isinstance(payload, dict):
         raise ValueError("Host payload must be a JSON object.")
     farm_domain.reject_secrets(payload)
+    for forbidden_key in ("token", "bearer_token", "auth_token", "node_token", "tls_key", "private_key"):
+        if forbidden_key in payload and str(payload.get(forbidden_key) or "").strip():
+            raise ValueError(f"Field '{forbidden_key}' must not be stored in SQLite; supply credentials via environment variables.")
 
     raw_id = str(payload.get("id") or "").strip()
     host_id = raw_id or f"host-{uuid.uuid4().hex[:12]}"
@@ -6293,7 +6387,23 @@ def upsert_host(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     status = str(payload.get("status") or "planned").strip().lower()
     if status not in VALID_HOST_STATUSES:
         raise ValueError(f"Unsupported host status {status!r}. Choose one of: {', '.join(VALID_HOST_STATUSES)}.")
+    has_qstate = "qualification_state" in payload and payload.get("qualification_state") not in (None, "")
+    req_qstate = str(payload.get("qualification_state") or "").strip().lower() if has_qstate else ""
+    if has_qstate:
+        if req_qstate not in VALID_HOST_QUALIFICATION_STATES:
+            raise ValueError(
+                f"Unsupported qualification_state {req_qstate!r}. "
+                f"Choose one of: {', '.join(VALID_HOST_QUALIFICATION_STATES)}."
+            )
+        if req_qstate == "qualified":
+            raise ValueError(
+                "qualification_state 'qualified' cannot be set directly; run live host qualification instead."
+            )
     endpoint_url = _validate_host_endpoint_url(str(payload.get("endpoint_url") or ""))
+    has_fp = "tls_fingerprint_sha256" in payload
+    tls_fp = _normalize_tls_fingerprint(str(payload.get("tls_fingerprint_sha256") or "")) if has_fp else ""
+    has_ca = "tls_ca_file" in payload
+    tls_ca = _validate_tls_ca_file(str(payload.get("tls_ca_file") or "")) if has_ca else ""
     raw_caps = payload.get("capabilities")
     if raw_caps is None:
         caps: list[str] = []
@@ -6308,24 +6418,495 @@ def upsert_host(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         ensure_schema(db)
         existing = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (host_id,)).fetchone()
         if existing:
+            if int(existing["builtin"] or 0) == 1 and endpoint_url:
+                raise ValueError("Built-in local host cannot be reassigned to a remote endpoint_url.")
+            eff_fp = tls_fp if has_fp else str(existing["tls_fingerprint_sha256"] or "")
+            eff_ca = tls_ca if has_ca else str(existing["tls_ca_file"] or "")
+            eff_qstate = req_qstate if has_qstate else str(existing["qualification_state"] or "unqualified")
+            if eff_qstate not in VALID_HOST_QUALIFICATION_STATES:
+                eff_qstate = "unqualified"
             db.execute(
                 """UPDATE farm_hosts
                       SET name = ?, platform = ?, endpoint_url = ?, status = ?,
+                          qualification_state = ?, tls_fingerprint_sha256 = ?, tls_ca_file = ?,
                           capabilities_json = ?, notes = ?, updated_at = ?
                     WHERE id = ?""",
-                (name, platform, endpoint_url, status, _canonical_json(caps), notes, ts, host_id),
+                (name, platform, endpoint_url, status, eff_qstate, eff_fp, eff_ca, _canonical_json(caps), notes, ts, host_id),
             )
             created = False
         else:
+            init_qstate = req_qstate if has_qstate else "unqualified"
             db.execute(
                 """INSERT INTO farm_hosts
-                   (id, name, platform, endpoint_url, status, capabilities_json, notes, builtin, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
-                (host_id, name, platform, endpoint_url, status, _canonical_json(caps), notes, ts, ts),
+                   (id, name, platform, endpoint_url, status, qualification_state, qualification_json,
+                    tls_fingerprint_sha256, tls_ca_file, last_heartbeat_at,
+                    capabilities_json, notes, builtin, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, '', ?, ?, 0, ?, ?)""",
+                (host_id, name, platform, endpoint_url, status, init_qstate, tls_fp, tls_ca, _canonical_json(caps), notes, ts, ts),
             )
             created = True
         row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (host_id,)).fetchone()
     return _row_to_host(row), created
+
+
+def probe_host(host_id: str, *, timeout_s: float = 3.0) -> dict[str, Any]:
+    """Probe a registered host's live health and capabilities honestly (never fabricates online status)."""
+    hid = str(host_id or "").strip()
+    if not hid:
+        raise ValueError("host_id is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+    if not row:
+        raise LookupError(f"Host '{hid}' was not found.")
+    host = _row_to_host(row)
+    ts = _iso_utc()
+    if hid == "local" or not host.get("endpoint_url"):
+        from puma_canvas.remote_node import probe_host_capabilities
+        caps_obj = probe_host_capabilities(platform_target=host.get("platform") or "windows")
+        status = "online" if hid == "local" else "offline"
+        caps_list = sorted(set(host.get("capabilities") or []) | set(caps_obj.get("capabilities") or [])) if hid == "local" else list(host.get("capabilities") or [])
+        if hid == "local":
+            with wb.transaction() as db:
+                db.execute(
+                    "UPDATE farm_hosts SET status = ?, last_heartbeat_at = ?, capabilities_json = ?, updated_at = ? WHERE id = ?",
+                    (status, ts, _canonical_json(caps_list), ts, hid),
+                )
+                row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+            host = _row_to_host(row)
+        return {
+            "host": host,
+            "reachable": hid == "local",
+            "health": None,
+            "capabilities": caps_obj if hid == "local" else None,
+            "error": "" if hid == "local" else "No endpoint_url configured for remote host.",
+            "probed_at_utc": ts,
+        }
+    from puma_canvas.remote_client import (
+        RemoteNodeClient,
+        resolve_node_token,
+        validate_remote_endpoint_url,
+    )
+    from puma_canvas.remote_node import SUPPORTED_CONTRACTS
+    validated_url = validate_remote_endpoint_url(host["endpoint_url"], allow_empty=False)
+    client = RemoteNodeClient(
+        validated_url,
+        token=resolve_node_token(hid),
+        timeout_s=timeout_s,
+        tls_ca_file=host.get("tls_ca_file") or None,
+        tls_fingerprint_sha256=host.get("tls_fingerprint_sha256") or "",
+    )
+    health_obj = None
+    caps_obj = None
+    err_msg = ""
+    reachable = False
+    try:
+        health_obj = client.health()
+        if not isinstance(health_obj, dict) or health_obj.get("contract") not in SUPPORTED_CONTRACTS:
+            raise RuntimeError(
+                f"Host '{hid}' responded with incompatible contract: {health_obj.get('contract')!r}."
+            )
+        if str(health_obj.get("node_id") or "") != hid:
+            raise RuntimeError(
+                f"Host identity mismatch: expected node_id {hid!r}, got {health_obj.get('node_id')!r}."
+            )
+        reachable = True
+        try:
+            caps_obj = client.capabilities()
+        except Exception as cap_exc:
+            err_msg = f"Health OK, capability probe failed: {cap_exc}"
+    except Exception as exc:
+        err_msg = str(exc)
+    new_status = "online" if reachable else "offline"
+    cur_qstate = str(host.get("qualification_state") or "unqualified")
+    if not reachable:
+        new_qstate = "offline"
+    elif cur_qstate in {"qualified", "degraded", "blocked", "busy"}:
+        new_qstate = cur_qstate
+    else:
+        new_qstate = "unqualified"
+    new_hb = ts if reachable else str(host.get("last_heartbeat_at") or "")
+    new_caps = list(host.get("capabilities") or [])
+    if isinstance(caps_obj, dict) and isinstance(caps_obj.get("capabilities"), list):
+        new_caps = sorted({str(c).strip()[:60] for c in caps_obj["capabilities"] if str(c).strip()})
+    with wb.transaction() as db:
+        db.execute(
+            """UPDATE farm_hosts
+                  SET status = ?, qualification_state = ?, last_heartbeat_at = ?,
+                      capabilities_json = ?, updated_at = ?
+                WHERE id = ?""",
+            (new_status, new_qstate, new_hb, _canonical_json(new_caps), ts, hid),
+        )
+        row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+    return {
+        "host": _row_to_host(row),
+        "reachable": reachable,
+        "health": health_obj,
+        "capabilities": caps_obj,
+        "error": err_msg,
+        "probed_at_utc": ts,
+    }
+
+
+def _reconcile_packet_qualification(packet: dict[str, Any]) -> tuple[str, list[str]]:
+    """Verify a node-reported qualification packet on the controller (never trust 'qualified' blindly)."""
+    from puma_canvas.remote_node import compute_qualification_state
+
+    if not isinstance(packet, dict):
+        return "blocked", ["Qualification packet missing or invalid."]
+    raw_state = str(packet.get("qualification_state") or "unqualified").strip().lower()
+    constraints = [str(c) for c in (packet.get("constraints") or []) if str(c).strip()]
+    checks = packet.get("checks")
+    if isinstance(checks, list) and checks:
+        computed_state, computed_constraints = compute_qualification_state({
+            "overall_status": packet.get("overall_doctor_status") or "unknown",
+            "checks": checks,
+            "summary": packet.get("doctor_summary") or {},
+        })
+        if computed_state != "qualified" and raw_state == "qualified":
+            constraints.extend(computed_constraints)
+            return computed_state, sorted(set(constraints))
+        raw_state = computed_state
+        constraints.extend(computed_constraints)
+    if packet.get("puma_version_matches_pin") is False and raw_state == "qualified":
+        constraints.append("Installed pumapy version does not match pinned version.")
+        return "blocked", sorted(set(constraints))
+    if raw_state not in VALID_HOST_QUALIFICATION_STATES:
+        return "unqualified", sorted(set(constraints + [f"Unknown qualification_state: {raw_state!r}."]))
+    return raw_state, sorted(set(constraints))
+
+
+def _build_host_readiness_from_row(host: dict[str, Any]) -> dict[str, Any]:
+    qual = host.get("qualification") if isinstance(host.get("qualification"), dict) else {}
+    doc_readiness = qual.get("readiness") if isinstance(qual.get("readiness"), dict) else {}
+    status = str(host.get("status") or "planned")
+    qstate = str(host.get("qualification_state") or "unqualified")
+    last_hb = str(host.get("last_heartbeat_at") or "")
+    has_qual = bool(qual)
+
+    def _pillar(name: str, default_summary: str) -> dict[str, Any]:
+        raw = doc_readiness.get(name)
+        if isinstance(raw, dict):
+            p_status = str(raw.get("status") or "unknown").strip().lower()
+            p_blocks = sorted({str(x) for x in (raw.get("blocking_checks") or []) if str(x).strip()})
+            p_summary = str(raw.get("summary") or default_summary)
+            return {"status": p_status, "blocking_checks": p_blocks, "summary": p_summary}
+        return {"status": "not_tested", "blocking_checks": [], "summary": default_summary}
+
+    app_avail = _pillar("application_available", "Application availability has not been qualified yet.")
+    node_ready = _pillar("node_readiness", "Node readiness has not been qualified yet.")
+    dev_detect = _pillar("device_detection", "Device detection has not been qualified yet.")
+    mission_compat = _pillar("mission_compatibility", "Mission compatibility has not been qualified yet.")
+
+    if status == "online":
+        if qstate == "busy":
+            session_health = {
+                "status": "warning",
+                "blocking_checks": [],
+                "summary": "Host is online and currently busy with active work or leases.",
+            }
+        elif last_hb:
+            session_health = {
+                "status": "passed",
+                "blocking_checks": [],
+                "summary": f"Host is online with recorded heartbeat at {last_hb}.",
+            }
+        else:
+            session_health = {
+                "status": "not_tested",
+                "blocking_checks": [],
+                "summary": "Host is marked online without a recorded heartbeat timestamp.",
+            }
+    elif status == "offline":
+        session_health = {
+            "status": "failed",
+            "blocking_checks": ["host_offline"],
+            "summary": "Host is offline or unreachable.",
+        }
+        if not has_qual:
+            node_ready = {
+                "status": "failed",
+                "blocking_checks": ["host_offline"],
+                "summary": "Node is offline and cannot be probed.",
+            }
+    else:
+        session_health = {
+            "status": "not_tested",
+            "blocking_checks": [],
+            "summary": "Host has not been probed yet.",
+        }
+
+    if qual.get("puma_version_matches_pin") is False:
+        mc_blocks = sorted(set(mission_compat["blocking_checks"] + ["pumapy_version_mismatch"]))
+        mission_compat = {
+            "status": "blocked",
+            "blocking_checks": mc_blocks,
+            "summary": "Installed pumapy version does not match pinned 7.1.0.",
+        }
+
+    if status == "offline" and node_ready["status"] == "passed":
+        node_ready = {
+            "status": "failed",
+            "blocking_checks": sorted(set(node_ready["blocking_checks"] + ["host_offline"])),
+            "summary": "Last qualification passed, but host is currently offline.",
+        }
+
+    pillars = {
+        "application_available": app_avail,
+        "node_readiness": node_ready,
+        "device_detection": dev_detect,
+        "session_health": session_health,
+        "mission_compatibility": mission_compat,
+    }
+    blocking_issues: list[str] = []
+    for pname, pval in pillars.items():
+        for b in pval.get("blocking_checks") or []:
+            blocking_issues.append(str(b))
+        if pval["status"] in _HOST_NON_PASSING_BLOCKING:
+            blocking_issues.append(f"pillar:{pname}:{pval['status']}")
+    if status != "online":
+        blocking_issues.append("host_offline")
+    if qstate != "qualified":
+        blocking_issues.append(f"qualification_state:{qstate}")
+    blocking_sorted = sorted(set(blocking_issues))
+    all_passed = all(p["status"] == "passed" for p in pillars.values())
+    overall_qualified = (
+        status == "online"
+        and qstate == "qualified"
+        and all_passed
+        and not blocking_sorted
+    )
+    return {
+        "host_id": host["id"],
+        "status": status,
+        "qualification_state": qstate,
+        "overall_qualified": overall_qualified,
+        "blocking_issues": blocking_sorted,
+        "pillars": pillars,
+        "last_heartbeat_at": last_hb,
+        "tls_pinned": bool(host.get("tls_fingerprint_sha256")),
+        "qualified_at_utc": str(qual.get("qualified_at_utc") or ""),
+        "constraints": list(qual.get("constraints") or []),
+    }
+
+
+def get_host_readiness(host_id: str) -> dict[str, Any]:
+    """Return the five independent readiness dimensions for a registered host."""
+    hid = str(host_id or "").strip()
+    if not hid:
+        raise ValueError("host_id is required.")
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+    if not row:
+        raise LookupError(f"Host '{hid}' was not found.")
+    return _build_host_readiness_from_row(_row_to_host(row))
+
+
+def qualify_host(
+    host_id: str,
+    *,
+    timeout_s: float = 10.0,
+    platform_filter: str = "",
+) -> dict[str, Any]:
+    """Run live qualification against a local or remote host and persist honest lifecycle state."""
+    hid = str(host_id or "").strip()
+    if not hid:
+        raise ValueError("host_id is required.")
+    pf = str(platform_filter or "").strip().lower()
+    if pf and pf not in {"all", "android", "ios"}:
+        raise ValueError(f"Unsupported platform_filter {platform_filter!r}; expected all, android, or ios.")
+    eff_timeout = max(1.0, min(60.0, float(timeout_s)))
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+        if not row:
+            raise LookupError(f"Host '{hid}' was not found.")
+        host_preview = _row_to_host(row)
+    validated_remote_url = ""
+    if hid != "local" and str(host_preview.get("endpoint_url") or "").strip():
+        from puma_canvas.remote_client import validate_remote_endpoint_url
+        validated_remote_url = validate_remote_endpoint_url(host_preview["endpoint_url"], allow_empty=False)
+    with wb.transaction() as db:
+        ts_start = _iso_utc()
+        db.execute(
+            "UPDATE farm_hosts SET qualification_state = 'qualifying', updated_at = ? WHERE id = ?",
+            (ts_start, hid),
+        )
+        host = _row_to_host(db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone())
+
+    ts = _iso_utc()
+    err_msg = ""
+    packet: dict[str, Any] = {}
+    new_status = str(host.get("status") or "offline")
+    new_qstate = "unqualified"
+    new_hb = str(host.get("last_heartbeat_at") or "")
+    new_caps = list(host.get("capabilities") or [])
+
+    if hid == "local":
+        from puma_canvas import doctor as _doctor
+        from puma_canvas.remote_node import (
+            CONTRACT_VERSION,
+            SUPPORTED_CONTRACTS,
+            compute_qualification_state,
+            probe_host_capabilities,
+        )
+
+        eff_pf = pf or "all"
+        caps_obj = probe_host_capabilities(platform_target=eff_pf if eff_pf in {"android", "ios"} else "ios")
+        try:
+            doc_report = _doctor.run_full_doctor(host_id="local", platform_filter=eff_pf, data_dir=wb.DATA)
+            qstate, constraints = compute_qualification_state(doc_report)
+        except Exception as exc:
+            doc_report = {}
+            qstate = "blocked"
+            constraints = [f"Doctor failed on local host: {type(exc).__name__}: {exc}"]
+            err_msg = constraints[0]
+        if not caps_obj.get("pumapy_version_matches_pin"):
+            constraints.append(
+                f"Installed pumapy version {caps_obj.get('pumapy_version') or 'missing'} does not match pinned 7.1.0."
+            )
+            if qstate == "qualified":
+                qstate = "blocked"
+        checks_slim = [
+            {
+                "id": str(c.get("id") or ""),
+                "domain": str(c.get("domain") or ""),
+                "status": str(c.get("status") or ""),
+                "blocking": bool(c.get("blocking")),
+                "severity": str(c.get("severity") or ""),
+            }
+            for c in (doc_report.get("checks") or [])
+            if isinstance(c, dict)
+        ]
+        packet = {
+            "contract": CONTRACT_VERSION,
+            "supported_contracts": list(SUPPORTED_CONTRACTS),
+            "node_id": "local",
+            "platform_filter": eff_pf,
+            "qualification_state": qstate,
+            "overall_doctor_status": str(doc_report.get("overall_status") or "unknown"),
+            "physical_transport_qualified": bool(doc_report.get("physical_transport_qualified", False)),
+            "runtime_identity": doc_report.get("runtime_metadata") or {},
+            "puma_version": str(caps_obj.get("pumapy_version") or ""),
+            "puma_version_matches_pin": bool(caps_obj.get("pumapy_version_matches_pin")),
+            "constraints": sorted(set(constraints)),
+            "doctor_summary": doc_report.get("summary") or {},
+            "readiness": doc_report.get("readiness") or {},
+            "checks": checks_slim,
+            "qualified_at_utc": ts,
+        }
+        new_status = "online"
+        new_qstate = qstate
+        new_hb = ts
+        new_caps = sorted(set(new_caps) | set(caps_obj.get("capabilities") or []))
+    elif not host.get("endpoint_url"):
+        err_msg = "No endpoint_url configured for remote host."
+        new_status = "offline"
+        new_qstate = "blocked"
+        packet = {
+            "node_id": hid,
+            "qualification_state": "blocked",
+            "constraints": [err_msg],
+            "readiness": {},
+            "checks": [],
+            "qualified_at_utc": ts,
+        }
+    else:
+        from puma_canvas.remote_client import RemoteNodeClient, resolve_node_token
+        from puma_canvas.remote_node import SUPPORTED_CONTRACTS
+
+        client = RemoteNodeClient(
+            validated_remote_url or host["endpoint_url"],
+            token=resolve_node_token(hid),
+            timeout_s=eff_timeout,
+            tls_ca_file=host.get("tls_ca_file") or None,
+            tls_fingerprint_sha256=host.get("tls_fingerprint_sha256") or "",
+        )
+        try:
+            health_obj = client.health()
+            if not isinstance(health_obj, dict) or health_obj.get("contract") not in SUPPORTED_CONTRACTS:
+                raise RuntimeError(
+                    f"Host '{hid}' responded with incompatible contract: {health_obj.get('contract')!r}."
+                )
+            if str(health_obj.get("node_id") or "") != hid:
+                raise RuntimeError(
+                    f"Host identity mismatch: expected node_id {hid!r}, got {health_obj.get('node_id')!r}."
+                )
+            new_status = "online"
+            new_hb = ts
+            try:
+                raw_packet = client.qualify(platform_filter=pf)
+                qstate, constraints = _reconcile_packet_qualification(raw_packet)
+                packet = dict(raw_packet)
+                packet["qualification_state"] = qstate
+                packet["constraints"] = constraints
+                packet.setdefault("qualified_at_utc", ts)
+                new_qstate = qstate
+            except RuntimeError as q_exc:
+                msg = str(q_exc)
+                if any(tok in msg for tok in ("HTTP 404", "HTTP 405", "HTTP 501")):
+                    new_qstate = "unqualified"
+                    err_msg = "Remote node uses legacy contract without /qualify support."
+                    packet = {
+                        "node_id": hid,
+                        "contract": str(health_obj.get("contract") or ""),
+                        "qualification_state": "unqualified",
+                        "constraints": [err_msg],
+                        "readiness": {},
+                        "checks": [],
+                        "qualified_at_utc": ts,
+                    }
+                else:
+                    new_qstate = "blocked"
+                    err_msg = msg
+                    packet = {
+                        "node_id": hid,
+                        "qualification_state": "blocked",
+                        "constraints": [err_msg],
+                        "readiness": {},
+                        "checks": [],
+                        "qualified_at_utc": ts,
+                    }
+        except Exception as exc:
+            err_msg = str(exc)
+            new_status = "offline"
+            new_qstate = "offline"
+            packet = {
+                "node_id": hid,
+                "qualification_state": "offline",
+                "constraints": [err_msg],
+                "readiness": {},
+                "checks": [],
+                "qualified_at_utc": ts,
+            }
+
+    with wb.transaction() as db:
+        db.execute(
+            """UPDATE farm_hosts
+                  SET status = ?, qualification_state = ?, qualification_json = ?,
+                      last_heartbeat_at = ?, capabilities_json = ?, updated_at = ?
+                WHERE id = ?""",
+            (
+                new_status,
+                new_qstate,
+                _canonical_json(packet),
+                new_hb,
+                _canonical_json(new_caps),
+                ts,
+                hid,
+            ),
+        )
+        updated_row = db.execute("SELECT * FROM farm_hosts WHERE id = ?", (hid,)).fetchone()
+    updated_host = _row_to_host(updated_row)
+    return {
+        "host": updated_host,
+        "qualification": packet,
+        "readiness": _build_host_readiness_from_row(updated_host),
+        "qualified_at_utc": ts,
+        "error": err_msg,
+    }
 
 
 def list_farm_timezones() -> dict[str, Any]:

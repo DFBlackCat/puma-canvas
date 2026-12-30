@@ -63,6 +63,64 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     refuse_automatic([node])
     if (node.get("advanced") or {}).get("thread_review_only"):
         raise ValueError("Review-only message thread actions cannot execute.")
+    if node.get("app_id") == "synthetic":
+        from puma_canvas.remote_node import ALLOWLISTED_ACTIONS
+        act_id = str(node.get("action_id") or "").strip()
+        if act_id not in ALLOWLISTED_ACTIONS:
+            raise ValueError(f"Unsupported synthetic distributed action '{act_id}'.")
+        dev_rec = device_map.get(node.get("device_id") or "") or {}
+        if dev_rec and _derive_device_origin(dev_rec) != "synthetic":
+            raise PermissionError(
+                f"Containment violation: synthetic action '{act_id}' cannot compile for non-synthetic device "
+                f"'{dev_rec.get('alias') or node.get('device_id')}'."
+            )
+        inputs_copy = dict(node.get("inputs") or {})
+        exchange_file_val = str(inputs_copy.pop("exchange_file", "") or scenario.get("exchange_file") or "").strip()
+        raw_corr = str(inputs_copy.get("correlation_id") or (node.get("advanced") or {}).get("correlation_id") or "").strip()
+        cfg_syn = {
+            "id": "synthetic",
+            "name": "Synthetic Distributed Node",
+            "package": "",
+            "version": "synthetic-1",
+            "commit": "synthetic",
+            "revision": scenario.get("revision", 1),
+            "session": {},
+            "execution_channel": "synthetic",
+            "device_origin": "synthetic",
+            "epoch_id": str(dev_rec.get("active_epoch_id") or ""),
+            "platform": str(dev_rec.get("platform") or node.get("platform") or "android").strip().lower(),
+            "device_id": str(node.get("device_id") or ""),
+            "node_id": str(node.get("id") or ""),
+            "correlation_id": raw_corr,
+            "policies": {
+                "timeout_s": max(1.0, float((node.get("timing") or {}).get("timeout_s") or 30.0)),
+                "retries": 0,
+                "backoff_ms": 0,
+                "on_failure": str(node.get("on_failure") or "continue"),
+                "pre_delay_ms": 0,
+                "post_delay_ms": 0,
+                "capture_screenshot": False,
+                "record_gtl": False,
+                "require_app_version": False,
+            },
+            "repeat": dict(node.get("repeat") or {"count": 1, "delay_ms": 0}),
+            "steps": [{
+                "action": act_id,
+                "label": str(node.get("label") or act_id),
+                "inputs": inputs_copy,
+                "expected": str((node.get("assertions") or {}).get("expected") or "Synthetic distributed action."),
+                "check": str((node.get("assertions") or {}).get("check") or "manual"),
+                "screenshot": False,
+            }],
+            "provenance": {
+                "intended_activity": str(node.get("label") or act_id),
+                "synthetic_distributed": True,
+                "correlation_id": raw_corr,
+            },
+        }
+        if exchange_file_val:
+            cfg_syn["exchange_file"] = exchange_file_val
+        return cfg_syn
     defs = action_catalog.definitions(wb.RESEARCH)
     app_def = defs.get(node["app_id"])
     if not app_def:

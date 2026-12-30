@@ -32,6 +32,9 @@ _POST_POPULATE_EXECUTE_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/exec
 _POST_POPULATE_VERIFY_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/verify")
 _POST_POPULATE_REMOVE_RE = re.compile(r"/api/farm/devices/([^/]+)/populate/remove")
 _POST_READINESS_REFRESH_RE = re.compile(r"/api/farm/devices/([^/]+)/readiness/refresh")
+_POST_HOST_PROBE_RE = re.compile(r"/api/farm/hosts/([^/]+)/probe")
+_POST_HOST_QUALIFY_RE = re.compile(r"/api/farm/hosts/([^/]+)/qualify")
+_GET_HOST_READINESS_RE = re.compile(r"/api/farm/hosts/([^/]+)/readiness")
 
 
 def _parse_app_ids(raw: Any) -> list[str]:
@@ -101,6 +104,12 @@ def handle_get(handler: Any, route: str, query: dict[str, Any] | None = None) ->
     if route == "/api/farm/hosts":
         hosts = farm_service.list_hosts()
         handler._json({"hosts": hosts, "count": len(hosts)})
+        return True
+
+    m_host_readiness = _GET_HOST_READINESS_RE.fullmatch(route)
+    if m_host_readiness:
+        host_id = unquote(m_host_readiness.group(1))
+        handler._json(farm_service.get_host_readiness(host_id), 200)
         return True
 
     if route == "/api/farm/timezones":
@@ -188,8 +197,53 @@ def handle_post(handler: Any, route: str, body: dict[str, Any] | None = None) ->
         return True
 
     if route == "/api/farm/hosts":
-        rec, created = farm_service.upsert_host(payload)
+        try:
+            rec, created = farm_service.upsert_host(payload)
+        except ValueError as exc:
+            handler._json({"error": str(exc)}, 400)
+            return True
         handler._json({"host": rec, "created": created}, 201 if created else 200)
+        return True
+
+    m_host_probe = _POST_HOST_PROBE_RE.fullmatch(route)
+    if m_host_probe:
+        host_id = unquote(m_host_probe.group(1))
+        try:
+            result = farm_service.probe_host(host_id)
+        except ValueError as exc:
+            handler._json({"error": str(exc)}, 400)
+            return True
+        handler._json(result, 200)
+        return True
+
+    m_host_qualify = _POST_HOST_QUALIFY_RE.fullmatch(route)
+    if m_host_qualify:
+        host_id = unquote(m_host_qualify.group(1))
+        raw_timeout = payload.get("timeout_s")
+        timeout_s = 10.0
+        if raw_timeout not in (None, ""):
+            if isinstance(raw_timeout, bool):
+                handler._json({"error": "timeout_s must be a positive number between 1 and 60."}, 400)
+                return True
+            try:
+                timeout_s = float(raw_timeout)
+            except (TypeError, ValueError):
+                handler._json({"error": "timeout_s must be a positive number between 1 and 60."}, 400)
+                return True
+            if timeout_s != timeout_s or timeout_s < 1.0 or timeout_s > 60.0:
+                handler._json({"error": "timeout_s must be a finite number between 1 and 60."}, 400)
+                return True
+        platform_filter = str(payload.get("platform_filter") or "").strip()
+        try:
+            result = farm_service.qualify_host(
+                host_id,
+                timeout_s=timeout_s,
+                platform_filter=platform_filter,
+            )
+        except ValueError as exc:
+            handler._json({"error": str(exc)}, 400)
+            return True
+        handler._json(result, 200)
         return True
 
     if route == "/api/farm/compatibility/record":

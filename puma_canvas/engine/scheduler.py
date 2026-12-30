@@ -685,7 +685,47 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             per_device_receipt_ids.setdefault(did, []).append(receipt_id)
                         t0 = time.monotonic()
                         dispatched = True
-                        completion = exec_fn(cfg, serial, node_out, pol["timeout_s"], cancel_event)
+                        step_exec_fn = exec_fn
+                        if node.get("app_id") == "synthetic":
+                            if execution_channel != "synthetic" or _derive_device_origin(dev) != "synthetic":
+                                raise PermissionError(
+                                    f"Containment violation: synthetic action cannot run on non-synthetic device '{did}'."
+                                )
+                            cfg["scenario_run_id"] = srun_id
+                            cfg["node_id"] = nid
+                            cfg["attempt_index"] = attempt
+                            cfg["device_id"] = did
+                            cfg["platform"] = str(dev.get("platform") or node.get("platform") or "android").strip().lower()
+                            if not cfg.get("exchange_file"):
+                                _ev = (node.get("inputs") or {}).get("exchange_file") or scn.get("exchange_file")
+                                if _ev:
+                                    cfg["exchange_file"] = str(_ev)
+                            dev_host_id = str(dev.get("host_id") or (dev.get("details") or {}).get("host_id") or "").strip()
+                            if not dev_host_id:
+                                try:
+                                    from puma_canvas import farm_service as _fs_lookup
+                                    _fd_match = next((_d for _d in _fs_lookup.list_devices() if _d.get("id") == did), None)
+                                    if _fd_match and _fd_match.get("host_id"):
+                                        dev_host_id = str(_fd_match["host_id"]).strip()
+                                except Exception:
+                                    pass
+                            dev_host_id = dev_host_id or "local"
+                            if node_executor is None:
+                                if dev_host_id != "local":
+                                    from puma_canvas import farm_service as _fs
+                                    from puma_canvas.remote_client import make_remote_node_executor
+                                    _host_rec = next((h for h in _fs.list_hosts() if h.get("id") == dev_host_id), None)
+                                    if _host_rec is None:
+                                        raise ValueError(f"Execution host '{dev_host_id}' for device '{did}' is not registered.")
+                                    step_exec_fn = make_remote_node_executor(_host_rec)
+                                else:
+                                    from pathlib import Path as _Path
+                                    from puma_canvas.remote_client import execute_local_synthetic_step
+                                    _exch_val = cfg.get("exchange_file") or (node.get("inputs") or {}).get("exchange_file") or scn.get("exchange_file")
+                                    _exch_path = _Path(str(_exch_val)) if _exch_val else None
+                                    def step_exec_fn(_c, _s, _o, _t, _ce, _ep=_exch_path):  # noqa: E731
+                                        return execute_local_synthetic_step(_c, _s, _o, _t, _ce, exchange_file=_ep)
+                        completion = step_exec_fn(cfg, serial, node_out, pol["timeout_s"], cancel_event)
                         rc, out_log = completion
                         elapsed_ms = int((time.monotonic() - t0) * 1000)
                         rep_tag = f" rep={action_iter}/{repeat_count}" if repeat_count > 1 else ""
@@ -854,6 +894,37 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 if isinstance(_ia, dict)
                                 else str(_ia or "")
                             ) or _act_label
+                            _rm = result.remote_meta if isinstance(result.remote_meta, dict) else {}
+                            _j_params = dict(diag.get("parameters") if isinstance(diag.get("parameters"), dict) else {})
+                            if _rm.get("remote_pid") is not None:
+                                _j_params["remote_pid"] = _rm["remote_pid"]
+                            if _rm.get("controller_pid") is not None:
+                                _j_params["controller_pid"] = _rm["controller_pid"]
+                            if _rm.get("host_boot_id"):
+                                _j_params["host_boot_id"] = _rm["host_boot_id"]
+                            if _rm.get("remote_job_id"):
+                                _j_params["remote_job_id"] = _rm["remote_job_id"]
+                            if _rm.get("execution_host_id") and _rm["execution_host_id"] != "local":
+                                _j_params["remote_execution"] = True
+                            if _rm.get("deduplicated"):
+                                _j_params["deduplicated"] = True
+                            _syn_prov_eff = copy.deepcopy(eff_syn_prov) if eff_syn_prov is not None else None
+                            if _syn_prov_eff is None and (node.get("app_id") == "synthetic" or _rm.get("is_synthetic_simulation")):
+                                _syn_prov_eff = {
+                                    "is_synthetic": True,
+                                    "generator": "puma_canvas.remote_node",
+                                    "provenance_stage": "distributed_synthetic",
+                                }
+                            if node.get("app_id") == "synthetic":
+                                _j_params.setdefault("channel", "farm")
+                            _j_ev_refs = list(evidence_refs)
+                            for _va in (_rm.get("verified_artifacts") or []):
+                                if isinstance(_va, dict) and _va.get("path"):
+                                    if not any(isinstance(r, dict) and r.get("path") == _va["path"] for r in _j_ev_refs):
+                                        _j_ev_refs.append(dict(_va))
+                            # Keep started_at & finished_at on the same clock (node clock when both exist).
+                            _j_start = str(_rm.get("source_occurred_at") or started_at)
+                            _j_finish = str(_rm.get("source_finished_at") or ended_at) if _rm.get("source_occurred_at") else ended_at
                             journal_store.record_automated_action(
                                 scenario_run_id=srun_id,
                                 run_id=run_id,
@@ -864,7 +935,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 device_label=dev.get("alias", ""),
                                 device_epoch_id=str(eff_device_epochs.get(did) or dev.get("active_epoch_id") or ""),
                                 **({"device_snapshot": copy.deepcopy(eff_device_snapshots[did])} if did in eff_device_snapshots else {}),
-                                **({"synthetic_provenance": copy.deepcopy(eff_syn_prov)} if eff_syn_prov is not None else {}),
+                                **({"synthetic_provenance": _syn_prov_eff} if _syn_prov_eff is not None else {}),
                                 target_device_id=node.get("target_device_id", ""),
                                 scenario_id=scn.get("id", ""),
                                 scenario_name=scn.get("name", ""),
@@ -877,14 +948,23 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 action_id=node.get("action_id", ""),
                                 action_label=_act_label,
                                 intended_activity=_intended,
-                                parameters=diag.get("parameters") if isinstance(diag.get("parameters"), dict) else {},
-                                started_at=started_at,
-                                finished_at=ended_at,
+                                parameters=_j_params,
+                                started_at=_j_start,
+                                finished_at=_j_finish,
                                 state=final_state,
                                 execution_outcome=out_st or outcome_msg or final_state,
                                 exit_code=rc,
-                                evidence_refs=evidence_refs,
+                                evidence_refs=_j_ev_refs,
                                 error=err_msg,
+                                execution_host_id=str(_rm.get("execution_host_id") or ""),
+                                device_platform=str(_rm.get("device_platform") or dev.get("platform") or ""),
+                                correlation_id=str(_rm.get("correlation_id") or cfg.get("correlation_id") or ""),
+                                source_occurred_at=str(_rm.get("source_occurred_at") or ""),
+                                controller_received_at=str(_rm.get("controller_received_at") or ""),
+                                source_monotonic_seq=_rm.get("source_monotonic_seq"),
+                                clock_offset_ms=_rm.get("clock_offset_ms"),
+                                clock_uncertainty_ms=_rm.get("clock_uncertainty_ms"),
+                                payload_sha256=str(_rm.get("payload_sha256") or ""),
                             )
                         except Exception:
                             pass
