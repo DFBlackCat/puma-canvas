@@ -121,7 +121,26 @@ def _bulk_seed(n_rows: int, devices: list[tuple[str, str]]) -> dict[str, str]:
                 "[]", 0, "",
             ))
             t_rows.append((eid, us))
-        db.executemany("INSERT INTO journal_entries VALUES (" + ",".join("?" for _ in range(50)) + ")", e_rows)
+        db.executemany(
+            """INSERT INTO journal_entries (
+                 id, seq, entry_kind,
+                 device_id, device_label, device_epoch_id,
+                 scenario_id, scenario_name, scenario_revision, scenario_run_id, run_id, node_id, attempt_index,
+                 session_id, session_name,
+                 app_id, app_name, app_package, app_version,
+                 action_id, action_label, intended_activity, parameters_json,
+                 data_direction, counterparty_device_id, counterparty_device_label,
+                 started_at, finished_at, duration_ms,
+                 run_outcome, exit_code,
+                 practitioner_outcome, practitioner_note, practitioner_reviewed_at,
+                 evidence_refs_json, amends_entry_id, amendment_reason,
+                 source_key, recorded_at, ledger_hash,
+                 root_entry_id, supersedes_entry_id, revision_n,
+                 truth_domain, origin_class, expected_artifact, media_descriptor,
+                 relations_json, retracted, retraction_reason
+               ) VALUES (""" + ",".join("?" for _ in range(50)) + ")",
+            e_rows,
+        )
         db.executemany("INSERT INTO journal_entry_time_index VALUES (?, ?)", t_rows)
     return markers
 

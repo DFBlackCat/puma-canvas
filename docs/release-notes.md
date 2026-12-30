@@ -1,8 +1,22 @@
 # Release notes
 
-The current release candidate of PUMA Canvas is **`0.8.0-rc.1`** (`25 December 2026`, branch `rc/puma-canvas-0.8.0-rc1`, stage `preliminary_v1_candidate`). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
+The current release candidate of PUMA Canvas is **`0.9.0-rc.2`** (`29 December 2026`, branch `rc/puma-canvas-0.9.0-rc2`, stage `preliminary_v1_candidate`, pending physical Apple Silicon Mac and iPhone verification). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
 
-## Current release candidate: `0.8.0-rc.1` (`preliminary_v1_candidate`)
+## Current release candidate: `0.9.0-rc.2` (`preliminary_v1_candidate`)
+
+- **Hardened transport, leases, and endpoint policy:** Per-connection bounded TLS handshakes (`_BoundedTLSThreadingHTTPServer`), persisted cross-restart exclusive device leases with `reconciliation_required` recovery (including `DELETE /v1/leases/<id>` refusal until explicit reconciliation), PID-checked exchange locks, unified `validate_remote_endpoint_url()` rejecting non-loopback plaintext HTTP and unsafe redirects, and HTTP `400` migration guidance.
+- **Doctor auth, scoped approvals, and platform scoping:** `X-PUMA-Token` enforcement on `GET /api/doctor/full` and `GET /api/runtime/status`, Demo-mode guard and HMAC `approval_token` verification on `POST /api/doctor/remediate`, side-effect-free `dry_run=True`, `not_applicable` scoping for Darwin-only iOS checks on non-Darwin Android runs, and strengthened diagnostics bundle redaction.
+- **Installer hardening, Darwin ARM64 lockfile, and macOS acceptance kit:** LF line-ending rules in `.gitattributes`, private `mktemp -d` staging with target validation and `>=3.12,<3.13` Python pinning, a 31-package hashed `darwin-arm64` Python `3.12` lockfile, and the five-stage `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip` kit with `Start.command`. See [macOS acceptance kit](macos-acceptance-kit.md).
+- **macOS diagnostics, reachable test page, and export parity:** Read-only `puma_canvas/macos_diag.py` probe for macOS Python metadata and `ensurepip` issues, `puma_canvas/local_test_page.py`, `canvas.ios-smoke/2` with `raw/` versus `shareable/` separation, and partial/cancelled export parity across CSV, XLSX, JSON-LD, and HTML.
+
+## Prior release candidate: `0.9.0-rc.1` (`preliminary_v1_candidate`)
+
+- **Managed runtime and offline packaging (`canvas.runtime/1`):** Pure standard-library platform/ensurepip/`packaging`/`truststore` probes without OS version spoofing or weakened TLS, CycloneDX 1.5 SBOM, hash-verified offline bundles, staged atomic install/upgrade/repair/rollback, and macOS node installer/uninstaller scripts.
+- **Standalone PUMA Doctor (`canvas.doctor/2`):** Backward-compatible `diagnose()` plus 43-check diagnostics across five domains, five separate readiness pillars, safe authorised remediation with JSONL logs, and sanitised diagnostic exports.
+- **Execution nodes (`canvas.remote-node/2`):** Optional TLS 1.2+ with SHA-256 certificate pinning, Bearer auth on sensitive endpoints, nine-state qualification lifecycle, exclusive device leases, `mission_sha256` validation, redacted `/v1/events`, and backward compatibility for `/1`.
+- **iOS readiness and ground truth:** `action_runner.py` popup quarantine and platform propagation fixes, `Safari` smoke harness (`ios_smoke.py`), three-layer capability preflight (`capability_model.py`), five-level epistemic separation, platform-aware OS formatting, and CSV/XLSX/JSON-LD export parity.
+
+## Prior release candidate: `0.8.0-rc.1` (`preliminary_v1_candidate`)
 
 ### Highlights
 

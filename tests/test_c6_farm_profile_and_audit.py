@@ -802,14 +802,23 @@ class FarmC6HttpApiTests(unittest.TestCase):
         self.assertIn("image/png", ctype)
         self.assertEqual(fetched_png, _MINIMAL_PNG)
 
-        # Hosts GET/POST.
+        # Hosts GET/POST (reject non-loopback plaintext HTTP with migration guidance).
         st, _, hosts_get = self._request("GET", "/api/farm/hosts")
         self.assertEqual(st, 200)
         self.assertTrue(any(h["id"] == "local" for h in hosts_get["hosts"]))
+        st, _, host_rejected = self._request("POST", "/api/farm/hosts", {
+            "name": "Insecure Linux Worker",
+            "platform": "linux",
+            "endpoint_url": "http://10.0.0.50:4723",
+            "status": "offline",
+            "capabilities": ["android_adb"],
+        })
+        self.assertEqual(st, 400)
+        self.assertIn("https://", host_rejected.get("error", "").lower())
         st, _, host_post = self._request("POST", "/api/farm/hosts", {
             "name": "Linux Worker",
             "platform": "linux",
-            "endpoint_url": "http://10.0.0.50:4723",
+            "endpoint_url": "https://linux-worker.lab.invalid:8443",
             "status": "offline",
             "capabilities": ["android_adb"],
         })

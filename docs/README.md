@@ -1,6 +1,6 @@
 # PUMA Canvas documentation
 
-This index maps the documentation estate for PUMA Canvas `0.8.0-rc.1` by topic type. Each topic serves as the single source of truth for its subject.
+This index maps the documentation estate for PUMA Canvas `0.9.0-rc.2` by topic type. Each topic serves as the single source of truth for its subject.
 
 ## Getting started and user guides
 
@@ -25,7 +25,7 @@ This index maps the documentation estate for PUMA Canvas `0.8.0-rc.1` by topic t
 | [Feature reference](feature-reference.md) | Reference | Complete capability inventory with status labels, CLI subcommands (`puma-canvas`, `synthetic_core`, `profile_preservation`), keyboard shortcuts, theme matrix, audio cues, and Settings tabs |
 | [Application compatibility](application-compatibility.md) | Reference | Complete 23-application / 252-action register for NFI PUMA `7.1.0`, seven-state honesty matrix, nine diagnostic categories, runtime adapters, Integration Hub, and upstream tracking |
 | [Troubleshooting](../TROUBLESHOOTING.md) | Troubleshooting | Symptom-based error index covering installation, startup, ADB/Appium, execution holds, locale and version drift, Journal, exports, and offline mode |
-| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.8.0-rc.1` quirks |
+| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.9.0-rc.2` quirks |
 | [Strict bench Windows eligibility](WINDOWS-NORMAL-ELIGIBILITY.md) | Reference | Optional strict reviewed Windows bench profile procedure, observation tools, and authenticated cleanup reconciliation boundary |
 
 ## Architecture, development, and governance
@@ -33,9 +33,11 @@ This index maps the documentation estate for PUMA Canvas `0.8.0-rc.1` by topic t
 | Document | Topic type | Contents |
 | --- | --- | --- |
 | [Technical architecture](technical-architecture.md) | Concept and reference | Component and execution diagrams, Python module map (122 modules), frontend architecture (65 JS files), SQLite `v13` schema, HTTP API surface, ledger, provenance, and security boundaries |
+| [Distributed execution ADR](DISTRIBUTED_EXECUTION_ADR.md) | Architecture and procedure | Experimental `canvas.remote-node/1` decision record (Option A versus B versus C), security boundaries, clock semantics, macOS acceptance procedure, and Acceptance Ladder status |
 | [Development and contribution](development-and-contribution.md) | Task | Local development setup, test suites, archive packaging, receipt auditing, documentation checks, and upstream NFI PUMA boundary |
 | [Contributing](../CONTRIBUTING.md) | Policy | Scope rules, asset and privacy hygiene, documentation requirement, and pull-request checks |
-| [Release notes](release-notes.md) | Release | Current `0.8.0-rc.1` summary, tagged release history, release-stage rules, and schema migration notes |
+| [Release notes](release-notes.md) | Release | Current `0.9.0-rc.2` summary, tagged release history, release-stage rules, and schema migration notes |
+| [macOS acceptance kit](macos-acceptance-kit.md) | Task | Guide for verifying, extracting, and running `Start.command` in `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip` |
 | [Changelog](../CHANGELOG.md) | Release | Chronological version-by-version change record |
 | [Roadmap](roadmap.md) | Planning | Distinct record of released, experimental, partial or gated, and unimplemented capabilities |
 | [Security policy](../SECURITY.md) | Policy | Loopback trust model, containment safeguards, upstream `pumapy==7.1.0` advisory reachability, and private reporting |

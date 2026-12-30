@@ -10,7 +10,7 @@
   <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
-# PUMA Canvas `0.8.0-rc.1`
+# PUMA Canvas `0.9.0-rc.2`
 
 Local visual scenario workbench, device manager, synthetic dataset generator, and persistent activity journal for mobile ground-truth and training data generation on pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) (`pumapy==7.1.0`).
 
@@ -178,7 +178,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 
 ## Platform support and status
 
-| Area | Status in `0.8.0-rc.1` |
+| Area | Status in `0.9.0-rc.2` |
 | --- | --- |
 | Windows x64 authoring, **Home**, **Library**, **Datasets & Packs**, **Device Manager**, **Journal**, and online/offline installer | Operational (pinned NFI PUMA `7.1.0`) |
 | Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed) |
@@ -188,6 +188,8 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 | Virtual regression lab, AI interruption classifier, evolutionary generation, pairwise prototype | Experimental |
 | `whatsapp_business` Android execution (`33` actions) | Not implemented (`legacy_appium` excluded) |
 | Physical iOS execution (`10` apps, `102` actions) | Not implemented on Windows (requires macOS, Xcode, and WebDriverAgent) |
+| Runtime, diagnostics, and remote nodes | Partial / experimental (`runtime_manager.py`, standalone `doctor.py` `canvas.doctor/2` with 43 checks, `canvas.remote-node/2` TLS, leases, and `/qualify`, `capability_model.py`, `ios_smoke.py`, and `macos_diag.py`; physical macOS/iPhone verification pending) |
+| macOS acceptance kit | Experimental ([macOS acceptance kit](docs/macos-acceptance-kit.md)) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
 | Verification baseline | 499 Python unit tests (52 `tests/test_*.py` files, including doc integrity, run detached with `PUMA_RESEARCH_ROOT=""`), 65 UI JS syntax checks (64 authored UI modules plus vendored `leaflet.js`) |
 
@@ -206,7 +208,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 ### Install and launch
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-rc.1'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.2'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -222,14 +224,14 @@ For offline/air-gapped archive verification, `-ReviewOnly`, and rollback, see [N
 ## Configuration and CLI summary
 
 - **Ports and profiles:** Normal mode defaults to `http://127.0.0.1:8642/` (`native-data`); Demo mode defaults to `http://127.0.0.1:8643/` (`demo-data`). Pass `-Port 0` for an OS-assigned port.
-- **CLIs:** `python -m puma_canvas.cli` provides 18 subcommands (`start`, `demo`, `doctor`, strict-bench observation/cleanup tools, `.pumax` packaging, typed verification, regression diffs, and KDL text checks). `python -m puma_canvas.synthetic_core` provides `generate`, `import`, and `inspect`. `profile_preservation.py` provides six profile-archiving subcommands. `check_package.py` verifies exported ZIP bundles offline.
+- **CLIs:** `python -m puma_canvas.cli` provides 20 subcommands (`start`, `demo`, `doctor`, `runtime`, `ios-smoke`, strict-bench observation/cleanup tools, `.pumax` packaging, typed verification, regression diffs, and KDL text checks). `python -m puma_canvas.synthetic_core` provides `generate`, `import`, and `inspect`. `profile_preservation.py` provides six profile-archiving subcommands. `check_package.py` verifies exported ZIP bundles offline.
 - **Environment variables:** 25 variables control paths, ports, strict bench scope, offline/online maps, optional AI classifier, and Android SDK/AVD discovery.
 
 See [Installation and configuration](docs/installation-and-configuration.md) and [Feature reference](docs/feature-reference.md).
 
 ## Known limitations
 
-Key boundaries in `0.8.0-rc.1` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
+Key boundaries in `0.9.0-rc.2` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
 
 - Physical iOS execution and `whatsapp_business` Android execution are unavailable on Windows x64 / NFI PUMA `7.1.0`.
 - Unscoped physical transport fails closed; live runs use Quick Run or strict reviewed bench profiles.
@@ -256,6 +258,7 @@ For OpenVAL architectural reuse and portability contracts across all 10 reusable
 - [PUMA Quest v3 Interoperability](docs/quest-v3-interoperability.md) – nine-surface interoperability and explicit compatibility negotiation (`hybrid-gt-v1`, `quest-replay-plan-v1`, and KDL v4).
 - [Scientific Integrity & SYNOD Alignment](docs/scientific-integrity-synod.md) – SYNOD `1.0.0` provenance, execution lineage DAGs, reconciliation, and uncertainty reporting.
 - [Cross-Platform Automation Boundaries](docs/cross-platform-automation-boundaries.md) – mobile-first Canvas versus OpenVAL desktop boundaries.
+- [Distributed Execution ADR](docs/DISTRIBUTED_EXECUTION_ADR.md) – experimental, loopback-verified `canvas.remote-node/1` portable execution node, unified Journal attribution, and macOS acceptance procedure (no live macOS or iOS execution claimed).
 
 ## Licence and attribution
 

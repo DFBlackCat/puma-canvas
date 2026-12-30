@@ -1,6 +1,6 @@
 # Native Windows installation, isolation, and rollback
 
-This guide covers archive verification, dry-run installation, air-gapped provisioning, side-by-side upgrades, and rollback for PUMA Canvas `0.8.0-rc.1` on Windows x64. For prerequisites, PowerShell flags, `server.py` options, ports, and environment variables, see [Installation and configuration](installation-and-configuration.md).
+This guide covers archive verification, dry-run installation, air-gapped provisioning, side-by-side upgrades, and rollback for PUMA Canvas `0.9.0-rc.2` on Windows x64. For prerequisites, PowerShell flags, `server.py` options, ports, and environment variables, see [Installation and configuration](installation-and-configuration.md).
 
 ## Prerequisites
 
@@ -16,8 +16,8 @@ This guide covers archive verification, dry-run installation, air-gapped provisi
    ```powershell
    $downloads = 'C:\Path\To\CanvasDownloads'
    $staging = 'C:\Path\To\ExtractedCanvas'
-   $root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.8.0-rc.1'
-   $archive = Join-Path $downloads 'PUMA-Canvas-0.8.0-rc.1-Source-<commit12>.zip'
+   $root = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.2'
+   $archive = Join-Path $downloads 'PUMA-Canvas-0.9.0-rc.2-Source-<commit12>.zip'
    $manifest = "$archive.manifest.json"
    $installer = Join-Path $staging 'Install-PUMA-Canvas-Native.ps1'
    $expectedArchive = Read-Host 'Enter the archive SHA-256'
@@ -78,4 +78,4 @@ Each release installs into its own directory with its own `.venv` and data direc
 4. Launch the new version using the printed `launch_command` (or test Demo mode first with `Start-PUMA-Canvas-Demo.ps1 -Port 0`).
 5. To roll back to an earlier release, stop the current PowerShell launcher and start the previous installation's launcher. Do not copy a newer `workbench.sqlite3` database over an older installation's profile. Transfer reusable plans using **Export plan** > **Portable plan (.json)**.
 
-> **Note:** In `0.8.0-rc.1`, `Install-PUMA-Canvas-Native.ps1` records full non-UI coverage when installing from a paired archive and `canvas-native-source-manifest-v1` manifest. See [Known limitations](../KNOWN_LIMITATIONS.md) for details on standalone directory installs.
+> **Note:** In `0.9.0-rc.2`, `Install-PUMA-Canvas-Native.ps1` records full non-UI coverage when installing from a paired archive and `canvas-native-source-manifest-v1` manifest. See [Known limitations](../KNOWN_LIMITATIONS.md) for details on standalone directory installs.

@@ -1,6 +1,6 @@
 # Feature reference
 
-This document provides the complete technical inventory of PUMA Canvas `0.8.0-beta.7` features, status classifications, command-line subcommands, keyboard shortcuts, theme support, audio cues, and Settings panels.
+This document provides the complete technical inventory of PUMA Canvas `0.9.0-rc.2` features, status classifications, command-line subcommands, keyboard shortcuts, theme support, audio cues, and Settings panels.
 
 ## Status definitions
 
@@ -52,6 +52,9 @@ This document provides the complete technical inventory of PUMA Canvas `0.8.0-be
 | Execution | Concurrent multi-phone orchestration via topological wave scheduler (not formally qualified across handsets) | Partial / gated | [Known limitations](../KNOWN_LIMITATIONS.md) |
 | Execution | Persistent Appium session manager (`persistent_appium.py`) and controlled browser witness harness | Operational | [Execution and recovery](execution-and-recovery.md) |
 | Execution | Virtual regression lab harness (`virtual_regression_lab.py`) | Experimental | [Technical architecture](technical-architecture.md) |
+| Execution | Portable remote execution node (`remote_node.py`, `remote_client.py`, `canvas.remote-node/2` with backward compatibility for `/1`, optional TLS 1.2+ and SHA-256 certificate pinning, persisted device leases, `/qualify`, and `/v1/events`; loopback-verified, macOS and iOS physical execution unverified) | Experimental | [Distributed execution ADR](DISTRIBUTED_EXECUTION_ADR.md) |
+| Runtime and diagnostics | Managed runtime probe, staged install and rollback, offline bundle verification, CycloneDX 1.5 SBOM (`runtime_manager.py`, `canvas.runtime/1`), and standalone PUMA Doctor (`doctor.py`, `doctor_remediation.py`, `canvas.doctor/2`, 43 checks, scoped approval tokens, and sanitised diagnostic export) | Partial / gated | [Technical architecture](technical-architecture.md) |
+| Cross-platform readiness | Three-layer capability model (`capability_model.py`), Safari iOS smoke harness (`ios_smoke.py`), read-only macOS diagnostic probe (`macos_diag.py`), and five-stage macOS acceptance kit (physical macOS and iPhone verification pending) | Partial / gated | [macOS acceptance kit](macos-acceptance-kit.md) |
 | Monitoring and recovery | Live overlay, elapsed timers, always-visible **Stop**, 60 s / 120 s long-running prompts, **Stopped · review required**, **View failure & logs** jump | Operational | [Execution and recovery](execution-and-recovery.md) |
 | Monitoring and recovery | Nine-rule interruption registry with forbidden-grant guard, Phase-1 app restart (Quick Run), manual checkpoints, untouched-work recovery drafts | Operational | [Execution and recovery](execution-and-recovery.md) |
 | Monitoring and recovery | Optional AI interruption classifier (`ollama` / `openai_compatible`, off by default, human-gated) | Experimental | [Execution and recovery](execution-and-recovery.md) |
@@ -68,13 +71,15 @@ This document provides the complete technical inventory of PUMA Canvas `0.8.0-be
 
 ## Command-line reference
 
-### `puma-canvas` CLI (`python -m puma_canvas.cli`, 18 subcommands)
+### `puma-canvas` CLI (`python -m puma_canvas.cli`, 20 subcommands)
 
 | Subcommand | Purpose | Key flags |
 | --- | --- | --- |
 | `start` | Start Normal mode HTTP server | `--research-root`, `--data-dir`, `--port`, `--no-browser` |
 | `demo` | Start isolated Demo mode HTTP server | `--research-root`, `--data-dir`, `--port`, `--no-browser`, `--smoke-check` |
-| `doctor` | Read-only workstation readiness diagnostics | `--research-root`, `--recorded-locale` |
+| `doctor` | Read-only workstation readiness diagnostics (`canvas.doctor/2` with `--full`), safe authorised remediation, and sanitised export | `--research-root`, `--recorded-locale`, `--full`, `--json`, `--data-dir`, `--platform`, `--export`, `--remediate`, `--authorize`, `--dry-run` |
+| `runtime` | Inspect managed runtime identity, verify hash-locked offline bundles, or generate CycloneDX 1.5 SBOM | `status`, `probe`, `verify-bundle`, `sbom`, `--bundle`, `--lock-file`, `--output` |
+| `ios-smoke` | Run the native NFI PUMA Safari smoke harness on qualified macOS hardware or emit an honest pending packet | `--udid`, `--url`, `--output`, `--appium-url`, `--xcode-org-id`, `--xcode-signing-id`, `--updated-wda-bundle-id`, `--simulator`, `--compare-canvas`, `--dry-run` |
 | `observe-normal-phone` | Capture scoped one-phone readback metadata JSON | `--data-dir`, `--device-id`, `--endpoint`, `--hardware`, `--adb`, `--adb-sha256`, `--runtime-pins`, `--expect-runtime-pins-sha256`, `--output`, `--confirm-dedicated-test-phone` |
 | `review-normal-cleanup` | Interactive TTY-gated cleanup review for strict bench markers | `--data-dir`, `--device-id`, `--endpoint`, `--hardware`, `--confirm` |
 | `compose-normal-observation` | Combine readback, operator observation, and Appium/Node pins | `--machine`, `--expect-machine-sha256`, `--hardware`, `--visual-observation-reference`, `--observed-clean-signed-out-offline-no-prompts`, `--listener-pid`, `--listener-port`, `--appium-cli-sha256`, `--driver-port`, `--output-folder` |
