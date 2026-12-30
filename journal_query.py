@@ -99,6 +99,15 @@ JOURNAL_COLUMNS: tuple[dict[str, Any], ...] = (
     {"name": "relations_json", "type": "json"},
     {"name": "retracted", "type": "bool"},
     {"name": "retraction_reason", "type": "text"},
+    {"name": "execution_host_id", "type": "text"},
+    {"name": "device_platform", "type": "text"},
+    {"name": "correlation_id", "type": "text"},
+    {"name": "source_occurred_at", "type": "datetime"},
+    {"name": "controller_received_at", "type": "datetime"},
+    {"name": "source_monotonic_seq", "type": "int"},
+    {"name": "clock_offset_ms", "type": "int"},
+    {"name": "clock_uncertainty_ms", "type": "int"},
+    {"name": "payload_sha256", "type": "text"},
     {"name": "record_status", "type": "enum"},
 )
 
@@ -127,6 +136,10 @@ COL_ALIASES: dict[str, str] = {
     "id": "id",
     "seq": "seq",
     "entry_kind": "entry_kind",
+    "host": "execution_host_id",
+    "node": "execution_host_id",
+    "platform": "device_platform",
+    "correlation": "correlation_id",
 }
 
 VIRTUAL_BOOL_SQL: dict[str, str] = {

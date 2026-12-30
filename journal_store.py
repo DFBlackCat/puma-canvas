@@ -14,6 +14,8 @@ import base64
 import hashlib
 import heapq
 import json
+import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -202,6 +204,19 @@ _V13_JOURNAL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("retraction_reason", "TEXT NOT NULL DEFAULT ''"),
 )
 
+# Additive v14 distributed execution attribution & timing columns (non-destructive, append-only safe).
+_V14_DISTRIBUTED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("execution_host_id", "TEXT NOT NULL DEFAULT ''"),
+    ("device_platform", "TEXT NOT NULL DEFAULT ''"),
+    ("correlation_id", "TEXT NOT NULL DEFAULT ''"),
+    ("source_occurred_at", "TEXT NOT NULL DEFAULT ''"),
+    ("controller_received_at", "TEXT NOT NULL DEFAULT ''"),
+    ("source_monotonic_seq", "INTEGER"),
+    ("clock_offset_ms", "INTEGER"),
+    ("clock_uncertainty_ms", "INTEGER"),
+    ("payload_sha256", "TEXT NOT NULL DEFAULT ''"),
+)
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS journal_entries (
   id TEXT PRIMARY KEY,
@@ -253,7 +268,16 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   media_descriptor TEXT NOT NULL DEFAULT '',
   relations_json TEXT NOT NULL DEFAULT '[]',
   retracted INTEGER NOT NULL DEFAULT 0,
-  retraction_reason TEXT NOT NULL DEFAULT ''
+  retraction_reason TEXT NOT NULL DEFAULT '',
+  execution_host_id TEXT NOT NULL DEFAULT '',
+  device_platform TEXT NOT NULL DEFAULT '',
+  correlation_id TEXT NOT NULL DEFAULT '',
+  source_occurred_at TEXT NOT NULL DEFAULT '',
+  controller_received_at TEXT NOT NULL DEFAULT '',
+  source_monotonic_seq INTEGER,
+  clock_offset_ms INTEGER,
+  clock_uncertainty_ms INTEGER,
+  payload_sha256 TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_journal_entries_started ON journal_entries(started_at, seq);
 CREATE INDEX IF NOT EXISTS idx_journal_entries_device ON journal_entries(device_id, started_at);
@@ -353,7 +377,7 @@ def ensure_schema(db: sqlite3.Connection) -> None:
     """Idempotently ensure v13 journal tables, columns, backfill, and append-only triggers."""
     db.executescript(_SCHEMA_SQL)
     je_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
-    for col_name, col_def in _V13_JOURNAL_COLUMNS:
+    for col_name, col_def in (*_V13_JOURNAL_COLUMNS, *_V14_DISTRIBUTED_COLUMNS):
         if col_name not in je_cols:
             db.execute(f"ALTER TABLE journal_entries ADD COLUMN {col_name} {col_def}")
     ws_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_workspace_state)").fetchall()}
@@ -391,6 +415,19 @@ def ensure_schema(db: sqlite3.Connection) -> None:
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_journal_time_us_desc_entry "
         "ON journal_entry_time_index(occurred_at_us DESC, entry_id)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_host "
+        "ON journal_entries(execution_host_id, started_at)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_corr "
+        "ON journal_entries(correlation_id) WHERE correlation_id != ''"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_journal_entries_host_seq "
+        "ON journal_entries(execution_host_id, source_monotonic_seq) "
+        "WHERE execution_host_id != '' AND source_monotonic_seq IS NOT NULL"
     )
 
     existing_triggers = {
@@ -686,6 +723,288 @@ def infer_device_environment(
     if not has_device:
         return "none"
     return "unknown"
+
+
+_RUNTIME_IDENTITY_KEYS: tuple[str, ...] = (
+    "canvas_version",
+    "python_version",
+    "puma_version",
+    "node_id",
+    "host_os",
+    "host_arch",
+)
+_INDEPENDENT_OBSERVATION_SOURCES = frozenset({
+    "practitioner_upload",
+    "independent_observer",
+    "independent_acquisition",
+    "phone_observation",
+    "device_file_receipt",
+    "verified_file_binding",
+    "manual_observation",
+})
+_INDEPENDENT_ARTEFACT_KINDS = frozenset({
+    "verified_file_binding",
+    "independent_artefact",
+    "independent_artifact",
+})
+_SELF_REPORT_SOURCES = frozenset({
+    "remote_node",
+    "automated_synthesis",
+    "automation",
+})
+
+
+def _validate_sha256_hex(value: Any, field_name: str = "mission_sha256") -> str:
+    """Validate an optional 64-character lowercase hex SHA-256 digest."""
+    if value in (None, ""):
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a 64-character lowercase hex SHA-256 string.")
+    raw = value.strip()
+    if not raw:
+        return ""
+    if not _HEX64_RE.fullmatch(raw):
+        raise ValueError(f"{field_name} must be a 64-character lowercase hex SHA-256 digest.")
+    return raw
+
+
+def _validate_retry_count(value: Any) -> int | None:
+    """Validate an optional non-negative integer retry count (rejecting booleans)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("retry_count must be an integer >= 0.")
+    return value
+
+
+def _safe_nonneg_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool) or value == "":
+        return default
+    try:
+        parsed = int(value)
+        return parsed if parsed >= 0 else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _normalise_runtime_identity(
+    raw: Any,
+    *,
+    default_node_id: str = "",
+    fill_local_defaults: bool = False,
+) -> dict[str, str]:
+    """Return a clean 6-key runtime identity mapping without spoofing remote host attributes."""
+    src = raw if isinstance(raw, dict) else {}
+    if fill_local_defaults:
+        defaults = {
+            "canvas_version": str(wb.CANVAS_BUILD),
+            "python_version": platform.python_version(),
+            "puma_version": "",
+            "node_id": str(default_node_id or platform.node() or "local").strip()[:128],
+            "host_os": f"{platform.system()} {platform.release()}".strip()[:128],
+            "host_arch": str(platform.machine() or "").strip()[:64],
+        }
+    else:
+        defaults = {
+            "canvas_version": "",
+            "python_version": "",
+            "puma_version": "",
+            "node_id": str(default_node_id or "").strip()[:128],
+            "host_os": "",
+            "host_arch": "",
+        }
+    out: dict[str, str] = {}
+    for key in _RUNTIME_IDENTITY_KEYS:
+        val = src.get(key)
+        text = str(val).strip()[:160] if val not in (None, "") else ""
+        out[key] = text or defaults[key]
+    return out
+
+
+def _has_independent_observation_ref(
+    evidence_refs: list[Any],
+    *,
+    exec_host: str,
+    is_remote_self_report: bool,
+) -> tuple[bool, str]:
+    for ref in evidence_refs:
+        if not isinstance(ref, dict):
+            continue
+        source = str(ref.get("source") or "").strip().lower()
+        kind = str(ref.get("kind") or ref.get("type") or "").strip().lower()
+        observer_host = str(ref.get("observer_host_id") or "").strip().lower()
+        if source in _SELF_REPORT_SOURCES:
+            continue
+        if is_remote_self_report:
+            # Remote self-reports only count as independently observed with a distinct non-remote observer host.
+            distinct_host = bool(observer_host and observer_host != exec_host)
+            if not distinct_host:
+                continue
+            if source in _INDEPENDENT_OBSERVATION_SOURCES or kind in _INDEPENDENT_ARTEFACT_KINDS or ref.get("independent_observer") is True:
+                return True, f"Distinct observer host '{observer_host}' ({source or kind or 'independent_observer'})."
+            continue
+        if source in _INDEPENDENT_OBSERVATION_SOURCES or kind in _INDEPENDENT_ARTEFACT_KINDS:
+            return True, f"Independent observation reference ({source or kind})."
+        if ref.get("independent_observer") is True and (not exec_host or (observer_host and observer_host != exec_host)):
+            return True, "Explicit independent observer reference."
+    return False, ""
+
+
+def _has_verified_independent_artefact_ref(
+    evidence_refs: list[Any],
+    *,
+    exec_host: str,
+    is_remote_self_report: bool,
+    prac_outcome: str,
+) -> tuple[bool, str]:
+    for ref in evidence_refs:
+        if not isinstance(ref, dict):
+            continue
+        if ref.get("sha256_verified") is False:
+            continue
+        sha_raw = str(ref.get("sha256") or "").strip()
+        if not _HEX64_RE.fullmatch(sha_raw):
+            continue
+        source = str(ref.get("source") or "").strip().lower()
+        kind = str(ref.get("kind") or ref.get("type") or "").strip().lower()
+        observer_host = str(ref.get("observer_host_id") or "").strip().lower()
+        if prac_outcome == "confirmed":
+            return True, f"Practitioner-confirmed entry with SHA-256 artefact ({sha_raw[:12]}…)."
+        if source in _SELF_REPORT_SOURCES:
+            continue
+        if is_remote_self_report and (not observer_host or observer_host == exec_host):
+            continue
+        if kind in _INDEPENDENT_ARTEFACT_KINDS and ref.get("verified") is not False:
+            return True, f"Verified independent artefact '{kind}' ({sha_raw[:12]}…)."
+        if source in {"independent_acquisition", "independent_observer"} and ref.get("verified") is not False:
+            return True, f"Verified independent artefact from '{source}' ({sha_raw[:12]}…)."
+        if source == "practitioner_upload" and ref.get("verified") is True:
+            return True, f"Verified practitioner-uploaded artefact ({sha_raw[:12]}…)."
+    return False, ""
+
+
+def derive_epistemic_stages(entry: dict[str, Any]) -> dict[str, Any]:
+    """Derive explicit 5-level epistemic separation for a journal entry.
+
+    Records support validation workflows only and do not constitute ISO/IEC 17025
+    accreditation or compliance claims. Automation return status NEVER implies
+    independent observation or artefact proof.
+    """
+    e = entry if isinstance(entry, dict) else {}
+    entry_kind = str(e.get("entry_kind") or "").strip().lower()
+    origin_class = str(e.get("effective_origin_class") or e.get("origin_class") or "").strip().lower()
+    truth_domain = str(e.get("effective_truth_domain") or e.get("truth_domain") or "").strip().lower()
+    run_outcome = str(e.get("run_outcome") or "").strip().lower()
+    prac_outcome = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed").strip().lower()
+    params = (
+        e.get("effective_parameters")
+        if isinstance(e.get("effective_parameters"), dict)
+        else (e.get("parameters") if isinstance(e.get("parameters"), dict) else {})
+    )
+    evidence_refs = (
+        e.get("effective_evidence_refs")
+        if isinstance(e.get("effective_evidence_refs"), list)
+        else (e.get("evidence_refs") if isinstance(e.get("evidence_refs"), list) else [])
+    )
+    intended_text = str(
+        e.get("effective_intended_activity")
+        or e.get("intended_activity")
+        or e.get("effective_action_label")
+        or e.get("action_label")
+        or e.get("action_id")
+        or ""
+    ).strip()
+    is_retracted = bool(e.get("effective_retracted") if e.get("effective_retracted") is not None else e.get("retracted"))
+    is_cancelled = bool(e.get("cancelled") or params.get("cancelled") or run_outcome in {"cancelled", "canceled"})
+    is_partial = bool(e.get("partial_completion") or params.get("partial_completion") or run_outcome in {"partial", "partial_completion"})
+    exec_host = str(e.get("execution_host_id") or "").strip().lower()
+    is_remote_self_report = bool(params.get("remote_execution") or (exec_host and exec_host != "local"))
+
+    # Stage 1: Intended
+    intended = bool(intended_text) or entry_kind in {"automated_action", "manual_activity"} or truth_domain == "intended"
+    intended_detail = "Intended activity recorded." if intended else "No intended activity recorded."
+
+    # Stage 2: Dispatched
+    if run_outcome in {"returned", "failed", "uncertain", "uncertain_outcome", "partial", "partial_completion", "running", "manual"}:
+        dispatched = True
+        dispatched_detail = f"Action dispatched (run_outcome={run_outcome})."
+    elif run_outcome in {"cancelled", "canceled"} and params.get("dispatched") is True:
+        dispatched = True
+        dispatched_detail = "Action dispatched before cancellation."
+    else:
+        dispatched = False
+        dispatched_detail = (
+            f"Not confirmed dispatched (run_outcome={run_outcome or 'empty'})."
+        )
+
+    # Stage 3: Reported successful (strictly run_outcome == 'returned' and not cancelled/partial/retracted)
+    if is_retracted:
+        reported_successful = False
+        reported_detail = "Entry is retracted."
+    elif is_cancelled:
+        reported_successful = False
+        reported_detail = "Action was cancelled."
+    elif is_partial:
+        reported_successful = False
+        reported_detail = "Action completed only partially."
+    elif run_outcome == "returned":
+        reported_successful = True
+        reported_detail = "Execution layer returned completion status ('returned'); not artefact proof."
+    else:
+        reported_successful = False
+        reported_detail = f"Run outcome '{run_outcome or 'empty'}' is not 'returned'."
+
+    # Stage 4: Independently observed
+    if is_retracted:
+        independently_observed = False
+        observed_detail = "Entry is retracted."
+    elif prac_outcome in {"confirmed", "partial", "failed"}:
+        independently_observed = True
+        observed_detail = f"Practitioner review recorded (practitioner_outcome={prac_outcome})."
+    elif entry_kind == "manual_activity" and origin_class == "manual_observation" and not is_remote_self_report:
+        independently_observed = True
+        observed_detail = "Direct manual practitioner observation."
+    else:
+        has_obs, obs_why = _has_independent_observation_ref(
+            evidence_refs, exec_host=exec_host, is_remote_self_report=is_remote_self_report
+        )
+        independently_observed = has_obs
+        observed_detail = obs_why if has_obs else "No independent observation source beyond execution self-report."
+
+    # Stage 5: Artefact independently verified (requires practitioner confirmation or independent record + SHA-256)
+    if is_retracted:
+        artefact_verified = False
+        artefact_detail = "Entry is retracted."
+    else:
+        has_ver, ver_why = _has_verified_independent_artefact_ref(
+            evidence_refs,
+            exec_host=exec_host,
+            is_remote_self_report=is_remote_self_report,
+            prac_outcome=prac_outcome,
+        )
+        artefact_verified = has_ver
+        if has_ver:
+            artefact_detail = ver_why
+        elif prac_outcome == "confirmed":
+            artefact_detail = "Practitioner confirmed outcome, but no SHA-256-verified artefact reference is attached."
+        else:
+            artefact_detail = "No verified independent artefact record with SHA-256 verification."
+
+    return {
+        "intended": intended,
+        "dispatched": dispatched,
+        "reported_successful": reported_successful,
+        "independently_observed": independently_observed,
+        "artefact_independently_verified": artefact_verified,
+        "automation_success_is_artefact_proof": False,
+        "details": {
+            "intended": intended_detail,
+            "dispatched": dispatched_detail,
+            "reported_successful": reported_detail,
+            "independently_observed": observed_detail,
+            "artefact_independently_verified": artefact_detail,
+        },
+    }
 
 
 def _normalise_observed_evidence(evidence_refs: Any) -> dict[str, Any]:
@@ -1021,20 +1340,36 @@ def _safe_json_loads(raw: Any, default: Any) -> Any:
 
 
 def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
-    ensure_schema(db)
+    # Only call ensure_schema() outside an active caller transaction so executescript() never implicitly commits.
+    if not db.in_transaction:
+        ensure_schema(db)
+        db.execute("BEGIN IMMEDIATE")
+    else:
+        _je_cols = {r[1] for r in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
+        if "payload_sha256" not in _je_cols:
+            ensure_schema(db)
     entry_id = str(row.get("id") or f"je-{uuid.uuid4().hex[:14]}")
     source_key = str(row.get("source_key") or "").strip()
+    incoming_sha = str(row.get("payload_sha256") or "").strip().lower()
     if source_key:
         existing = db.execute("SELECT * FROM journal_entries WHERE source_key = ?", (source_key,)).fetchone()
         if existing:
-            return _row_to_dict(existing)
+            ex_sha = str(existing["payload_sha256"] or "").strip().lower() if "payload_sha256" in existing.keys() else ""
+            if (incoming_sha or ex_sha) and incoming_sha != ex_sha:
+                raise wb.ConflictError(
+                    f"Conflicting duplicate delivery for source_key '{source_key}': "
+                    f"stored payload_sha256 {ex_sha[:12] or '<empty>'} != incoming {incoming_sha[:12] or '<empty>'}."
+                )
+            res = _row_to_dict(existing)
+            res["deduplicated"] = True
+            return res
+    if db.execute("SELECT 1 FROM journal_entries WHERE id = ?", (entry_id,)).fetchone():
+        raise sqlite3.IntegrityError(f"UNIQUE constraint failed: journal_entries.id ({entry_id})")
     entry_kind = str(row.get("entry_kind") or "manual_activity")
     if entry_kind not in VALID_ENTRY_KINDS:
         raise ValueError(f"Unsupported entry_kind: {entry_kind}")
     params = row.get("parameters") if isinstance(row.get("parameters"), dict) else _safe_json_loads(row.get("parameters_json"), {})
     params_to_store = dict(params) if isinstance(params, dict) else {}
-    if not db.in_transaction:
-        db.execute("BEGIN IMMEDIATE")
     raw_snap = row.get("device_snapshot")
     if isinstance(raw_snap, dict):
         params_to_store["device_snapshot"] = dict(raw_snap)
@@ -1059,6 +1394,31 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             params_to_store.pop("synthetic_provenance", None)
     if row.get("retrospective"):
         params_to_store["retrospective"] = True
+    if "mission_sha256" in row:
+        m_sha = _validate_sha256_hex(row.get("mission_sha256"), "mission_sha256")
+        if m_sha:
+            params_to_store["mission_sha256"] = m_sha
+        else:
+            params_to_store.pop("mission_sha256", None)
+    elif "mission_sha256" in params_to_store:
+        m_sha = _validate_sha256_hex(params_to_store.get("mission_sha256"), "mission_sha256")
+        if m_sha:
+            params_to_store["mission_sha256"] = m_sha
+        else:
+            params_to_store.pop("mission_sha256", None)
+    raw_rt = row.get("runtime_identity")
+    if isinstance(raw_rt, dict):
+        params_to_store["runtime_identity"] = _normalise_runtime_identity(
+            raw_rt,
+            default_node_id=str(row.get("execution_host_id") or "").strip(),
+            fill_local_defaults=False,
+        )
+    elif isinstance(params_to_store.get("runtime_identity"), dict):
+        params_to_store["runtime_identity"] = _normalise_runtime_identity(
+            params_to_store["runtime_identity"],
+            default_node_id=str(row.get("execution_host_id") or "").strip(),
+            fill_local_defaults=False,
+        )
     raw_pd = row.get("provenance_dimensions")
     if isinstance(raw_pd, dict) or row.get("device_environment") or row.get("device_serial"):
         prov_probe = {
@@ -1128,6 +1488,19 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     retracted = 1 if row.get("retracted") else 0
     retraction_reason = str(row.get("retraction_reason") or "").strip()
 
+    execution_host_id = str(row.get("execution_host_id") or "").strip()
+    device_platform = str(row.get("device_platform") or "").strip().lower()
+    correlation_id = str(row.get("correlation_id") or "").strip()
+    source_occurred_at = str(row.get("source_occurred_at") or "").strip()
+    controller_received_at = str(row.get("controller_received_at") or "").strip()
+    raw_mono_seq = row.get("source_monotonic_seq")
+    source_monotonic_seq = None if raw_mono_seq in (None, "") else int(raw_mono_seq)
+    raw_clk_off = row.get("clock_offset_ms")
+    clock_offset_ms = None if raw_clk_off in (None, "") else int(raw_clk_off)
+    raw_clk_unc = row.get("clock_uncertainty_ms")
+    clock_uncertainty_ms = None if raw_clk_unc in (None, "") else int(raw_clk_unc)
+    payload_sha256 = str(row.get("payload_sha256") or "").strip().lower()
+
     seq = _next_seq(db)
     payload_for_hash = {
         "id": entry_id,
@@ -1140,6 +1513,9 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
         "truth_domain": truth_domain,
         "device_id": str(row.get("device_id") or ""),
         "device_label": str(row.get("device_label") or ""),
+        "execution_host_id": execution_host_id,
+        "device_platform": device_platform,
+        "correlation_id": correlation_id,
         "scenario_run_id": str(row.get("scenario_run_id") or ""),
         "node_id": str(row.get("node_id") or ""),
         "session_id": str(row.get("session_id") or ""),
@@ -1148,9 +1524,15 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
         "intended_activity": str(row.get("intended_activity") or ""),
         "started_at": started_at,
         "finished_at": finished_at,
+        "source_occurred_at": source_occurred_at,
+        "controller_received_at": controller_received_at,
+        "source_monotonic_seq": source_monotonic_seq,
+        "clock_offset_ms": clock_offset_ms,
+        "clock_uncertainty_ms": clock_uncertainty_ms,
         "duration_ms": duration_ms,
         "run_outcome": str(row.get("run_outcome") or ""),
         "practitioner_outcome": practitioner_outcome,
+        "payload_sha256": payload_sha256,
         "amends_entry_id": amends_entry_id,
         "amendment_reason": str(row.get("amendment_reason") or ""),
         "retracted": retracted,
@@ -1170,93 +1552,122 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     attempt_val = row.get("attempt_index")
     attempt_int = 1 if attempt_val is None else int(attempt_val)
 
-    db.execute(
-        """INSERT INTO journal_entries (
-             id, seq, entry_kind,
-             device_id, device_label, device_epoch_id,
-             scenario_id, scenario_name, scenario_revision, scenario_run_id, run_id, node_id, attempt_index,
-             session_id, session_name,
-             app_id, app_name, app_package, app_version,
-             action_id, action_label, intended_activity, parameters_json,
-             data_direction, counterparty_device_id, counterparty_device_label,
-             started_at, finished_at, duration_ms,
-             run_outcome, exit_code,
-             practitioner_outcome, practitioner_note, practitioner_reviewed_at,
-             evidence_refs_json, amends_entry_id, amendment_reason,
-             source_key, recorded_at, ledger_hash,
-             root_entry_id, supersedes_entry_id, revision_n,
-             truth_domain, origin_class, expected_artifact, media_descriptor,
-             relations_json, retracted, retraction_reason
-           ) VALUES (
-             ?, ?, ?,
-             ?, ?, ?,
-             ?, ?, ?, ?, ?, ?, ?,
-             ?, ?,
-             ?, ?, ?, ?,
-             ?, ?, ?, ?,
-             ?, ?, ?,
-             ?, ?, ?,
-             ?, ?,
-             ?, ?, ?,
-             ?, ?, ?,
-             ?, ?, ?,
-             ?, ?, ?,
-             ?, ?, ?, ?,
-             ?, ?, ?
-           )""",
-        (
-            entry_id,
-            seq,
-            entry_kind,
-            str(row.get("device_id") or ""),
-            str(row.get("device_label") or ""),
-            str(row.get("device_epoch_id") or ""),
-            str(row.get("scenario_id") or ""),
-            str(row.get("scenario_name") or ""),
-            int(row.get("scenario_revision") or 0),
-            str(row.get("scenario_run_id") or ""),
-            str(row.get("run_id") or ""),
-            str(row.get("node_id") or ""),
-            attempt_int,
-            str(row.get("session_id") or ""),
-            str(row.get("session_name") or ""),
-            str(row.get("app_id") or ""),
-            str(row.get("app_name") or ""),
-            str(row.get("app_package") or ""),
-            str(row.get("app_version") or ""),
-            str(row.get("action_id") or ""),
-            str(row.get("action_label") or ""),
-            str(row.get("intended_activity") or ""),
-            json.dumps(params_to_store, ensure_ascii=False, default=str),
-            direction,
-            str(row.get("counterparty_device_id") or ""),
-            str(row.get("counterparty_device_label") or ""),
-            started_at,
-            finished_at,
-            duration_ms,
-            str(row.get("run_outcome") or ""),
-            exit_code,
-            practitioner_outcome,
-            str(row.get("practitioner_note") or ""),
-            str(row.get("practitioner_reviewed_at") or ""),
-            json.dumps(evidence, ensure_ascii=False, default=str),
-            amends_entry_id,
-            str(row.get("amendment_reason") or ""),
-            source_key,
-            recorded_at,
-            ledger_hash,
-            root_entry_id,
-            supersedes_entry_id,
-            revision_n,
-            truth_domain,
-            origin_class,
-            expected_artifact,
-            media_descriptor,
-            json.dumps(relations, ensure_ascii=False, default=str),
-            retracted,
-            retraction_reason,
-        ),
-    )
+    try:
+        db.execute(
+            """INSERT INTO journal_entries (
+                 id, seq, entry_kind,
+                 device_id, device_label, device_epoch_id,
+                 scenario_id, scenario_name, scenario_revision, scenario_run_id, run_id, node_id, attempt_index,
+                 session_id, session_name,
+                 app_id, app_name, app_package, app_version,
+                 action_id, action_label, intended_activity, parameters_json,
+                 data_direction, counterparty_device_id, counterparty_device_label,
+                 started_at, finished_at, duration_ms,
+                 run_outcome, exit_code,
+                 practitioner_outcome, practitioner_note, practitioner_reviewed_at,
+                 evidence_refs_json, amends_entry_id, amendment_reason,
+                 source_key, recorded_at, ledger_hash,
+                 root_entry_id, supersedes_entry_id, revision_n,
+                 truth_domain, origin_class, expected_artifact, media_descriptor,
+                 relations_json, retracted, retraction_reason,
+                 execution_host_id, device_platform, correlation_id,
+                 source_occurred_at, controller_received_at,
+                 source_monotonic_seq, clock_offset_ms, clock_uncertainty_ms, payload_sha256
+               ) VALUES (
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?, ?, ?, ?, ?,
+                 ?, ?,
+                 ?, ?, ?, ?,
+                 ?, ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?, ?,
+                 ?, ?,
+                 ?, ?, ?, ?
+               )""",
+            (
+                entry_id,
+                seq,
+                entry_kind,
+                str(row.get("device_id") or ""),
+                str(row.get("device_label") or ""),
+                str(row.get("device_epoch_id") or ""),
+                str(row.get("scenario_id") or ""),
+                str(row.get("scenario_name") or ""),
+                int(row.get("scenario_revision") or 0),
+                str(row.get("scenario_run_id") or ""),
+                str(row.get("run_id") or ""),
+                str(row.get("node_id") or ""),
+                attempt_int,
+                str(row.get("session_id") or ""),
+                str(row.get("session_name") or ""),
+                str(row.get("app_id") or ""),
+                str(row.get("app_name") or ""),
+                str(row.get("app_package") or ""),
+                str(row.get("app_version") or ""),
+                str(row.get("action_id") or ""),
+                str(row.get("action_label") or ""),
+                str(row.get("intended_activity") or ""),
+                json.dumps(params_to_store, ensure_ascii=False, default=str),
+                direction,
+                str(row.get("counterparty_device_id") or ""),
+                str(row.get("counterparty_device_label") or ""),
+                started_at,
+                finished_at,
+                duration_ms,
+                str(row.get("run_outcome") or ""),
+                exit_code,
+                practitioner_outcome,
+                str(row.get("practitioner_note") or ""),
+                str(row.get("practitioner_reviewed_at") or ""),
+                json.dumps(evidence, ensure_ascii=False, default=str),
+                amends_entry_id,
+                str(row.get("amendment_reason") or ""),
+                source_key,
+                recorded_at,
+                ledger_hash,
+                root_entry_id,
+                supersedes_entry_id,
+                revision_n,
+                truth_domain,
+                origin_class,
+                expected_artifact,
+                media_descriptor,
+                json.dumps(relations, ensure_ascii=False, default=str),
+                retracted,
+                retraction_reason,
+                execution_host_id,
+                device_platform,
+                correlation_id,
+                source_occurred_at,
+                controller_received_at,
+                source_monotonic_seq,
+                clock_offset_ms,
+                clock_uncertainty_ms,
+                payload_sha256,
+            ),
+        )
+    except sqlite3.IntegrityError:
+        if source_key:
+            existing = db.execute("SELECT * FROM journal_entries WHERE source_key = ?", (source_key,)).fetchone()
+            if existing:
+                ex_sha = str(existing["payload_sha256"] or "").strip().lower() if "payload_sha256" in existing.keys() else ""
+                if (payload_sha256 or ex_sha) and payload_sha256 != ex_sha:
+                    raise wb.ConflictError(
+                        f"Conflicting concurrent delivery for source_key '{source_key}'."
+                    )
+                res = _row_to_dict(existing)
+                res["deduplicated"] = True
+                return res
+        raise
     try:
         occ_us = journal_query.parse_iso_to_utc_us(started_at)
     except Exception:
@@ -1280,6 +1691,12 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["device_snapshot"] = None
         d["synthetic_provenance"] = None
         d["retrospective"] = False
+        d["mission_sha256"] = ""
+        d["runtime_identity"] = None
+        d["device_os_version"] = ""
+        d["retry_count"] = 0
+        d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
+        d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
         d["parameters"] = {}
     else:
         raw_params = _safe_json_loads(params_text, {})
@@ -1294,11 +1711,39 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             pd_raw = dict(pd_cand) if isinstance(pd_cand, dict) else None
             retro_raw = raw_params.pop("retrospective", False)
             d["retrospective"] = bool(retro_raw)
+            m_sha_raw = raw_params.pop("mission_sha256", "")
+            d["mission_sha256"] = str(m_sha_raw).strip() if isinstance(m_sha_raw, str) else ""
+            rt_raw = raw_params.pop("runtime_identity", None)
+            d["runtime_identity"] = (
+                _normalise_runtime_identity(
+                    rt_raw,
+                    default_node_id=str(d.get("execution_host_id") or "").strip(),
+                    fill_local_defaults=False,
+                )
+                if isinstance(rt_raw, dict)
+                else None
+            )
+            d["device_os_version"] = str(raw_params.get("device_os_version") or "").strip()
+            d["retry_count"] = _safe_nonneg_int(raw_params.get("retry_count"), default=0)
+            if "cancelled" in raw_params and raw_params["cancelled"] is not None:
+                d["cancelled"] = bool(raw_params["cancelled"])
+            else:
+                d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
+            if "partial_completion" in raw_params and raw_params["partial_completion"] is not None:
+                d["partial_completion"] = bool(raw_params["partial_completion"])
+            else:
+                d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
             d["parameters"] = raw_params
         else:
             d["device_snapshot"] = None
             d["synthetic_provenance"] = None
             d["retrospective"] = False
+            d["mission_sha256"] = ""
+            d["runtime_identity"] = None
+            d["device_os_version"] = ""
+            d["retry_count"] = 0
+            d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
+            d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
             d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
     ev_text = d.pop("evidence_refs_json", "[]")
@@ -1315,6 +1760,7 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d["media_descriptor"] = str(d.get("media_descriptor") or "")
     d["retraction_reason"] = str(d.get("retraction_reason") or "")
     d["provenance_dimensions"] = normalise_provenance_dimensions(d, raw_dimensions=pd_raw)
+    d["epistemic_stages"] = derive_epistemic_stages(d)
     return d
 
 
@@ -1589,7 +2035,7 @@ def _discover_and_clean_evidence_refs(
                     scan_dirs.append(fp.parent)
             else:
                 out.append(dict(ref))
-        elif kind in {"device_file_receipt", "verified_file_binding"} and ref.get("receipt_id"):
+        elif kind in {"device_file_receipt", "verified_file_binding", "independent_artefact", "independent_artifact"} and (ref.get("receipt_id") or ref.get("sha256")):
             out.append(dict(ref))
         elif rtext or rurl:
             out.append(dict(ref))
@@ -1906,6 +2352,7 @@ def _annotate_provenance_dimensions(entries: list[dict[str, Any]], env_map: dict
         )
         item["provenance_dimensions"] = dims
         item["device_environment"] = dims["device_environment"]
+        item["epistemic_stages"] = derive_epistemic_stages(item)
 
 
 def _lifecycle_row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -2353,9 +2800,49 @@ def record_automated_action(
     provenance_dimensions: dict[str, Any] | None = None,
     device_environment: str = "",
     device_serial: str = "",
+    execution_host_id: str = "",
+    device_platform: str = "",
+    correlation_id: str = "",
+    source_occurred_at: str = "",
+    controller_received_at: str = "",
+    source_monotonic_seq: int | None = None,
+    clock_offset_ms: int | None = None,
+    clock_uncertainty_ms: int | None = None,
+    payload_sha256: str = "",
+    mission_sha256: str = "",
+    runtime_identity: dict[str, Any] | None = None,
+    device_os_version: str = "",
+    retry_count: int | None = None,
+    cancelled: bool | None = None,
+    partial_completion: bool | None = None,
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = dict(parameters) if isinstance(parameters, dict) else {}
+    param_mission_sha = params.pop("mission_sha256", "") if "mission_sha256" in params else ""
+    valid_mission_sha = _validate_sha256_hex(mission_sha256, "mission_sha256")
+    valid_param_mission_sha = _validate_sha256_hex(param_mission_sha, "mission_sha256")
+    if valid_mission_sha and valid_param_mission_sha and valid_mission_sha != valid_param_mission_sha:
+        raise ValueError("Conflicting mission_sha256 between argument and parameters.")
+    resolved_mission_sha = valid_mission_sha or valid_param_mission_sha
+    valid_retry = _validate_retry_count(
+        retry_count if retry_count is not None else params.get("retry_count")
+    )
+    if valid_retry is not None:
+        params["retry_count"] = valid_retry
+    clean_os_ver = str(device_os_version or "").strip()[:120]
+    if clean_os_ver:
+        params["device_os_version"] = clean_os_ver
+    if cancelled is not None:
+        params["cancelled"] = bool(cancelled)
+    if partial_completion is not None:
+        params["partial_completion"] = bool(partial_completion)
+    rt_in = runtime_identity if isinstance(runtime_identity, dict) else params.pop("runtime_identity", None)
+    params.pop("runtime_identity", None)
+    resolved_runtime_identity = _normalise_runtime_identity(
+        rt_in,
+        default_node_id=str(execution_host_id or "local").strip(),
+        fill_local_defaults=True,
+    )
     if error and "error" not in params:
         params["error"] = str(error)[:1000]
     resolved_app_id = infer_app_id(app_name, app_id)
@@ -2424,6 +2911,248 @@ def record_automated_action(
             **({"provenance_dimensions": dict(provenance_dimensions)} if isinstance(provenance_dimensions, dict) else {}),
             **({"device_environment": device_environment} if device_environment else {}),
             **({"device_serial": device_serial} if device_serial else {}),
+            "execution_host_id": execution_host_id,
+            "device_platform": device_platform,
+            "correlation_id": correlation_id,
+            "source_occurred_at": source_occurred_at,
+            "controller_received_at": controller_received_at,
+            "source_monotonic_seq": source_monotonic_seq,
+            "clock_offset_ms": clock_offset_ms,
+            "clock_uncertainty_ms": clock_uncertainty_ms,
+            "payload_sha256": payload_sha256,
+            "mission_sha256": resolved_mission_sha,
+            "runtime_identity": resolved_runtime_identity,
+        })
+
+
+_REMOTE_OUTCOME_MAP: dict[str, str] = {
+    "returned": "returned",
+    "passed": "returned",
+    "ok": "returned",
+    "completed": "returned",
+    "failed": "failed",
+    "error": "failed",
+    "rejected": "failed",
+    "partial": "partial",
+    "partial_completion": "partial",
+    "skipped": "skipped",
+    "not_attempted": "not_attempted",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "running": "running",
+    "pending": "pending",
+    "uncertain": "uncertain",
+    "uncertain_outcome": "uncertain",
+    "inconclusive": "uncertain",
+    "needs_review": "uncertain",
+    "unknown": "uncertain",
+    "disconnected": "uncertain",
+    "timed_out": "uncertain",
+    "transport_lost": "uncertain",
+    "": "uncertain",
+}
+
+
+def ingest_remote_observation(
+    envelope: dict[str, Any],
+    *,
+    artifact_blobs: dict[str, bytes] | None = None,
+) -> dict[str, Any]:
+    """Ingest a remote execution node observation safely into the authoritative Journal.
+
+    Security & forensic invariants:
+    - Never allows a remote node to set ``practitioner_outcome`` or ``truth_domain='reviewed'``.
+    - Never coerces empty, unknown, disconnected, or timed-out outcomes to ``'returned'``.
+    - Preserves ``source_occurred_at`` verbatim and sets ``controller_received_at`` server-side.
+    - Deduplicates atomically by ``source_key`` and raises ``ConflictError`` on divergent ``payload_sha256``.
+    - Confines remote artifact bytes strictly inside ``wb.DATA / remote_evidence`` with SHA-256 verification.
+    """
+    if not isinstance(envelope, dict):
+        raise ValueError("Remote observation envelope must be a JSON object.")
+    exec_host = str(envelope.get("execution_host_id") or envelope.get("node_id") or "").strip()
+    scenario_run_id = str(envelope.get("scenario_run_id") or "").strip()
+    step_id = str(envelope.get("step_id") or envelope.get("node_step_id") or "").strip()
+    device_id = str(envelope.get("device_id") or "").strip()
+    source_key = str(envelope.get("source_key") or "").strip()
+    if not exec_host or not scenario_run_id or not step_id or not device_id:
+        raise ValueError("execution_host_id, scenario_run_id, step_id, and device_id are required.")
+    if exec_host.lower() == "local":
+        raise ValueError("ingest_remote_observation requires a non-local execution_host_id.")
+    if not source_key:
+        seq_part = envelope.get("source_monotonic_seq")
+        att_part = int(envelope.get("attempt_index") or 1)
+        source_key = f"remote:{exec_host}:{scenario_run_id}:{step_id}:a{att_part}:s{seq_part if seq_part is not None else 'none'}"
+
+    raw_state = str(envelope.get("execution_outcome") or envelope.get("state") or "").strip().lower()
+    # Explicitly refuse empty/unknown -> 'returned' coercion used by legacy local helper.
+    run_outcome = _REMOTE_OUTCOME_MAP.get(raw_state, "uncertain")
+    received_at = _now()
+    source_ts = str(envelope.get("source_occurred_at") or "").strip()
+    finished_ts = str(envelope.get("source_finished_at") or source_ts).strip()
+    raw_sha = str(envelope.get("payload_sha256") or "").strip().lower()
+    if raw_sha and not re.fullmatch(r"[a-f0-9]{64}", raw_sha):
+        raise ValueError("payload_sha256 must be a 64-character lowercase hex SHA-256 digest.")
+    raw_obs_in = envelope.get("observation") if isinstance(envelope.get("observation"), dict) else {}
+    env_mission_sha = _validate_sha256_hex(envelope.get("mission_sha256"), "mission_sha256")
+    obs_mission_sha = _validate_sha256_hex(raw_obs_in.get("mission_sha256"), "mission_sha256")
+    if env_mission_sha and obs_mission_sha and env_mission_sha != obs_mission_sha:
+        raise ValueError("Conflicting mission_sha256 between envelope and observation.")
+    resolved_mission_sha = env_mission_sha or obs_mission_sha
+    raw_retry_src = (
+        envelope.get("retry_count")
+        if envelope.get("retry_count") is not None
+        else raw_obs_in.get("retry_count")
+    )
+    resolved_retry_count = _validate_retry_count(raw_retry_src)
+    clean_os_ver = str(
+        envelope.get("device_os_version") or raw_obs_in.get("device_os_version") or ""
+    ).strip()[:120]
+    raw_rt_in = (
+        envelope.get("runtime_identity")
+        if isinstance(envelope.get("runtime_identity"), dict)
+        else (raw_obs_in.get("runtime_identity") if isinstance(raw_obs_in.get("runtime_identity"), dict) else None)
+    )
+    resolved_runtime_identity = _normalise_runtime_identity(
+        raw_rt_in,
+        default_node_id=exec_host,
+        fill_local_defaults=False,
+    )
+    is_synthetic_flag = bool(envelope.get("is_synthetic", True))
+    raw_origin_hint = str(envelope.get("origin_class") or "").strip().lower()
+    if is_synthetic_flag:
+        resolved_origin_class = "automated_synthesis"
+    elif raw_origin_hint in {"automated_synthesis", "imported_artifact"}:
+        resolved_origin_class = raw_origin_hint
+    else:
+        resolved_origin_class = "imported_artifact"
+
+    # Safely write optional artifact blobs strictly inside wb.DATA/remote_evidence/<safe_host>/<safe_run>.
+    safe_refs: list[dict[str, Any]] = []
+    if artifact_blobs:
+        safe_host = re.sub(r"[^A-Za-z0-9._-]", "_", exec_host)[:64] or "remote"
+        safe_run = re.sub(r"[^A-Za-z0-9._-]", "_", scenario_run_id)[:64] or "run"
+        base_root = (wb.DATA / "remote_evidence" / safe_host / safe_run).resolve()
+        expected_map = {
+            str(item.get("name") or item.get("filename") or ""): item
+            for item in (envelope.get("artifacts") or [])
+            if isinstance(item, dict)
+        }
+        for fname, blob in artifact_blobs.items():
+            clean_name = Path(str(fname or "")).name
+            if not clean_name or clean_name != str(fname) or ".." in str(fname) or "/" in str(fname) or "\\" in str(fname):
+                raise PermissionError(f"Rejected unsafe remote artifact filename: {fname!r}")
+            suffix = Path(clean_name).suffix.lower()
+            if suffix not in _ALLOWED_ATTACHMENT_SUFFIXES:
+                raise ValueError(f"Disallowed remote artifact extension: {suffix!r}")
+            if not isinstance(blob, (bytes, bytearray)) or len(blob) > _MAX_ATTACHMENT_BYTES:
+                raise ValueError(f"Remote artifact '{clean_name}' exceeds allowed byte limit.")
+            exp_meta = expected_map.get(clean_name) or {}
+            exp_sha = str(exp_meta.get("sha256") or "").strip().lower()
+            if not re.fullmatch(r"[a-f0-9]{64}", exp_sha):
+                raise ValueError(f"Remote artifact '{clean_name}' is missing a valid expected SHA-256 digest.")
+            actual_sha = hashlib.sha256(blob).hexdigest()
+            if actual_sha != exp_sha:
+                raise ValueError(
+                    f"SHA-256 mismatch for remote artifact '{clean_name}': "
+                    f"expected {exp_sha[:12]}, got {actual_sha[:12]}."
+                )
+            base_root.mkdir(parents=True, exist_ok=True)
+            target = (base_root / clean_name).resolve()
+            if not target.is_relative_to(base_root) or not target.is_relative_to(wb.DATA.resolve()):
+                raise PermissionError(f"Remote artifact path escaped workspace data directory: {clean_name!r}")
+            tmp_target = base_root / f".{clean_name}.{uuid.uuid4().hex[:8]}.tmp"
+            tmp_target.write_bytes(bytes(blob))
+            os.replace(tmp_target, target)
+            rel_posix = target.relative_to(wb.DATA.resolve()).as_posix()
+            safe_refs.append({
+                "kind": str(exp_meta.get("kind") or "log").lower(),
+                "path": rel_posix,
+                "filename": clean_name,
+                "sha256": actual_sha,
+                "byte_size": len(blob),
+                "source": "remote_node",
+                "execution_host_id": exec_host,
+            })
+
+    params = dict(raw_obs_in)
+    # Strip any forged practitioner review, truth-domain, or epistemic self-certification fields sent by a remote host.
+    for forbidden in (
+        "practitioner_outcome",
+        "practitioner_note",
+        "practitioner_reviewed_at",
+        "practitioner_verdict",
+        "truth_domain",
+        "origin_class",
+        "independently_observed",
+        "artefact_independently_verified",
+        "epistemic_stages",
+        "automation_success_is_artefact_proof",
+        "mission_sha256",
+        "runtime_identity",
+    ):
+        params.pop(forbidden, None)
+    if resolved_retry_count is not None:
+        params["retry_count"] = resolved_retry_count
+    if clean_os_ver:
+        params["device_os_version"] = clean_os_ver
+    if "cancelled" in envelope and envelope.get("cancelled") is not None:
+        params["cancelled"] = bool(envelope.get("cancelled"))
+    if "partial_completion" in envelope and envelope.get("partial_completion") is not None:
+        params["partial_completion"] = bool(envelope.get("partial_completion"))
+    if envelope.get("error"):
+        params["error"] = str(envelope["error"])[:1000]
+    if not source_ts:
+        params["source_timestamp_missing"] = True
+    params["remote_execution"] = True
+
+    with wb.transaction() as db:
+        ensure_schema(db)
+        return _insert_entry_row(db, {
+            "entry_kind": "automated_action",
+            "device_id": device_id,
+            "device_label": str(envelope.get("device_label") or _lookup_device_label(db, device_id) or device_id),
+            "device_epoch_id": str(envelope.get("device_epoch_id") or _lookup_active_epoch(db, device_id)),
+            "scenario_id": str(envelope.get("scenario_id") or ""),
+            "scenario_name": str(envelope.get("scenario_name") or ""),
+            "scenario_revision": int(envelope.get("scenario_revision") or 0),
+            "scenario_run_id": scenario_run_id,
+            "run_id": str(envelope.get("run_id") or ""),
+            "node_id": step_id,
+            "attempt_index": int(envelope.get("attempt_index") or 1),
+            "app_id": str(envelope.get("app_id") or "synthetic"),
+            "app_name": str(envelope.get("app_name") or envelope.get("app_id") or "Synthetic Node"),
+            "action_id": str(envelope.get("action_id") or ""),
+            "action_label": str(envelope.get("action_label") or envelope.get("action_id") or "Remote action"),
+            "intended_activity": str(envelope.get("intended_activity") or envelope.get("action_id") or "Remote action"),
+            "parameters": params,
+            "started_at": source_ts or received_at,
+            "finished_at": finished_ts or source_ts or received_at,
+            "recorded_at": received_at,
+            "run_outcome": run_outcome,
+            "exit_code": envelope.get("exit_code"),
+            "practitioner_outcome": "unreviewed",
+            "practitioner_note": "",
+            "practitioner_reviewed_at": "",
+            "evidence_refs": safe_refs,
+            "source_key": source_key,
+            "origin_class": resolved_origin_class,
+            "truth_domain": "execution_reported",
+            "synthetic_provenance": {
+                "is_synthetic": True,
+                "generator": "puma_canvas.remote_node",
+                "provenance_stage": "remote_synthetic_observation",
+            } if is_synthetic_flag else None,
+            "execution_host_id": exec_host,
+            "device_platform": str(envelope.get("device_platform") or envelope.get("platform") or "").strip().lower(),
+            "correlation_id": str(envelope.get("correlation_id") or "").strip(),
+            "source_occurred_at": source_ts,
+            "controller_received_at": received_at,
+            "source_monotonic_seq": envelope.get("source_monotonic_seq"),
+            "clock_offset_ms": envelope.get("clock_offset_ms"),
+            "clock_uncertainty_ms": envelope.get("clock_uncertainty_ms"),
+            "payload_sha256": raw_sha,
+            "mission_sha256": resolved_mission_sha,
+            "runtime_identity": resolved_runtime_identity,
         })
 
 
@@ -3848,6 +4577,7 @@ def _hydrate_with_amendments(
             item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=eff_pd_in)
         else:
             item["provenance_dimensions"] = normalise_provenance_dimensions(item, raw_dimensions=base_pd)
+        item["epistemic_stages"] = derive_epistemic_stages(item)
     return list(originals.values())
 
 

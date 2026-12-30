@@ -218,10 +218,32 @@ def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
         version = _version(run["app_version"]) or "Version unrecorded"
         if _version(run["app_build"]):
             version += "\nBuild " + _version(run["app_build"])
-        platform = "Android " + _version(run["android"]) if _version(run["android"]) else "Android version unrecorded"
-        if _version(run["api"]):
-            platform += " · API " + _version(run["api"])
         meta_obj = run.get("metadata") if isinstance(run.get("metadata"), dict) else {}
+        raw_plat = str(
+            run.get("platform")
+            or run.get("device_platform")
+            or meta_obj.get("platform")
+            or meta_obj.get("device_platform")
+            or ("android" if _version(run.get("android")) else "")
+        ).strip().lower()
+        os_ver = _version(run.get("android") or run.get("os_version") or meta_obj.get("os_version") or "")
+        plat_names = {
+            "android": "Android",
+            "ios": "iOS",
+            "ipados": "iPadOS",
+            "macos": "macOS",
+            "windows": "Windows",
+            "linux": "Linux",
+        }
+        plat_disp = plat_names.get(raw_plat, raw_plat.capitalize() if raw_plat else "OS")
+        if os_ver:
+            platform = f"{plat_disp} {os_ver}"
+        elif raw_plat:
+            platform = f"{plat_disp} version unrecorded"
+        else:
+            platform = "OS version unrecorded"
+        if _version(run.get("api")):
+            platform += " · API " + _version(run["api"])
         is_syn_sim = bool(
             run.get("is_synthetic_simulation")
             or str(run.get("execution_channel") or "").lower() == "synthetic"
@@ -320,15 +342,39 @@ def device_workbook_sheets(device_id: str, epoch_id: str = "", tz_name: str = "U
         if is_syn_dev
         else ("Virtual (Emulator)" if dev.get("transport") == "Emulator" else (dev.get("form_factor") or "Physical"))
     )
+    dev_platform = str(dev.get("platform") or ("synthetic" if is_syn_dev else "android")).strip().lower()
+    os_ver_val = str(
+        dev.get("os_version") or (dev.get("android") if dev_platform == "android" else "") or dev.get("android") or ""
+    ).strip()
+    if dev_platform == "android":
+        os_build_val = str(dev.get("android_build") or dev.get("os_build") or "").strip()
+        sec_patch_val = str(dev.get("security_patch") or "").strip()
+        os_row = [
+            "OS / Build / Security patch",
+            f"{os_ver_val or 'Unknown'} / {os_build_val or '—'} / {sec_patch_val or '—'}",
+        ]
+    elif dev_platform == "ios":
+        os_build_val = str(dev.get("os_build") or dev.get("build") or "").strip()
+        os_row = [
+            "OS / Build",
+            f"{('iOS ' + os_ver_val) if os_ver_val else 'iOS version unrecorded'} / {os_build_val or '—'}",
+        ]
+    else:
+        os_build_val = str(dev.get("os_build") or dev.get("build") or "").strip()
+        os_disp = f"{dev_platform.capitalize()} {os_ver_val}" if os_ver_val else "Unrecorded"
+        os_row = [
+            "OS / Build",
+            f"{os_disp} / {os_build_val or '—'}",
+        ]
     passport_rows = [
         ["Asset ID", dev["id"]],
         ["Asset tag", dev.get("asset_tag", "")],
         ["Device label", dev.get("alias", "")],
         ["Manufacturer", dev.get("manufacturer", "") or "Unknown"],
         ["Model", dev.get("model", "") or "Unknown"],
-        ["Platform", dev.get("platform", "android")],
+        ["Platform", dev.get("platform") or ("synthetic" if is_syn_dev else "android")],
         ["Physical / virtual", phys_virtual_lbl],
-        ["OS / Build / Security patch", f"{dev.get('android') or dev.get('os_version') or 'Unknown'} / {dev.get('android_build') or '—'} / {dev.get('security_patch') or '—'}"],
+        os_row,
         ["Connection status", dev.get("state", "unknown")],
         ["Selected lifecycle epoch", f"Lifecycle {sel_ep.get('epoch_number', 1)}: {sel_ep.get('label', '')}"],
         ["Purpose", (dev.get("profile") or {}).get("purpose", "—")],
@@ -2265,8 +2311,18 @@ def _format_device_snapshot_cell(snap: object) -> str:
     if model and model != alias:
         parts.append(model)
     android_v = str(scrubbed.get("android_version") or "").strip()
-    if android_v:
-        parts.append(f"Android {android_v}")
+    os_v = str(scrubbed.get("os_version") or "").strip()
+    plat_v = str(scrubbed.get("platform") or scrubbed.get("device_platform") or "").strip().lower()
+    if android_v or os_v:
+        ver_txt = os_v or android_v
+        if plat_v == "ios":
+            parts.append(f"iOS {ver_txt}")
+        elif plat_v == "android" or (not plat_v and android_v):
+            parts.append(f"Android {ver_txt}")
+        elif plat_v:
+            parts.append(f"{plat_v.capitalize()} {ver_txt}")
+        else:
+            parts.append(ver_txt)
     tz_v = str(scrubbed.get("timezone") or "").strip()
     if tz_v:
         parts.append(f"tz={tz_v}")
@@ -2578,6 +2634,72 @@ _COMPLIANCE_DISCLAIMER = (
     "Informative provenance metadata only; PUMA Canvas does not claim automatic "
     "compliance with UK FSR Code v2 or ISO/IEC 17025."
 )
+_VALIDATION_RECORD_NOTE = (
+    "These records support validation workflows and provenance review only; "
+    "they do not constitute ISO/IEC 17025 accreditation or compliance claims."
+)
+
+
+def _entry_epistemic_stages(entry: dict) -> dict:
+    import journal_store
+    return journal_store.derive_epistemic_stages(entry)
+
+
+def _is_entry_partial(entry: dict) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    params = entry.get("effective_parameters") if isinstance(entry.get("effective_parameters"), dict) else (
+        entry.get("parameters") if isinstance(entry.get("parameters"), dict) else {}
+    )
+    ro = str(entry.get("run_outcome") or "").strip().lower()
+    return bool(entry.get("partial_completion") or params.get("partial_completion") or ro in {"partial", "partial_completion"})
+
+
+def _is_entry_cancelled(entry: dict) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    params = entry.get("effective_parameters") if isinstance(entry.get("effective_parameters"), dict) else (
+        entry.get("parameters") if isinstance(entry.get("parameters"), dict) else {}
+    )
+    ro = str(entry.get("run_outcome") or "").strip().lower()
+    return bool(entry.get("cancelled") or params.get("cancelled") or ro in {"cancelled", "canceled"})
+
+
+def _parse_optional_int(value: object) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_epistemic_summary(entry: dict) -> str:
+    stages = _entry_epistemic_stages(entry)
+    keys = (
+        "intended",
+        "dispatched",
+        "reported_successful",
+        "independently_observed",
+        "artefact_independently_verified",
+    )
+    return "|".join(f"{k}={'true' if stages.get(k) else 'false'}" for k in keys)
+
+
+def _entry_mission_sha256(entry: dict) -> str:
+    raw = str(entry.get("mission_sha256") or "").strip()
+    if not raw:
+        params = entry.get("parameters") if isinstance(entry.get("parameters"), dict) else {}
+        raw = str(params.get("mission_sha256") or "").strip()
+    return _scrub_text(raw)
+
+
+def _entry_runtime_identity(entry: dict) -> dict | None:
+    raw = entry.get("runtime_identity")
+    if isinstance(raw, dict) and raw:
+        scrubbed = _scrub_json_value(raw)
+        return scrubbed if isinstance(scrubbed, dict) else None
+    return None
 
 
 def _resolve_entry_provenance_dimensions(entry: dict) -> dict:
@@ -2689,6 +2811,7 @@ def _scrub_journal_entry(entry: dict) -> dict:
             clean[k] = _scrub_json_value(v)
     if "provenance_dimensions" not in clean:
         clean["provenance_dimensions"] = _scrub_json_value(_resolve_entry_provenance_dimensions(entry))
+    clean["epistemic_stages"] = _scrub_json_value(_entry_epistemic_stages(entry))
     return clean
 
 
@@ -2954,14 +3077,14 @@ def _journal_exec_state_key(entry: dict) -> str:
     ro = str(entry.get("run_outcome") or "").strip().lower()
     if entry.get("effective_retracted") or entry.get("retracted"):
         return "retracted"
-    if ro in {"skipped", "not executed", "not_executed", "cancelled"}:
+    if _is_entry_cancelled(entry) or ro in {"skipped", "not executed", "not_executed"}:
         return "skipped"
     if ro in {"failed", "error"}:
         return "failed"
+    if _is_entry_partial(entry):
+        return "partial"
     if ro in {"passed", "ok", "success", "completed"}:
         return "passed"
-    if ro == "partial":
-        return "partial"
     if ro == "manual" or entry.get("entry_kind") == "manual_activity":
         return "manual"
     return "inconclusive"
@@ -2988,7 +3111,7 @@ def _entry_matches_export_filters(
     if triage_key:
         if triage_key == "confirmed" and po != "confirmed":
             return False
-        if triage_key == "partial" and po != "partial" and ro != "partial":
+        if triage_key == "partial" and po != "partial" and not _is_entry_partial(entry):
             return False
         if triage_key == "failed" and po != "failed" and ro != "failed":
             return False
@@ -3651,8 +3774,9 @@ def _collect_journal_export_context(
         raw_amendments = [a for a in raw_amendments if str(a.get("amends_entry_id") or "") in included_ids]
         summary_out = {
             "total": len(raw_entries),
-            "returned": sum(1 for e in raw_entries if e.get("run_outcome") == "returned"),
-            "partial": sum(1 for e in raw_entries if e.get("run_outcome") == "partial" or e.get("effective_practitioner_outcome") == "partial"),
+            "returned": sum(1 for e in raw_entries if str(e.get("run_outcome") or "").strip().casefold() == "returned" and not _is_entry_partial(e) and not _is_entry_cancelled(e)),
+            "partial": sum(1 for e in raw_entries if _is_entry_partial(e) or e.get("effective_practitioner_outcome") == "partial"),
+            "cancelled": sum(1 for e in raw_entries if _is_entry_cancelled(e)),
             "failed": sum(1 for e in raw_entries if e.get("run_outcome") == "failed" or e.get("effective_practitioner_outcome") == "failed"),
             "confirmed": sum(1 for e in raw_entries if e.get("effective_practitioner_outcome") == "confirmed"),
             "unable": sum(1 for e in raw_entries if e.get("effective_practitioner_outcome") == "unable_to_confirm"),
@@ -3666,6 +3790,18 @@ def _collect_journal_export_context(
         directions_out = pnd["directions"]
     else:
         summary_out = dict(data.get("summary") or {})
+        summary_out["returned"] = sum(
+            1 for e in raw_entries
+            if str(e.get("run_outcome") or "").strip().casefold() == "returned" and not _is_entry_partial(e) and not _is_entry_cancelled(e)
+        )
+        summary_out["partial"] = sum(
+            1 for e in raw_entries
+            if _is_entry_partial(e) or e.get("effective_practitioner_outcome") == "partial"
+        )
+        summary_out["cancelled"] = sum(
+            1 for e in raw_entries
+            if _is_entry_cancelled(e)
+        )
         phones_out = list(data.get("phones") or [])
         directions_out = list(data.get("directions") or [])
 
@@ -3828,6 +3964,10 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Note", "Scenario", "Run ID", "Session", "Parameters",
         "Evidence Refs", "Amendments", "Ledger Hash",
         "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
+        "Execution Host", "Platform", "Correlation ID",
+        "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
+        "Clock Offset (ms)", "Clock Uncertainty (ms)",
+        "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
@@ -3867,6 +4007,17 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(entry.get("device_epoch_id") or entry.get("epoch_id") or ""),
             _clean_csv_text(_format_device_snapshot_cell(entry.get("device_snapshot"))),
             _clean_csv_text(_format_synthetic_provenance_cell(entry.get("synthetic_provenance"))),
+            _clean_csv_text(entry.get("execution_host_id") or ""),
+            _clean_csv_text(entry.get("device_platform") or ""),
+            _clean_csv_text(entry.get("correlation_id") or ""),
+            _clean_csv_text(entry.get("source_occurred_at") or ""),
+            _clean_csv_text(entry.get("controller_received_at") or ""),
+            "" if (seq_val := _parse_optional_int(entry.get("source_monotonic_seq"))) is None else seq_val,
+            "" if (off_val := _parse_optional_int(entry.get("clock_offset_ms"))) is None else off_val,
+            "" if (unc_val := _parse_optional_int(entry.get("clock_uncertainty_ms"))) is None else unc_val,
+            _clean_csv_text(entry.get("payload_sha256") or ""),
+            _clean_csv_text(_entry_mission_sha256(entry)),
+            _clean_csv_text(_format_epistemic_summary(entry)),
             _clean_csv_text(_entry_origin_class(entry)),
             _clean_csv_text(_entry_truth_domain(entry)),
             _clean_csv_text(_entry_expected_artefact(entry)),
@@ -3929,6 +4080,7 @@ def _journal_manifest_dict_from_ctx(
         "outcome_counts": dict(counts.get("outcome_counts") or {}),
         "provenance_summary": dict(counts.get("provenance_summary") or {}),
         "compliance_note": _COMPLIANCE_DISCLAIMER,
+        "validation_record_note": _VALIDATION_RECORD_NOTE,
         "active_filters": dict(ctx.get("active_filters") or {}),
         "selected_devices": list(ctx.get("selected_devices") or []),
         "selected_sessions": list(ctx.get("selected_sessions") or []),
@@ -4025,6 +4177,17 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             str(entry.get("device_epoch_id") or entry.get("epoch_id") or ""),
             _format_device_snapshot_cell(entry.get("device_snapshot")),
             _format_synthetic_provenance_cell(entry.get("synthetic_provenance")),
+            str(entry.get("execution_host_id") or ""),
+            str(entry.get("device_platform") or ""),
+            str(entry.get("correlation_id") or ""),
+            str(entry.get("source_occurred_at") or ""),
+            str(entry.get("controller_received_at") or ""),
+            "" if (seq_val := _parse_optional_int(entry.get("source_monotonic_seq"))) is None else seq_val,
+            "" if (off_val := _parse_optional_int(entry.get("clock_offset_ms"))) is None else off_val,
+            "" if (unc_val := _parse_optional_int(entry.get("clock_uncertainty_ms"))) is None else unc_val,
+            str(entry.get("payload_sha256") or ""),
+            _entry_mission_sha256(entry),
+            _format_epistemic_summary(entry),
             _entry_origin_class(entry),
             _entry_truth_domain(entry),
             _entry_expected_artefact(entry),
@@ -4043,6 +4206,10 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
         "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
         "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
+        "Execution Host", "Platform", "Correlation ID",
+        "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
+        "Clock Offset (ms)", "Clock Uncertainty (ms)",
+        "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     ja_date_cols = {2, 5}
@@ -4064,7 +4231,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         elif c_idx == 4:
             ja_widths.append(26.0)
         else:
-            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28} else 44
+            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28, 33, 34, 35} else 44
             ja_widths.append(float(min(max(ja_max_lens[c_idx] + 4, 12), cap)))
 
     # Pre-count cells exceeding Excel's 32,767-char limit across long text columns so Overview can disclose accurately.
@@ -4947,7 +5114,9 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     retracted_entries = [e for e in entries if _entry_is_retracted(e)]
     anomalous_entries = [
         e for e in entries
-        if str(e.get("run_outcome") or "").strip().lower() in _ANOMALOUS_RUN_OUTCOMES
+        if str(e.get("run_outcome") or "").strip().lower() in (_ANOMALOUS_RUN_OUTCOMES | {"cancelled", "canceled", "uncertain", "uncertain_outcome"})
+        or _is_entry_partial(e)
+        or _is_entry_cancelled(e)
         or str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "").strip().lower()
         in _ANOMALOUS_PRACTITIONER_OUTCOMES
     ]
@@ -5207,9 +5376,9 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         grp["entries"].append(e)
         ro = str(e.get("run_outcome") or "").strip().lower()
         po = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "").strip().lower()
-        if ro == "returned":
+        if ro == "returned" and not _is_entry_partial(e) and not _is_entry_cancelled(e):
             grp["returned"] += 1
-        if ro == "partial" or po == "partial":
+        if _is_entry_partial(e) or po == "partial":
             grp["partial"] += 1
         if ro == "failed" or po == "failed":
             grp["failed"] += 1
@@ -6116,6 +6285,46 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             node["puma:deviceSnapshot"] = _scrub_json_value(e["device_snapshot"])
         if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True:
             node["puma:syntheticProvenance"] = _scrub_json_value(e["synthetic_provenance"])
+        exec_host = _scrub_text(str(e.get("execution_host_id") or ""))
+        if exec_host:
+            node["puma:executionHostId"] = exec_host
+        dev_plat = _scrub_text(str(e.get("device_platform") or ""))
+        if dev_plat:
+            node["puma:devicePlatform"] = dev_plat
+        corr_id = _scrub_text(str(e.get("correlation_id") or ""))
+        if corr_id:
+            node["puma:correlationId"] = corr_id
+        src_ts = _scrub_text(str(e.get("source_occurred_at") or ""))
+        if src_ts:
+            node["puma:sourceOccurredAt"] = src_ts
+        recv_ts = _scrub_text(str(e.get("controller_received_at") or ""))
+        if recv_ts:
+            node["puma:controllerReceivedAt"] = recv_ts
+        if (seq_val := _parse_optional_int(e.get("source_monotonic_seq"))) is not None:
+            node["puma:sourceMonotonicSeq"] = seq_val
+        if (off_val := _parse_optional_int(e.get("clock_offset_ms"))) is not None:
+            node["puma:clockOffsetMs"] = off_val
+        if (unc_val := _parse_optional_int(e.get("clock_uncertainty_ms"))) is not None:
+            node["puma:clockUncertaintyMs"] = unc_val
+        node["puma:partialCompletion"] = _is_entry_partial(e)
+        node["puma:cancelled"] = _is_entry_cancelled(e)
+        app_ver = _scrub_text(str(e.get("app_version") or ""))
+        if app_ver:
+            node["puma:appVersion"] = app_ver
+        dev_os_ver = _scrub_text(str(e.get("device_os_version") or ""))
+        if dev_os_ver:
+            node["puma:deviceOsVersion"] = dev_os_ver
+        pl_sha = _scrub_text(str(e.get("payload_sha256") or ""))
+        if pl_sha:
+            node["puma:payloadSha256"] = pl_sha
+        ms_sha = _entry_mission_sha256(e)
+        if ms_sha:
+            node["puma:missionSha256"] = ms_sha
+        rt_id = _entry_runtime_identity(e)
+        if rt_id:
+            node["puma:runtimeIdentity"] = rt_id
+        node["puma:epistemicStages"] = _entry_epistemic_stages(e)
+        node["puma:automationSuccessIsArtefactProof"] = False
         sess_id = _scrub_text(str(e.get("session_id") or ""))
         if sess_id:
             node["puma:sessionId"] = sess_id
@@ -6168,6 +6377,8 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "puma:retracted": bool(_entry_is_retracted(a)),
             "puma:retractionReason": _entry_retraction_reason(a),
             "puma:ledgerHash": _scrub_text(str(a.get("ledger_hash") or "")),
+            "puma:epistemicStages": _entry_epistemic_stages(a),
+            "puma:automationSuccessIsArtefactProof": False,
         }
         if amends_id:
             am_node["prov:wasRevisionOf"] = {"@id": f"urn:puma:journal:{_safe_urn_token(amends_id, fallback='entry')}"}
@@ -6208,6 +6419,7 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "Informative vocabulary mapping aligned with CASE/UCO 1.4.0, PROV, and DCAT concepts. "
             "Formal SHACL schema validation and automatic UK FSR Code v2 or ISO/IEC 17025 compliance are not claimed."
         ),
+        "puma:validationRecordNote": _VALIDATION_RECORD_NOTE,
         "@graph": [dataset_node, *agent_nodes, *device_nodes, *action_nodes, *amendment_nodes, *file_nodes],
     }
     return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
