@@ -2543,6 +2543,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/version-exceptions":
             self._require_live("Remember version exception")
             raw_ttl = body.get("ttl_days")
+            if isinstance(raw_ttl, bool):
+                raise ValueError("ttl_days must be an integer, not a boolean.")
             ttl_days = 30 if raw_ttl is None or raw_ttl == "" else int(raw_ttl)
             exc = scenario_engine.create_version_exception(
                 body.get("scenario") or {},

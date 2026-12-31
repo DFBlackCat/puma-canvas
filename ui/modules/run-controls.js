@@ -2149,7 +2149,7 @@ export function createRunControls({
       <p id="mismatch-rec-status" class="ic-muted" role="status" style="margin:6px 0 0;"></p>
       <div class="ic-dialog-actions">
         <button type="button" id="mismatch-rec-cancel" class="ic-pill">Cancel</button>
-        <button type="button" id="mismatch-rec-continue" class="ic-pill ic-pill-run">Review linked new attempt</button>
+        <button type="button" id="mismatch-rec-continue" class="ic-pill ic-pill-run"${selectableSteps.length ? "" : ` disabled aria-disabled="true" title="No unstarted steps remain for a linked new attempt"`}>Review linked new attempt</button>
       </div>
     `;
     const cancelBtn = $("#mismatch-rec-cancel");
@@ -2157,6 +2157,7 @@ export function createRunControls({
     const statusEl = $("#mismatch-rec-status");
     cancelBtn.onclick = () => dlg.close();
     continueBtn.onclick = async () => {
+      if (!selectableSteps.length) return;
       const chosenIds = [...body.querySelectorAll("[data-rec-node]:checked")].map((el) => el.dataset.recNode).filter(Boolean);
       const targetScenarioId = String(rec?.scenario_id || "");
       if (targetScenarioId && targetScenarioId !== state.scenario?.id && typeof applyLoadedScenario === "function") {

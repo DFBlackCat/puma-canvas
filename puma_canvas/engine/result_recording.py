@@ -475,12 +475,15 @@ def _persist_observed_version(node: dict, cfg: dict, dev: dict, serial: str, dia
         return
     try:
         from puma_canvas import version_policy
+        raw_hw = str(dev.get("hardware_serial") or "").strip()
+        if not raw_hw and not version_policy.is_non_hardware_serial(serial):
+            raw_hw = str(serial or "").strip()
         with wb.transaction() as db:
             version_policy.record_version_observation(
                 db,
                 device_id=did,
                 epoch_id=str(dev.get("active_epoch_id") or cfg.get("epoch_id") or "").strip(),
-                hardware_serial=str(dev.get("hardware_serial") or serial or "").strip(),
+                hardware_serial=raw_hw,
                 platform=plat,
                 host_os=sys.platform,
                 app_id=app_id,

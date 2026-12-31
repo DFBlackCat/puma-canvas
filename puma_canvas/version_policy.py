@@ -67,6 +67,7 @@ _GENERIC_SERIALS_FOLDED: frozenset[str] = frozenset({
 })
 _HEX40_RE = re.compile(r"^[a-f0-9]{40}$")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
+_ENDPOINT_SERIAL_RE = re.compile(r"^(?:\[[^\]]+\]|[^:\s]+):\d+$")
 _UNTRUSTED_SOURCES: frozenset[str] = frozenset({"", "unavailable", "unknown", "none"})
 _UNTRUSTED_VERSIONS_FOLDED: frozenset[str] = frozenset({"", "unknown", "unavailable", "none", "null"})
 _CONTROL_KINDS: frozenset[str] = frozenset({"group", "loop", "condition", "parallel", "manual_checkpoint"})
@@ -168,15 +169,28 @@ def _is_generic_serial(value: str) -> bool:
     return value.strip().casefold() in _GENERIC_SERIALS_FOLDED
 
 
+def is_non_hardware_serial(value: Any) -> bool:
+    """Return True for blank, generic, emulator, or network endpoint serials."""
+    text = str(value or "").strip()
+    folded = text.casefold()
+    if not text or folded in _GENERIC_SERIALS_FOLDED:
+        return True
+    if _ENDPOINT_SERIAL_RE.fullmatch(text):
+        return True
+    if folded.startswith("emulator-") or "_adb-tls-connect" in folded:
+        return True
+    return False
+
+
 def _extract_hardware_serial_sha256(device: Mapping[str, Any]) -> str:
     existing = _normalize_sha256(device.get("hardware_serial_sha256"))
     if existing:
         return existing
     raw_hw = str(device.get("hardware_serial") or "").strip()
-    if raw_hw and not _is_generic_serial(raw_hw):
+    if raw_hw and not is_non_hardware_serial(raw_hw):
         return _sha256_text(raw_hw)
     raw_serial = str(device.get("serial") or "").strip()
-    if raw_serial and not _is_generic_serial(raw_serial):
+    if raw_serial and not is_non_hardware_serial(raw_serial):
         return _sha256_text(raw_serial)
     return ""
 
@@ -774,7 +788,7 @@ def evaluate_node_version_decision(
     device_origin = str(dev.get("device_origin") or "").strip().lower()
     origin_prov = str(dev.get("origin_provenance") or "").strip().lower()
     raw_hw_id = str(dev.get("hardware_serial") or dev.get("serial") or "").strip()
-    has_strong_serial = bool(raw_hw_id and not _is_generic_serial(raw_hw_id))
+    has_strong_serial = bool(raw_hw_id and not is_non_hardware_serial(raw_hw_id))
 
     remember_ineligible_reason = ""
     if not exception_eligible:

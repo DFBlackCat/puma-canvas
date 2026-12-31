@@ -2061,8 +2061,14 @@ def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=No
             next((p for p in target.get("packages") or [] if p.get("package") == app["package"]), {})
             if target else {}
         )
-        src_serial_sha = _sha256_text_or_empty(device.get("hardware_serial") or device.get("serial") or "")
-        tgt_serial_sha = _sha256_text_or_empty(target.get("hardware_serial") or target.get("serial") or "")
+        _src_hw = str(device.get("hardware_serial") or "").strip()
+        if not _src_hw and not version_policy.is_non_hardware_serial(device.get("serial")):
+            _src_hw = str(device.get("serial") or "").strip()
+        _tgt_hw = str(target.get("hardware_serial") or "").strip()
+        if target and not _tgt_hw and not version_policy.is_non_hardware_serial(target.get("serial")):
+            _tgt_hw = str(target.get("serial") or "").strip()
+        src_serial_sha = _sha256_text_or_empty(_src_hw)
+        tgt_serial_sha = _sha256_text_or_empty(_tgt_hw)
         src_os = str(device.get("os_version") or device.get("android") or "")
         tgt_os = str(target.get("os_version") or target.get("android") or "")
         inputs_sha = hashlib.sha256(
@@ -2265,6 +2271,23 @@ def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1
     matched_exc_ids: set[str] = set()
     rem_nodes: list[dict] = []
     unapproved_drift_present = False
+    from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
+    unrelated_blockers_by_node: dict[str, list[str]] = {}
+    has_plan_other_blocker = False
+    for err in (val.get("errors") or []):
+        if not isinstance(err, dict):
+            continue
+        code = str(err.get("code") or "")
+        msg = str(err.get("message") or code or "blocking_issue")
+        if code == "version_drift":
+            continue
+        if direct_local_run and msg == QUALIFICATION_PLACEHOLDER_ERROR:
+            continue
+        err_nid = str(err.get("node_id") or "").strip()
+        if err_nid:
+            unrelated_blockers_by_node.setdefault(err_nid, []).append(msg)
+        else:
+            has_plan_other_blocker = True
     with wb.transaction() as db:
         fresh_decs = version_policy.evaluate_plan_versions(
             expanded,
@@ -2275,6 +2298,7 @@ def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1
             strict_profile=False,
             profile_scope=profile_scope,
             selected_node_ids=selected,
+            unrelated_blockers_by_node=unrelated_blockers_by_node,
         )
         for dec in fresh_decs:
             st = str(dec.get("status") or "")
@@ -2294,13 +2318,17 @@ def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1
             raise PermissionError(
                 "One or more remembered version exceptions are expired, revoked, or no longer match this device/app/action scope."
             )
-        if rem_nodes and not unapproved_drift_present and active_decs is not None:
+        has_unrelated_blocker = has_plan_other_blocker or any(
+            unrelated_blockers_by_node.get(str(d.get("node_id") or ""))
+            for d in fresh_decs
+        )
+        if rem_nodes and not unapproved_drift_present and not has_unrelated_blocker and active_decs is not None:
             for eid in sorted(matched_exc_ids):
                 db.execute(
                     "UPDATE local_version_exceptions SET last_used_at = ? WHERE id = ? AND revoked_at = ''",
                     (now_iso, eid),
                 )
-    if rem_nodes and not unapproved_drift_present:
+    if rem_nodes and not unapproved_drift_present and not has_unrelated_blocker:
         binding, nodes = _grant_binding(
             scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
             direct_local_run=direct_local_run, require_known_mismatch=False,

@@ -1806,6 +1806,7 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["remembered_exception_id"] = ""
             d["parent_scenario_run_id"] = ""
             d["exploratory_exception_scope"] = ""
+            d["pinned_version"] = ""
             d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
             d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
             d["parameters"] = {}

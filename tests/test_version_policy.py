@@ -398,6 +398,50 @@ class TestVersionPolicyPersistence(unittest.TestCase):
             self.assertEqual(fetched[0]["observed_version"], "26.6.1")
             self.assertIs(fetched[0]["is_os_derived"], True)
 
+    def test_wifi_adb_endpoint_serial_not_treated_as_hardware_serial(self) -> None:
+        wifi_dev = {
+            "id": "dev-wifi-1",
+            "alias": "Wi-Fi Test Phone",
+            "platform": "android",
+            "serial": "192.0.2.55:5555",
+            "hardware_serial": "",
+            "os_version": "15",
+            "device_origin": "adb_discovery",
+            "last_seen": NOW.isoformat(),
+            "package_scan": NOW.isoformat(),
+            "packages": [
+                {
+                    "package": "com.android.chrome",
+                    "app_version": "131.0.6778.104",
+                    "source": "adb_dumpsys_package",
+                }
+            ],
+        }
+        chrome_app = {
+            "id": "android_chrome",
+            "name": "Chrome",
+            "platform": "android",
+            "package": "com.android.chrome",
+            "version": "130.0.6723.58",
+            "commit": PINNED_COMMIT,
+            "actions": {"visit_url": {"id": "visit_url"}},
+        }
+        dec = vp.evaluate_node_version_decision(
+            app_def=chrome_app,
+            device=wifi_dev,
+            action_id="visit_url",
+            host_os="win32",
+            now_dt=NOW,
+            profile_scope="normal",
+        )
+        self.assertEqual(dec["status"], vp.STATUS_KNOWN_MISMATCH)
+        self.assertEqual(dec["hardware_serial_sha256"], "")
+        self.assertEqual(dec["endpoint_sha256"], hashlib.sha256(b"192.0.2.55:5555").hexdigest())
+        self.assertIs(dec["remember_eligible"], False)
+        self.assertTrue(vp.is_non_hardware_serial("emulator-5554"))
+        self.assertTrue(vp.is_non_hardware_serial("adb-ABC123._adb-tls-connect._tcp"))
+        self.assertFalse(vp.is_non_hardware_serial(SYNTH_UDID))
+
     def test_exception_lifecycle_and_strict_invalidation_matrix(self) -> None:
         base_dev = _ios_device()
         base_app = _ios_safari_def()
