@@ -32,8 +32,9 @@ def _binding(db, device_id, *, now):
         raise LookupError("Phone record not found.")
     details = json.loads(row["details"])
     serial = row["serial"]
+    origin_prov = str(details.get("origin_provenance") or "").strip()
     if (not serial or details.get("is_synthetic") or details.get("state") != "device"
-            or details.get("origin_provenance") != "adb_discovery"
+            or origin_prov not in {"adb_discovery", "ios_discovery"}
             or details.get("device_origin") != "physical"
             or serial.casefold().startswith(("emulator-", "synth"))):
         raise UnregisteredTestDeviceError("Use a currently discovered dedicated physical test phone.")
@@ -42,9 +43,9 @@ def _binding(db, device_id, *, now):
     if len(epoch) != 1:
         raise UnregisteredTestDeviceError("Confirm the phone's current hardware period first.")
     check = db.execute("""SELECT id, observed_at, connection_state, summary_json FROM discovery_snapshots
-                        WHERE device_id=? AND epoch_id=? AND source='adb_discovery'
+                        WHERE device_id=? AND epoch_id=? AND source=?
                         ORDER BY observed_at DESC, rowid DESC LIMIT 1""",
-                       (device_id, epoch[0]["id"])).fetchone()
+                       (device_id, epoch[0]["id"], origin_prov)).fetchone()
     try:
         observed = datetime.fromisoformat(check["observed_at"]) if check else None
         fresh = observed is not None and timedelta(0) <= now - observed <= timedelta(minutes=15)

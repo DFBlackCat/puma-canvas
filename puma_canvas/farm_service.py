@@ -17,6 +17,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -838,6 +839,10 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "manufacturer": manufacturer,
         "model": str(row["model"] or ""),
         "android_version": android_ver,
+        "os_version": android_ver,
+        "coredevice_id": str(details.get("coredevice_id") or ""),
+        "origin_provenance": str(details.get("origin_provenance") or ""),
+        "transport": str(row["connection_type"] or ""),
         "build_fingerprint": str(row["build_fingerprint"] or ""),
         "connection_type": str(row["connection_type"] or ""),
         "availability": str(row["availability"] or "offline"),
@@ -2824,15 +2829,41 @@ def _refresh_inventory_impl(
     reap_stale_leases()
     warnings: list[str] = []
     adb_probed = False
+    ios_probed = False
+    adb_clean = False
+    ios_clean = False
     discovered: list[dict[str, Any]] = []
 
     if probe_adb and not wb.PREVIEW_ONLY:
-        if not shutil.which("adb"):
-            warnings.append("ADB was not found on PATH; showing saved inventory only.")
+        has_adb = bool(shutil.which("adb"))
+        is_darwin = sys.platform == "darwin"
+        if not has_adb:
+            warnings.append(
+                "ADB was not found on PATH; showing saved Android inventory only."
+                if is_darwin
+                else "ADB was not found on PATH; showing saved inventory only."
+            )
         else:
             adb_probed = True
+        if adb_probed or is_darwin:
             try:
-                discovered = list(wb.discover_devices() or [])
+                discovered = list((wb.discover_devices(force=True) if force else wb.discover_devices()) or [])
+                disc_meta = (
+                    wb.last_discovery_status()
+                    if (wb.discover_devices is _ORIG_WB_DISCOVER and hasattr(wb, "last_discovery_status"))
+                    else {}
+                )
+                adb_meta = disc_meta.get("adb") if isinstance(disc_meta, dict) else None
+                ios_meta = disc_meta.get("ios") if isinstance(disc_meta, dict) else None
+                adb_clean = adb_probed and (not adb_meta or adb_meta.get("status") == "ok")
+                if ios_meta and ios_meta.get("status") == "ok":
+                    ios_probed = True
+                    ios_clean = True
+                elif ios_meta and ios_meta.get("status") in {"error", "unavailable"}:
+                    ios_err = str(ios_meta.get("error") or ios_meta.get("status"))
+                    warnings.append(f"iOS discovery did not complete: {ios_err}")
+                if adb_meta and adb_meta.get("status") == "error" and adb_probed:
+                    warnings.append(f"ADB discovery did not complete: {adb_meta.get('error') or 'error'}")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
                 warnings.append(f"ADB discovery did not complete: {err}")
 
@@ -2886,7 +2917,11 @@ def _refresh_inventory_impl(
         probed_fp = ""
         hw_probe: dict[str, Any] = {}
         pkg_timestamps: dict[str, dict[str, str]] = {}
-        if adb_probed and is_online and serial and not is_synthetic:
+        is_ios_dev = (
+            str(raw.get("platform") or "").strip().lower() == "ios"
+            or str(raw.get("origin_provenance") or "").strip().lower() == "ios_discovery"
+        )
+        if adb_probed and is_online and serial and not is_synthetic and not is_ios_dev:
             if (not force) and (not helpers_patched) and _raw_fast_bundle_is_fresh(raw):
                 if raw.get("charging") is not None:
                     probed_charging = bool(raw.get("charging"))
@@ -3130,23 +3165,37 @@ def _refresh_inventory_impl(
                     continue
                 if pval is not None and pval != "":
                     merged_profile[pkey] = pval
-            if "platform" not in manual_overrides and not merged_profile.get("platform"):
+            raw_platform = str(raw.get("platform") or "").strip().lower()
+            if raw_platform in VALID_PROFILE_PLATFORMS and "platform" not in manual_overrides:
+                merged_profile["platform"] = raw_platform
+            elif "platform" not in manual_overrides and not merged_profile.get("platform"):
                 merged_profile["platform"] = "virtual" if env_kind == "virtual" else "android"
             merged_profile["manual_overrides"] = sorted(manual_overrides)
 
+            existing_det = existing["details"] if existing else {}
+            raw_prov = str(raw.get("origin_provenance") or "").strip()
+            eff_prov = raw_prov or str(existing_det.get("origin_provenance") or "")
+            raw_cd = str(raw.get("coredevice_id") or "").strip()
+            eff_cd = raw_cd or str(existing_det.get("coredevice_id") or "")
+            connection_type = str(
+                raw.get("transport") or (existing["connection_type"] if existing else "")
+            ).strip()
             details = {
-                **(existing["details"] if existing else {}),
+                **existing_det,
                 "last_state": state,
                 "device_origin": resolved_origin if resolved_origin in {"synthetic", "virtual"} else str(raw.get("device_origin") or ""),
                 "recorded_device_kind": str(raw.get("recorded_device_kind") or ""),
                 "is_synthetic": is_synthetic,
-                "origin_provenance": str(raw.get("origin_provenance") or ""),
+                "origin_provenance": eff_prov,
+                "platform": str(merged_profile.get("platform") or ""),
+                "os_version": android_ver,
+                "coredevice_id": eff_cd,
+                "transport": connection_type,
                 "source": "workbench_sync",
                 "profile": merged_profile,
             }
-            connection_type = str(
-                raw.get("transport") or (existing["connection_type"] if existing else "")
-            ).strip()
+            if "transport_verified" in raw:
+                details["transport_verified"] = bool(raw.get("transport_verified"))
             last_seen = str(raw.get("last_seen") or (ts if is_online else (existing["last_seen_at"] if existing else "")))
 
             if existing:
@@ -3242,35 +3291,43 @@ def _refresh_inventory_impl(
                 updated_dev = _row_to_device(_require_device_row(db, did))
                 _insert_snapshot_locked(db, updated_dev, reason="refresh", force=False)
 
-        # Mark previously workbench-synced devices offline if ADB discovery ran and did not return them.
-        if adb_probed:
+        # Mark previously workbench-synced devices offline only when their matching platform probe succeeded.
+        if adb_clean or ios_clean:
             for did, existing in existing_rows.items():
                 if did in seen_ids or existing["archived"] or existing["active_lease_id"]:
                     continue
-                if existing["details"].get("source") == "workbench_sync" and existing["availability"] != "offline":
-                    new_details = {**existing["details"], "last_state": "offline"}
-                    db.execute(
-                        """UPDATE farm_devices
-                              SET availability = 'offline', details_json = ?, updated_at = ?
-                            WHERE id = ?""",
-                        (_canonical_json(new_details), ts, did),
-                    )
-                    _record_event_locked(
-                        db,
-                        did,
-                        "readiness_changed",
-                        summary=f"Availability changed from {existing['availability']} to offline (not returned by ADB).",
-                        details={"from": existing["availability"], "to": "offline", "source": "discovery_absent"},
-                        occurred_at=ts,
-                    )
-                    if create_snapshots:
-                        updated_dev = _row_to_device(_require_device_row(db, did))
-                        _insert_snapshot_locked(db, updated_dev, reason="refresh", force=False)
+                if existing["details"].get("source") != "workbench_sync" or existing["availability"] == "offline":
+                    continue
+                ex_plat = str(existing.get("platform") or existing["details"].get("platform") or "").strip().lower()
+                ex_prov = str(existing["details"].get("origin_provenance") or "").strip().lower()
+                ex_is_ios = ex_plat == "ios" or ex_prov == "ios_discovery"
+                if (ex_is_ios and not ios_clean) or (not ex_is_ios and not adb_clean):
+                    continue
+                absent_label = "iOS discovery" if ex_is_ios else "ADB"
+                new_details = {**existing["details"], "last_state": "offline"}
+                db.execute(
+                    """UPDATE farm_devices
+                          SET availability = 'offline', details_json = ?, updated_at = ?
+                        WHERE id = ?""",
+                    (_canonical_json(new_details), ts, did),
+                )
+                _record_event_locked(
+                    db,
+                    did,
+                    "readiness_changed",
+                    summary=f"Availability changed from {existing['availability']} to offline (not returned by {absent_label}).",
+                    details={"from": existing["availability"], "to": "offline", "source": "discovery_absent"},
+                    occurred_at=ts,
+                )
+                if create_snapshots:
+                    updated_dev = _row_to_device(_require_device_row(db, did))
+                    _insert_snapshot_locked(db, updated_dev, reason="refresh", force=False)
 
     return {
         "devices": list_devices(include_archived=True),
         "refreshed_count": refreshed_count,
         "adb_probed": adb_probed,
+        "ios_probed": ios_probed,
         "warnings": warnings,
         "refreshed_at": ts,
     }

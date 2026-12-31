@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 DOCTOR_SCHEMA_VERSION = "canvas.doctor/2"
@@ -72,10 +73,10 @@ _REQUIRED_JOURNAL_TABLES: tuple[str, ...] = (
     "journal_relationships",
     "journal_workspace_state",
 )
+_DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
 _DEFAULT_PORTS: tuple[tuple[int, str], ...] = (
     (8765, "Canvas HTTP (default)"),
     (4723, "Appium server"),
-    (8100, "WebDriverAgent loopback"),
 )
 _DISK_FAIL_BYTES = 512 * 1024 * 1024
 _DISK_WARN_BYTES = 2 * 1024 * 1024 * 1024
@@ -160,8 +161,31 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 # ---------------------------------------------------------------------------
 
 
-def _local_appium() -> dict[str, str]:
-    url = "http://127.0.0.1:4723/status"
+def _resolve_appium_url(
+    appium_url: str | None = None,
+    env_map: dict[str, str] | None = None,
+) -> tuple[str, str, int]:
+    """Resolve configured Appium base URL into (safe_base_url, host, port)."""
+    raw = (
+        str(appium_url).strip()
+        if appium_url is not None and str(appium_url).strip()
+        else str((env_map if env_map is not None else os.environ).get("PUMA_APPIUM_URL") or "").strip()
+        or _DEFAULT_APPIUM_URL
+    )
+    raw = raw.rstrip("/")
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme if parsed.scheme in {"http", "https"} else "http"
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    path = parsed.path.rstrip("/")
+    host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    safe_base = f"{scheme}://{host_fmt}:{port}{path}"
+    return safe_base, host, port
+
+
+def _local_appium(appium_url: str | None = None) -> dict[str, str]:
+    safe_base, _host, _port = _resolve_appium_url(appium_url)
+    url = f"{safe_base}/status"
 
     # No ambient proxies or off-loopback redirects.
     class NoRedirect(HTTPRedirectHandler):
@@ -469,16 +493,46 @@ def _probe_loopback_bind(port: int = 0) -> tuple[bool, str]:
         sock.close()
 
 
-def _probe_port_listening(port: int) -> str:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def _probe_port_listening(port: int, host: str = "127.0.0.1") -> str:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(0.25)
     try:
-        result = sock.connect_ex(("127.0.0.1", port))
+        result = sock.connect_ex((host, port))
         return "in_use" if result == 0 else "free"
     except OSError:
         return "unknown"
     finally:
         sock.close()
+
+
+def _is_ios_sim_runtime(runtime: Any) -> bool:
+    """Return True only for available iOS simulator runtimes (excludes watchOS/tvOS/visionOS)."""
+    if not isinstance(runtime, dict):
+        return False
+    if runtime.get("isAvailable") is False:
+        return False
+    plat = str(runtime.get("platform") or "").strip().lower()
+    if plat:
+        return plat == "ios"
+    ident = str(runtime.get("identifier") or "")
+    name = str(runtime.get("name") or "")
+    combined = f"{ident} {name}".lower()
+    if any(tok in combined for tok in ("watchos", "tvos", "visionos", "xros")):
+        return False
+    return "ios" in combined
+
+
+def _derived_wda_port_pair(probes: dict[str, Any]) -> tuple[int, int] | None:
+    raw_udid = str(probes.get("ios_udid") or probes.get("device_udid") or "").strip()
+    if not raw_udid:
+        return None
+    try:
+        from puma_canvas.ios_readiness import derive_wda_ports
+
+        return derive_wda_ports(raw_udid)
+    except Exception:
+        return None
 
 
 def _parse_version_tuple(raw: str) -> tuple[int, ...]:
@@ -507,6 +561,8 @@ def _build_host_checks(
     probes: dict[str, Any],
     env_map: dict[str, str],
     data_dir: Path | None,
+    *,
+    appium_url: str = _DEFAULT_APPIUM_URL,
 ) -> list[dict[str, Any]]:
     host_os = str(probes.get("os_name") or platform.system())
     os_release = str(probes.get("os_release") or platform.release())
@@ -668,36 +724,83 @@ def _build_host_checks(
     )
 
     # HOST-PORTS
+    safe_appium_url, appium_host, appium_port = _resolve_appium_url(appium_url, env_map)
+    wda_pair = _derived_wda_port_pair(probes)
+    ports_to_check: list[tuple[int, str, str]] = [
+        (8765, "127.0.0.1", "Canvas HTTP (default)"),
+        (appium_port, appium_host, f"Appium server ({appium_host}:{appium_port})"),
+    ]
+    injected_ports = probes.get("port_states")
+    optional_wda_ports: list[int] = []
+    if isinstance(injected_ports, dict):
+        if 8100 in injected_ports or "8100" in injected_ports:
+            optional_wda_ports.append(8100)
+        if wda_pair is not None and (wda_pair[0] in injected_ports or str(wda_pair[0]) in injected_ports):
+            optional_wda_ports.append(wda_pair[0])
+    for wp in optional_wda_ports:
+        if all(existing_p != wp for existing_p, _h, _l in ports_to_check):
+            ports_to_check.append((wp, "127.0.0.1", f"WebDriverAgent on-demand ({wp})"))
+
     port_states: dict[int, str] = {}
+    port_roles: dict[int, str] = {}
     conflicts: list[int] = []
     unknown_ports: list[int] = []
-    injected_ports = probes.get("port_states")
-    for port, label in _DEFAULT_PORTS:
+    wda_port_set = set(optional_wda_ports)
+    if wda_pair is not None:
+        wda_port_set.add(wda_pair[0])
+    for port, host, _label in ports_to_check:
         if isinstance(injected_ports, dict) and (port in injected_ports or str(port) in injected_ports):
             state = str(injected_ports.get(port, injected_ports.get(str(port)))).lower()
         else:
-            state = _probe_port_listening(port)
+            state = _probe_port_listening(port, host)
         port_states[port] = state
         if state == "conflict":
             conflicts.append(port)
+            port_roles[port] = "port_conflict"
         elif state == "unknown":
             unknown_ports.append(port)
-    in_use_ports = [p for p, st in port_states.items() if st == "in_use"]
+            port_roles[port] = "unknown"
+        elif port in wda_port_set and port != appium_port and port != 8765:
+            port_roles[port] = "on_demand_wda_idle" if state == "free" else "on_demand_wda_active"
+        elif state == "in_use":
+            port_roles[port] = "listener_in_use"
+        else:
+            port_roles[port] = "free"
+
+    appium_probe_hint = str(
+        probes.get("appium_status") or probes.get("ios_appium_status") or ""
+    ).strip().lower()
+    if port_states.get(appium_port) == "in_use" and appium_probe_hint in {"ready", "not_ready"}:
+        port_roles[appium_port] = "expected_appium_listener"
+
+    unexpected_in_use = [
+        p for p, st in port_states.items()
+        if st == "in_use" and port_roles.get(p) not in {"expected_appium_listener", "on_demand_wda_active"}
+    ]
+    wda_note = (
+        f"on-demand per-UDID WDA port={wda_pair[0]} (mjpeg={wda_pair[1]}, range 8200-8999; pre-listen not required)"
+        if wda_pair is not None
+        else "on-demand per-UDID WDA ports use 8200-8999 (mjpeg 9200-9999); pre-listen not required"
+    )
     if conflicts:
         port_status, port_sev, port_blocking = "failed", "error", True
-        port_expl = f"Port conflict detected on: {conflicts}."
+        port_expl = f"Port conflict detected on: {conflicts}. {wda_note}."
         port_rem = "Stop the conflicting process or configure an alternate loopback port."
     elif unknown_ports:
         port_status, port_sev, port_blocking = "unknown", "warning", False
         port_expl = f"Could not determine listener state for port(s): {unknown_ports}."
         port_rem = "Check local firewall or socket restrictions."
-    elif in_use_ports:
+    elif unexpected_in_use:
         port_status, port_sev, port_blocking = "warning", "warning", False
-        port_expl = f"Loopback port(s) already listening: {in_use_ports}."
-        port_rem = "Confirm listeners belong to expected Canvas, Appium, or WebDriverAgent services."
+        port_expl = f"Loopback port(s) already listening: {unexpected_in_use}. Confirm expected ownership. {wda_note}."
+        port_rem = f"Confirm listeners belong to expected Canvas or Appium ({safe_appium_url}) services."
+    elif port_roles.get(appium_port) == "expected_appium_listener":
+        port_status, port_sev, port_blocking = "passed", "info", False
+        port_expl = f"Expected Appium listener active on {appium_host}:{appium_port}. {wda_note}."
+        port_rem = ""
     else:
         port_status, port_sev, port_blocking = "passed", "info", True
-        port_expl = "Default loopback ports are currently free."
+        port_expl = f"Configured Canvas (8765) and Appium ({appium_port}) ports are free. {wda_note}."
         port_rem = ""
     checks.append(
         _make_check(
@@ -706,8 +809,10 @@ def _build_host_checks(
             severity=port_sev,
             status=port_status,
             observed=port_states,
-            expected="No conflicting listeners on default loopback ports (8765, 4723, 8100)",
-            evidence="; ".join(f"{p}={s}" for p, s in sorted(port_states.items())),
+            expected=f"No conflicting listeners on Canvas (8765) or configured Appium ({appium_host}:{appium_port}); WDA ports (8200-8999) are on-demand",
+            evidence="; ".join(
+                f"{p}={s} ({port_roles.get(p, s)})" for p, s in sorted(port_states.items())
+            ) + f"; {wda_note}",
             explanation=port_expl,
             remediation=port_rem,
             blocking=port_blocking,
@@ -1210,7 +1315,10 @@ def _build_android_checks(
     env_map: dict[str, str],
     sys_platform: str,
     platform_filter: str,
+    *,
+    appium_url: str = _DEFAULT_APPIUM_URL,
 ) -> list[dict[str, Any]]:
+    safe_appium_url, appium_host, appium_port = _resolve_appium_url(appium_url, env_map)
     checks: list[dict[str, Any]] = []
     if platform_filter == "ios":
         for cid, exp in (
@@ -1302,33 +1410,33 @@ def _build_android_checks(
         app_status = str(probes.get("appium_status") or "unknown").lower()
         uia2_ver = probes.get("uiautomator2_version")
     else:
-        app_status = _local_appium()["status"]
+        app_status = _local_appium(safe_appium_url)["status"]
         uia2_ver = None
     if app_status == "ready":
         drv_status, drv_sev = "passed", "info"
-        drv_expl = "Local Appium loopback endpoint reported ready (no session opened)."
+        drv_expl = f"Appium endpoint {safe_appium_url} reported ready (no session opened; phone readiness still requires device checks)."
         drv_rem = ""
     elif app_status == "not_ready":
         drv_status, drv_sev = "warning", "warning"
-        drv_expl = "Local Appium endpoint responded but reported not ready."
+        drv_expl = f"Appium endpoint {safe_appium_url} responded but reported not ready."
         drv_rem = "Inspect Appium server logs and verify the UiAutomator2 driver installation."
     elif app_status == "not_reachable":
         drv_status, drv_sev = "not_tested", "warning"
-        drv_expl = "No local Appium server responded on loopback port 4723; driver readiness was not tested."
-        drv_rem = "Start the local Appium server with UiAutomator2 before executing Android runs."
+        drv_expl = f"No Appium server responded at {appium_host}:{appium_port}; driver readiness was not tested."
+        drv_rem = f"Start the Appium server at {safe_appium_url} with UiAutomator2 before executing Android runs."
     else:
         drv_status, drv_sev = "unknown", "warning"
         drv_expl = "Appium driver readiness could not be determined."
-        drv_rem = "Verify loopback Appium availability and driver list."
+        drv_rem = "Verify Appium availability and driver list."
     checks.append(
         _make_check(
             "AND-DRIVER",
             "android",
             severity=drv_sev,
             status=drv_status,
-            observed={"appium": app_status, "uiautomator2_version": uia2_ver or "not_queried"},
-            expected="Local Appium server ready with UiAutomator2 driver",
-            evidence=f"appium_status={app_status}; session=not_opened",
+            observed={"appium": app_status, "appium_url": safe_appium_url, "uiautomator2_version": uia2_ver or "not_queried"},
+            expected=f"Appium server ready at {safe_appium_url} with UiAutomator2 driver",
+            evidence=f"appium_url={safe_appium_url}; appium_status={app_status}; session=not_opened",
             explanation=drv_expl,
             remediation=drv_rem,
             blocking=False,
@@ -1397,7 +1505,11 @@ def _build_ios_checks(
     probes: dict[str, Any],
     host_os: str,
     platform_filter: str,
+    *,
+    appium_url: str = _DEFAULT_APPIUM_URL,
 ) -> list[dict[str, Any]]:
+    safe_appium_url, appium_host, appium_port = _resolve_appium_url(appium_url)
+    wda_pair = _derived_wda_port_pair(probes)
     checks: list[dict[str, Any]] = []
     is_darwin = host_os == "Darwin"
     ios_requested = platform_filter == "ios"
@@ -1550,16 +1662,16 @@ def _build_ios_checks(
         elif "appium_status" in probes:
             ios_app_st = str(probes.get("appium_status") or "unknown").lower()
         else:
-            ios_app_st = _local_appium()["status"]
+            ios_app_st = _local_appium(safe_appium_url)["status"]
         if ios_app_st == "ready":
             ia_status, ia_sev = "passed", "info"
-            ia_expl = "Local Appium server responded ready (no session opened)."
+            ia_expl = f"Appium server at {safe_appium_url} responded ready (no session opened; phone readiness still requires device checks)."
         elif ios_app_st == "not_reachable":
             ia_status, ia_sev = "not_tested", "warning"
-            ia_expl = "Local Appium server is not reachable on loopback port 4723."
+            ia_expl = f"Appium server is not reachable at {appium_host}:{appium_port}."
         elif ios_app_st == "not_ready":
             ia_status, ia_sev = "warning", "warning"
-            ia_expl = "Local Appium server responded but is not ready."
+            ia_expl = f"Appium server at {safe_appium_url} responded but is not ready."
         else:
             ia_status, ia_sev = "unknown", "warning"
             ia_expl = "Appium readiness could not be determined."
@@ -1570,10 +1682,10 @@ def _build_ios_checks(
                 severity=ia_sev,
                 status=ia_status,
                 observed=ios_app_st,
-                expected="Local Appium server reachable for XCUITest orchestration",
-                evidence=f"ios_appium_status={ios_app_st}; session=not_opened",
+                expected=f"Appium server reachable and ready at {safe_appium_url} for XCUITest orchestration",
+                evidence=f"appium_url={safe_appium_url}; ios_appium_status={ios_app_st}; session=not_opened",
                 explanation=ia_expl,
-                remediation="" if ia_status == "passed" else "Start Appium on the macOS execution node.",
+                remediation="" if ia_status == "passed" else f"Start Appium at {safe_appium_url} on the macOS execution node.",
                 blocking=bool(is_darwin or ios_requested),
             )
         )
@@ -1681,66 +1793,110 @@ def _build_ios_checks(
         )
     )
 
-    # IOS-SIMCTL
+    # IOS-SIMCTL (informational only; simulators never block physical iPhone execution)
     if not is_darwin:
-        checks.append(_na_non_darwin("IOS-SIMCTL", "xcrun simctl simulator runtimes available"))
+        checks.append(_na_non_darwin("IOS-SIMCTL", "xcrun simctl iOS simulator runtimes available (optional for physical iPhones)"))
     else:
+        sim_devices = probes.get("simctl_devices") if "simctl_devices" in probes else None
+        raw_runtimes: list[Any] | None = None
+        ios_runtimes: list[dict[str, Any]] | None = None
+        non_ios_count = 0
+        sim_err = str(probes.get("simctl_error") or "")
         if "simctl_ok" in probes:
-            sim_ok = bool(probes["simctl_ok"])
-            sim_runtimes = probes.get("simctl_runtimes")
-            sim_devices = probes.get("simctl_devices")
-            sim_err = str(probes.get("simctl_error") or "")
-            sim_status = "passed" if sim_ok else "failed"
+            sim_ok_flag = bool(probes["simctl_ok"])
+            if "simctl_runtimes" in probes and isinstance(probes.get("simctl_runtimes"), list):
+                raw_runtimes = list(probes.get("simctl_runtimes") or [])
+                ios_runtimes = [r for r in raw_runtimes if _is_ios_sim_runtime(r)]
+                non_ios_count = sum(
+                    1 for r in raw_runtimes
+                    if isinstance(r, dict) and r.get("isAvailable") is not False and not _is_ios_sim_runtime(r)
+                )
+            if not sim_ok_flag:
+                sim_status = "failed"
+            elif ios_runtimes is not None and len(ios_runtimes) == 0:
+                sim_status = "warning"
+                if non_ios_count > 0:
+                    sim_err = (
+                        sim_err
+                        or f"Found 0 iOS simulator runtimes ({non_ios_count} non-iOS runtime(s) excluded)."
+                    )
+                else:
+                    sim_err = sim_err or "No simulator runtimes are installed."
+            else:
+                sim_status = "passed"
         elif "simctl_runtimes" in probes:
-            sim_runtimes = probes.get("simctl_runtimes") or []
-            sim_devices = probes.get("simctl_devices") or []
-            sim_ok = len(sim_runtimes) > 0
-            sim_status = "passed" if sim_ok else "warning"
-            sim_err = "" if sim_ok else "No available iOS simulator runtimes reported."
+            raw_runtimes = list(probes.get("simctl_runtimes") or [])
+            ios_runtimes = [r for r in raw_runtimes if _is_ios_sim_runtime(r)]
+            non_ios_count = sum(
+                1 for r in raw_runtimes
+                if isinstance(r, dict) and r.get("isAvailable") is not False and not _is_ios_sim_runtime(r)
+            )
+            sim_status = "passed" if len(ios_runtimes) > 0 else "warning"
+            if sim_status != "passed" and not sim_err:
+                sim_err = (
+                    f"Found 0 iOS simulator runtimes ({non_ios_count} non-iOS runtime(s) excluded)."
+                    if non_ios_count > 0
+                    else "No simulator runtimes are installed."
+                )
         else:
             rc, out, err = _safe_run(["xcrun", "simctl", "list", "runtimes", "--json"])
             if rc == 0:
                 try:
                     data = json.loads(out or "{}")
-                    sim_runtimes = [
-                        r for r in (data.get("runtimes") or [])
-                        if isinstance(r, dict) and r.get("isAvailable") is not False
-                    ]
+                    raw_runtimes = [r for r in (data.get("runtimes") or []) if isinstance(r, dict)]
+                    ios_runtimes = [r for r in raw_runtimes if _is_ios_sim_runtime(r)]
+                    non_ios_count = sum(
+                        1 for r in raw_runtimes
+                        if r.get("isAvailable") is not False and not _is_ios_sim_runtime(r)
+                    )
                     sim_devices = None
-                    sim_ok = len(sim_runtimes) > 0
-                    sim_status = "passed" if sim_ok else "warning"
-                    sim_err = "" if sim_ok else "No available iOS simulator runtimes installed."
+                    sim_status = "passed" if len(ios_runtimes) > 0 else "warning"
+                    if sim_status != "passed":
+                        sim_err = (
+                            f"Found 0 iOS simulator runtimes ({non_ios_count} non-iOS runtime(s) excluded)."
+                            if non_ios_count > 0
+                            else "No simulator runtimes are installed."
+                        )
                 except (ValueError, TypeError):
-                    sim_runtimes = None
+                    raw_runtimes = None
+                    ios_runtimes = None
                     sim_devices = None
-                    sim_ok = False
                     sim_status = "unknown"
                     sim_err = "Could not parse xcrun simctl JSON output."
             else:
-                sim_runtimes = None
+                raw_runtimes = None
+                ios_runtimes = None
                 sim_devices = None
-                sim_ok = False
                 sim_status = "failed"
                 sim_err = (err or out).strip()[:160]
+        if sim_status == "passed":
+            sim_expl = "Available iOS simulator runtime(s) detected (non-blocking for physical iPhones)."
+        elif sim_status == "warning" and non_ios_count > 0:
+            sim_expl = (
+                f"No iOS simulator runtimes found ({non_ios_count} non-iOS runtime(s) such as watchOS/tvOS/visionOS excluded); "
+                "physical iPhone execution is unaffected."
+            )
+        elif sim_status == "warning":
+            sim_expl = "No iOS simulator runtimes are installed; physical iPhone execution is unaffected."
+        else:
+            sim_expl = "Simulator runtime check did not pass; physical iPhone execution is unaffected."
         checks.append(
             _make_check(
                 "IOS-SIMCTL",
                 "ios",
-                severity="info" if sim_status == "passed" else ("error" if sim_status == "failed" else "warning"),
+                severity="info" if sim_status == "passed" else "warning",
                 status=sim_status,
                 observed={
-                    "runtimes_count": len(sim_runtimes) if isinstance(sim_runtimes, list) else None,
+                    "runtimes_count": len(ios_runtimes) if isinstance(ios_runtimes, list) else None,
+                    "non_ios_runtimes_count": non_ios_count,
+                    "total_runtimes_count": len(raw_runtimes) if isinstance(raw_runtimes, list) else None,
                     "devices_count": len(sim_devices) if isinstance(sim_devices, list) else None,
                 },
-                expected="xcrun simctl succeeds with at least one iOS runtime",
-                evidence=sim_err or "simctl query completed.",
-                explanation=(
-                    "Simulator runtime list is available."
-                    if sim_status == "passed"
-                    else "Simulator runtime check did not pass."
-                ),
-                remediation="" if sim_status == "passed" else "Install an iOS Simulator runtime in Xcode.",
-                blocking=True,
+                expected="Optional: at least one available iOS Simulator runtime (watchOS/tvOS/visionOS excluded; non-blocking for physical iPhones)",
+                evidence=sim_err or "simctl iOS runtime query completed.",
+                explanation=sim_expl,
+                remediation="" if sim_status == "passed" else "Install an iOS Simulator runtime in Xcode only if simulator runs are needed.",
+                blocking=False,
             )
         )
 
@@ -1868,13 +2024,18 @@ def _build_ios_checks(
             )
         )
 
-    # IOS-WDA-HEALTH
+    # IOS-WDA-HEALTH (on-demand per-UDID WDA port 8200-8999; does not pre-listen before session open)
     if not is_darwin:
-        checks.append(_na_non_darwin("IOS-WDA-HEALTH", "WebDriverAgent loopback health endpoint responds"))
+        checks.append(_na_non_darwin("IOS-WDA-HEALTH", "WebDriverAgent loopback health endpoint responds when a session is active"))
     else:
         wh_st = str(probes.get("wda_health_status") or "not_tested").lower()
         if wh_st not in STATUSES:
             wh_st = "unknown"
+        wda_range_note = (
+            f"Derived on-demand WDA port={wda_pair[0]} (MJPEG {wda_pair[1]}, range 8200-8999; pre-listen not required before session open)."
+            if wda_pair is not None
+            else "On-demand per-UDID WDA ports use 8200-8999 (MJPEG 9200-9999; pre-listen not required before session open)."
+        )
         checks.append(
             _make_check(
                 "IOS-WDA-HEALTH",
@@ -1882,14 +2043,14 @@ def _build_ios_checks(
                 severity="info" if wh_st == "passed" else ("error" if wh_st == "failed" else "warning"),
                 status=wh_st,
                 observed=wh_st,
-                expected="WebDriverAgent /status endpoint responds ready on loopback port 8100",
-                evidence=str(probes.get("wda_health_detail") or "No WebDriverAgent health probe supplied."),
+                expected="WebDriverAgent /status responds ready on demand (per-UDID ports 8200-8999; not required to pre-listen before session open)",
+                evidence=str(probes.get("wda_health_detail") or f"No WebDriverAgent health probe supplied. {wda_range_note}"),
                 explanation=(
                     "Supplied probe confirmed WebDriverAgent health endpoint responded."
                     if wh_st == "passed"
-                    else "WebDriverAgent health endpoint has not been tested on this host."
+                    else f"WebDriverAgent starts on demand when a session opens and has not been tested on this host. {wda_range_note}"
                 ),
-                remediation="" if wh_st == "passed" else "Start WebDriverAgent on the macOS node and re-run doctor.",
+                remediation="" if wh_st == "passed" else "Open an iOS session (or supply a WDA health probe) on the macOS node and re-run doctor.",
                 blocking=True,
                 remediation_id="" if wh_st == "passed" else "guidance_apple_signing",
             )
@@ -2440,6 +2601,7 @@ def run_full_doctor(
     probes: dict[str, Any] | None = None,
     target_host_os: str | None = None,
     mission: dict[str, Any] | None = None,
+    appium_url: str | None = None,
 ) -> dict[str, Any]:
     """Run read-only multi-domain diagnostics and return a ``canvas.doctor/2`` report."""
     pf = str(platform_filter or "all").strip().lower()
@@ -2473,13 +2635,43 @@ def run_full_doctor(
         )
     )
 
+    effective_appium_url, appium_host, appium_port = _resolve_appium_url(appium_url, env_map)
     py_meta = _probe_python_platform_metadata(probe_map)
     checks: list[dict[str, Any]] = []
-    checks.extend(_build_host_checks(probe_map, env_map, resolved_data_dir))
+    checks.extend(_build_host_checks(probe_map, env_map, resolved_data_dir, appium_url=effective_appium_url))
     checks.extend(_build_python_checks(probe_map, py_meta, scoping_host_os))
-    checks.extend(_build_android_checks(probe_map, env_map, sys_platform, pf))
-    checks.extend(_build_ios_checks(probe_map, scoping_host_os, pf))
+    checks.extend(_build_android_checks(probe_map, env_map, sys_platform, pf, appium_url=effective_appium_url))
+    checks.extend(_build_ios_checks(probe_map, scoping_host_os, pf, appium_url=effective_appium_url))
     checks.extend(_build_canvas_checks(probe_map, resolved_data_dir))
+
+    # Reconcile expected live Appium listener when HOST-PORTS ran before AND-DRIVER / IOS-APPIUM probed Appium.
+    hp_chk = next((c for c in checks if c["id"] == "HOST-PORTS"), None)
+    if hp_chk is not None and isinstance(hp_chk.get("observed"), dict):
+        ap_state = hp_chk["observed"].get(appium_port)
+        if ap_state == "in_use" and hp_chk["status"] == "warning":
+            ap_confirmed = any(
+                c["id"] in {"AND-DRIVER", "IOS-APPIUM"} and c["status"] in {"passed", "warning"}
+                and (
+                    (isinstance(c["observed"], dict) and c["observed"].get("appium") in {"ready", "not_ready"})
+                    or c["observed"] in {"ready", "not_ready"}
+                )
+                for c in checks
+            )
+            if ap_confirmed:
+                other_in_use = [
+                    p for p, st in hp_chk["observed"].items()
+                    if st == "in_use" and p != appium_port
+                ]
+                if not other_in_use:
+                    hp_chk["status"] = "passed"
+                    hp_chk["severity"] = "info"
+                    hp_chk["blocking"] = False
+                    hp_chk["explanation"] = f"Expected Appium listener active on {appium_host}:{appium_port}."
+                    hp_chk["remediation"] = ""
+                    hp_chk["evidence"] = hp_chk["evidence"].replace(
+                        f"{appium_port}=in_use (listener_in_use)",
+                        f"{appium_port}=in_use (expected_appium_listener)",
+                    )
 
     mission_scope: dict[str, Any] | None = None
     if mission is not None:
@@ -2505,6 +2697,7 @@ def run_full_doctor(
         "host_os": host_os,
         "target_host_os": scoping_host_os,
         "host_arch": host_arch,
+        "appium_url": effective_appium_url,
         "overall_status": overall_status,
         "physical_transport_qualified": False,
         "research_root_provided": research_root is not None,
@@ -2576,6 +2769,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=VALID_PLATFORM_FILTERS,
         help="Target platform filter for full diagnostics.",
     )
+    parser.add_argument(
+        "--appium-url",
+        default=None,
+        help="Optional Appium base URL (defaults to PUMA_APPIUM_URL or http://127.0.0.1:4723).",
+    )
     parser.add_argument("--export", type=Path, default=None, help="Write a sanitised JSON bundle to PATH.")
     parser.add_argument("--remediate", default=None, help="Run or preview an allowlisted remediation ID.")
     parser.add_argument("--authorize", action="store_true", help="Explicitly authorise a remediation action.")
@@ -2594,6 +2792,7 @@ def main(argv: list[str] | None = None) -> int:
                 recorded_locale=args.recorded_locale,
                 data_dir=args.data_dir,
                 platform_filter=args.platform,
+                appium_url=args.appium_url,
             )
         try:
             res = apply_remediation(
@@ -2621,6 +2820,7 @@ def main(argv: list[str] | None = None) -> int:
             recorded_locale=args.recorded_locale,
             data_dir=args.data_dir,
             platform_filter=args.platform,
+            appium_url=args.appium_url,
         )
         bundle_info: dict[str, Any] | None = None
         if args.export is not None:

@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -45,7 +46,24 @@ def _resolve_research_root() -> Path:
 RESEARCH = _resolve_research_root()
 DATA = Path(os.environ.get("PUMA_WORKBENCH_DATA", PROJECT / "local-data")).resolve()
 FIREFOX = RESEARCH / "firefox-upstream-candidate"
-PYTHON = RESEARCH / "puma" / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+def _resolve_python() -> Path:
+    """Resolve the runner Python executable without collapsing venv symlinks."""
+    exe_rel = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
+    env_raw = os.environ.get("PUMA_PYTHON", "").strip()
+    if env_raw:
+        env_py = Path(env_raw).expanduser()
+        if env_py.is_file():
+            return env_py
+    for candidate in (
+        RESEARCH / "puma" / ".venv" / exe_rel,
+        PROJECT / ".venv" / exe_rel,
+    ):
+        if candidate.is_file():
+            return candidate
+    return Path(sys.executable)
+
+
+PYTHON = _resolve_python()
 APPIUM = "http://127.0.0.1:4723"
 PREVIEW_ONLY = False  # Set once by server.main before accepting any requests.
 CANVAS_BUILD = (PROJECT / "VERSION").read_text(encoding="utf-8").strip()
@@ -621,9 +639,18 @@ def _adb(*arguments: str, timeout: int = 15) -> str:
 
 _ORIG_ADB = _adb
 _DISCOVER_LOCK = threading.Lock()
+_DISCOVER_GEN = 0
 _DISCOVER_INFLIGHT: dict[str, dict] = {}
 _DISCOVER_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _DISCOVER_CACHE_TTL_SECONDS = 2.5
+_LAST_DISCOVERY_STATUS: dict[str, dict] = {}
+
+
+def last_discovery_status() -> dict:
+    """Return the latest per-transport discovery probe status for the active DATA dir."""
+    cache_key = str(DATA.resolve())
+    with _DISCOVER_LOCK:
+        return copy.deepcopy(_LAST_DISCOVERY_STATUS.get(cache_key, {}))
 
 FAST_BUNDLE_SHELL_CMD = (
     "echo __PUMA_SEC_PROPS__; getprop; "
@@ -1250,15 +1277,76 @@ def discover_reviewed_usb(serial: str) -> list[dict]:
     return devices()
 
 
-def _discover_devices_impl() -> list[dict]:
+def _discover_devices_impl(*, generation: int | None = None) -> list[dict]:
     import farm_domain
 
+    global _DISCOVER_GEN
+    cache_key = str(DATA.resolve())
+    with _DISCOVER_LOCK:
+        if generation is None:
+            _DISCOVER_GEN += 1
+            my_gen = _DISCOVER_GEN
+        else:
+            my_gen = generation
+
+    adb_ok = False
+    adb_err: BaseException | None = None
+    adb_entries: list[tuple[str, str]] = []
+    try:
+        adb_entries = connected()
+        adb_ok = True
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
+        adb_err = err
+
+    ios_result: dict = {
+        "status": "not_applicable",
+        "devices": [],
+        "offline_devices": [],
+        "excluded_count": 0,
+        "source": "none",
+        "error": "",
+        "checked_utc": now(),
+    }
+    if sys.platform == "darwin":
+        try:
+            from puma_canvas import ios_discovery
+            ios_result = ios_discovery.discover_ios_devices()
+        except Exception as err:
+            ios_result = {
+                "status": "error",
+                "devices": [],
+                "offline_devices": [],
+                "excluded_count": 0,
+                "source": "none",
+                "error": f"{type(err).__name__}: {err}",
+                "checked_utc": now(),
+            }
+    ios_status = str(ios_result.get("status") or "error")
+    ios_ok = ios_status == "ok"
+
+    if not adb_ok and ios_status == "not_applicable" and adb_err is not None:
+        with _DISCOVER_LOCK:
+            if my_gen >= _DISCOVER_GEN:
+                _LAST_DISCOVERY_STATUS[cache_key] = {
+                    "adb": {"status": "error", "error": str(adb_err), "checked_utc": now()},
+                    "ios": {"status": "not_applicable", "source": "none", "error": "", "excluded_count": 0, "checked_utc": ios_result["checked_utc"]},
+                }
+        raise adb_err
+
     seen: dict[str, tuple[str, dict, str, list[str]]] = {}
+    ios_seen: dict[str, tuple[str, dict, str, str, str]] = {}
+    ios_explicit_offline: dict[str, tuple[str, str, str, str]] = {}
     ambiguous = []
     old = devices()
     old_physical = [row for row in old if not row.get("is_synthetic")]
     old_by_id = {row["id"]: row for row in old_physical}
-    old_all_by_id = {row["id"]: row for row in old}
+    old_ios = [
+        row for row in old_physical
+        if str(row.get("platform") or "").strip().lower() == "ios"
+        or str(row.get("origin_provenance") or "").strip().lower() == "ios_discovery"
+    ]
+    old_ios_ids = {row["id"] for row in old_ios}
+    old_android = [row for row in old_physical if row["id"] not in old_ios_ids]
     physical_ids = set(old_by_id.keys())
     tracked = {app["package"]: app["name"] for app in catalog() if app["package"]}
 
@@ -1275,6 +1363,22 @@ def _discover_devices_impl() -> list[dict]:
         if r["device_id"] in physical_ids and r["alias_type"] == "hardware_serial" and r["alias_value"]
     }
 
+    def _ios_udid_matches(candidate_udid: str) -> list[str]:
+        cf = str(candidate_udid or "").strip().casefold()
+        if not cf:
+            return []
+        hits: list[str] = []
+        for row in old_physical:
+            if str(row.get("serial") or "").strip().casefold() == cf and row["id"] not in hits:
+                hits.append(row["id"])
+        for r in alias_rows:
+            if r["device_id"] not in physical_ids:
+                continue
+            if r["alias_type"] in {"hardware_serial", "manual_serial", "ios_udid"}:
+                if str(r["alias_value"] or "").strip().casefold() == cf and r["device_id"] not in hits:
+                    hits.append(r["device_id"])
+        return hits
+
     _COMPUTED_DEVICE_KEYS = {
         "serial", "alias", "id", "last_seen", "category", "notes", "profile",
         "asset_tag", "active_epoch_number", "active_epoch_label", "active_epoch_id",
@@ -1286,14 +1390,21 @@ def _discover_devices_impl() -> list[dict]:
     }
 
     def _transport_rank(tr: str) -> int:
-        if tr == "USB ADB":
+        if tr in {"USB ADB", "USB"}:
             return 3
-        if tr == "Wireless ADB":
+        if tr in {"Wireless ADB", "Wireless"}:
             return 2
         return 1
 
-    for serial, state in connected():
-        known = alias_lookup.get(("adb_serial", serial)) or next((row["id"] for row in old_physical if row["serial"] == serial), None)
+    for serial, state in (adb_entries if adb_ok else ()):
+        known = alias_lookup.get(("adb_serial", serial)) or next((row["id"] for row in old_android if row["serial"] == serial), None)
+        if known in old_ios_ids:
+            ambiguous.append((serial, "USB ADB", "Android device", {"platform": "android", "origin_provenance": "adb_discovery"}, [known]))
+            continue
+        ios_class_conflict = next((row["id"] for row in old_ios if row["serial"] and row["serial"].casefold() == serial.casefold()), None)
+        if ios_class_conflict:
+            ambiguous.append((serial, "USB ADB", "Android device", {"platform": "android", "origin_provenance": "adb_discovery"}, [ios_class_conflict]))
+            continue
         previous = old_by_id.get(known, {})
         details = {key: value for key, value in previous.items() if key not in _COMPUTED_DEVICE_KEYS}
         details = {"model": "Android device", **details, "state": state}
@@ -1301,6 +1412,7 @@ def _discover_devices_impl() -> list[dict]:
         transport = ("Emulator" if serial.startswith("emulator-") else
                      "Wireless ADB" if ":" in serial or "_adb-tls-" in serial else "USB ADB")
         details["transport"] = transport
+        details["platform"] = "android"
         details["is_synthetic"] = False
         details["device_origin"] = "physical"
         details["origin_provenance"] = "adb_discovery"
@@ -1330,9 +1442,13 @@ def _discover_devices_impl() -> list[dict]:
                     or alias_lookup.get(("manual_serial", hw))
                     or next((row["id"] for row in old_physical if row["serial"] == hw), None)
                 ) if (hw and not hw_is_generic) else None
-                # Detect identity ambiguity: generic hardware serial when multiple/existing physical devices exist, or conflicting asset matches
-                if hw_is_generic and old_physical and not known:
-                    ambiguous.append((serial, transport, details.get("model", "Android device"), details, [d["id"] for d in old_physical]))
+                if hw_alias_match in old_ios_ids or hw_identity in old_ios_ids:
+                    conflict_ids = [cid for cid in (hw_alias_match, hw_identity) if cid in old_ios_ids]
+                    ambiguous.append((serial, transport, details.get("model", "Android device"), details, list(dict.fromkeys(conflict_ids))))
+                    continue
+                # Detect identity ambiguity: generic hardware serial when multiple/existing Android devices exist, or conflicting asset matches
+                if hw_is_generic and old_android and not known:
+                    ambiguous.append((serial, transport, details.get("model", "Android device"), details, [d["id"] for d in old_android]))
                     continue
                 if hw_identity and known and known != hw_identity and hw_identity in old_by_id:
                     # Endpoint serial pointed to one asset while hardware serial matches another asset -> do NOT silently merge.
@@ -1441,23 +1557,214 @@ def _discover_devices_impl() -> list[dict]:
             else:
                 seen[identity] = (prev_serial, prev_det, prev_hw or hw, all_serials)
 
+    # Physical iOS discovery reconciliation — strictly by verified UDID, never by display alias.
+    if ios_ok:
+        ios_dedup: dict[str, dict] = {}
+        for idev in ios_result.get("devices") or []:
+            udid = str(idev.get("udid") or "").strip()
+            if not udid or udid.casefold() in GENERIC_SERIALS:
+                continue
+            key = udid.casefold()
+            prev_in_scan = ios_dedup.get(key)
+            if prev_in_scan is None or _transport_rank(str(idev.get("transport") or "")) > _transport_rank(str(prev_in_scan.get("transport") or "")):
+                merged = dict(idev)
+                if prev_in_scan is not None and not merged.get("coredevice_id") and prev_in_scan.get("coredevice_id"):
+                    merged["coredevice_id"] = prev_in_scan["coredevice_id"]
+                ios_dedup[key] = merged
+            elif not prev_in_scan.get("coredevice_id") and idev.get("coredevice_id"):
+                prev_in_scan["coredevice_id"] = idev["coredevice_id"]
+
+        for idev in ios_dedup.values():
+            udid = str(idev["udid"]).strip()
+            matched_ids = _ios_udid_matches(udid)
+            if len(matched_ids) > 1:
+                ambiguous.append((
+                    udid,
+                    str(idev.get("transport") or "Connected (transport unverified)"),
+                    str(idev.get("model") or "iPhone"),
+                    {
+                        "platform": "ios",
+                        "origin_provenance": "ios_discovery",
+                        "coredevice_id": str(idev.get("coredevice_id") or ""),
+                        "os_version": str(idev.get("os_version") or ""),
+                        "os_build": str(idev.get("os_build") or ""),
+                    },
+                    matched_ids,
+                ))
+                continue
+            if len(matched_ids) == 1:
+                identity = matched_ids[0]
+            else:
+                identity = fingerprint(udid.upper())
+            previous = old_by_id.get(identity, {})
+            if previous:
+                prev_plat = str(previous.get("platform") or "").strip().lower()
+                prev_prov = str(previous.get("origin_provenance") or "").strip().lower()
+                if prev_plat == "android" and (prev_prov == "adb_discovery" or bool(previous.get("android_build") or previous.get("api"))):
+                    ambiguous.append((
+                        udid,
+                        str(idev.get("transport") or "Connected (transport unverified)"),
+                        str(idev.get("model") or "iPhone"),
+                        {
+                            "platform": "ios",
+                            "origin_provenance": "ios_discovery",
+                            "coredevice_id": str(idev.get("coredevice_id") or ""),
+                        },
+                        [identity],
+                    ))
+                    continue
+                if identity not in old_ios_ids and prev_plat not in {"", "ios"}:
+                    ambiguous.append((
+                        udid,
+                        str(idev.get("transport") or "Connected (transport unverified)"),
+                        str(idev.get("model") or "iPhone"),
+                        {"platform": "ios", "origin_provenance": "ios_discovery"},
+                        [identity],
+                    ))
+                    continue
+            details = {k: v for k, v in previous.items() if k not in _COMPUTED_DEVICE_KEYS}
+            prev_model = str(previous.get("model") or "").strip()
+            new_model = str(idev.get("model") or "").strip()
+            if new_model and (new_model not in {"iPhone", "iPad", "iPod touch"} or not prev_model or prev_model == str(previous.get("alias") or "").strip()):
+                eff_model = new_model
+            else:
+                eff_model = prev_model or new_model or "iPhone"
+            new_cd = str(idev.get("coredevice_id") or "").strip()
+            prev_cd = str(previous.get("coredevice_id") or "").strip()
+            details.update({
+                "model": eff_model,
+                "manufacturer": "Apple",
+                "platform": "ios",
+                "form_factor": "physical",
+                "ios_platform": str(idev.get("ios_platform") or previous.get("ios_platform") or "iOS"),
+                "device_type": str(idev.get("device_type") or previous.get("device_type") or eff_model),
+                "product_type": str(idev.get("product_type") or previous.get("product_type") or ""),
+                "os_version": str(idev.get("os_version") or previous.get("os_version") or ""),
+                "os_build": str(idev.get("os_build") or previous.get("os_build") or ""),
+                "coredevice_id": new_cd or prev_cd,
+                "state": "device",
+                "transport": str(idev.get("transport") or "Connected (transport unverified)"),
+                "transport_verified": bool(idev.get("transport_verified")),
+                "pairing_state": str(idev.get("pairing_state") or previous.get("pairing_state") or ""),
+                "tunnel_state": str(idev.get("tunnel_state") or previous.get("tunnel_state") or ""),
+                "is_synthetic": False,
+                "device_origin": "physical",
+                "origin_provenance": "ios_discovery",
+                "physical_identity_observed": True,
+                "discovery_source": str(idev.get("source") or "xctrace"),
+                "discovery_status": "ok",
+                "discovery_error": "",
+            })
+            details.setdefault("packages", previous.get("packages", []))
+            for mkey in _MANUAL_CLOCK_KEYS:
+                if mkey in previous and mkey not in details:
+                    details[mkey] = previous[mkey]
+            insert_alias = str(idev.get("name") or eff_model).strip()[:80] or "iOS device"
+            ios_seen[identity] = (udid, details, udid, new_cd or prev_cd, insert_alias)
+
+        for odev in ios_result.get("offline_devices") or []:
+            udid = str(odev.get("udid") or "").strip()
+            if not udid or udid.casefold() in GENERIC_SERIALS:
+                continue
+            matched_ids = _ios_udid_matches(udid)
+            if len(matched_ids) != 1:
+                continue
+            oid = matched_ids[0]
+            if oid in ios_seen or oid not in old_ios_ids:
+                continue
+            ios_explicit_offline[oid] = (
+                udid,
+                str(odev.get("coredevice_id") or "").strip(),
+                str(odev.get("os_version") or "").strip(),
+                str(odev.get("os_build") or "").strip(),
+            )
+
     ts = now()
     with transaction() as db:
         db.execute("BEGIN IMMEDIATE")
+        with _DISCOVER_LOCK:
+            if my_gen < _DISCOVER_GEN:
+                stale = True
+            else:
+                stale = False
+                _LAST_DISCOVERY_STATUS[cache_key] = {
+                    "adb": {"status": "ok" if adb_ok else "error", "error": str(adb_err) if adb_err else "", "checked_utc": ts},
+                    "ios": {
+                        "status": ios_status,
+                        "source": str(ios_result.get("source") or "none"),
+                        "error": str(ios_result.get("error") or ""),
+                        "excluded_count": int(ios_result.get("excluded_count") or 0),
+                        "checked_utc": str(ios_result.get("checked_utc") or ts),
+                    },
+                }
+        if stale:
+            return devices()
         for row in db.execute("SELECT * FROM devices").fetchall():
             d = row_data(row, "details")
             is_syn = bool(d.get("is_synthetic") or d.get("transport") == "Simulated fixture")
             if is_syn:
                 continue
-            d["state"] = "offline"
-            db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(d), row["id"]))
+            row_id = row["id"]
+            row_prov = str(d.get("origin_provenance") or "").strip().lower()
+            row_plat = str(d.get("platform") or ("ios" if row_prov == "ios_discovery" else "android")).strip().lower()
+            is_ios_row = row_prov == "ios_discovery" or row_plat == "ios"
+            if is_ios_row:
+                if row_id in ios_seen:
+                    continue
+                if ios_ok:
+                    if row_id in ios_explicit_offline:
+                        _u, _cd, _ov, _ob = ios_explicit_offline[row_id]
+                        d["state"] = "offline"
+                        d["transport"] = "Offline"
+                        d["transport_verified"] = False
+                        d["discovery_status"] = "ok"
+                        d["discovery_error"] = ""
+                        if _cd:
+                            d["coredevice_id"] = _cd
+                        if _ov:
+                            d["os_version"] = _ov
+                        if _ob:
+                            d["os_build"] = _ob
+                        db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(d), row_id))
+                    elif row_prov == "ios_discovery":
+                        d["state"] = "offline"
+                        d["discovery_status"] = "ok"
+                        d["discovery_error"] = ""
+                        db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(d), row_id))
+                elif ios_status in {"error", "unavailable"} and row_prov == "ios_discovery":
+                    d["state"] = "unavailable"
+                    d["discovery_status"] = ios_status
+                    d["discovery_error"] = str(ios_result.get("error") or "")
+                    db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(d), row_id))
+            else:
+                if row_id in seen or not adb_ok:
+                    continue
+                if row_prov == "manual_registration":
+                    continue
+                d["state"] = "offline"
+                db.execute("UPDATE devices SET details = ? WHERE id = ?", (json.dumps(d), row_id))
         for identity, (serial, details, hw, all_serials) in seen.items():
             db.execute("""INSERT INTO devices VALUES (?, ?, ?, ?, ?)
                           ON CONFLICT(id) DO UPDATE SET serial=excluded.serial,
                           last_seen=excluded.last_seen, details=excluded.details""",
                        (identity, serial, details["model"], ts, json.dumps(details)))
             farm_domain.record_discovery_for_device(
-                db, identity, serial, details, ts, tracked, hardware_serial=hw, extra_serials=all_serials, selected_endpoint_observed=True,
+                db, identity, serial, details, ts, tracked,
+                hardware_serial=hw, extra_serials=all_serials,
+                selected_endpoint_observed=True,
+                origin_provenance="adb_discovery",
+            )
+        for identity, (udid, details, hw_udid, cd_id, insert_alias) in ios_seen.items():
+            db.execute("""INSERT INTO devices VALUES (?, ?, ?, ?, ?)
+                          ON CONFLICT(id) DO UPDATE SET serial=excluded.serial,
+                          last_seen=excluded.last_seen, details=excluded.details""",
+                       (identity, udid, insert_alias, ts, json.dumps(details)))
+            farm_domain.record_discovery_for_device(
+                db, identity, udid, details, ts, tracked,
+                hardware_serial=hw_udid, extra_serials=[],
+                selected_endpoint_observed=True,
+                origin_provenance="ios_discovery",
+                coredevice_id=cd_id,
             )
         for serial, transport, model, props_dict, candidate_ids in ambiguous:
             farm_domain.record_identity_ambiguity(db, serial, transport, model, props_dict, candidate_ids, ts)
@@ -1465,13 +1772,15 @@ def _discover_devices_impl() -> list[dict]:
 
 
 def discover_devices(*, force: bool = False) -> list[dict]:
-    """Discover connected Android devices with thread-safe in-flight coalescing and short TTL caching."""
+    """Discover connected Android and macOS iOS devices with coalescing and stale-generation guards."""
+    global _DISCOVER_GEN
     cache_key = str(DATA.resolve())
     use_ttl = (not force) and (_adb is _ORIG_ADB)
     while True:
         owner = False
         wait_slot: dict | None = None
         my_slot: dict | None = None
+        my_gen = 0
         with _DISCOVER_LOCK:
             if use_ttl:
                 cached = _DISCOVER_CACHE.get(cache_key)
@@ -1481,7 +1790,9 @@ def discover_devices(*, force: bool = False) -> list[dict]:
             if existing_slot is not None and not force:
                 wait_slot = existing_slot
             else:
-                my_slot = {"event": threading.Event(), "done": False, "result": None}
+                _DISCOVER_GEN += 1
+                my_gen = _DISCOVER_GEN
+                my_slot = {"event": threading.Event(), "done": False, "result": None, "gen": my_gen}
                 _DISCOVER_INFLIGHT[cache_key] = my_slot
                 owner = True
         if wait_slot is not None:
@@ -1492,11 +1803,11 @@ def discover_devices(*, force: bool = False) -> list[dict]:
             continue
         if owner and my_slot is not None:
             try:
-                result = _discover_devices_impl()
+                result = _discover_devices_impl(generation=my_gen)
                 my_slot["result"] = copy.deepcopy(result)
                 my_slot["done"] = True
                 with _DISCOVER_LOCK:
-                    if _adb is _ORIG_ADB:
+                    if _adb is _ORIG_ADB and my_gen == _DISCOVER_GEN:
                         _DISCOVER_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
                 return result
             finally:
@@ -1570,14 +1881,14 @@ def devices() -> list[dict]:
                     origin_prov = "synthetic_fixture"
             elif origin_prov == "manual_registration" or raw_origin == "unknown":
                 device_origin = "unknown"
-            elif origin_prov == "adb_discovery" or raw_origin == "physical" or (
+            elif origin_prov in {"adb_discovery", "ios_discovery"} or raw_origin == "physical" or (
                 transport in {"USB", "USB ADB", "Wireless ADB", "adb"}
                 and bool(serial)
                 and serial.casefold() not in GENERIC_SERIALS
             ):
                 device_origin = "physical"
                 if not origin_prov:
-                    origin_prov = "adb_discovery"
+                    origin_prov = "ios_discovery" if str(det.get("platform") or "").strip().lower() == "ios" else "adb_discovery"
             else:
                 device_origin = "unknown"
                 if not origin_prov:
@@ -1624,6 +1935,8 @@ def devices() -> list[dict]:
                 "id": row["id"],
                 "serial": serial,
                 "alias": row["alias"],
+                "platform": str(det.get("platform") or ("ios" if origin_prov == "ios_discovery" else "android")),
+                "coredevice_id": str(det.get("coredevice_id") or ""),
                 "manufacturer": str(det.get("manufacturer") or ""),
                 "last_seen": row["last_seen"],
                 "category": row["category"] or "",
@@ -1728,7 +2041,7 @@ def recorded_device_kind(row: dict) -> str:
         return "synthetic"
     if provenance == "adb_discovery" and row.get("transport") == "Emulator":
         return "emulator"
-    if provenance == "adb_discovery" and row.get("physical_identity_observed") is True:
+    if provenance in {"adb_discovery", "ios_discovery"} and row.get("physical_identity_observed") is True:
         return "physical"
     return "unknown"
 

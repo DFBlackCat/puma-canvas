@@ -1,5 +1,7 @@
 """Describe why the saved Normal plan can or cannot reach its existing admission path."""
 
+import sys
+
 QUALIFICATION_PLACEHOLDER_ERROR = "No locked bench profile is attached (Quick Run is available when Appium is ready)."
 
 _QUICK_RUN_BLOCKER_LABELS = {
@@ -10,6 +12,20 @@ _QUICK_RUN_BLOCKER_LABELS = {
     "cleanup_required": "Previous run needs cleanup review.",
     "hardware_identity_missing": "Phone hardware identity is not recorded. Re-scan the connected phone in Phones.",
     "ios_host": "iOS execution is unavailable on this Windows host.",
+    "ios_host_not_macos": "iOS execution requires a macOS host with Xcode and Appium XCUITest.",
+    "ios_xcrun_missing": "Required macOS tool 'xcrun' was not found on PATH.",
+    "ios_xcodebuild_missing": "Required macOS tool 'xcodebuild' was not found on PATH.",
+    "ios_appium_unreachable": "Appium server is not reachable at the configured URL.",
+    "ios_appium_not_ready": "Appium responded but is not ready for iOS sessions.",
+    "ios_xcuitest_missing": "Appium XCUITest driver is not installed.",
+    "ios_python_unhealthy": "Active managed Python environment is unhealthy for iOS execution.",
+    "ios_device_offline": "Selected iPhone is offline or not connected.",
+    "ios_device_origin_unverified": "Selected iPhone origin is not verified via iOS discovery.",
+    "ios_device_ambiguous": "Selected iPhone has an unresolved identity conflict.",
+    "ios_action_unsupported": "Selected iOS action is not supported on this app or device.",
+    "ios_consent_required": "Operator confirmation is required before iOS dispatch.",
+    "ios_signing_unconfigured": "WebDriverAgent signing is not configured for physical iOS cold start.",
+    "ios_run_state_not_idle": "Selected iPhone is not idle (busy, quarantined, or cancelled).",
     "missing_app": "Required app was not found on the selected phone.",
     "unscanned": "Apps have not been scanned on the selected phone.",
     "reconciliation_pending": "Selected phone has an unresolved identity conflict.",
@@ -17,6 +33,18 @@ _QUICK_RUN_BLOCKER_LABELS = {
     "mixed_origins": "Cannot mix synthetic and physical phones in one plan.",
     "discovery_only": "This launch is configured for discovery only.",
 }
+
+
+def _blocker_label(code: str, platform_name: str | None = None) -> str:
+    """Return platform-aware copy for blocker reason codes."""
+    if code == "ios_host":
+        plat = (sys.platform if platform_name is None else str(platform_name)).strip().lower()
+        if plat == "darwin":
+            return "macOS iOS prerequisites are incomplete (Xcode, Appium XCUITest, and a connected iPhone are required)."
+        if plat == "win32":
+            return "iOS execution is unavailable on this Windows host."
+        return "iOS execution is unavailable on this non-macOS host."
+    return _QUICK_RUN_BLOCKER_LABELS.get(code, str(code))
 
 
 def collect_teardown_warnings(physical_targets, *, data_dir=None):
@@ -99,7 +127,7 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
     quick_blocker_codes = []
     def add_blocker(item):
         code = str(item) if item in _QUICK_RUN_BLOCKER_LABELS else "validation_error"
-        text = _QUICK_RUN_BLOCKER_LABELS.get(item, str(item))
+        text = _blocker_label(code) if code != "validation_error" else str(item)
         if code not in quick_blocker_codes:
             quick_blocker_codes.append(code)
         if text and text not in quick_blockers:
@@ -129,13 +157,20 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
         msg_low = msg.lower()
         if msg == QUALIFICATION_PLACEHOLDER_ERROR:
             continue
+        if err_code in _QUICK_RUN_BLOCKER_LABELS and str(err_code).startswith("ios_"):
+            if err_code in {"ios_appium_unreachable", "ios_appium_not_ready"} and any("appium" in b.lower() for b in quick_blockers):
+                if err_code not in quick_blocker_codes:
+                    quick_blocker_codes.append(err_code)
+                continue
+            add_blocker(err_code)
+            continue
         if (err_code in {"appium_not_ready", "appium_unreachable", "appium_not_found"} or "appium" in msg_low) and any("appium" in b.lower() for b in quick_blockers):
             continue
         if (err_code == "offline" or "offline" in msg_low or "unauthorized" in msg_low) and any("offline" in b.lower() for b in quick_blockers):
             continue
         if (err_code == "missing_app" or "not observed" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["missing_app"] in quick_blockers:
             continue
-        if (err_code == "ios_host" or "iOS" in msg) and _QUICK_RUN_BLOCKER_LABELS["ios_host"] in quick_blockers:
+        if (err_code == "ios_host" or "require a macOS host" in msg) and _blocker_label("ios_host") in quick_blockers:
             continue
         if (err_code == "reconciliation_pending" or "unresolved identity ambiguity" in msg_low) and _QUICK_RUN_BLOCKER_LABELS["reconciliation_pending"] in quick_blockers:
             continue
@@ -160,9 +195,9 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
         by_code.insert(0, {"code":"discovery_only","title":"Discovery only","detail":"This launch is configured for device discovery only and cannot open a driver session.","action":"review_setup"})
     elif not profile_configured:
         if quick_available:
-            by_code.insert(0, {"code":"quick_run_ready","title":"Quick Run ready","detail":"Connected Android phone and Appium are ready. Click Run to confirm and start.","action":"review_run"})
+            by_code.insert(0, {"code":"quick_run_ready","title":"Quick Run ready","detail":"Connected phone and Appium are ready. Click Run to confirm and start.","action":"review_run"})
         else:
-            by_code.insert(0, {"code":"unreviewed","title":"Quick Run mode","detail":"No locked bench profile is attached. You can run directly on confirmed Android test phones when Appium is ready.","action":"review_setup"})
+            by_code.insert(0, {"code":"unreviewed","title":"Quick Run mode","detail":"No locked bench profile is attached. You can run directly on confirmed test phones when Appium is ready.","action":"review_setup"})
     elif not reviewed:
         by_code.insert(0, {"code":"scope_refused","title":"Reviewed scope does not match","detail":rejected or "The exact plan or reviewed launch evidence could not be verified.","action":"review_setup"})
     allowed = (logical_valid and drift_only and reviewed and exploratory_chrome and not by_code and bool(versions)

@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
+import sys
 import threading
 import time
 
@@ -37,8 +39,18 @@ def describe_request(payload):
     if direct_requested and wb.PREVIEW_ONLY:
         raise PermissionError("Direct local run is not available in Demo mode.")
     direct_local_run = bool(direct_requested and bench is None and not wb.PREVIEW_ONLY)
-    lock = wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock"
-    if not lock.is_file():
+    lock_candidates = (
+        (
+            wb.PROJECT / "requirements-canvas-native-darwin-arm64-py312.lock",
+            wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock",
+        )
+        if sys.platform == "darwin"
+        else (wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock",)
+    )
+    lock = next((path for path in lock_candidates if path.is_file()), None)
+    if lock is None:
+        if sys.platform == "darwin":
+            raise PermissionError("The installed macOS or runtime dependency lock is missing; recheck this installation.")
         raise PermissionError("The installed Windows runtime lock is missing; recheck this installation.")
     lock_digest = hashlib.sha256(lock.read_bytes()).hexdigest()
     plan = payload.get("scenario")
@@ -100,15 +112,19 @@ def describe_request(payload):
         if mode not in ("complete", "selected", "repeat"):
             raise PermissionError("Direct local Quick Run supports complete, selected, and repeat modes.")
         import action_catalog
+        from puma_canvas import ios_readiness
         from puma_canvas.normal_owned_dispatch import direct_quarantine_status
         from puma_canvas.normal_saved_plan import describe, require_match
         defs = action_catalog.definitions(wb.RESEARCH)
         active_sel = set(engine._expand_selected_node_ids(expanded, selected)) if selected else None
-        for node in expanded.get("nodes") or []:
-            if active_sel is not None and node.get("id") not in active_sel:
-                continue
-            if node.get("kind") == "action" and (defs.get(node.get("app_id") or "") or {}).get("platform") == "ios":
-                raise PermissionError(action_catalog.IOS_HOST_MESSAGE)
+        ios_nodes = [
+            node for node in (expanded.get("nodes") or [])
+            if (active_sel is None or node.get("id") in active_sel)
+            and node.get("kind") == "action"
+            and (defs.get(node.get("app_id") or "") or {}).get("platform") == "ios"
+        ]
+        if ios_nodes and not ios_readiness.host_ios_executable(sys.platform):
+            raise PermissionError(action_catalog.IOS_HOST_MESSAGE)
         actual = engine.scenario_fingerprint(expanded, devs=devices, already_expanded=True)
         if actual != check:
             raise wb.ConflictError("The saved plan or its phone assignment changed. Check it again.")
@@ -117,6 +133,8 @@ def describe_request(payload):
             raise PermissionError("This saved plan is not eligible for direct local run: " + ", ".join(contract["blockers"]))
         require_match(payload.get("owned_plan_digest"), contract)
         owned = contract["digest"]
+        pending_ids = set()
+        q_status_by_id = {}
         for did in sorted(ids):
             phone = devices[did]
             if phone.get("is_synthetic") or phone.get("device_origin") != "physical":
@@ -124,14 +142,58 @@ def describe_request(payload):
             if phone.get("state") != "device":
                 raise PermissionError(f"Phone '{phone.get('alias', did)}' is offline or unavailable.")
             if engine._pending_reconciliations_for_devices({did: phone}):
+                pending_ids.add(did)
                 raise PermissionError(f"Connect '{phone.get('alias', did)}' via USB and select Find connected phones to verify it before running.")
             q_status = direct_quarantine_status(wb.DATA, did, phone.get("serial") or "")
+            q_status_by_id[did] = q_status
             if q_status.get("quarantine_pending"):
                 if q_status.get("state") == "hardware_identity_missing":
                     raise PermissionError("Phone hardware identity is not recorded. Re-scan the connected phone in Phones.")
                 raise PermissionError("Check the previous run's cleanup status on this phone before starting another run.")
         health = wb.appium_health()
-        if not health.get("ready"):
+        if ios_nodes:
+            xcrun_bin = shutil.which("xcrun")
+            xcodebuild_bin = shutil.which("xcodebuild")
+            resolved_appium = ios_readiness.resolve_appium_url(str(getattr(wb, "APPIUM", "") or ""))
+            for node in ios_nodes:
+                did = str(node.get("device_id") or "")
+                phone = devices.get(did)
+                app_def = defs.get(node.get("app_id") or "") or {}
+                act_id = str(node.get("action_id") or "")
+                if app_def.get("executable_on_host") is False:
+                    raise PermissionError(
+                        f"Action '{act_id or node.get('id') or ''}' for "
+                        f"'{app_def.get('name') or node.get('app_id') or 'iOS app'}' "
+                        "is not executable on this host (ios_action_unsupported). "
+                        "Choose a supported iOS app/action compatible with the target device."
+                    )
+                ev = ios_readiness.evaluate_ios_readiness(
+                    host_platform=sys.platform,
+                    appium_url=resolved_appium,
+                    appium_status=health,
+                    device=phone,
+                    app_def=app_def,
+                    action_id=act_id,
+                    require_consent=True,
+                    consent_recorded=(payload.get("confirmed_physical_artifacts") is True),
+                    run_state=("quarantine" if (q_status_by_id.get(did) or {}).get("quarantine_pending") else "idle"),
+                    xcrun_path=xcrun_bin,
+                    xcodebuild_path=xcodebuild_bin,
+                    active_python_ok=True,
+                    allow_simulator=False,
+                    device_ambiguous=bool(did and did in pending_ids),
+                )
+                if not ev.get("ready_for_dispatch"):
+                    reasons = "; ".join(b["message"] for b in (ev.get("blockers") or []) if b.get("message"))
+                    codes = ", ".join(ev.get("blocking_codes") or [])
+                    remediation = str(ev.get("remediation") or "").strip()
+                    detail = reasons or "iOS readiness check did not pass."
+                    if codes:
+                        detail = f"{detail} [{codes}]"
+                    if remediation:
+                        detail = f"{detail} {remediation}"
+                    raise PermissionError(detail)
+        elif not health.get("ready"):
             raise PermissionError(f"Appium is not ready on {wb.APPIUM}.")
     pledges, permissions = {}, {}
     with wb.transaction() as db:

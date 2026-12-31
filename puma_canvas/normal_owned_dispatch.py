@@ -32,18 +32,23 @@ def check_permission(record, *, now=None):
 
 
 def direct_hardware_sha256(device_id, *, db=None):
-    """Return SHA-256 of the confirmed hardware_serial alias, or empty string if absent."""
+    """Return SHA-256 of the confirmed hardware_serial/udid/ios_udid alias, or empty string if absent."""
     import workbench as wb
     if not device_id:
         return ""
     def _lookup(conn):
-        row = conn.execute(
+        rows = conn.execute(
             """SELECT alias_value FROM device_identifier_aliases
-               WHERE device_id = ? AND alias_type = 'hardware_serial' AND confirmed = 1
-               ORDER BY last_seen DESC, rowid DESC LIMIT 1""",
+               WHERE device_id = ? AND alias_type IN ('hardware_serial', 'udid', 'ios_udid') AND confirmed = 1
+               ORDER BY CASE alias_type WHEN 'hardware_serial' THEN 0 WHEN 'udid' THEN 1 ELSE 2 END,
+                        last_seen DESC, rowid DESC""",
             (device_id,),
-        ).fetchone()
-        return str(row["alias_value"]).strip() if row and row["alias_value"] else ""
+        ).fetchall()
+        for row in rows:
+            val = str(row["alias_value"]).strip() if row and row["alias_value"] else ""
+            if val and val.casefold() not in wb.GENERIC_SERIALS:
+                return val
+        return ""
     try:
         if db is not None:
             hw = _lookup(db)

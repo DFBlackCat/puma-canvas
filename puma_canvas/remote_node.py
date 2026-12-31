@@ -43,6 +43,7 @@ CONTRACT_VERSION = "canvas.remote-node/2"
 LEGACY_CONTRACT_VERSION = "canvas.remote-node/1"
 SUPPORTED_CONTRACTS: tuple[str, ...] = (LEGACY_CONTRACT_VERSION, CONTRACT_VERSION)
 PINNED_PUMAPY_VERSION = "7.1.0"
+NATIVE_IOS_EXECUTOR_WIRED = False
 DEFAULT_LEASE_TTL_S = 120
 MAX_LEASE_TTL_S = 1800
 MAX_AUDIT_EVENTS = 1000
@@ -354,38 +355,9 @@ def _default_command_runner(cmd: list[str], timeout_s: float = 5.0) -> tuple[int
 
 
 def _parse_xctrace_devices(stdout: str) -> list[dict[str, Any]]:
-    """Parse ``xcrun xctrace list devices`` output (excludes Simulators section)."""
-    devices: list[dict[str, Any]] = []
-    in_devices = False
-    for raw_line in (stdout or "").splitlines():
-        line = raw_line.strip()
-        if line.startswith("== Devices =="):
-            in_devices = True
-            continue
-        if line.startswith("=="):
-            in_devices = False
-            continue
-        if not in_devices or not line:
-            continue
-        # Format: "Name (OS) (UDID)" or "Name (UDID)"
-        m = re.match(r"^(?P<name>.+?)\s+\((?P<version>[0-9][0-9.]*)\)\s+\((?P<udid>[A-Fa-f0-9-]{8,64})\)$", line)
-        if m:
-            devices.append({
-                "name": m.group("name").strip(),
-                "os_version": m.group("version").strip(),
-                "udid": m.group("udid").strip(),
-                "kind": "physical_candidate",
-            })
-            continue
-        m2 = re.match(r"^(?P<name>.+?)\s+\((?P<udid>[A-Fa-f0-9-]{8,64})\)$", line)
-        if m2:
-            devices.append({
-                "name": m2.group("name").strip(),
-                "os_version": "",
-                "udid": m2.group("udid").strip(),
-                "kind": "host_or_device",
-            })
-    return devices
+    """Parse ``xcrun xctrace list devices`` output via shared strict section-bounded parser."""
+    from puma_canvas.ios_discovery import parse_xctrace_devices
+    return parse_xctrace_devices(stdout)
 
 
 def _parse_simctl_runtimes(stdout: str) -> list[dict[str, Any]]:
@@ -613,6 +585,7 @@ def probe_host_capabilities(
         "wda_signing_identities_count": len(signing_identities),
         "ios_simulator_ready": ios_sim_ready,
         "ios_physical_prereqs_present": ios_phys_ready,
+        "native_ios_executor_wired": NATIVE_IOS_EXECUTOR_WIRED,
         "android_ready": android_ready,
         "execution_evidence_claimed": False,
         "probed_at_utc": _utc_now(),
@@ -1096,6 +1069,10 @@ class RemoteNodeRuntime:
                 qstate = "blocked"
         if not self.native_ios_enabled:
             constraints.append("Native iOS execution is disabled (opt-in --enable-native-ios not active).")
+        elif not NATIVE_IOS_EXECUTOR_WIRED:
+            constraints.append(
+                "Native iOS remote executor is not wired in this build (unsupported_remote_native_ios)."
+            )
 
         runtime_meta = (
             doctor_report.get("runtime_metadata")
@@ -1115,7 +1092,7 @@ class RemoteNodeRuntime:
         if caps.get("ios_simulator_ready") or caps.get("ios_physical_prereqs_present"):
             device_platforms.append("ios")
         action_families = ["synthetic"]
-        if self.native_ios_enabled:
+        if self.native_ios_enabled and NATIVE_IOS_EXECUTOR_WIRED:
             action_families.append("ios_native")
 
         connected_devices = {
@@ -1160,6 +1137,7 @@ class RemoteNodeRuntime:
             "readiness": (doctor_report or {}).get("readiness") if isinstance(doctor_report, dict) else {},
             "checks": checks_slim,
             "native_ios_enabled": self.native_ios_enabled,
+            "native_ios_executor_wired": NATIVE_IOS_EXECUTOR_WIRED,
             "tls_enabled": self.tls_enabled,
             "qualified_at_utc": _utc_now(),
         }
@@ -1333,6 +1311,7 @@ class RemoteNodeRuntime:
             "fault_injection_enabled": self.allow_fault_injection,
             "tls_enabled": self.tls_enabled,
             "native_ios_enabled": self.native_ios_enabled,
+            "native_ios_executor_wired": NATIVE_IOS_EXECUTOR_WIRED,
         }
 
     def submit_job(self, body: dict[str, Any]) -> tuple[dict[str, Any], bool, int]:
@@ -1347,6 +1326,28 @@ class RemoteNodeRuntime:
                 )
             }, False, 400
         action_id = str(body.get("action_id") or "").strip()
+        exec_channel = str(body.get("execution_channel") or "").strip().lower()
+        action_family = str(body.get("action_family") or "").strip().lower()
+        is_native_ios_request = (
+            exec_channel == "ios_native"
+            or action_family == "ios_native"
+            or action_id.startswith(("ios.", "ios_native.", "xcuitest."))
+        )
+        if is_native_ios_request and not (self.native_ios_enabled and NATIVE_IOS_EXECUTOR_WIRED):
+            with self._lock:
+                self._append_event_locked(
+                    "job.rejected",
+                    {"reason": "unsupported_remote_native_ios", "action_id": action_id},
+                )
+            return {
+                "error": (
+                    f"Remote native iOS execution is not supported on this node "
+                    f"(action_id={action_id!r}); no native iOS executor is wired."
+                ),
+                "error_code": "unsupported_remote_native_ios",
+                "reason": "unsupported_remote_native_ios",
+                "action_id": action_id,
+            }, False, 400
         if action_id not in ALLOWLISTED_ACTIONS:
             with self._lock:
                 self._append_event_locked("job.rejected", {"reason": "non_allowlisted_action", "action_id": action_id})

@@ -202,7 +202,9 @@ def _derive_device_origin(dev: dict) -> str:
         return "synthetic"
     if origin_prov == "manual_registration" or raw_origin == "unknown":
         return "unknown"
-    if origin_prov == "adb_discovery" or raw_origin == "physical" or (
+    if raw_origin in {"simulator", "virtual"} or dev.get("is_simulator") is True:
+        return "unknown"
+    if origin_prov in {"adb_discovery", "ios_discovery"} or raw_origin == "physical" or (
         transport in {"USB", "USB ADB", "Wireless ADB", "adb"}
         and bool(serial)
         and serial.casefold() not in getattr(wb, "GENERIC_SERIALS", {"", "unknown"})
@@ -1207,11 +1209,19 @@ def record_automated_action_with_provenance(
     device_serial: str = "",
     device_environment: str = "",
     provenance_dimensions: dict[str, Any] | None = None,
+    device_platform: str = "",
+    device_os_version: str = "",
+    device_os_version_source: str = "",
+    observed_app_version: str = "",
+    observed_app_version_source: str = "",
+    observed_at_utc: str = "",
+    android_release: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Record an automated Journal entry with explicit environment, serial, and provenance dimensions."""
     import journal_store
     dev = device if isinstance(device, dict) else {}
+    snap = kwargs.get("device_snapshot") if isinstance(kwargs.get("device_snapshot"), dict) else {}
     eff_serial = str(device_serial or dev.get("serial") or "").strip()
     eff_env = _infer_device_environment_safe(
         {**dev, **({"device_environment": device_environment} if device_environment else {})},
@@ -1221,7 +1231,7 @@ def record_automated_action_with_provenance(
         {
             "entry_kind": "automated_action",
             "device_id": str(kwargs.get("device_id") or dev.get("id") or ""),
-            "device_snapshot": kwargs.get("device_snapshot") or {},
+            "device_snapshot": snap,
             "synthetic_provenance": kwargs.get("synthetic_provenance"),
             "parameters": kwargs.get("parameters") or {},
         },
@@ -1232,10 +1242,42 @@ def record_automated_action_with_provenance(
     params = dict(kwargs.get("parameters") or {}) if isinstance(kwargs.get("parameters"), dict) else {}
     if eff_serial and "device_serial" not in params:
         params["device_serial"] = eff_serial
+    eff_platform = str(
+        device_platform or dev.get("platform") or snap.get("platform") or ""
+    ).strip().lower()
+    eff_os_ver = str(
+        device_os_version or params.get("device_os_version") or snap.get("device_os_version") or ""
+    ).strip()
+    eff_os_src = str(
+        device_os_version_source or params.get("device_os_version_source") or snap.get("device_os_version_source") or ""
+    ).strip()
+    eff_obs_app = str(
+        observed_app_version or params.get("observed_app_version") or snap.get("observed_app_version") or ""
+    ).strip()
+    eff_obs_app_src = str(
+        observed_app_version_source or params.get("observed_app_version_source") or snap.get("observed_app_version_source") or ""
+    ).strip()
+    eff_obs_at = str(
+        observed_at_utc or params.get("observed_at_utc") or snap.get("observed_at_utc") or ""
+    ).strip()
+    if eff_platform == "ios":
+        eff_android_release = ""
+        params["android_release"] = ""
+    else:
+        eff_android_release = str(
+            android_release or params.get("android_release") or snap.get("android_release") or ""
+        ).strip()
     kwargs["parameters"] = params
     return journal_store.record_automated_action(
         device_environment=eff_env,
         device_serial=eff_serial,
+        device_platform=eff_platform,
+        device_os_version=eff_os_ver,
+        device_os_version_source=eff_os_src,
+        observed_app_version=eff_obs_app,
+        observed_app_version_source=eff_obs_app_src,
+        observed_at_utc=eff_obs_at,
+        android_release=eff_android_release,
         provenance_dimensions=eff_dims,
         **kwargs,
     )

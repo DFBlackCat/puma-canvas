@@ -1,13 +1,15 @@
 """Graph validation with a narrow compatibility bridge to remaining engine services."""
 
 import os
-
 import random
+import shutil
+import sys
 from typing import Any
 
 import action_catalog
 import farm_domain
 import workbench as wb
+from puma_canvas import ios_readiness
 from .blueprint_compiler import expand_scenario_blueprints
 from .models import normalize_scenario
 from .manual_checkpoint import RUN_BLOCKED as MANUAL_RUN_BLOCKED, is_manual
@@ -121,7 +123,24 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             "layers": {
                 "semantic": {"valid": False, "status": "blocked", "errors": sem_errors, "warnings": []},
                 "configuration": {"valid": True, "status": "valid", "errors": [], "warnings": []},
-                "operational": {"valid": True, "ready": False, "appium_ready": None, "status": "not_checked", "errors": [], "warnings": [], "devices": []},
+                "operational": {
+                    "valid": True,
+                    "ready": False,
+                    "appium_ready": None,
+                    "status": "not_checked",
+                    "errors": [],
+                    "warnings": [],
+                    "devices": [],
+                    "ios_readiness": {
+                        "applicable": False,
+                        "host_os": sys.platform,
+                        "host_is_macos": ios_readiness.host_ios_executable(sys.platform),
+                        "ready_for_dispatch": None,
+                        "blocking_codes": [],
+                        "warnings": [],
+                        "nodes": {},
+                    },
+                },
             },
             "execution_plan": [],
             "node_issues": node_issues,
@@ -403,6 +422,10 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             })
             bucket["node_ids"].append(nid)
             bucket["require_app_version"] |= eff_policies["require_app_version"]
+        else:
+            # Track iOS devices as participants for presence, origin, pledge,
+            # cleanup, and Appium checks without running ADB package scans.
+            device_usage.setdefault(did, []).append(node)
 
         linked_target = node.get("target_device_id")
         if linked_target in devs and _single_recipient_field(act_def) and linked_target != did:
@@ -568,6 +591,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             for u in used_nodes:
                 _mark_node_op(u["id"], "offline", msg, fix_obj)
 
+    pending_ids: set[str] = set()
     if require_live_devices and participants:
         target_devs = {did: devs[did] for did in participants if did in devs}
         pending_ids = _pending_reconciliations_for_devices(target_devs)
@@ -665,14 +689,16 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         n for n in eval_scn["nodes"]
         if n.get("kind") == "action" and (defs.get(n.get("app_id") or "") or {}).get("platform") == "ios"
     ]
-    if ios_nodes:
-        msg_ios = action_catalog.IOS_HOST_MESSAGE
-        fix_ios = {"kind": "ios_host_guidance", "label": "View iOS requirements"}
-        (op_errors if require_live_devices else op_warnings).append({"node_id": "", "message": msg_ios, "fix": fix_ios})
-        for n in ios_nodes:
-            note = (defs.get(n.get("app_id") or "") or {}).get("device_note") or ""
-            detail = f"{msg_ios} {note}".strip()
-            _mark_node_op(n["id"], "ios_host", detail, fix_ios)
+    host_is_macos = ios_readiness.host_ios_executable(sys.platform)
+    ios_readiness_summary: dict[str, Any] = {
+        "applicable": bool(ios_nodes),
+        "host_os": sys.platform,
+        "host_is_macos": host_is_macos,
+        "ready_for_dispatch": False if ios_nodes else None,
+        "blocking_codes": [],
+        "warnings": [],
+        "nodes": {},
+    }
 
     physical_targets = [did for did in participants if _derive_device_origin(devs[did]) == "physical"]
     profile_configured = bool(os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"))
@@ -736,6 +762,8 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                     pledge_status[did] = "recorded"
                 except (LookupError, UnregisteredTestDeviceError):
                     pledge_status[did] = "not_current"
+    configured_appium_url = (os.environ.get("PUMA_APPIUM_URL") or "").strip()
+    effective_appium_url = configured_appium_url or wb.APPIUM
     appium_status = None
     paired_health = {}
     if not local_binding_review and not wb.PREVIEW_ONLY and physical_targets:
@@ -750,8 +778,109 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                 "reachable": all(item["reachable"] for item in paired_health.values()),
             }
         else:
-            appium_status = wb.appium_health()
+            appium_status = wb.appium_health(configured_appium_url) if configured_appium_url else wb.appium_health()
     appium_ok = appium_status["ready"] if appium_status is not None else None
+
+    if ios_nodes:
+        xcrun_bin = shutil.which("xcrun") if host_is_macos else None
+        xcodebuild_bin = shutil.which("xcodebuild") if host_is_macos else None
+        all_pending_ids = pending_ids or (
+            _pending_reconciliations_for_devices({did: devs[did] for did in participants if did in devs})
+            if participants else set()
+        )
+        ios_node_evals: list[dict[str, Any]] = []
+        emitted_ios_blockers: set[tuple[str, str]] = set()
+        emitted_ios_warnings: set[tuple[str, str]] = set()
+        for n in ios_nodes:
+            nid = n["id"]
+            did = str(n.get("device_id") or "")
+            dev = devs.get(did)
+            app_def = defs.get(n.get("app_id") or "")
+            node_appium = paired_health.get(did) if paired_health else appium_status
+            cleanup_entry = cleanup_by_device.get(did) or {} if did else {}
+            node_run_state = (
+                "quarantine"
+                if cleanup_entry.get("quarantine_pending")
+                and cleanup_entry.get("state") != "hardware_identity_missing"
+                else "idle"
+            )
+            ev = ios_readiness.evaluate_ios_readiness(
+                host_platform=sys.platform,
+                appium_url=effective_appium_url,
+                appium_status=node_appium,
+                device=dev,
+                app_def=app_def,
+                action_id=str(n.get("action_id") or ""),
+                require_consent=False,
+                consent_recorded=bool(did and pledge_status.get(did) == "recorded"),
+                run_state=node_run_state,
+                xcrun_path=xcrun_bin,
+                xcodebuild_path=xcodebuild_bin,
+                active_python_ok=True,
+                allow_simulator=False,
+                device_ambiguous=bool(did and did in all_pending_ids),
+            )
+            ios_readiness_summary["nodes"][nid] = ev
+            ios_node_evals.append(ev)
+            for code in ev["blocking_codes"]:
+                if code not in ios_readiness_summary["blocking_codes"]:
+                    ios_readiness_summary["blocking_codes"].append(code)
+            for warn in ev["warnings"]:
+                wkey = (warn["code"], did)
+                if wkey not in emitted_ios_warnings:
+                    emitted_ios_warnings.add(wkey)
+                    ios_readiness_summary["warnings"].append(warn)
+                    op_warnings.append({
+                        "node_id": "",
+                        "device_id": did,
+                        "code": warn["code"],
+                        "message": warn["message"],
+                        "fix": {"kind": "ios_host_guidance", "label": "View iOS requirements"},
+                    })
+
+        ios_readiness_summary["ready_for_dispatch"] = all(ev["ready_for_dispatch"] for ev in ios_node_evals)
+        if not host_is_macos:
+            msg_ios = action_catalog.IOS_HOST_MESSAGE
+            fix_ios = {"kind": "ios_host_guidance", "label": "View iOS requirements"}
+            (op_errors if require_live_devices else op_warnings).append({
+                "node_id": "",
+                "code": "ios_host",
+                "message": msg_ios,
+                "fix": fix_ios,
+            })
+            for n in ios_nodes:
+                note = (defs.get(n.get("app_id") or "") or {}).get("device_note") or ""
+                detail = f"{msg_ios} {note}".strip()
+                _mark_node_op(n["id"], "ios_host", detail, fix_ios)
+        else:
+            for n in ios_nodes:
+                nid = n["id"]
+                did = str(n.get("device_id") or "")
+                ev = ios_readiness_summary["nodes"][nid]
+                for blk in ev["blockers"]:
+                    code = blk["code"]
+                    msg = blk["message"]
+                    bkey = (code, did)
+                    if code in {"ios_appium_unreachable", "ios_appium_not_ready"}:
+                        fix_obj = {"kind": "recheck_appium", "label": "Retry Appium check"}
+                        _mark_node_op(nid, "appium_down", msg, fix_obj)
+                    elif code == "ios_device_offline":
+                        fix_obj = {"kind": "discover_devices", "device_id": did, "label": "Find connected phones"}
+                        _mark_node_op(nid, "offline", msg, fix_obj)
+                    else:
+                        fix_obj = {"kind": "ios_host_guidance", "label": "View iOS requirements"}
+                        _mark_node_op(nid, "ios_host", msg, fix_obj)
+                    if code in {"ios_appium_unreachable", "ios_appium_not_ready"} and appium_ok is False:
+                        continue
+                    if bkey not in emitted_ios_blockers:
+                        emitted_ios_blockers.add(bkey)
+                        (op_errors if require_live_devices else op_warnings).append({
+                            "node_id": "",
+                            "device_id": did,
+                            "code": code,
+                            "message": msg,
+                            "fix": fix_obj,
+                        })
     for phone in op_device_summaries:
         dev = devs[phone["device_id"]]
         origin = _derive_device_origin(dev)
@@ -780,7 +909,8 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         for n in eval_scn["nodes"]:
             if (n.get("kind") == "action"
                     and _derive_device_origin(devs.get(n.get("device_id")) or {}) == "physical"
-                    and (defs.get(n.get("app_id") or "") or {}).get("platform") != "ios"):
+                    and ((defs.get(n.get("app_id") or "") or {}).get("platform") != "ios"
+                         or host_is_macos)):
                 _mark_node_op(n["id"], "appium_down", msg_ap, fix_ap)
 
     # Re-project expanded node state, step-level issues, and per-node operational readiness onto canvas nodes & blueprints
@@ -796,7 +926,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     blueprint_step_states: dict[str, list[dict[str, Any]]] = {}
     _sem_rank = {"incompatible": 3, "prerequisite": 2, "unknown": 1, "valid": 0}
     _op_badges = {
-        "ios_host": "iOS environment unavailable",
+        "ios_host": "iOS prerequisite missing" if host_is_macos else "iOS environment unavailable",
         "offline": "Device offline",
         "missing_app": "Missing app",
         "version_drift": "Version drift",
@@ -972,7 +1102,6 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     normal_run = None
     quick_run_plan_digest = ""
     if not local_binding_review and not wb.PREVIEW_ONLY:
-        import shutil
         from puma_canvas.normal_readiness import describe
         quick_extra_blockers: list[str] = []
         if physical_targets:
@@ -980,7 +1109,11 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                 if (cleanup_by_device.get(did) or {}).get("state") == "hardware_identity_missing":
                     quick_extra_blockers.append("hardware_identity_missing")
             if ios_nodes:
-                quick_extra_blockers.append("ios_host")
+                if not host_is_macos:
+                    quick_extra_blockers.append("ios_host")
+                else:
+                    for _code in ios_readiness_summary["blocking_codes"]:
+                        quick_extra_blockers.append(_code)
             target_part_devs = {did: devs[did] for did in participants if did in devs}
             if _pending_reconciliations_for_devices(target_part_devs):
                 quick_extra_blockers.append("reconciliation_pending")
@@ -1005,7 +1138,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             online=all(d["online"] for d in op_device_summaries),
             exploratory_chrome=bool(supervised_bench and bench.get("exploratory_chrome") is True),
             extra_blockers=quick_extra_blockers,
-            appium_url=wb.APPIUM,
+            appium_url=effective_appium_url,
         )
         if (not profile_configured and physical_targets
                 and normal_run.get("quick_run_available_with_pledge")
@@ -1053,6 +1186,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                 "recorded_app_pins": recorded_app_pins,
                 "saved_app_versions": list(version_findings.values()),
                 "compatibility_readiness": compatibility_readiness,
+                "ios_readiness": ios_readiness_summary,
             },
         },
         "compatibility_readiness": compatibility_readiness,

@@ -523,37 +523,84 @@ def sync_app_profile_to_farm(db, device_id: str, epoch_id: str, package: str, da
                 )
 
 
-def record_discovery_for_device(db, device_id: str, serial: str, details: dict, ts: str, tracked: dict[str, str], *, hardware_serial: str = "", extra_serials: list[str] | None = None, selected_endpoint_observed: bool = False) -> None:
+def record_discovery_for_device(
+    db,
+    device_id: str,
+    serial: str,
+    details: dict,
+    ts: str,
+    tracked: dict[str, str],
+    *,
+    hardware_serial: str = "",
+    extra_serials: list[str] | None = None,
+    selected_endpoint_observed: bool = False,
+    origin_provenance: str = "adb_discovery",
+    coredevice_id: str = "",
+) -> None:
     """Record snapshot, aliases, observed config, and app version changes without overwriting manual history."""
+    source = origin_provenance if origin_provenance in {"adb_discovery", "ios_discovery"} else "adb_discovery"
+    is_ios = source == "ios_discovery" or str(details.get("platform") or "").strip().lower() == "ios"
+    if is_ios:
+        source = "ios_discovery"
+    new_os_ver = str((details.get("os_version") if is_ios else details.get("android")) or details.get("os_version") or details.get("android") or "")
+    new_os_build = str((details.get("os_build") if is_ios else details.get("android_build")) or details.get("os_build") or details.get("android_build") or "")
+    new_sec_patch = str(details.get("security_patch") or "")
+    platform_val = "ios" if is_ios else str(details.get("platform") or "android").strip().lower()
+    scan_label = "iOS discovery" if is_ios else "ADB scan"
+    os_label = "iOS" if is_ios else "Android"
+
     is_new = not db.execute("SELECT 1 FROM device_epochs WHERE device_id = ? LIMIT 1", (device_id,)).fetchone()
     epoch_id = migrations.ensure_device_epoch(
         db, device_id,
-        os_version=str(details.get("android") or ""),
-        os_build=str(details.get("android_build") or ""),
-        security_patch=str(details.get("security_patch") or ""),
+        os_version=new_os_ver,
+        os_build=new_os_build,
+        security_patch=new_sec_patch,
         created_by="discovery",
         started_at=ts,
     )
-    observed_serials = list(dict.fromkeys([*(extra_serials or []), *([serial] if serial else [])]))
-    for obs_ser in observed_serials:
-        if obs_ser:
+    if is_ios:
+        hw_clean = str(hardware_serial or serial or "").strip()
+        if hw_clean and hw_clean.casefold() not in wb.GENERIC_SERIALS:
             db.execute(
                 """INSERT INTO device_identifier_aliases
                    (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
-                   VALUES (?, ?, 'adb_serial', ?, 1, ?, ?, 'Observed via ADB discovery')
+                   VALUES (?, ?, 'hardware_serial', ?, 1, ?, ?, 'Observed UDID via iOS discovery')
                    ON CONFLICT(alias_type, alias_value) DO UPDATE SET last_seen = excluded.last_seen""",
-                (f"al-{uuid.uuid4().hex[:12]}", device_id, obs_ser, ts, ts),
+                (f"al-{uuid.uuid4().hex[:12]}", device_id, hw_clean, ts, ts),
             )
-    hw_clean = str(hardware_serial or "").strip()
-    if hw_clean and hw_clean.casefold() not in wb.GENERIC_SERIALS:
-        db.execute(
-            """INSERT INTO device_identifier_aliases
-               (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
-               VALUES (?, ?, 'hardware_serial', ?, 1, ?, ?, 'Observed ro.serialno via ADB discovery')
-               ON CONFLICT(alias_type, alias_value) DO UPDATE SET last_seen = excluded.last_seen""",
-            (f"al-{uuid.uuid4().hex[:12]}", device_id, hw_clean, ts, ts),
-        )
+        cd_clean = str(coredevice_id or details.get("coredevice_id") or "").strip()
+        if cd_clean:
+            db.execute(
+                """INSERT INTO device_identifier_aliases
+                   (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
+                   VALUES (?, ?, 'coredevice_id', ?, 1, ?, ?, 'Observed CoreDevice UUID via iOS discovery')
+                   ON CONFLICT(alias_type, alias_value) DO UPDATE SET last_seen = excluded.last_seen""",
+                (f"al-{uuid.uuid4().hex[:12]}", device_id, cd_clean, ts, ts),
+            )
+    else:
+        observed_serials = list(dict.fromkeys([*(extra_serials or []), *([serial] if serial else [])]))
+        for obs_ser in observed_serials:
+            if obs_ser:
+                db.execute(
+                    """INSERT INTO device_identifier_aliases
+                       (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
+                       VALUES (?, ?, 'adb_serial', ?, 1, ?, ?, 'Observed via ADB discovery')
+                       ON CONFLICT(alias_type, alias_value) DO UPDATE SET last_seen = excluded.last_seen""",
+                    (f"al-{uuid.uuid4().hex[:12]}", device_id, obs_ser, ts, ts),
+                )
+        hw_clean = str(hardware_serial or "").strip()
+        if hw_clean and hw_clean.casefold() not in wb.GENERIC_SERIALS:
+            db.execute(
+                """INSERT INTO device_identifier_aliases
+                   (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
+                   VALUES (?, ?, 'hardware_serial', ?, 1, ?, ?, 'Observed ro.serialno via ADB discovery')
+                   ON CONFLICT(alias_type, alias_value) DO UPDATE SET last_seen = excluded.last_seen""",
+                (f"al-{uuid.uuid4().hex[:12]}", device_id, hw_clean, ts, ts),
+            )
     summary = {"model": details.get("model", ""), "manufacturer": details.get("manufacturer", "")}
+    cd_summary = str(coredevice_id or details.get("coredevice_id") or "").strip()
+    if is_ios and cd_summary:
+        summary["coredevice_id"] = cd_summary
     if selected_endpoint_observed and serial and details.get("state") == "device":
         summary["selected_endpoint_sha256"] = hashlib.sha256(serial.encode("utf-8")).hexdigest()
     prev_snap = db.execute(
@@ -563,15 +610,13 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
            ORDER BY observed_at DESC, rowid DESC LIMIT 1""",
         (device_id, epoch_id),
     ).fetchone()
-    new_os_ver = str(details.get("android") or "")
-    new_os_build = str(details.get("android_build") or "")
-    new_sec_patch = str(details.get("security_patch") or "")
     db.execute(
         """INSERT INTO discovery_snapshots
            (id, device_id, epoch_id, observed_at, source, connection_state, transport,
             os_version, os_build, api_level, security_patch, locale, timezone, battery, summary_json)
-           VALUES (?, ?, ?, ?, 'adb_discovery', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (f"ds-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts,
+         source,
          str(details.get("state") or "unknown"), str(details.get("transport") or ""),
          new_os_ver, new_os_build,
          str(details.get("api") or ""), new_sec_patch,
@@ -584,7 +629,7 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
         prev_sec_patch = str(prev_snap["security_patch"] or "").strip()
         os_diffs = []
         if prev_os_ver and new_os_ver.strip() and prev_os_ver != new_os_ver.strip():
-            os_diffs.append(f"Android {prev_os_ver} → {new_os_ver.strip()}")
+            os_diffs.append(f"{os_label} {prev_os_ver} → {new_os_ver.strip()}")
         if prev_os_build and new_os_build.strip() and prev_os_build != new_os_build.strip():
             os_diffs.append(f"build {prev_os_build} → {new_os_build.strip()}")
         if prev_sec_patch and new_sec_patch.strip() and prev_sec_patch != new_sec_patch.strip():
@@ -597,8 +642,8 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
                 """INSERT INTO activity_events
                    (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
                     source, actor, activity_type, summary, details_json)
-                   VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', 'adb_discovery', 'os_updated', ?, ?)""",
-                (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, os_summary,
+                   VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', ?, 'os_updated', ?, ?)""",
+                (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, source, os_summary,
                  json.dumps({
                      "prev_os_version": prev_os_ver,
                      "os_version": new_os_ver.strip(),
@@ -615,7 +660,7 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
                    VALUES (?, ?, ?, '', 'os_version_change', 'pending', ?, ?, ?)""",
                 (f"rt-{uuid.uuid4().hex[:12]}", device_id, epoch_id,
                  f"OS updated: {prev_label} → {new_label}",
-                 f"Detected {', '.join(os_diffs)} during ADB scan at {ts}. Confirm when this update was installed to record it in Journal.",
+                 f"Detected {', '.join(os_diffs)} during {scan_label} at {ts}. Confirm when this update was installed to record it in Journal.",
                  ts),
             )
     _observed_origin = classify_device_origin(
@@ -627,12 +672,12 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
     _upsert_observed_config(db, device_id, epoch_id, {
         "model": details.get("model", ""),
         "manufacturer": details.get("manufacturer", ""),
-        "platform": "android",
+        "platform": platform_val,
         "form_factor": "virtual" if _observed_origin in {"virtual", "synthetic"} else "physical",
-        "os_version": details.get("android", ""),
-        "os_build": details.get("android_build", ""),
+        "os_version": new_os_ver,
+        "os_build": new_os_build,
         "api_level": details.get("api", ""),
-        "security_patch": details.get("security_patch", ""),
+        "security_patch": new_sec_patch,
         "locale": details.get("locale", ""),
         "timezone": details.get("timezone", ""),
         "transport": details.get("transport", ""),
@@ -696,8 +741,8 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
                 """INSERT INTO activity_events
                    (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
                     source, actor, activity_type, app_package, summary, details_json)
-                   VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', 'adb_discovery', 'app_updated', ?, ?, ?)""",
-                (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, pkg_name,
+                   VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', ?, 'app_updated', ?, ?, ?)""",
+                (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, source, pkg_name,
                  f"{app_display_name} changed from {prev_ver} to {ver}",
                  json.dumps({
                      "previous_version": prev_ver,
@@ -721,10 +766,10 @@ def record_discovery_for_device(db, device_id: str, serial: str, details: dict, 
             """INSERT INTO activity_events
                (id, device_id, epoch_id, occurred_at, occurred_tz_offset, recorded_at,
                 source, actor, activity_type, summary, details_json)
-               VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', 'adb_discovery', 'device_prepared', ?, ?)""",
-            (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts,
+               VALUES (?, ?, ?, ?, '+00:00', ?, 'discovery', ?, 'device_prepared', ?, ?)""",
+            (f"ev-{uuid.uuid4().hex[:12]}", device_id, epoch_id, ts, ts, source,
              f"Discovered and registered {details.get('model', 'device')} ({serial})",
-             json.dumps({"transport": details.get("transport", ""), "android": details.get("android", "")})),
+             json.dumps({"transport": details.get("transport", ""), "os_version": new_os_ver, "android": details.get("android", "")})),
         )
     db.execute(
         "INSERT OR IGNORE INTO entity_versions(entity_type, entity_id, version, updated_at) VALUES ('device', ?, 1, ?)",
@@ -1047,7 +1092,7 @@ def register_device(body: dict) -> dict:
         asset_tag = str(body.get("asset_tag") or "").strip() or _next_asset_tag(db)
         raw_origin_req = str(body.get("device_origin") or "").strip().lower()
         raw_prov_req = str(body.get("origin_provenance") or "").strip().lower()
-        if raw_origin_req == "physical" or raw_prov_req == "adb_discovery":
+        if raw_origin_req == "physical" or raw_prov_req in {"adb_discovery", "ios_discovery", "xcrun_discovery"}:
             raise PermissionError("Physical device origin can only be established by live hardware discovery.")
         is_synthetic = bool(body.get("is_synthetic"))
         if not is_synthetic and (
@@ -1086,8 +1131,9 @@ def register_device(body: dict) -> dict:
             "packages": [],
             "package_inventory_complete": False,
         }
+        last_seen_initial = ts if is_synthetic else ""
         db.execute("INSERT INTO devices VALUES (?, ?, ?, ?, ?)",
-                   (device_id, serial, alias, ts, json.dumps(details, ensure_ascii=False)))
+                   (device_id, serial, alias, last_seen_initial, json.dumps(details, ensure_ascii=False)))
         db.execute(
             "INSERT INTO device_assets VALUES (?, ?, ?, ?)",
             (device_id, str(body.get("category") or ("Virtual device" if form_factor == "virtual" else "Research phone")).strip()[:80],
@@ -1472,23 +1518,51 @@ def resolve_reconciliation(rec_id: str, body: dict) -> dict:
                 props=_origin_props,
                 is_synthetic=False,
             )
+            is_ios_rec = (
+                str(target_det.get("platform") or "").strip().lower() == "ios"
+                or str(props.get("platform") or "").strip().lower() == "ios"
+                or str(props.get("origin_provenance") or "").strip().lower() == "ios_discovery"
+            )
+            rec_prov = "ios_discovery" if is_ios_rec else "adb_discovery"
             target_det["is_synthetic"] = False
             target_det["device_origin"] = resolved_origin
             target_det["form_factor"] = "virtual" if resolved_origin == "virtual" else "physical"
-            target_det["origin_provenance"] = "adb_discovery"
+            target_det["origin_provenance"] = rec_prov
             target_det["transport"] = rec["candidate_transport"]
             target_det["state"] = "device"
             ep_id = migrations.ensure_device_epoch(db, target_id)
+            rec_alias_type = "hardware_serial" if is_ios_rec else "adb_serial"
             db.execute(
                 """INSERT INTO device_identifier_aliases
                    (id, device_id, alias_type, alias_value, confirmed, first_seen, last_seen, notes)
-                   VALUES (?, ?, 'adb_serial', ?, 1, ?, ?, ?)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?)
                    ON CONFLICT(alias_type, alias_value) DO UPDATE SET device_id = excluded.device_id, confirmed = 1, last_seen = excluded.last_seen""",
-                (f"al-{uuid.uuid4().hex[:12]}", target_id, rec["candidate_serial"], ts, ts, note or "Operator reconciled"),
+                (f"al-{uuid.uuid4().hex[:12]}", target_id, rec_alias_type, rec["candidate_serial"], ts, ts, note or "Operator reconciled"),
             )
             db.execute(
                 "UPDATE devices SET serial = ?, last_seen = ?, details = ? WHERE id = ?",
                 (rec["candidate_serial"], ts, json.dumps(target_det, ensure_ascii=False), target_id),
+            )
+            db.execute(
+                """INSERT INTO discovery_snapshots
+                   (id, device_id, epoch_id, observed_at, source, connection_state, transport,
+                    os_version, os_build, api_level, security_patch, locale, timezone, battery, summary_json)
+                   VALUES (?, ?, ?, ?, ?, 'device', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (f"ds-{uuid.uuid4().hex[:12]}", target_id, ep_id, ts, rec_prov,
+                 str(rec["candidate_transport"] or ""),
+                 str(target_det.get("os_version") or target_det.get("android") or ""),
+                 str(target_det.get("os_build") or ""),
+                 str(target_det.get("api") or ""),
+                 str(target_det.get("security_patch") or ""),
+                 str(target_det.get("locale") or ""),
+                 str(target_det.get("timezone") or ""),
+                 target_det.get("battery"),
+                 json.dumps({
+                     "model": target_det.get("model", ""),
+                     "manufacturer": target_det.get("manufacturer", ""),
+                     **({"coredevice_id": str(props.get("coredevice_id") or "")} if is_ios_rec and props.get("coredevice_id") else {}),
+                     "selected_endpoint_sha256": hashlib.sha256(rec["candidate_serial"].encode("utf-8")).hexdigest(),
+                 })),
             )
             db.execute(
                 """INSERT INTO activity_events
@@ -1525,15 +1599,26 @@ def resolve_reconciliation(rec_id: str, body: dict) -> dict:
                 props=_origin_props,
                 is_synthetic=False,
             )
+            is_ios_new = (
+                str(props.get("platform") or "").strip().lower() == "ios"
+                or str(props.get("origin_provenance") or "").strip().lower() == "ios_discovery"
+            )
+            new_prov = "ios_discovery" if is_ios_new else "adb_discovery"
             props["state"] = "device"
             props["transport"] = rec["candidate_transport"]
             props["is_synthetic"] = False
             props["device_origin"] = resolved_origin
             props["form_factor"] = "virtual" if resolved_origin == "virtual" else "physical"
-            props["origin_provenance"] = "adb_discovery"
+            props["origin_provenance"] = new_prov
             db.execute("INSERT INTO devices VALUES (?, ?, ?, ?, ?)",
                        (target_id, rec["candidate_serial"], alias, ts, json.dumps(props)))
-            record_discovery_for_device(db, target_id, rec["candidate_serial"], props, ts, {})
+            record_discovery_for_device(
+                db, target_id, rec["candidate_serial"], props, ts, {},
+                hardware_serial=rec["candidate_serial"] if is_ios_new else "",
+                origin_provenance=new_prov,
+                coredevice_id=str(props.get("coredevice_id") or "") if is_ios_new else "",
+                selected_endpoint_observed=True,
+            )
         db.execute(
             "UPDATE device_reconciliations SET status = ?, resolved_at = ?, resolution_note = ? WHERE id = ?",
             ("resolved" if action_type != "dismiss" else "dismissed", ts, note, rec_id),
