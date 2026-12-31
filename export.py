@@ -3956,6 +3956,19 @@ def _collect_journal_export_context(
 
     phone_profiles = _collect_journal_phone_profiles(selected_devices, raw_entries, phones_out)
 
+    obs_devices = list(dict.fromkeys([
+        *selected_devices,
+        *(str(e.get("device_id") or "").strip() for e in raw_entries if str(e.get("device_id") or "").strip()),
+    ]))
+    obs_sruns = list(dict.fromkeys([*explicit_sruns, *entry_sruns]))
+    environmental_observations = _load_observer_export_data(
+        scope_key=scope_key,
+        device_ids=obs_devices,
+        scenario_run_ids=obs_sruns,
+        from_utc=from_utc,
+        to_utc=to_utc,
+    )
+
     return {
         "scope": scope_key,
         "scope_label": scope_label,
@@ -3980,6 +3993,7 @@ def _collect_journal_export_context(
         "phone_profiles": phone_profiles,
         **({"environment_lifecycle_events": lifecycle_events} if lifecycle_events else {}),
         **({"expected_outcomes_summary": expected_outcomes_summary} if expected_outcomes_summary else {}),
+        **({"environmental_observations": environmental_observations} if environmental_observations else {}),
     }
 
 
@@ -4099,6 +4113,7 @@ def _journal_manifest_dict_from_ctx(
     )
     eo_summary = ctx.get("expected_outcomes_summary")
     lifecycle_events = ctx.get("environment_lifecycle_events")
+    env_obs = ctx.get("environmental_observations")
     return {
         "schema_version": "puma-canvas-journal-manifest-v1",
         "export_version": ctx.get("export_version") or str(wb.CANVAS_BUILD),
@@ -4137,6 +4152,7 @@ def _journal_manifest_dict_from_ctx(
         "phone_profiles": _scrub_json_value(ctx.get("phone_profiles") or []),
         **({"expected_outcomes_summary": _scrub_json_value(eo_summary)} if eo_summary else {}),
         **({"environment_lifecycle_events": _scrub_json_value(lifecycle_events)} if lifecycle_events else {}),
+        **({"environmental_observations": _scrub_json_value(env_obs)} if env_obs else {}),
         "entries": [_scrub_journal_entry(e) for e in ctx["entries"]],
         "amendments": [_scrub_journal_entry(a) for a in ctx["amendment_rows"]],
         **({"packaged_evidence": packaged_evidence} if packaged_evidence is not None else {}),
@@ -4950,6 +4966,144 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             ws_al.merge_range(4, 0, 4, len(al_cols) - 1, "No audit events or environment transitions found for participating phones.", fmt_text[0])
         configure_print(ws_al)
 
+        env_obs = ctx.get("environmental_observations")
+        if isinstance(env_obs, dict):
+            obs_rows_data = list(env_obs.get("observations") or [])
+            if obs_rows_data:
+                ws_eo = book.add_worksheet("Environmental Observations")
+                ws_eo.set_tab_color("#B45309")
+                eo_cols = [
+                    "Seq", "Observation ID", "Revision", "Retracted", "Category",
+                    "Event Source", "Recorder Type", "Recorder", "Review State",
+                    "Device ID", "Device Epoch ID", "Scenario Run ID",
+                    "Observed UTC", "Observed Offset", "Occurred Start UTC",
+                    "Occurred End UTC", "Occurred Offset", "Time Basis",
+                    "Recorded UTC", "Description", "Details JSON", "Ledger Hash",
+                ]
+                eo_widths = [
+                    8.0, 22.0, 10.0, 10.0, 22.0, 22.0, 14.0, 16.0, 22.0,
+                    20.0, 20.0, 20.0, 26.0, 12.0, 26.0, 26.0, 12.0, 20.0,
+                    26.0, 48.0, 44.0, 44.0,
+                ]
+                for c_idx, w in enumerate(eo_widths):
+                    ws_eo.set_column(c_idx, c_idx, w)
+                apply_banner(
+                    ws_eo,
+                    len(eo_cols),
+                    "PUMA Canvas · Environmental Observations (Unsolicited)",
+                    f"{len(obs_rows_data)} unsolicited environmental observation(s) · Excluded from journal entry counts · {tz_caption}",
+                )
+                ws_eo.set_row(3, 28)
+                ws_eo.freeze_panes(4, 0)
+                for c_idx, hdr in enumerate(eo_cols):
+                    ws_eo.write_string(3, c_idx, hdr, fmt_hdr)
+                for r_off, ob in enumerate(obs_rows_data):
+                    r_no = 4 + r_off
+                    z = r_off % 2
+                    rv = [
+                        int(ob.get("seq") or 0),
+                        ob.get("id") or "",
+                        int(ob.get("revision_n") or 1),
+                        "Yes" if ob.get("retracted") else "No",
+                        ob.get("category") or "",
+                        ob.get("event_source") or "",
+                        ob.get("recorder_type") or "",
+                        ob.get("recorder_name") or "",
+                        ob.get("review_state") or "",
+                        ob.get("device_id") or "",
+                        ob.get("device_epoch_id") or "",
+                        ob.get("scenario_run_id") or "",
+                        ob.get("observed_at_utc") or "",
+                        ob.get("observed_tz_offset") or "",
+                        ob.get("occurred_start_utc") or "",
+                        ob.get("occurred_end_utc") or "",
+                        ob.get("occurred_tz_offset") or "",
+                        ob.get("time_basis") or "",
+                        ob.get("recorded_at_utc") or "",
+                        ob.get("description") or "",
+                        json.dumps(_scrub_json_value(ob.get("details") or {}), ensure_ascii=False, sort_keys=True, default=str),
+                        ob.get("ledger_hash") or "",
+                    ]
+                    ws_eo.set_row(r_no, est_row_height([str(v) for v in rv], eo_widths))
+                    for c_idx, val in enumerate(rv):
+                        if c_idx in (0, 2):
+                            ws_eo.write_number(r_no, c_idx, int(val), fmt_int[z])
+                        elif c_idx in (12, 14, 15, 18):
+                            write_date_cell(ws_eo, r_no, c_idx, val, z)
+                        elif c_idx == 20:
+                            ws_eo.write_string(r_no, c_idx, safe_text(val, trunc_actual), fmt_text[z])
+                        else:
+                            ws_eo.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+                ws_eo.autofilter(3, 0, 3 + len(obs_rows_data), len(eo_cols) - 1)
+                configure_print(ws_eo)
+
+            chk_rows_data = list(env_obs.get("checkpoints") or [])
+            if chk_rows_data:
+                ws_vc = book.add_worksheet("Version Checkpoints")
+                ws_vc.set_tab_color("#0D9488")
+                vc_cols = [
+                    "Seq", "Checkpoint ID", "Group ID", "Kind", "Device ID",
+                    "Epoch ID", "Platform", "Target Kind", "Target Identifier",
+                    "Field", "Value", "Status", "Collection Method", "OS Derived",
+                    "Observed UTC", "Observed Offset", "Recorded UTC",
+                    "Scenario Run ID", "Detail Code", "Error Summary",
+                    "Serial SHA-256", "Ledger Hash",
+                ]
+                vc_widths = [
+                    8.0, 22.0, 22.0, 18.0, 20.0, 20.0, 12.0, 12.0, 30.0,
+                    18.0, 24.0, 18.0, 22.0, 12.0, 26.0, 12.0, 26.0,
+                    20.0, 18.0, 40.0, 44.0, 44.0,
+                ]
+                for c_idx, w in enumerate(vc_widths):
+                    ws_vc.set_column(c_idx, c_idx, w)
+                apply_banner(
+                    ws_vc,
+                    len(vc_cols),
+                    "PUMA Canvas · Version Checkpoints",
+                    f"{len(chk_rows_data)} device/app version checkpoint row(s) · Raw serials excluded (SHA-256 only) · {tz_caption}",
+                )
+                ws_vc.set_row(3, 28)
+                ws_vc.freeze_panes(4, 0)
+                for c_idx, hdr in enumerate(vc_cols):
+                    ws_vc.write_string(3, c_idx, hdr, fmt_hdr)
+                for r_off, ck in enumerate(chk_rows_data):
+                    r_no = 4 + r_off
+                    z = r_off % 2
+                    rv = [
+                        int(ck.get("seq") or 0),
+                        ck.get("id") or "",
+                        ck.get("checkpoint_group_id") or "",
+                        ck.get("checkpoint_kind") or "",
+                        ck.get("device_id") or "",
+                        ck.get("device_epoch_id") or "",
+                        ck.get("platform") or "",
+                        ck.get("target_kind") or "",
+                        ck.get("target_identifier") or "",
+                        ck.get("field") or "",
+                        ck.get("value") or "",
+                        ck.get("status") or "",
+                        ck.get("collection_method") or "",
+                        "Yes" if ck.get("is_os_derived") else "No",
+                        ck.get("observed_at_utc") or "",
+                        ck.get("observed_tz_offset") or "",
+                        ck.get("recorded_at_utc") or "",
+                        ck.get("scenario_run_id") or "",
+                        ck.get("detail_code") or "",
+                        ck.get("error_summary") or "",
+                        ck.get("hardware_serial_sha256") or "",
+                        ck.get("ledger_hash") or "",
+                    ]
+                    ws_vc.set_row(r_no, est_row_height([str(v) for v in rv], vc_widths))
+                    for c_idx, val in enumerate(rv):
+                        if c_idx == 0:
+                            ws_vc.write_number(r_no, c_idx, int(val), fmt_int[z])
+                        elif c_idx in (14, 16):
+                            write_date_cell(ws_vc, r_no, c_idx, val, z)
+                        else:
+                            ws_vc.write_string(r_no, c_idx, safe_text(_scrub_text(val), trunc_actual), fmt_text[z])
+                ws_vc.autofilter(3, 0, 3 + len(chk_rows_data), len(vc_cols) - 1)
+                configure_print(ws_vc)
+
         book.close()
         return tmp_path.read_bytes()
     finally:
@@ -5152,6 +5306,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
       <tbody>{ev_rows_html}</tbody>
     </table>
   </section>
+{_render_observer_html_section(ctx.get("environmental_observations"), tz_name=tz_name, heading="Environmental Observations (Unsolicited)")}
 </main>
 </body>
 </html>
@@ -6076,6 +6231,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <p class="meta-sub" style="margin-bottom:8px;">Device Manager identity metadata, installed apps, scrubbed account aliases, immutable SHA-256 state snapshots, and audit/transition history for selected and participating phones. Credentials and secrets are excluded.</p>
     {phone_profiles_html}
   </section>
+{_render_observer_html_section(ctx.get("environmental_observations"), tz_name=tz_name, heading="10. Environmental Observations (Unsolicited)", section_class="page-break")}
 </main>
 <footer>PUMA Canvas Ground Truth Dataset Dossier &middot; Self-contained offline document (no external network resources)</footer>
 </body>
@@ -6499,6 +6655,74 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             am_node["puma:note"] = note
         amendment_nodes.append(am_node)
 
+    observer_nodes: list[dict] = []
+    env_obs_ld = ctx.get("environmental_observations")
+    if isinstance(env_obs_ld, dict):
+        for ob in env_obs_ld.get("observations") or []:
+            oid = str(ob.get("id") or f"seq-{int(ob.get('seq') or 0)}").strip()
+            obs_node: dict = {
+                "@id": f"urn:puma:observer:obs:{_safe_urn_token(oid, fallback='obs')}",
+                "@type": ["prov:Entity", "puma:EnvironmentalObservation"],
+                "uco-core:name": _scrub_text(str(ob.get("description") or ob.get("category") or oid)),
+                "puma:dataset": {"@id": dataset_uri},
+                "puma:observationId": _scrub_text(oid),
+                "puma:rootObservationId": _scrub_text(str(ob.get("root_observation_id") or oid)),
+                "puma:revision": int(ob.get("revision_n") or 1),
+                "puma:truthDomain": "observed",
+                "puma:isUnsolicited": True,
+                "puma:category": _scrub_text(str(ob.get("category") or "other")),
+                "puma:eventSource": _scrub_text(str(ob.get("event_source") or "unknown")),
+                "puma:recorderType": _scrub_text(str(ob.get("recorder_type") or "practitioner")),
+                "puma:reviewState": _scrub_text(str(ob.get("review_state") or "unreviewed")),
+                "puma:deviceId": _scrub_text(str(ob.get("device_id") or "")),
+                "puma:deviceEpochId": _scrub_text(str(ob.get("device_epoch_id") or "")),
+                "puma:scenarioRunId": _scrub_text(str(ob.get("scenario_run_id") or "")),
+                "puma:retracted": bool(ob.get("retracted")),
+                "puma:epistemicStages": {
+                    "intended": False,
+                    "dispatched": False,
+                    "observed": True,
+                    "unsolicited": True,
+                },
+                "puma:ledgerHash": _scrub_text(str(ob.get("ledger_hash") or "")),
+            }
+            if ob.get("observed_at_utc"):
+                obs_node["puma:observedAtUtc"] = _scrub_text(str(ob["observed_at_utc"]))
+            if ob.get("observed_tz_offset"):
+                obs_node["puma:observedTzOffset"] = _scrub_text(str(ob["observed_tz_offset"]))
+            if ob.get("occurred_start_utc"):
+                obs_node["puma:occurredStartUtc"] = _scrub_text(str(ob["occurred_start_utc"]))
+            if ob.get("occurred_end_utc"):
+                obs_node["puma:occurredEndUtc"] = _scrub_text(str(ob["occurred_end_utc"]))
+            if ob.get("occurred_tz_offset"):
+                obs_node["puma:occurredTzOffset"] = _scrub_text(str(ob["occurred_tz_offset"]))
+            if ob.get("time_basis"):
+                obs_node["puma:timeBasis"] = _scrub_text(str(ob["time_basis"]))
+            observer_nodes.append(obs_node)
+
+        for rv in env_obs_ld.get("reviews") or []:
+            rid = str(rv.get("id") or f"seq-{int(rv.get('seq') or 0)}").strip()
+            tgt_kind = str(rv.get("target_kind") or "")
+            tgt_id = str(rv.get("target_id") or "")
+            rev_node: dict = {
+                "@id": f"urn:puma:observer:rev:{_safe_urn_token(rid, fallback='rev')}",
+                "@type": ["prov:Activity", "puma:ObserverReview"],
+                "uco-core:name": _scrub_text(f"Observer review: {rv.get('disposition') or rid}"),
+                "puma:dataset": {"@id": dataset_uri},
+                "puma:reviewId": _scrub_text(rid),
+                "puma:targetKind": _scrub_text(tgt_kind),
+                "puma:targetId": _scrub_text(tgt_id),
+                "puma:disposition": _scrub_text(str(rv.get("disposition") or "")),
+                "puma:reviewer": _scrub_text(str(rv.get("reviewer") or "practitioner")),
+                "puma:rationale": _scrub_text(str(rv.get("rationale") or "")),
+                "puma:ledgerHash": _scrub_text(str(rv.get("ledger_hash") or "")),
+            }
+            if tgt_kind == "observation" and tgt_id:
+                rev_node["prov:used"] = {"@id": f"urn:puma:observer:obs:{_safe_urn_token(tgt_id, fallback='obs')}"}
+            if rv.get("reviewed_at_utc"):
+                rev_node["puma:reviewedAtUtc"] = _scrub_text(str(rv["reviewed_at_utc"]))
+            observer_nodes.append(rev_node)
+
     agent_nodes = [agent_map[uri] for uri in sorted(agent_map)]
     payload = {
         "@context": {
@@ -6517,7 +6741,15 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             "Formal SHACL schema validation and automatic UK FSR Code v2 or ISO/IEC 17025 compliance are not claimed."
         ),
         "puma:validationRecordNote": _VALIDATION_RECORD_NOTE,
-        "@graph": [dataset_node, *agent_nodes, *device_nodes, *action_nodes, *amendment_nodes, *file_nodes],
+        "@graph": [
+            dataset_node,
+            *agent_nodes,
+            *device_nodes,
+            *action_nodes,
+            *amendment_nodes,
+            *file_nodes,
+            *observer_nodes,
+        ],
     }
     return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
 
@@ -6810,3 +7042,362 @@ def export_journal_bundle(
             tmp_zip_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _observer_row_in_range(row: dict, from_utc: str, to_utc: str, ts_keys: tuple[str, ...]) -> bool:
+    if not (from_utc or to_utc):
+        return True
+    ts_val = ""
+    for k in ts_keys:
+        cand = str(row.get(k) or "").strip()
+        if cand:
+            ts_val = cand
+            break
+    if not ts_val:
+        return True
+    if from_utc and ts_val < from_utc:
+        return False
+    if to_utc and ts_val > to_utc:
+        return False
+    return True
+
+
+def _load_observer_export_data(
+    *,
+    scope_key: str = "all_phones",
+    device_ids: list[str] | None = None,
+    scenario_run_ids: list[str] | None = None,
+    epoch_id: str = "",
+    from_utc: str = "",
+    to_utc: str = "",
+) -> dict | None:
+    """Load scoped observer observations/checkpoints/reviews without breaking empty or legacy DBs."""
+    try:
+        from puma_canvas import observer_store
+
+        dev_set = {str(d).strip() for d in (device_ids or []) if str(d).strip()}
+        srun_set = {str(s).strip() for s in (scenario_run_ids or []) if str(s).strip()}
+        ep = str(epoch_id or "").strip() or None
+
+        all_obs = observer_store.list_observations(
+            epoch_id=ep, include_history=True, include_retracted=True
+        )
+        all_chk = observer_store.list_checkpoints(epoch_id=ep, limit=0)
+        all_rev = observer_store.list_reviews(epoch_id=ep)
+    except Exception:
+        return None
+
+    def _matches_scope(row: dict) -> bool:
+        if scope_key in ("all_phones", "all"):
+            return True
+        r_dev = str(row.get("device_id") or "").strip()
+        r_srun = str(row.get("scenario_run_id") or "").strip()
+        if scope_key == "phone":
+            return bool(dev_set and r_dev in dev_set)
+        if not dev_set and not srun_set:
+            return False
+        if srun_set and r_srun in srun_set:
+            return True
+        # Include runless between-run observations for participating devices.
+        if dev_set and r_dev in dev_set and r_srun == "":
+            return True
+        return False
+
+    obs_out = [
+        r for r in all_obs
+        if _matches_scope(r)
+        and _observer_row_in_range(r, from_utc, to_utc, ("occurred_start_utc", "observed_at_utc", "recorded_at_utc"))
+    ]
+    chk_out = [
+        r for r in all_chk
+        if _matches_scope(r)
+        and _observer_row_in_range(r, from_utc, to_utc, ("observed_at_utc", "recorded_at_utc"))
+    ]
+    rev_out = [
+        r for r in all_rev
+        if _matches_scope(r)
+        and _observer_row_in_range(r, from_utc, to_utc, ("reviewed_at_utc",))
+    ]
+    if not obs_out and not chk_out and not rev_out:
+        return None
+    return {
+        "schema_version": "canvas.observer/1",
+        "observation_count": len(obs_out),
+        "checkpoint_count": len(chk_out),
+        "review_count": len(rev_out),
+        "note": (
+            "Unsolicited environmental observations, version checkpoints, and observer reviews "
+            "are recorded separately and excluded from journal entry counts and summaries."
+        ),
+        "observations": obs_out,
+        "checkpoints": chk_out,
+        "reviews": rev_out,
+    }
+
+
+def _render_observer_html_section(
+    env_obs: dict | None,
+    *,
+    tz_name: str,
+    heading: str = "Environmental Observations (Unsolicited)",
+    section_class: str = "",
+) -> str:
+    if not isinstance(env_obs, dict):
+        return ""
+    obs_list = list(env_obs.get("observations") or [])
+    chk_list = list(env_obs.get("checkpoints") or [])
+    rev_list = list(env_obs.get("reviews") or [])
+    if not obs_list and not chk_list and not rev_list:
+        return ""
+    esc = lambda v: html.escape(str(v), quote=True)
+
+    def fmt_ts(val: object) -> str:
+        return esc(_format_csv_timestamp(val, tz_name) or "—")
+
+    cls_attr = f' class="{esc(section_class)}"' if section_class else ""
+    parts = [
+        f'  <section id="environmental-observations"{cls_attr}>',
+        f"    <h2>{esc(heading)}</h2>",
+        '    <p class="meta-sub">Unsolicited environmental observations and version checkpoints are kept strictly separate from automated and manual journal entry counts.</p>',
+    ]
+    if obs_list:
+        rows_html = "".join(
+            "<tr>"
+            f"<td>{int(o.get('seq') or 0)}</td>"
+            f"<td><code>{esc(str(o.get('id') or ''))}</code></td>"
+            f"<td>r{int(o.get('revision_n') or 1)}{' (RETRACTED)' if o.get('retracted') else ''}</td>"
+            f"<td>{esc(str(o.get('category') or ''))}</td>"
+            f"<td>{esc(str(o.get('event_source') or ''))}</td>"
+            f"<td>{esc(str(o.get('device_id') or ''))}</td>"
+            f"<td>{esc(str(o.get('scenario_run_id') or 'between-run'))}</td>"
+            f"<td>{fmt_ts(o.get('observed_at_utc') or o.get('occurred_start_utc'))}"
+            f"{(' (' + esc(str(o.get('observed_tz_offset') or o.get('occurred_tz_offset'))) + ')') if (o.get('observed_tz_offset') or o.get('occurred_tz_offset')) else ''}</td>"
+            f"<td>{esc(_scrub_text(str(o.get('description') or '')))}</td>"
+            "</tr>"
+            for o in obs_list
+        )
+        parts.append(
+            f"    <h3>Unsolicited Observations ({len(obs_list)})</h3>"
+            "    <table><thead><tr><th>Seq</th><th>ID</th><th>Rev</th><th>Category</th>"
+            "<th>Source</th><th>Device</th><th>Run Context</th><th>Observed</th><th>Description</th></tr></thead>"
+            f"<tbody>{rows_html}</tbody></table>"
+        )
+    if chk_list:
+        chk_html = "".join(
+            "<tr>"
+            f"<td><code>{esc(str(c.get('id') or ''))}</code></td>"
+            f"<td>{esc(str(c.get('checkpoint_kind') or ''))}</td>"
+            f"<td>{esc(str(c.get('device_id') or ''))}</td>"
+            f"<td>{esc(str(c.get('target_kind') or ''))}: {esc(str(c.get('target_identifier') or 'os'))}</td>"
+            f"<td>{esc(str(c.get('field') or ''))}</td>"
+            f"<td>{esc(_scrub_text(str(c.get('value') or '—')))}</td>"
+            f"<td>{esc(str(c.get('status') or ''))}</td>"
+            f"<td>{fmt_ts(c.get('observed_at_utc'))}</td>"
+            "</tr>"
+            for c in chk_list
+        )
+        parts.append(
+            f"    <h3>Version Checkpoints ({len(chk_list)})</h3>"
+            "    <table><thead><tr><th>ID</th><th>Kind</th><th>Device</th><th>Target</th>"
+            "<th>Field</th><th>Value</th><th>Status</th><th>Observed</th></tr></thead>"
+            f"<tbody>{chk_html}</tbody></table>"
+        )
+    if rev_list:
+        rev_html = "".join(
+            "<tr>"
+            f"<td><code>{esc(str(r.get('id') or ''))}</code></td>"
+            f"<td>{esc(str(r.get('target_kind') or ''))}: <code>{esc(str(r.get('target_id') or ''))}</code></td>"
+            f"<td>{esc(str(r.get('disposition') or ''))}</td>"
+            f"<td>{esc(str(r.get('reviewer') or 'practitioner'))}</td>"
+            f"<td>{fmt_ts(r.get('reviewed_at_utc'))}</td>"
+            f"<td>{esc(_scrub_text(str(r.get('rationale') or '')))}</td>"
+            "</tr>"
+            for r in rev_list
+        )
+        parts.append(
+            f"    <h3>Observer Reviews ({len(rev_list)})</h3>"
+            "    <table><thead><tr><th>ID</th><th>Target</th><th>Disposition</th>"
+            "<th>Reviewer</th><th>Reviewed</th><th>Rationale</th></tr></thead>"
+            f"<tbody>{rev_html}</tbody></table>"
+        )
+    parts.append("  </section>")
+    return "\n".join(parts)
+
+
+def _observer_fallback_analysis(checkpoints: list[dict]) -> dict:
+    status_counts: dict[str, int] = {}
+    grouped: dict[tuple[str, str, str, str, str], list[dict]] = {}
+    for ck in checkpoints:
+        st = str(ck.get("status") or "unavailable")
+        status_counts[st] = status_counts.get(st, 0) + 1
+        key = (
+            str(ck.get("device_id") or ""),
+            str(ck.get("device_epoch_id") or ""),
+            str(ck.get("target_kind") or "os"),
+            str(ck.get("target_identifier") or ""),
+            str(ck.get("field") or ""),
+        )
+        grouped.setdefault(key, []).append(ck)
+
+    transitions: list[dict] = []
+    groups_summary: list[dict] = []
+    for (dev_id, ep_id, t_kind, t_id, fld), rows in sorted(grouped.items()):
+        ordered = sorted(rows, key=lambda r: (str(r.get("observed_at_utc") or ""), int(r.get("seq") or 0)))
+        observed = [r for r in ordered if r.get("status") == "observed" and str(r.get("value") or "") != ""]
+        prev = None
+        for cur in observed:
+            if prev is not None and str(cur.get("value")) != str(prev.get("value")):
+                transitions.append({
+                    "device_id": dev_id,
+                    "device_epoch_id": ep_id,
+                    "target_kind": t_kind,
+                    "target_identifier": t_id,
+                    "field": fld,
+                    "previous_value": _scrub_text(str(prev.get("value") or "")),
+                    "current_value": _scrub_text(str(cur.get("value") or "")),
+                    "previous_checkpoint_id": str(prev.get("id") or ""),
+                    "current_checkpoint_id": str(cur.get("id") or ""),
+                    "previous_observed_at_utc": str(prev.get("observed_at_utc") or ""),
+                    "current_observed_at_utc": str(cur.get("observed_at_utc") or ""),
+                })
+            prev = cur
+        groups_summary.append({
+            "device_id": dev_id,
+            "device_epoch_id": ep_id,
+            "target_kind": t_kind,
+            "target_identifier": t_id,
+            "field": fld,
+            "checkpoint_count": len(ordered),
+            "observed_count": len(observed),
+        })
+    return {
+        "schema_version": "canvas.observer/1",
+        "analyser": "builtin_fallback",
+        "checkpoint_count": len(checkpoints),
+        "status_counts": status_counts,
+        "transition_count": len(transitions),
+        "transitions": transitions,
+        "groups": groups_summary,
+    }
+
+
+def export_observer_companion_package(
+    *,
+    device_id: str = "",
+    device_ids: list[str] | None = None,
+    scenario_run_id: str = "",
+    scenario_run_ids: list[str] | None = None,
+    epoch_id: str = "",
+    tz_name: str = "Europe/London",
+    stem: str = "observer",
+) -> tuple[str, str, bytes]:
+    """Build a deterministic SHA-256 companion ZIP of observer records and checkpoint analysis."""
+    from puma_canvas import observer_store
+
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="Europe/London")
+    clean_devs = list(dict.fromkeys([*([str(device_id).strip()] if str(device_id or "").strip() else []), *_clean_id_list(device_ids, "device_ids")]))
+    clean_sruns = list(dict.fromkeys([*([str(scenario_run_id).strip()] if str(scenario_run_id or "").strip() else []), *_clean_id_list(scenario_run_ids, "scenario_run_ids")]))
+    ep = str(epoch_id or "").strip() or None
+
+    all_obs = observer_store.list_observations(epoch_id=ep, include_history=True, include_retracted=True)
+    all_chk = observer_store.list_checkpoints(epoch_id=ep, limit=0)
+    all_rev = observer_store.list_reviews(epoch_id=ep)
+
+    def _keep(row: dict) -> bool:
+        r_dev = str(row.get("device_id") or "").strip()
+        r_srun = str(row.get("scenario_run_id") or "").strip()
+        if clean_devs and r_dev not in clean_devs:
+            return False
+        if clean_sruns and r_srun not in clean_sruns and r_srun != "":
+            return False
+        return True
+
+    obs_rows = [_scrub_json_value(r) for r in all_obs if _keep(r)]
+    chk_rows = [_scrub_json_value(r) for r in all_chk if _keep(r)]
+    rev_rows = [_scrub_json_value(r) for r in all_rev if _keep(r)]
+
+    analysis: dict
+    try:
+        from puma_canvas import observer_collector
+
+        analyse_fn = getattr(observer_collector, "analyse_device_checkpoints", None)
+        if callable(analyse_fn):
+            target_devs = clean_devs or sorted({
+                str(r.get("device_id") or "").strip()
+                for r in chk_rows
+                if str(r.get("device_id") or "").strip()
+            })
+            with wb.transaction() as db:
+                if len(target_devs) == 1:
+                    raw_analysis = analyse_fn(db, target_devs[0], epoch_id=ep)
+                    analysis = (
+                        _scrub_json_value(raw_analysis)
+                        if isinstance(raw_analysis, dict)
+                        else _observer_fallback_analysis(chk_rows)
+                    )
+                else:
+                    per_device = {
+                        did: _scrub_json_value(analyse_fn(db, did, epoch_id=ep))
+                        for did in target_devs
+                    }
+                    analysis = {
+                        "schema_version": "canvas.observer/1",
+                        "analyser": "observer_collector.analyse_device_checkpoints",
+                        "stability_proven": False,
+                        "observation_basis": "discrete_point_readings_only",
+                        "devices": per_device,
+                        "differences": [d for a in per_device.values() for d in (a.get("differences") or [])],
+                        "coverage_warnings": [w for a in per_device.values() for w in (a.get("coverage_warnings") or [])],
+                        "gaps": [g for a in per_device.values() for g in (a.get("gaps") or [])],
+                    }
+        else:
+            analysis = _observer_fallback_analysis(chk_rows)
+    except ImportError:
+        analysis = _observer_fallback_analysis(chk_rows)
+
+    ledger_check = observer_store.verify_observer_ledger()
+    safe_stem = _safe_archive_component(stem or "observer", fallback="observer", max_len=64)
+    generated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+    def _jsonl_bytes(rows: list[dict]) -> bytes:
+        return "".join(
+            json.dumps(row, ensure_ascii=False, allow_nan=False, sort_keys=True, default=str) + "\n"
+            for row in rows
+        ).encode("utf-8")
+
+    manifest = {
+        "schema_version": "canvas.observer/1",
+        "package_kind": "observer_companion",
+        "export_build": wb.CANVAS_BUILD,
+        "exported_at": generated_at,
+        "display_timezone": canonical_tz,
+        "scope": {
+            "device_ids": clean_devs,
+            "scenario_run_ids": clean_sruns,
+            "epoch_id": ep or "",
+        },
+        "counts": {
+            "observations": len(obs_rows),
+            "checkpoints": len(chk_rows),
+            "reviews": len(rev_rows),
+        },
+        "ledger_verification": _scrub_json_value(ledger_check),
+        "files": [
+            "environment-observations.jsonl",
+            "observer-checkpoints.jsonl",
+            "observer-analysis.json",
+            "observer-reviews.jsonl",
+            "environment-manifest.json",
+            "SHA256SUMS.txt",
+        ],
+    }
+
+    entries = [
+        ("environment-observations.jsonl", _jsonl_bytes(obs_rows)),
+        ("observer-checkpoints.jsonl", _jsonl_bytes(chk_rows)),
+        ("observer-analysis.json", json.dumps(_scrub_json_value(analysis), indent=2, ensure_ascii=False, allow_nan=False, sort_keys=True, default=str).encode("utf-8")),
+        ("observer-reviews.jsonl", _jsonl_bytes(rev_rows)),
+        ("environment-manifest.json", json.dumps(_scrub_json_value(manifest), indent=2, ensure_ascii=False, allow_nan=False, sort_keys=True, default=str).encode("utf-8")),
+    ]
+    zip_bytes = _write_deterministic_zip(entries)
+    return f"{safe_stem}-environment-observations.zip", "application/zip", zip_bytes
