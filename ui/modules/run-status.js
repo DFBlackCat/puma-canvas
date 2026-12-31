@@ -368,11 +368,32 @@ export function createRunStatus({
       (t.status === "failed" && idx < total ? `<span class="ic-muted">(${total - idx} remaining halted)</span>` : "") +
       (prevStep ? `<span class="ic-muted">Observed: ${esc(stepObservedState(prevStep))}${prevStep.operator_review_state === "awaiting_review" ? " · Awaiting review" : ""}</span>` : "") +
       (t.status === "paused" && nextStep ? `<button type="button" id="test-step-btn" class="ic-pill ic-pill-run">Next step</button>` : "") +
+      (["paused", "in_progress"].includes(t.status) ? `<button type="button" id="test-record-obs-btn" class="ic-btn-xs" style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);">Record observation</button>` : "") +
       (prevStep ? `<button type="button" id="test-inspect-btn" class="ic-btn-xs">Inspect</button>` : "") +
       (t.status === "needs_review" ? `<button type="button" id="test-open-journal-btn" class="ic-btn-xs">Open in Journal</button>` : "") +
       (["paused", "in_progress", "cancelling"].includes(t.status)
         ? `<button type="button" id="test-abort-btn" class="ic-pill ic-pill-danger"${t.status === "cancelling" ? " disabled" : ""}>Stop</button>`
         : `<button type="button" id="test-close-btn" class="ic-btn-xs">Close</button>`);
+
+    const recObsStepBtn = $("#test-record-obs-btn", bar);
+    if (recObsStepBtn) {
+      recObsStepBtn.addEventListener("click", () => {
+        const focusStep = currentActive || nextStep || prevStep || null;
+        const devId = focusStep?.device_id || state.defaultDeviceId || state.devices?.[0]?.id || "";
+        void import("/modules/observer-panel.js").then(({ openRecordObservationModal }) => {
+          openRecordObservationModal({
+            deviceId: devId,
+            deviceAlias: deviceById(devId)?.alias || "",
+            scenarioRunId: t.scenario_run_id || t.id || "",
+            runId: focusStep?.run_id || "",
+            stepId: focusStep?.node_id || focusStep?.id || "",
+            stepLabel: focusStep?.label || "",
+            devices: state?.devices || [],
+            token: state?.config?.token || "",
+          });
+        });
+      });
+    }
 
     const openJournalBtn = $("#test-open-journal-btn", bar);
     if (openJournalBtn) {

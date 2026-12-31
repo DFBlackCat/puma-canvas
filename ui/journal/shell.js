@@ -423,6 +423,7 @@ export function renderShellSkeleton(mount) {
         <div class="ov-timeline-shell" id="ov-timeline-shell" hidden role="region" aria-label="Synchronized multi-track run timeline"></div>
         <div class="ov-journal-section-bar" id="ov-journal-section-bar" hidden role="region" aria-label="Journal list controls"></div>
         <div class="ov-grid-scroll" id="ov-grid-scroll"></div>
+        <div class="ov-env-pane" id="ov-env-pane" hidden role="region" aria-label="Environment observations and version checkpoints" style="flex:1 1 auto;min-height:0;overflow:auto;"></div>
         <div class="ov-batch-bar" id="ov-batch-bar" hidden role="region" aria-label="Batch actions"></div>
         <nav class="ov-pagination-bar" id="ov-pagination-bar" hidden aria-label="Journal pagination"></nav>
         <footer class="ov-status-bar" id="ov-status-bar"></footer>
@@ -1167,6 +1168,7 @@ export function renderTimelinePanel({
     { id: "steps", label: "Steps" },
     { id: "messages", label: "Messages" },
     { id: "artifacts", label: "Artifacts" },
+    { id: "environment", label: "Environment" },
   ];
 
   const zoomSafe = Math.max(0.5, Math.min(4, Number(zoom) || 1));

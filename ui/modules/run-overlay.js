@@ -689,6 +689,10 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         ).join("")}</div>`
       : "";
 
+    const canRecordObs = isRunning || needsReviewRun || interrupted;
+    const recordObsBtnHtml = canRecordObs
+      ? `<button type="button" id="run-overlay-record-obs-btn" class="ic-pill" style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);" title="Log an out-of-scenario external observation (temporal context only)">Record observation</button>`
+      : "";
     pill.innerHTML =
       `<div class="ic-run-overlay-row">` +
         `<div class="ic-run-overlay-main">` +
@@ -700,6 +704,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
         `<div class="ic-run-counts">${countPills.join(" ")}</div>` +
         `<div class="ic-run-overlay-actions">` +
+          recordObsBtnHtml +
           viewFailureBtnHtml +
           `<button type="button" id="run-overlay-inspect-btn" class="ic-pill ic-pill-run">Inspect run</button>` +
           (isRunning
@@ -709,6 +714,30 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
       `</div>` +
       trackHtml;
+
+    const recObsBtn = $("#run-overlay-record-obs-btn", pill);
+    if (recObsBtn) {
+      recObsBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const curStepId = srun.current_node_id || firstIssueNodeId || "";
+        const curNode = curStepId ? nodesMap[curStepId] : null;
+        const firstDev = (Array.isArray(srun.participating_devices) && srun.participating_devices[0]) || null;
+        const devId = curNode?.device_id || firstDev?.id || state.defaultDeviceId || state.devices?.[0]?.id || "";
+        const devAlias = firstDev?.alias || deviceById(devId)?.alias || "";
+        void import("/modules/observer-panel.js").then(({ openRecordObservationModal }) => {
+          openRecordObservationModal({
+            deviceId: devId,
+            deviceAlias: devAlias,
+            scenarioRunId: srun.id || state.activeRunId || "",
+            runId: curNode?.run_id || "",
+            stepId: curStepId,
+            stepLabel: curStepId ? humanNodeLabelFromRun(srun, curStepId) : "",
+            devices: state?.devices || [],
+            token: state?.config?.token || "",
+          });
+        });
+      });
+    }
 
     const failBtn = $("#run-overlay-view-failure-btn", pill);
     if (failBtn) {

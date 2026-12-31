@@ -243,6 +243,7 @@ SERVE = {
     "/modules/trace-inspector.js": ("modules/trace-inspector.js", "text/javascript"),
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
+    "/modules/observer-panel.js": ("modules/observer-panel.js", "text/javascript"),
     "/modules/synthetic-drawer.js": ("modules/synthetic-drawer.js", "text/javascript"),
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
@@ -840,6 +841,11 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _bootstrap_shell_payload(self, devs: list, native: dict) -> dict:
+        try:
+            from puma_canvas import observer_store
+            obs_enabled, obs_source = observer_store.get_checkpoint_collection_setting()
+        except Exception:
+            obs_enabled, obs_source = False, "default"
         return {
             "token": TOKEN,
             "product_name": "PUMA Canvas",
@@ -873,6 +879,11 @@ class Handler(BaseHTTPRequestHandler):
             "recording_session": session_recorder.active_session(),
             "owned_compatibility_batch": compatibility_execution.owned_batch(),
             "active_scenario_runs": scenario_engine.list_active_scenario_runs(),
+            "observer": {
+                "checkpoints_enabled": bool(obs_enabled),
+                "source": str(obs_source),
+                "live_capture_allowed": not bool(self.server.preview),
+            },
         }
 
     def _serve_html(self, route: str, entry: dict, media: str) -> None:
@@ -980,6 +991,92 @@ class Handler(BaseHTTPRequestHandler):
                 return
             include_inactive = str(query.get("include_inactive") or "").strip().lower() in {"1", "true", "yes"}
             self._json({"exceptions": scenario_engine.list_version_exceptions(include_inactive=include_inactive)})
+            return
+        if route.startswith("/api/observer/"):
+            if not self._check_token():
+                return
+            from puma_canvas import observer_collector, observer_store
+            if route == "/api/observer/status":
+                enabled, source = observer_store.get_checkpoint_collection_setting()
+                self._json({
+                    "schema_version": observer_store.SCHEMA_VERSION,
+                    "checkpoints_enabled": bool(enabled),
+                    "setting_source": str(source),
+                    "live_capture_allowed": not bool(self.server.preview),
+                    "ledger_verification": observer_store.verify_observer_ledger(),
+                })
+                return
+            if route == "/api/observer/observations":
+                dev_filter = str(query.get("device_id") or "").strip() or None
+                ep_filter = str(query.get("epoch_id") or "").strip() or None
+                srun_filter = str(query.get("scenario_run_id") or "").strip() or None
+                inc_hist = str(query.get("include_history") or "").strip().lower() in {"1", "true", "yes"}
+                inc_ret = str(query.get("include_retracted") or "").strip().lower() in {"1", "true", "yes"}
+                rows = observer_store.list_observations(
+                    device_id=dev_filter,
+                    epoch_id=ep_filter,
+                    scenario_run_id=srun_filter,
+                    include_history=inc_hist,
+                    include_retracted=inc_ret,
+                )
+                self._json({"schema_version": observer_store.SCHEMA_VERSION, "observations": rows})
+                return
+            if route == "/api/observer/checkpoints":
+                dev_filter = str(query.get("device_id") or "").strip() or None
+                ep_filter = str(query.get("epoch_id") or "").strip() or None
+                srun_filter = str(query.get("scenario_run_id") or "").strip() or None
+                grp_filter = str(query.get("checkpoint_group_id") or "").strip() or None
+                tgt_filter = str(query.get("target_identifier") or "").strip() or None
+                st_filter = str(query.get("status") or "").strip() or None
+                raw_limit = query.get("limit")
+                limit = 500
+                if raw_limit not in (None, ""):
+                    if isinstance(raw_limit, bool):
+                        raise ValueError("limit must be an integer.")
+                    limit = int(raw_limit)
+                    if limit < 0 or limit > 10000:
+                        raise ValueError("limit must be between 0 and 10000.")
+                rows = observer_store.list_checkpoints(
+                    device_id=dev_filter,
+                    epoch_id=ep_filter,
+                    scenario_run_id=srun_filter,
+                    checkpoint_group_id=grp_filter,
+                    target_identifier=tgt_filter,
+                    status=st_filter,
+                    limit=limit,
+                )
+                self._json({"schema_version": observer_store.SCHEMA_VERSION, "checkpoints": rows})
+                return
+            if route == "/api/observer/analysis":
+                dev_filter = str(query.get("device_id") or "").strip()
+                if not dev_filter:
+                    raise ValueError("device_id query parameter is required.")
+                ep_filter = str(query.get("epoch_id") or "").strip() or None
+                je_res = journal_store.list_entries(device_id=dev_filter, limit=500)
+                je_rows = je_res.get("entries") or [] if isinstance(je_res, dict) else []
+                with wb.transaction() as db:
+                    analysis = observer_collector.analyse_device_checkpoints(
+                        db,
+                        dev_filter,
+                        epoch_id=ep_filter,
+                        journal_entries=je_rows,
+                    )
+                self._json({"schema_version": observer_store.SCHEMA_VERSION, "analysis": analysis})
+                return
+            if route == "/api/observer/reviews":
+                dev_filter = str(query.get("device_id") or "").strip() or None
+                ep_filter = str(query.get("epoch_id") or "").strip() or None
+                srun_filter = str(query.get("scenario_run_id") or "").strip() or None
+                tgt_filter = str(query.get("target_id") or "").strip() or None
+                rows = observer_store.list_reviews(
+                    device_id=dev_filter,
+                    epoch_id=ep_filter,
+                    scenario_run_id=srun_filter,
+                    target_id=tgt_filter,
+                )
+                self._json({"schema_version": observer_store.SCHEMA_VERSION, "reviews": rows})
+                return
+            self._json({"error": "Observer endpoint not found."}, 404)
             return
         if route == "/api/upstream-updates":
             self._json(self._upstream_checker().status())
@@ -2540,6 +2637,117 @@ class Handler(BaseHTTPRequestHandler):
             scn = scenario_engine.normalize_scenario(body.get("scenario") or body)
             nid = str(body.get("node_id") or "")
             self._json(scenario_engine.available_node_variables(scn, nid))
+        elif route == "/api/observer/settings":
+            from puma_canvas import observer_store
+            if "checkpoints_enabled" not in body or not isinstance(body["checkpoints_enabled"], bool):
+                raise ValueError("checkpoints_enabled must be a boolean (true or false).")
+            res = observer_store.set_checkpoint_collection_enabled(
+                body["checkpoints_enabled"],
+                updated_by="practitioner",
+            )
+            self._json({
+                "ok": True,
+                "schema_version": observer_store.SCHEMA_VERSION,
+                "checkpoints_enabled": bool(res["enabled"]),
+                "setting_source": str(res["source"]),
+                "live_capture_allowed": not bool(self.server.preview),
+                **res,
+            })
+        elif route == "/api/observer/observations":
+            from puma_canvas import observer_store
+            source_key = str(body.get("source_key") or "").strip()
+            obs = observer_store.record_observation(body, source_key=source_key)
+            self._json({"ok": True, "observation": obs}, 200 if obs.get("deduplicated") else 201)
+        elif re.fullmatch(r"/api/observer/observations/([^/]+)/amend", route):
+            from puma_canvas import observer_store
+            obs_id = unquote(route.split("/")[4]).strip()
+            source_key = str(body.get("source_key") or "").strip()
+            obs = observer_store.amend_observation(obs_id, body, source_key=source_key)
+            self._json({"ok": True, "observation": obs}, 200)
+        elif route == "/api/observer/checkpoints/collect":
+            self._require_live("Collect environment checkpoint")
+            from puma_canvas import observer_collector, observer_store
+            kind = str(body.get("checkpoint_kind") or "explicit_refresh").strip()
+            if kind not in {"explicit_refresh", "pre_acquisition"}:
+                raise ValueError(
+                    "checkpoint_kind must be 'explicit_refresh' or 'pre_acquisition'."
+                )
+            dev_id = str(body.get("device_id") or "").strip()
+            if not dev_id:
+                raise ValueError("device_id is required.")
+            device = next((d for d in wb.devices() if d.get("id") == dev_id), None)
+            if device is None:
+                raise LookupError(f"Device not found: {dev_id}")
+            if "target_apps" in body and body["target_apps"] is not None:
+                if not isinstance(body["target_apps"], list):
+                    raise ValueError("target_apps must be a list.")
+                target_apps = body["target_apps"]
+            else:
+                defs = action_catalog.definitions(wb.RESEARCH) or {}
+                dev_plat = str(device.get("platform") or "").strip().lower()
+                if not dev_plat:
+                    dev_plat = "ios" if (device.get("ios_platform") or device.get("udid") or device.get("coredevice_id")) else "android"
+                target_apps = []
+                for app_id, info in defs.items():
+                    if not isinstance(info, dict):
+                        continue
+                    info_plat = str(info.get("platform") or "android").strip().lower()
+                    if info_plat != dev_plat:
+                        continue
+                    pkg = str(info.get("package") or "").strip()
+                    if dev_plat == "android":
+                        if pkg:
+                            target_apps.append(pkg)
+                    else:
+                        target_apps.append({"app_id": str(info.get("id") or app_id), "package": pkg})
+            ckpt = observer_collector.collect_checkpoint(
+                device,
+                target_apps,
+                checkpoint_kind=kind,
+                scenario_run_id=str(body.get("scenario_run_id") or "").strip(),
+                run_id=str(body.get("run_id") or "").strip(),
+                node_id=str(body.get("node_id") or "").strip(),
+            )
+            je_res = journal_store.list_entries(device_id=dev_id, limit=500)
+            je_rows = je_res.get("entries") or [] if isinstance(je_res, dict) else []
+            with wb.transaction() as db:
+                analysis = observer_collector.analyse_device_checkpoints(
+                    db,
+                    dev_id,
+                    epoch_id=(str(device.get("active_epoch_id") or "").strip() or None),
+                    journal_entries=je_rows,
+                )
+            self._json({
+                "ok": True,
+                "checkpoint_group_id": ckpt["checkpoint_group_id"],
+                "checkpoint_kind": ckpt["checkpoint_kind"],
+                "readings": ckpt["readings"],
+                "status_counts": ckpt.get("status_counts", {}),
+                "analysis": analysis,
+            })
+        elif route == "/api/observer/reviews":
+            from puma_canvas import observer_store
+            # Never permit client-supplied caller_kind override.
+            rev = observer_store.record_review(body, caller_kind="practitioner")
+            self._json({"ok": True, "review": rev}, 200 if rev.get("deduplicated") else 201)
+        elif route == "/api/observer/export":
+            raw_dev_ids = body.get("device_ids")
+            raw_srun_ids = body.get("scenario_run_ids")
+            if raw_dev_ids is not None and not isinstance(raw_dev_ids, list):
+                raise ValueError("device_ids must be a list.")
+            if raw_srun_ids is not None and not isinstance(raw_srun_ids, list):
+                raise ValueError("scenario_run_ids must be a list.")
+            fname, _ctype, zip_bytes = export.export_observer_companion_package(
+                device_id=str(body.get("device_id") or "").strip(),
+                device_ids=raw_dev_ids,
+                scenario_run_id=str(body.get("scenario_run_id") or "").strip(),
+                scenario_run_ids=raw_srun_ids,
+                epoch_id=str(body.get("epoch_id") or "").strip(),
+                tz_name=str(body.get("tz_name") or "Europe/London").strip(),
+                stem=str(body.get("stem") or "observer").strip(),
+            )
+            safe_fname = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", str(fname or "observer-environment-observations.zip")).strip(" .") or "observer-environment-observations.zip"
+            self._send(zip_bytes, "application/zip", filename=safe_fname)
         elif route == "/api/version-exceptions":
             self._require_live("Remember version exception")
             raw_ttl = body.get("ttl_days")

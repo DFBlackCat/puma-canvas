@@ -2673,7 +2673,9 @@ export function createFarmWorkspace({
             <button type="button" class="fm-btn fm-btn-sm" data-fm-use-canvas="${esc(dev.id)}">Use in Build</button>
           </div>
           <button type="button" class="fm-btn fm-btn-sm" data-fm-capture-snap-device="${esc(dev.id)}">Capture state record</button>
+          <button type="button" class="fm-btn fm-btn-sm" data-fm-record-obs="${esc(dev.id)}" style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);">Record observation</button>
           <button type="button" class="fm-btn fm-btn-sm" data-fm-view-journal="${esc(dev.id)}">Open in Journal →</button>
+          <button type="button" class="fm-btn fm-btn-sm" data-fm-view-env="${esc(dev.id)}">Review environment &amp; versions in Journal →</button>
           ${isVirtual ? `<button type="button" class="fm-btn fm-btn-sm" data-fm-surface="virtual">Manage in Virtual phones →</button>` : ""}
         </div>`;
     }
@@ -2973,7 +2975,9 @@ export function createFarmWorkspace({
               <button type="button" class="fm-btn fm-btn-sm" data-fm-reconnect="${esc(dev.id)}"${dev.archived || !dev.serial || state.config?.preview || fState.reconnectBusyId === dev.id ? " disabled" : ""}>${fState.reconnectBusyId === dev.id ? "Reconnecting…" : "Reconnect"}</button>
               <button type="button" class="fm-btn fm-btn-sm" data-fm-use-canvas="${esc(dev.id)}">Use in Canvas</button>
             </div>
+            <button type="button" class="fm-btn fm-btn-sm" data-fm-record-obs="${esc(dev.id)}" style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);">Record observation</button>
             <button type="button" class="fm-btn fm-btn-sm" data-fm-view-journal="${esc(dev.id)}">Open in Journal →</button>
+            <button type="button" class="fm-btn fm-btn-sm" data-fm-view-env="${esc(dev.id)}">Review environment &amp; versions in Journal →</button>
           </div>
 
           <details class="fm-details">
@@ -6021,6 +6025,29 @@ export function createFarmWorkspace({
         }
         if (btn.dataset.fmViewJournal !== undefined) {
           onViewInJournal?.(btn.dataset.fmViewJournal);
+          return;
+        }
+        if (btn.dataset.fmViewEnv !== undefined) {
+          const targetDevId = btn.dataset.fmViewEnv;
+          globalThis.__PUMA_PENDING_JOURNAL_SUBVIEW__ = { subView: "environment", deviceId: targetDevId };
+          onViewInJournal?.(targetDevId);
+          return;
+        }
+        if (btn.dataset.fmRecordObs !== undefined) {
+          const targetDevId = btn.dataset.fmRecordObs;
+          const targetDev = fState.devices.find((d) => d.id === targetDevId) || null;
+          void import("/modules/observer-panel.js").then(({ openRecordObservationModal }) => {
+            openRecordObservationModal({
+              deviceId: targetDevId,
+              deviceAlias: targetDev?.friendly_name || targetDev?.alias || targetDevId,
+              scenarioRunId: "",
+              devices: fState.devices,
+              token: state?.config?.token || "",
+              onSaved: () => toast?.("External observation recorded (out of scenario)."),
+            });
+          }).catch((err) => {
+            toast?.(err?.message || "Could not open observation modal.", true);
+          });
           return;
         }
         if (btn.dataset.fmAppFilter !== undefined) {

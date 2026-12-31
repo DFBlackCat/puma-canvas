@@ -565,7 +565,7 @@ export function createJournalWorkspace({
 
   const jState = {
     viewMode: "ledger", // "ledger" | "runs" | "apps"
-    subView: "timeline", // "timeline" | "steps" | "messages" | "artifacts"
+    subView: "timeline", // "timeline" | "steps" | "messages" | "artifacts" | "environment"
     timelineZoom: 1,
     timelineCollapsed: false,
     timelineLinked: true,
@@ -717,6 +717,7 @@ export function createJournalWorkspace({
   let ctxMenuBound = false;
   let ctxMenuReturnFocus = null;
   let ctxMenuOpenedAt = 0;
+  let lastEnvRenderKey = "";
 
   function formatLiveClockText() {
     try {
@@ -2665,7 +2666,13 @@ export function createJournalWorkspace({
     if (shell) shell.hidden = jState.exportOpen;
     if (exportHub) exportHub.hidden = !jState.exportOpen;
     if (tree) tree.hidden = !jState.treeOpen;
-    if (insp) insp.hidden = !jState.inspectorOpen;
+    if (insp) insp.hidden = !jState.inspectorOpen || jState.subView === "environment";
+    const envPane = queryOne("#ov-env-pane", mount);
+    const gridScroll = queryOne("#ov-grid-scroll", mount);
+    const isEnv = jState.subView === "environment" && !jState.exportOpen;
+    if (envPane) envPane.hidden = !isEnv;
+    if (gridScroll) gridScroll.hidden = isEnv;
+    if (!isEnv) lastEnvRenderKey = "";
     if (gtdEl) gtdEl.hidden = true;
     const whereEl = queryOne("#ov-where-drawer", mount);
     if (whereEl) whereEl.hidden = !jState.whereOpen || jState.exportOpen;
@@ -2955,6 +2962,14 @@ export function createJournalWorkspace({
     renderLiveNewEntriesPill();
     if (jState.exportOpen) {
       renderExportHub();
+    } else if (jState.subView === "environment") {
+      renderTree();
+      renderTimeline();
+      renderEnvironmentPane(false);
+      renderBatchBar();
+      renderPaginationBar();
+      renderStatusBar();
+      renderInspector();
     } else {
       renderTree();
       renderTimeline();
@@ -3228,16 +3243,78 @@ export function createJournalWorkspace({
       });
     }
     if (secEl) {
-      renderJournalSectionBar({
-        esc,
-        el: secEl,
-        shownCount: displayed.length,
-        totalCount: jState.filteredTotal || jState.entries.length,
-        linkedToTimeline: jState.timelineLinked,
-        resultFilter: jState.quickResultFilter,
-        subView: jState.subView,
-      });
+      if (jState.subView === "environment") {
+        secEl.hidden = true;
+      } else {
+        renderJournalSectionBar({
+          esc,
+          el: secEl,
+          shownCount: displayed.length,
+          totalCount: jState.filteredTotal || jState.entries.length,
+          linkedToTimeline: jState.timelineLinked,
+          resultFilter: jState.quickResultFilter,
+          subView: jState.subView,
+        });
+      }
     }
+  }
+
+  function renderEnvironmentPane(force = false) {
+    const mount = getMount();
+    const envEl = mount ? queryOne("#ov-env-pane", mount) : null;
+    if (!envEl) return;
+    if (jState.subView !== "environment" || jState.exportOpen) {
+      envEl.hidden = true;
+      return;
+    }
+    envEl.hidden = false;
+    const deviceFilter = jState.filters.device_id
+      || (jState.filters.device_ids && jState.filters.device_ids.size === 1 ? Array.from(jState.filters.device_ids)[0] : "");
+    const scenarioRunIdFilter = jState.filters.scenario_run_id || "";
+    const devList = mergeDeviceOptions();
+    const renderKey = `${deviceFilter}|${scenarioRunIdFilter}|${devList.length}`;
+    if (!force && lastEnvRenderKey === renderKey) return;
+    lastEnvRenderKey = renderKey;
+    void import("/modules/observer-panel.js").then(({ renderEnvironmentTab }) => {
+      if (!envEl.isConnected || jState.subView !== "environment") return;
+      void renderEnvironmentTab(envEl, {
+        deviceFilter,
+        scenarioRunIdFilter,
+        devices: devList,
+        token: state?.config?.token || "",
+        onOpenSettings: () => document.querySelector("#about-btn")?.click?.(),
+        onJumpToEntry: async ({ entryId, scenarioRunId, runId }) => {
+          jState.subView = "timeline";
+          lastEnvRenderKey = "";
+          const localMatch = entryId ? findEntryById(entryId) : null;
+          if (localMatch) {
+            jState.focusedEntryId = localMatch.id;
+            jState.focusedEntry = localMatch;
+            jState.inspectorOpen = true;
+            renderAll();
+            requestAnimationFrame(() => {
+              getMount()?.querySelector(`[data-ov-row="${CSS.escape(localMatch.id)}"]`)?.scrollIntoView?.({ block: "center" });
+            });
+            return;
+          }
+          if (scenarioRunId || runId) {
+            jState.filters.scenario_run_id = String(scenarioRunId || runId || "");
+            await reloadFromServer({ resetPage: true, resetSnapshot: true });
+            const reloaded = entryId ? findEntryById(entryId) : jState.entries[0];
+            if (reloaded) {
+              jState.focusedEntryId = reloaded.id;
+              jState.focusedEntry = reloaded;
+              jState.inspectorOpen = true;
+            }
+          }
+          renderAll();
+        },
+      });
+    }).catch((err) => {
+      if (envEl.isConnected) {
+        envEl.innerHTML = `<div style="padding:16px;color:var(--puma-bad,#B32B16);">Could not load Environment panel: ${esc(err?.message || "unknown error")}</div>`;
+      }
+    });
   }
 
   function renderGrid() {
@@ -3301,6 +3378,10 @@ export function createJournalWorkspace({
     const mount = getMount();
     const el = mount ? queryOne("#ov-batch-bar", mount) : null;
     if (!el) return;
+    if (jState.subView === "environment") {
+      el.hidden = true;
+      return;
+    }
     const selectedRows = jState.selectedIds.size > 0
       ? jState.entries.filter((e) => jState.selectedIds.has(e.id))
       : [];
@@ -3327,6 +3408,10 @@ export function createJournalWorkspace({
     const mount = getMount();
     const el = mount ? queryOne("#ov-pagination-bar", mount) : null;
     if (!el) return;
+    if (jState.subView === "environment") {
+      el.hidden = true;
+      return;
+    }
     renderPaginationBarView({
       esc,
       el,
@@ -3368,8 +3453,8 @@ export function createJournalWorkspace({
     const mount = getMount();
     const el = mount ? queryOne("#ov-inspector-pane", mount) : null;
     if (!el) return;
-    el.hidden = !jState.inspectorOpen;
-    if (!jState.inspectorOpen) return;
+    el.hidden = !jState.inspectorOpen || jState.subView === "environment";
+    if (!jState.inspectorOpen || jState.subView === "environment") return;
     const entry = findEntryById(jState.focusedEntryId);
     const smartTab = pickSmartInspectorTab(jState.inspectorTab, entry);
     renderInspectorView({
@@ -5686,10 +5771,12 @@ export function createJournalWorkspace({
       const subViewBtn = target.closest("[data-ov-subview]");
       if (subViewBtn) {
         const nextSv = String(subViewBtn.dataset.ovSubview || "timeline");
-        if (["timeline", "steps", "messages", "artifacts"].includes(nextSv)) {
+        if (["timeline", "steps", "messages", "artifacts", "environment"].includes(nextSv)) {
           jState.subView = nextSv;
-          renderTimeline();
-          renderGrid();
+          if (nextSv === "environment") {
+            lastEnvRenderKey = "";
+          }
+          renderAll();
         }
         return;
       }
@@ -6860,6 +6947,21 @@ export function createJournalWorkspace({
     } else {
       jState.exportOpen = false;
       jState.viewMode = "ledger";
+    }
+    const pendingSub = globalThis.__PUMA_PENDING_JOURNAL_SUBVIEW__;
+    if (pendingSub && pendingSub.subView === "environment") {
+      delete globalThis.__PUMA_PENDING_JOURNAL_SUBVIEW__;
+      jState.exportOpen = false;
+      jState.subView = "environment";
+      lastEnvRenderKey = "";
+      if (pendingSub.deviceId) {
+        jState.filters.device_id = String(pendingSub.deviceId);
+        jState.exportConfig.device_id = String(pendingSub.deviceId);
+      }
+    } else if (tab === "environment") {
+      jState.exportOpen = false;
+      jState.subView = "environment";
+      lastEnvRenderKey = "";
     }
 
     renderAll();

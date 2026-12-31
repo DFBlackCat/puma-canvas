@@ -777,6 +777,19 @@ export function createWorkbenchSettings({
             <small id="settings-tz-preview" class="ic-muted" role="status" aria-live="polite"></small>
           </div>
         </div>
+        <div class="ic-layer-card" data-settings-card="observer">
+          <h3 id="settings-section-observer" tabindex="-1">Observer checkpoint collection</h3>
+          <label class="ic-switch" for="settings-observer-checkpoints">
+            <span>Observer checkpoint collection</span>
+            <input id="settings-observer-checkpoints" type="checkbox"${cfg.observer?.checkpoints_enabled ? " checked" : ""}>
+            <span class="ic-switch-ui" aria-hidden="true"></span>
+          </label>
+          <small id="settings-observer-status" class="ic-muted" role="status" aria-live="polite">
+            ${cfg.preview
+              ? "Demo mode: live checkpoint collection is unavailable here. Historical review and offline external observation notes remain available."
+              : "Off by default. When enabled, Canvas captures lightweight read-only OS and target-app version checkpoints around runs without opening apps or starting Appium."}
+          </small>
+        </div>
       </section>
 
       <section id="settings-panel-sound" class="ic-settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-sound" data-settings-panel="sound"${activeTab === "sound" ? "" : " hidden"}>
@@ -960,6 +973,55 @@ export function createWorkbenchSettings({
       smartSnapEl.onchange = () => {
         applySmartSnap(smartSnapEl.checked, true);
         toast(smartSnapEl.checked ? "Smart snap on click enabled." : "Smart snap on click disabled.");
+      };
+    }
+    const obsToggle = $("#settings-observer-checkpoints");
+    const obsStatus = $("#settings-observer-status");
+    if (obsToggle && obsStatus) {
+      const renderObsNote = (info) => {
+        const src = String(info?.setting_source || info?.source || "default");
+        const liveOk = info?.live_capture_allowed !== undefined ? Boolean(info.live_capture_allowed) : !cfg.preview;
+        obsToggle.checked = Boolean(info?.checkpoints_enabled);
+        obsToggle.disabled = src === "env";
+        if (src === "env") {
+          obsStatus.textContent = `Controlled by environment override PUMA_OBSERVER_CHECKPOINTS (${obsToggle.checked ? "enabled" : "disabled"}).`;
+        } else if (!liveOk) {
+          obsStatus.textContent = "Demo mode: live checkpoint collection is unavailable here. Historical review and offline external observation notes remain available.";
+        } else {
+          obsStatus.textContent = obsToggle.checked
+            ? "Enabled. Canvas captures lightweight read-only OS and target-app version checkpoints around runs without launching apps or Appium."
+            : "Off by default. When enabled, Canvas captures lightweight read-only OS and target-app version checkpoints around runs without launching apps or Appium.";
+        }
+      };
+      void api("observer/status").then((res) => {
+        if (!obsToggle.isConnected || !dlg.open) return;
+        cfg.observer = {
+          checkpoints_enabled: Boolean(res?.checkpoints_enabled),
+          source: String(res?.setting_source || "default"),
+          live_capture_allowed: Boolean(res?.live_capture_allowed),
+        };
+        renderObsNote(res);
+      }).catch(() => {});
+      obsToggle.onchange = async () => {
+        const desired = Boolean(obsToggle.checked);
+        obsToggle.disabled = true;
+        try {
+          const res = await api("observer/settings", { checkpoints_enabled: desired });
+          if (!obsToggle.isConnected) return;
+          cfg.observer = {
+            checkpoints_enabled: Boolean(res?.checkpoints_enabled),
+            source: String(res?.setting_source || "setting"),
+            live_capture_allowed: Boolean(res?.live_capture_allowed),
+          };
+          renderObsNote(res);
+          toast(res?.checkpoints_enabled ? "Observer checkpoint collection enabled." : "Observer checkpoint collection disabled.");
+        } catch (err) {
+          if (obsToggle.isConnected) {
+            obsToggle.checked = !desired;
+            obsToggle.disabled = false;
+            toast(err?.message || "Could not update observer setting.", true);
+          }
+        }
       };
     }
     const tzFilter = $("#settings-tz-filter");

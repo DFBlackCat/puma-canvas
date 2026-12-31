@@ -820,10 +820,22 @@ export function createDeviceWorkspace({
       <div class="ic-dev-modal-foot">
         <span id="dev-modal-foot-note" class="ic-muted">${devModal.dirty ? "Overview & defaults have unsaved changes" : (ws.is_historical_epoch ? "Viewing past profile period · Accounts & recipients save immediately" : "Accounts & recipients save immediately · Overview & defaults saved")}</span>
         <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="ic-btn-xs" data-dev-record-obs style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);">Record observation</button>
           <button type="button" class="ic-pill" data-dev-close>Close</button>
           <button type="button" id="dev-save-profile-btn" class="ic-pill ic-pill-run"${devModal.dirty ? "" : " disabled"}>Save overview &amp; defaults</button>
         </div>
       </div>`;
+    shell.querySelector("[data-dev-record-obs]")?.addEventListener("click", () => {
+      void import("/modules/observer-panel.js").then(({ openRecordObservationModal }) => {
+        openRecordObservationModal({
+          deviceId: dev.id || "",
+          deviceAlias: ov.alias || dev.alias || "",
+          scenarioRunId: "",
+          devices: state?.devices || [],
+          token: state?.config?.token || "",
+        });
+      });
+    });
   }
 
   function renderPersonasModalContent(shell) {
