@@ -1,8 +1,15 @@
 # Release notes
 
-The current release candidate of PUMA Canvas is **`0.9.0-rc.2`** (`29 December 2026`, branch `rc/puma-canvas-0.9.0-rc2`, stage `preliminary_v1_candidate`, pending physical Apple Silicon Mac and iPhone verification). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
+The current release candidate of PUMA Canvas is **`0.9.0-rc.3`** (`31 December 2026`, branch `feat/bridge-0.9.0-rc3`, stage `preliminary_v1_candidate`, pending physical Apple Silicon Mac and iPhone verification). For the complete chronological record, see [CHANGELOG.md](../CHANGELOG.md).
 
-## Current release candidate: `0.9.0-rc.2` (`preliminary_v1_candidate`)
+## Current release candidate: `0.9.0-rc.3` (`preliminary_v1_candidate`)
+
+- **macOS iOS discovery, reconciliation, and unified readiness:** Added bounded read-only `xcrun devicectl` discovery with strict `xctrace` fallback (`puma_canvas/ios_discovery.py`), UDID reconciliation preserving manual aliases and blank `last_seen` (`Never connected`), stale-scan generation guards, and a single authoritative six-dimension readiness evaluator (`puma_canvas/ios_readiness.py`) shared across Phones, Build, Quick Run, admission, and dispatch.
+- **Backend-only iOS dispatch, version readback, and export parity:** Added verified `--allow-ios-execution` enforcement in `executor.py` and `normal_admission.py`, `ios_discovery` test-device pledge support, observed iOS OS/app version readback with blank `android_release`, additive Journal and export metadata, strengthened signing/UDID redaction, lazy `plistlib`/`pyexpat` probing inside `macos_diag.py`, and local CLI Canvas comparison in `ios_smoke.py`.
+- **Exhaustive iOS action matrix sweep:** Audited all 10 iOS apps (`102` declared actions: `94` `@action` methods and `8` undecorated `public_method` entries) in [`docs/bridge/IOS_ACTION_MATRIX.csv`](bridge/IOS_ACTION_MATRIX.csv), remediating 17 contract, validation, coercion, and presentation defect groups (`rows_with_defects`: `88` down to `6` upstream `ios_messages` `TODO` caveats).
+- **Platform-aware UI and single Mac launcher:** Added `host_platform` and `/api/discovery-status`, refreshed Device Manager and run eligibility in place, updated macOS Quick Run and Device Manager copy, and added `Start-Canvas-Mac.command` / `scripts/mac_launch_rc3.sh` with an isolated `../canvas-rc3-data` profile, safe RC2 copy, and rollback.
+
+## Prior release candidate: `0.9.0-rc.2` (`preliminary_v1_candidate`)
 
 - **Hardened transport, leases, and endpoint policy:** Per-connection bounded TLS handshakes (`_BoundedTLSThreadingHTTPServer`), persisted cross-restart exclusive device leases with `reconciliation_required` recovery (including `DELETE /v1/leases/<id>` refusal until explicit reconciliation), PID-checked exchange locks, unified `validate_remote_endpoint_url()` rejecting non-loopback plaintext HTTP and unsafe redirects, and HTTP `400` migration guidance.
 - **Doctor auth, scoped approvals, and platform scoping:** `X-PUMA-Token` enforcement on `GET /api/doctor/full` and `GET /api/runtime/status`, Demo-mode guard and HMAC `approval_token` verification on `POST /api/doctor/remediate`, side-effect-free `dry_run=True`, `not_applicable` scoping for Darwin-only iOS checks on non-Darwin Android runs, and strengthened diagnostics bundle redaction.

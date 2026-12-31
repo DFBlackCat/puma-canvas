@@ -25,11 +25,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class TestRC1PackagingAndMetadata(unittest.TestCase):
     def test_version_and_packaging_packages_and_allowlists(self) -> None:
         version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertEqual(version, "0.9.0-rc.2")
-        self.assertEqual(synthetic_studio.STUDIO_VERSION, "0.9.0-rc.2")
+        self.assertEqual(version, "0.9.0-rc.3")
+        self.assertEqual(synthetic_studio.STUDIO_VERSION, "0.9.0-rc.3")
 
         pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "0.9.0rc2"', pyproject)
+        self.assertIn('version = "0.9.0rc3"', pyproject)
         self.assertIn('"puma_canvas.ecosystem"', pyproject)
         self.assertIn('"puma_canvas.interop"', pyproject)
 
@@ -303,7 +303,7 @@ class TestRC1UiAndA11yFixes(unittest.TestCase):
 
     def test_settings_help_canvas_css_and_blueprint_library_fixes(self) -> None:
         settings_txt = (REPO_ROOT / "ui" / "modules" / "workbench-settings.js").read_text(encoding="utf-8")
-        self.assertIn('"0.9.0-rc.2"', settings_txt)
+        self.assertIn('"0.9.0-rc.3"', settings_txt)
         self.assertNotIn('"0.6.0-beta.1"', settings_txt)
         self.assertIn('" · RC"', settings_txt)
         self.assertIn("Home, Device Manager, Library, Build, and Journal", settings_txt)

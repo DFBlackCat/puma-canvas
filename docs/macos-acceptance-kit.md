@@ -1,6 +1,6 @@
-# macOS acceptance kit (`0.9.0-rc.2`)
+# macOS acceptance kit (`0.9.0-rc.3`)
 
-This guide covers verifying, extracting, and running the `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip` kit on Apple Silicon macOS. The kit runs read-only diagnostics, provisions an isolated Python `3.12` runtime from the bundled Darwin ARM64 wheelhouse, compares native pinned `pumapy==7.1.0` Safari execution against Canvas execution, and exports a sanitised evidence packet.
+This guide covers verifying, extracting, and running the `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip` kit on Apple Silicon macOS. The kit runs read-only diagnostics, provisions an isolated Python `3.12` runtime from the bundled Darwin ARM64 wheelhouse, compares native pinned `pumapy==7.1.0` Safari execution against Canvas execution, and exports a sanitised evidence packet.
 
 The kit is currently experimental until physical Apple Silicon and iPhone verification completes.
 
@@ -13,13 +13,13 @@ The kit is currently experimental until physical Apple Silicon and iPhone verifi
 
 ## Quick start
 
-1. Verify the archive checksum against `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip.sha256`:
+1. Verify the archive checksum against `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip.sha256`:
    ```sh
-   shasum -a 256 PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip
+   shasum -a 256 PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip
    ```
 2. Extract with Archive Utility or `ditto -x -k` so executable permission bits stay intact:
    ```sh
-   ditto -x -k PUMA-Canvas-Mac-Acceptance-0.9.0-rc.2.zip puma-mac-acceptance
+   ditto -x -k PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip puma-mac-acceptance
    cd puma-mac-acceptance
    ```
 3. Double-click `Start.command` in Finder, or run `./Start.command` in Terminal.

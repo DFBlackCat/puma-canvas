@@ -1,6 +1,6 @@
 # Troubleshooting
 
-This guide uses a symptom-first format to diagnose and resolve installation, startup, device connection, execution, compatibility, Journal, and export issues in PUMA Canvas `0.9.0-rc.2`.
+This guide uses a symptom-first format to diagnose and resolve installation, startup, device connection, execution, compatibility, Journal, and export issues in PUMA Canvas `0.9.0-rc.3`.
 
 ## Installation errors
 
@@ -24,7 +24,7 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
 
 - **Message:** `Choose a new installation directory (already exists: ...)`
 - **Explanation:** `Install-PUMA-Canvas-Native.ps1` installs only into a new empty directory so previous builds and databases remain isolated.
-- **Response:** Provide a destination path that does not exist yet (for example `Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.2'`).
+- **Response:** Provide a destination path that does not exist yet (for example `Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.3'`).
 
 ### Source manifest or archive digest mismatch
 
