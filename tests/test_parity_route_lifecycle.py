@@ -1330,6 +1330,139 @@ class TestParityRouteLifecycleContracts(unittest.TestCase):
             wb.DATA = prev_data
             wb.PREVIEW_ONLY = prev_preview
 
+    def test_gate_i_remediations_residual_flags_gpx_allowlist_and_amendments(self) -> None:
+        import action_catalog
+        from puma_canvas.engine.persistent_session_worker import PersistentSessionWorkerError
+
+        # PAR-M01: emulator virtual env keeps residual=True even if driver reports reset verified.
+        emu_sim, _emu_lp, emu_res = journal_store._normalise_location_provenance(
+            app_id="device_location",
+            action_id="stop_route",
+            diagnostics={
+                "driver_lifecycle": {
+                    "location_reset_verified": True,
+                    "independent_cleanup_verified": False,
+                }
+            },
+            row_data={"device_environment": "virtual"},
+        )
+        self.assertTrue(emu_sim)
+        self.assertTrue(emu_res)
+
+        # PAR-M01: generic verified=True without reset confirmation keeps residual=True.
+        _gen_sim, _gen_lp, gen_res = journal_store._normalise_location_provenance(
+            app_id="device_location",
+            action_id="set_location",
+            diagnostics={
+                "cleanup_evidence": {
+                    "verified": True,
+                    "location_reset_attempted": False,
+                    "location_reset_confirmed": False,
+                }
+            },
+        )
+        self.assertTrue(gen_res)
+        _ov_sim, _ov_lp, ov_res = journal_store._normalise_location_provenance(
+            app_id="device_location",
+            action_id="set_location",
+            diagnostics={"cleanup_evidence": {"verified": True}},
+        )
+        self.assertTrue(ov_res)
+
+        # PAR-L01: preflight rejects '..' and NUL in gpx_file; live check enforces base_dir & 16 MiB cap.
+        loc_def = {
+            "id": "device_location",
+            "name": "Location & Route (Android)",
+            "actions": [
+                {
+                    "id": "start_route_with_gpx",
+                    "label": "Start route with GPX",
+                    "fields": [
+                        {"name": "gpx_file", "label": "GPX file", "kind": "string", "format": "gpx_file", "required": True},
+                        {"name": "speed", "label": "Speed", "kind": "float", "required": True},
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(ValueError):
+            action_catalog.validate_steps(loc_def, [{"action": "start_route_with_gpx", "inputs": {"gpx_file": "../../etc/evil.gpx", "speed": "10"}}], allow_vars=False)
+        with self.assertRaises(ValueError):
+            action_catalog.validate_steps(loc_def, [{"action": "start_route_with_gpx", "inputs": {"gpx_file": "bad\x00path.gpx", "speed": "10"}}], allow_vars=False)
+
+        with tempfile.TemporaryDirectory(prefix="puma-gpx-sec-") as gtmp:
+            groot = Path(gtmp) / "allowed"
+            groot.mkdir()
+            outside = Path(gtmp) / "outside.gpx"
+            outside.write_text(_VALID_GPX, encoding="utf-8")
+            self.assertIn("escapes", action_runner._validate_live_gpx_file(str(outside), base_dir=groot))
+            big = groot / "huge.gpx"
+            with big.open("wb") as fh:
+                fh.seek(action_runner._GPX_MAX_BYTES + 1)
+                fh.write(b"x")
+            self.assertIn("16 MiB", action_runner._validate_live_gpx_file(str(big), base_dir=groot))
+
+        # PAR-L03: WorkerRuntime rejects non-app puma modules such as puma.utils.debug.
+        wr = WorkerRuntime()
+        wr._ensure_puma_import_path = lambda _cfg: None  # type: ignore[method-assign]
+        with self.assertRaises(PersistentSessionWorkerError):
+            wr._resolve_target_class({"app_id": "whatsapp", "module": "puma.utils.debug", "class_name": "DebugHelper"})
+
+        # PAR-L04: _native_parameter_bounds_error reports missing required speed on ios_apple_maps.start_route.
+        self.assertIn(
+            "speed",
+            action_runner._native_parameter_bounds_error(
+                {"id": "ios_apple_maps", "steps": [{"action": "start_route", "arguments": {"from_query": "A", "to_query": "B", "transport_type": "CAR"}}]}
+            ),
+        )
+
+        # PAR-L02: amend_entry updating residual_location_state_possible without cleanup_evidence hydrates cleanly.
+        data_dir = self.out_root / "gate_i_amend_data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        prev_data = wb.DATA
+        prev_preview = wb.PREVIEW_ONLY
+        wb.DATA = data_dir
+        wb.PREVIEW_ONLY = False
+        try:
+            wb.setup()
+            with wb.transaction() as db:
+                journal_store.ensure_schema(db)
+            entry = journal_store.record_automated_action(
+                scenario_run_id="srun-gate-i",
+                run_id="run-gate-i",
+                node_id="n1",
+                device_id="dev-a",
+                device_label="Synth Android",
+                device_platform="android",
+                scenario_id="scn-gate-i",
+                scenario_name="Gate I Amend",
+                app_id="device_location",
+                app_name="Location & Route (Android)",
+                action_id="set_location",
+                action_label="Set location",
+                intended_activity="Check amendment hydration",
+                started_at="2026-12-31T10:00:00Z",
+                finished_at="2026-12-31T10:00:02Z",
+                state="passed",
+                execution_outcome="returned",
+                exit_code=0,
+                simulated_location=True,
+                residual_location_state_possible=True,
+                source_key="parity:gate_i:amend",
+            )
+            self.assertTrue(journal_store.get_entry(entry["id"])["residual_location_state_possible"])
+            journal_store.amend_entry(
+                entry["id"],
+                {
+                    "reason": "Independent GPS verification completed after manual reset.",
+                    "note": "Operator independently reset device location and verified GPS.",
+                    "residual_location_state_possible": False,
+                },
+            )
+            self.assertFalse(journal_store.get_entry(entry["id"])["residual_location_state_possible"])
+        finally:
+            wb.DATA = prev_data
+            wb.PREVIEW_ONLY = prev_preview
+
 
 if __name__ == "__main__":
     unittest.main()

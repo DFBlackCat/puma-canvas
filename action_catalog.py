@@ -1680,8 +1680,16 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
         return text
     if field.get("format") == "gpx_file":
         text = raw.strip()
-        if not text or not text.lower().endswith(".gpx") or len(text) <= 4 or text.endswith(("/.gpx", "\\.gpx")):
-            raise ValueError("Enter a non-empty path ending in .gpx.")
+        parts = re.split(r"[\\/]+", text)
+        if (
+            "\x00" in raw
+            or not text
+            or not text.lower().endswith(".gpx")
+            or len(text) <= 4
+            or text.endswith(("/.gpx", "\\.gpx"))
+            or ".." in parts
+        ):
+            raise ValueError("Enter a non-empty path ending in .gpx without NUL bytes or '..' traversal segments.")
         return text
     choices = field.get("choices") or []
     if kind == "choice" or choices:

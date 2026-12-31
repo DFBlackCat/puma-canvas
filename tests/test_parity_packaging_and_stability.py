@@ -10,8 +10,8 @@ Covers:
 3. Repeated ``PersistentSessionWorkerClient`` lifecycles leave zero orphan child
    processes and zero stale ``_routes`` / ``__drivers`` entries.
 4. Extracted release archive smoke & parity gate check against
-   ``C:\\Dev\\Canvas-Parity-Artifacts-0.9.0-rc5\\PUMA-Canvas-0.9.0-rc.5-Source-*.zip``
-   (skips cleanly when the Wave 5 archive has not been built yet).
+   ``PUMA_PARITY_ARCHIVE_DIR/PUMA-Canvas-0.9.0-rc.5-Source-*.zip``
+   (skips cleanly when ``PUMA_PARITY_ARCHIVE_DIR`` is unset or absent).
 """
 
 from __future__ import annotations
@@ -40,8 +40,6 @@ import workbench as wb  # noqa: E402
 from puma_canvas import ios_discovery  # noqa: E402
 from puma_canvas.engine.persistent_session_worker import PersistentSessionWorkerClient  # noqa: E402
 
-DEFAULT_STAGING_ROOT = Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6")
-ARTIFACTS_DIR = Path(r"C:\Dev\Canvas-Parity-Artifacts-0.9.0-rc5")
 PINNED_COMMIT = "2692ddc896c624d12ea8f8c877948992375cb877"
 
 
@@ -50,21 +48,23 @@ def _sha256(val: str) -> str:
 
 
 def _find_staging_root() -> Path | None:
-    candidates: list[Path] = []
     env_root = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
-    if env_root:
-        candidates.append(Path(env_root))
-    candidates.append(DEFAULT_STAGING_ROOT)
-    for root in candidates:
-        if (root / "puma" / "puma" / "apps" / "ios").is_dir() and (root / "puma" / ".git").exists():
-            return root
+    if not env_root:
+        return None
+    root = Path(env_root)
+    if (root / "puma" / "puma" / "apps" / "ios").is_dir() and (root / "puma" / ".git").exists():
+        return root
     return None
 
 
 def _find_release_archive() -> Path | None:
-    if not ARTIFACTS_DIR.is_dir():
+    env_dir = os.environ.get("PUMA_PARITY_ARCHIVE_DIR", "").strip()
+    if not env_dir:
         return None
-    matches = sorted(ARTIFACTS_DIR.glob("PUMA-Canvas-0.9.0-rc.5-Source-*.zip"))
+    art_dir = Path(env_dir)
+    if not art_dir.is_dir():
+        return None
+    matches = sorted(art_dir.glob("PUMA-Canvas-0.9.0-rc.5-Source-*.zip"))
     return matches[-1] if matches else None
 
 
@@ -320,7 +320,7 @@ class StabDriverCap:
     def test_extracted_release_archive_smoke_and_parity_gate(self) -> None:
         archive = _find_release_archive()
         if archive is None:
-            self.skipTest(f"Release archive not built yet under {ARTIFACTS_DIR} (Wave 5 will run with archive present).")
+            self.skipTest("Release archive directory not provided via PUMA_PARITY_ARCHIVE_DIR or archive missing.")
 
         with tempfile.TemporaryDirectory(prefix="puma-parity-zip-") as tmp:
             extract_dir = Path(tmp) / "extracted"

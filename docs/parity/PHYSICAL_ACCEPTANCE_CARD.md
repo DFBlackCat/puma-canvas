@@ -17,7 +17,7 @@ Status: **Pending physical execution** (`preliminary_v1_candidate`). Do not mark
 | PF-01 | Both | Confirm `VERSION` reads `0.9.0-rc.5` and pinned `puma/` commit is `2692ddc896c624d12ea8f8c877948992375cb877` | Exact match; zero edits inside `puma/` | Pending |
 | PF-02 | Both | Confirm Appium is listening on `http://127.0.0.1:4723/status` | Reachable JSON status response | Pending |
 | PF-03 | Android | Run `adb devices`; confirm `io.appium.settings` is installed and mock-location app is authorised on dedicated test phone | One test phone listed as `device`; screen unlocked; English locale noted | Pending |
-| PF-04 | Mac + iOS | Run `bash scripts/mac_launch_rc4.sh --check-only`; confirm dedicated iPhone is trusted with Developer Mode and UI Automation turned on | Preflight passes with zero blockers; isolated data directory active | Pending |
+| PF-04 | Mac + iOS | Run `bash scripts/mac_launch_rc4.sh --check-only --data-dir ../canvas-rc5-data`; confirm dedicated iPhone is trusted with Developer Mode and UI Automation turned on | Preflight passes with zero blockers; explicit isolated RC5 data directory active (launcher defaults to `../canvas-rc4-data` if `--data-dir` is omitted) | Pending |
 | PF-05 | Both | Record installed app versions for targeted apps and keep `location_cleanup.json` / exported bundles local until sanitised | Baseline versions logged | Pending |
 
 ## Risk-ranked execution sequence

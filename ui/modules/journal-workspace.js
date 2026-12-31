@@ -3397,7 +3397,7 @@ export function createJournalWorkspace({
         const warnTag = document.createElement("span");
         warnTag.className = "ic-sim-loc-badge is-residual";
         warnTag.textContent = "Residual location possible";
-        warnTag.title = "Residual simulated location possible — driver reset was not independently confirmed. Verify or reset device location before physical testing.";
+        warnTag.title = "Residual simulated location possible: driver reset was not independently confirmed. Verify or reset device location before physical testing.";
         line.appendChild(warnTag);
       }
     }
@@ -3453,7 +3453,7 @@ export function createJournalWorkspace({
     if (isResidual) {
       parts.push(
         `<div class="ic-residual-loc-warn" role="alert">` +
-          `Residual simulated location possible — driver reset was not independently confirmed. Verify or reset device location before physical testing.` +
+          `Residual simulated location possible: driver reset was not independently confirmed. Verify or reset device location before physical testing.` +
         `</div>`,
       );
     }

@@ -4,7 +4,7 @@ Baseline commit: `cb0be0c1a1bc09d79a8c272966c8bd0ffa078b1a`
 Pinned upstream source: `NetherlandsForensicInstitute/puma` (`pumapy==7.1.0`, commit `2692ddc896c624d12ea8f8c877948992375cb877`)
 Audit date: 31 December 2026
 
-This register records every verified pre-fix gap discovered by running `action_catalog.definitions()`, `action_catalog.full_registry()`, `action_catalog.validate_steps()`, `compile_node_config()`, and `action_catalog.build_node_instruction_summary()` against all 94 Python files in pinned `pumapy==7.1.0`. Machine-readable outputs are stored in [PUMAPY_API_INVENTORY.json](PUMAPY_API_INVENTORY.json), [PUMAPY_PARAMETER_MATRIX.csv](PUMAPY_PARAMETER_MATRIX.csv), and [PUMAPY_WORKFLOW_MATRIX.csv](PUMAPY_WORKFLOW_MATRIX.csv).
+This register records every verified pre-fix gap discovered by running `action_catalog.definitions()`, `action_catalog.full_registry()`, `action_catalog.validate_steps()`, `compile_node_config()`, and `action_catalog.build_node_instruction_summary()` against all 94 Python files in pinned `pumapy==7.1.0`. Machine-readable outputs are stored in [PUMAPY_API_INVENTORY.json](PUMAPY_API_INVENTORY.json), [PUMAPY_PARAMETER_MATRIX.csv](PUMAPY_PARAMETER_MATRIX.csv), and [PUMAPY_WORKFLOW_MATRIX.csv](PUMAPY_WORKFLOW_MATRIX.csv). Note that `PUMAPY_WORKFLOW_MATRIX.csv` is preserved as the pre-fix `cb0be0c` baseline snapshot (`exposed_partial`, `missing_from_catalog`, `missing_from_runner`, and `canvas_preset_id=None`), whereas `PUMAPY_API_INVENTORY.json` holds the post-fix `0.9.0-rc.5` coverage (`207` of `207` eligible operations covered).
 
 ## Summary denominators
 

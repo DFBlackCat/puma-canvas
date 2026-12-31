@@ -1,7 +1,7 @@
 """Parity contract suite for Operation PARITY (PUMA Canvas 0.9.0-rc.5).
 
 Runs against the read-only pinned NFI PUMA staging checkout
-(``Clean-Recipient-Beta080-b6/puma``, commit ``2692ddc896c624d12ea8f8c877948992375cb877``)
+(pinned upstream ``puma`` checkout via ``PUMA_RESEARCH_ROOT``, commit ``2692ddc896c624d12ea8f8c877948992375cb877``)
 when present; skips cleanly when absent so the offline suite stays portable.
 
 Covers:
@@ -41,7 +41,6 @@ import workbench as wb  # noqa: E402
 from puma_canvas.engine import compiler  # noqa: E402
 from puma_canvas.parity import presets as parity_presets  # noqa: E402
 
-DEFAULT_STAGING_ROOT = Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6")
 PINNED_COMMIT = "2692ddc896c624d12ea8f8c877948992375cb877"
 UNICODE_SAMPLE = "Caf\u00e9 \u2603 \u6771\u4eac"
 
@@ -93,14 +92,12 @@ _STRUCTURED_TEXT_FIELDS = {
 
 
 def _find_staging_root() -> Path | None:
-    candidates: list[Path] = []
     env_root = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
-    if env_root:
-        candidates.append(Path(env_root))
-    candidates.append(DEFAULT_STAGING_ROOT)
-    for root in candidates:
-        if (root / "puma" / "puma" / "apps" / "ios").is_dir() and (root / "puma" / ".git").exists():
-            return root
+    if not env_root:
+        return None
+    root = Path(env_root)
+    if (root / "puma" / "puma" / "apps" / "ios").is_dir() and (root / "puma" / ".git").exists():
+        return root
     return None
 
 
@@ -248,7 +245,7 @@ def _make_scenario_for_node(node: dict[str, Any], app_id: str, platform: str) ->
         "name": "Parity Contract Scenario",
         "revision": 1,
         "schema_version": 2,
-        "research": str(_find_staging_root() or DEFAULT_STAGING_ROOT),
+        "research": str(_find_staging_root() or ""),
         "appium": "http://127.0.0.1:4723",
         "defaults": {
             "timeout_s": 60,

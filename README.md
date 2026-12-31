@@ -195,7 +195,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 | macOS acceptance kit | Experimental ([macOS acceptance kit](docs/macos-acceptance-kit.md)) |
 | Operation OBSERVER (external observations and targeted checkpoints) | Partial / gated (manual observation recording implemented and offline-verified; targeted checkpoint collection opt-in, default off, and offline-verified on controlled doubles; physical Case 12 pending hardware; see [Operation OBSERVER architecture and review](docs/observer/OBSERVER_ARCHITECTURE_AND_REVIEW.md)) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
-| Verification baseline | Local release candidate (`85` `tests/test_*.py` files including doc integrity and parity gates, run detached with `PUMA_RESEARCH_ROOT=""`; `66` UI JS files; Gate J physical acceptance pending) |
+| Verification baseline | Local release candidate (`87` `tests/test_*.py` files including doc integrity and parity gates, run detached with `PUMA_RESEARCH_ROOT=""`; `66` UI JS files; Gate J physical acceptance pending) |
 
 ## Quick start on Windows x64
 

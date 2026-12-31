@@ -1046,6 +1046,20 @@ def _normalise_location_provenance(
         req_params = _scrub_ios_signing_params(extracted)
 
     residual_val: bool | None = None
+    _emu_env = (
+        str(rdata.get("device_environment") or diag.get("device_environment") or "").strip().lower() == "virtual"
+        or str(obs.get("device_environment") or "").strip().lower() == "virtual"
+        or (isinstance(cleanup_ev, dict) and str(cleanup_ev.get("device_environment") or "").strip().lower() == "virtual")
+    )
+    _indep_verified = bool(isinstance(dl, dict) and dl.get("independent_cleanup_verified") is True)
+    _reset_blocked = bool(
+        params.get("reset_location") is False
+        or (isinstance(cleanup_ev, dict) and (
+            cleanup_ev.get("reset_location") is False
+            or cleanup_ev.get("location_reset_attempted") is False
+            or cleanup_ev.get("location_reset_confirmed") is False
+        ))
+    )
     for cand_res in (
         explicit_residual_possible,
         rdata.get("residual_location_state_possible"),
@@ -1056,27 +1070,25 @@ def _normalise_location_provenance(
     ):
         coerced = _coerce_optional_bool(cand_res)
         if coerced is not None:
-            residual_val = coerced
+            residual_val = True if (simulated_location and coerced is False and (_reset_blocked or (_emu_env and not _indep_verified))) else coerced
             break
     if residual_val is None:
         if not simulated_location:
             residual_val = False
-        elif params.get("reset_location") is False:
+        elif _reset_blocked:
+            residual_val = True
+        elif _emu_env and not _indep_verified:
             residual_val = True
         elif isinstance(cleanup_ev, dict) and _coerce_optional_bool(cleanup_ev.get("residual_location_state_possible")) is not None:
-            residual_val = _coerce_optional_bool(cleanup_ev.get("residual_location_state_possible"))
-        elif isinstance(cleanup_ev, dict) and cleanup_ev.get("reset_location") is False:
-            residual_val = True
+            _ce_res = _coerce_optional_bool(cleanup_ev.get("residual_location_state_possible"))
+            residual_val = True if (_ce_res is False and (_reset_blocked or (_emu_env and not _indep_verified))) else _ce_res
         elif isinstance(cleanup_ev, dict) and (
             cleanup_ev.get("location_reset_confirmed") is True
-            or cleanup_ev.get("verified") is True
             or cleanup_ev.get("location_reset_verified") is True
             or cleanup_ev.get("reset_verified") is True
             or cleanup_ev.get("independent_cleanup_verified") is True
         ):
             residual_val = False
-        elif isinstance(dl, dict) and dl.get("independent_cleanup_verified") is False:
-            residual_val = True
         else:
             # Conservative forensic default: simulated location may persist until verified reset.
             residual_val = True
@@ -5076,8 +5088,17 @@ def _hydrate_with_amendments(
             item["simulated_location"] = eff_sim
             item["simulated_location_label"] = SIMULATED_LOCATION_LABEL if eff_sim else ""
             item["location_provenance"] = merged_lp
-            if latest.get("residual_location_state_possible") is not None and am_lp.get("cleanup_evidence") is not None:
-                item["residual_location_state_possible"] = bool(latest.get("residual_location_state_possible"))
+            if latest.get("residual_location_state_possible") is not None:
+                _am_res = bool(latest.get("residual_location_state_possible"))
+                _am_ce = am_lp.get("cleanup_evidence") if isinstance(am_lp.get("cleanup_evidence"), dict) else None
+                if _am_ce is not None and (
+                    _am_ce.get("location_reset_attempted") is False
+                    or _am_ce.get("location_reset_confirmed") is False
+                    or _am_ce.get("reset_location") is False
+                ):
+                    item["residual_location_state_possible"] = True
+                else:
+                    item["residual_location_state_possible"] = _am_res
 
     for item in originals.values():
         did = str(item.get("device_id") or "")

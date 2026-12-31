@@ -55,7 +55,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.5` by topic t
 | [Upstream release delta](parity/UPSTREAM_RELEASE_DELTA.md) | Governance | Verified offline pinning record for `pumapy==7.1.0` and non-upstream local clone separation |
 | [Parity API inventory](parity/PUMAPY_API_INVENTORY.json) | Data | Machine-readable operation inventory showing `207/207` eligible operations covered |
 | [Parity parameter matrix](parity/PUMAPY_PARAMETER_MATRIX.csv) | Data | Per-parameter validation and traceability matrix (`921` rows) |
-| [Parity workflow matrix](parity/PUMAPY_WORKFLOW_MATRIX.csv) | Data | Multi-step stateful workflow definitions and cleanup requirements (`17` rows) |
+| [Parity workflow matrix](parity/PUMAPY_WORKFLOW_MATRIX.csv) | Data | Pre-fix `cb0be0c` baseline snapshot of multi-step stateful workflows and cleanup requirements (`17` rows; post-fix coverage is in `PUMAPY_API_INVENTORY.json`) |
 
 ## Operation OBSERVER
 

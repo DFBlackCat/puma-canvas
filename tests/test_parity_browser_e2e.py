@@ -49,10 +49,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 DEFAULT_CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
-DEFAULT_STAGING_ROOT = Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6")
-DEFAULT_SCREENSHOT_DIR = Path(
-    r"C:\Users\jaker\.gemini\antigravity\brain\b2a03180-0762-40f2-add1-a2ebbc6b2ee2\parity_screenshots"
-)
 
 SYNTH_ANDROID_ID = "dev-parity-android"
 SYNTH_ANDROID_SERIAL = "SYNTH-PARITY-A-0001"
@@ -102,14 +98,12 @@ def _find_chrome_path() -> Path | None:
 
 
 def _find_staged_research() -> Path | None:
-    candidates: list[Path] = []
     env = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
-    if env:
-        candidates.append(Path(env))
-    candidates.append(DEFAULT_STAGING_ROOT)
-    for root in candidates:
-        if (root / "puma" / ".git").exists() and (root / "docs" / "puma_app_capabilities.json").is_file():
-            return root
+    if not env:
+        return None
+    root = Path(env)
+    if (root / "puma" / ".git").exists() and (root / "docs" / "puma_app_capabilities.json").is_file():
+        return root
     return None
 
 
@@ -466,8 +460,13 @@ class TestParityBrowserE2E(unittest.TestCase):
             self.skipTest("Staged pinned puma checkout absent; cannot launch Canvas server.")
 
         shot_env = os.environ.get("PUMA_PARITY_SCREENSHOT_DIR", "").strip()
-        shot_dir = Path(shot_env) if shot_env else DEFAULT_SCREENSHOT_DIR
-        shot_dir.mkdir(parents=True, exist_ok=True)
+        shot_tmp: tempfile.TemporaryDirectory[str] | None = None
+        if shot_env:
+            shot_dir = Path(shot_env)
+            shot_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            shot_tmp = tempfile.TemporaryDirectory(prefix="puma-parity-shots-")
+            shot_dir = Path(shot_tmp.name)
 
         tmp_root = tempfile.TemporaryDirectory(prefix="puma-parity-e2e-")
         tmp_dir = Path(tmp_root.name)
@@ -973,6 +972,8 @@ class TestParityBrowserE2E(unittest.TestCase):
             _terminate_proc(chrome_proc)
             _terminate_proc(server_proc)
             tmp_root.cleanup()
+            if shot_tmp is not None:
+                shot_tmp.cleanup()
 
 
 if __name__ == "__main__":

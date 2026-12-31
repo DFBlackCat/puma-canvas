@@ -224,20 +224,21 @@ class WorkerRuntime:
         norm["device_environment"] = str(raw_binding.get("device_environment") or "").strip().lower()
         if not norm["scenario_run_id"] or not norm["device_id"] or not norm["session_uid"]:
             raise PersistentSessionWorkerError("Worker binding requires scenario_run_id, device_id, and session_uid.")
-        if self._binding is None:
-            self._binding = norm
-            self._state["session_uid"] = norm["session_uid"]
-            self._state["binding"] = _public_binding(norm)
-            self._appium_server = norm["appium_server"]
-            self._last_device_env = norm["device_environment"]
-            self._state["device_environment"] = norm["device_environment"]
-            return norm
-        for key in required:
-            if self._binding.get(key) != norm.get(key):
-                raise PersistentSessionWorkerError(
-                    f"Worker binding mismatch on '{key}'. Refusing cross-run or cross-device reuse."
-                )
-        return self._binding
+        with self._lock:
+            if self._binding is None:
+                self._binding = norm
+                self._state["session_uid"] = norm["session_uid"]
+                self._state["binding"] = _public_binding(norm)
+                self._appium_server = norm["appium_server"]
+                self._last_device_env = norm["device_environment"]
+                self._state["device_environment"] = norm["device_environment"]
+                return norm
+            for key in required:
+                if self._binding.get(key) != norm.get(key):
+                    raise PersistentSessionWorkerError(
+                        f"Worker binding mismatch on '{key}'. Refusing cross-run or cross-device reuse."
+                    )
+            return self._binding
 
     def _ensure_puma_import_path(self, config: dict[str, Any]) -> None:
         if self._class_resolver is not None:
@@ -295,7 +296,7 @@ class WorkerRuntime:
                 "puma.state_graph.ios_driver",
             }:
                 raise PersistentSessionWorkerError(f"Non-allowlisted driver module '{mod_name}'.")
-        elif not mod_name.startswith("puma."):
+        elif not re.fullmatch(r"puma\.apps\.(?:android|ios)\.[a-z_]+\.[a-z_]+", mod_name):
             raise PersistentSessionWorkerError(f"Non-allowlisted app module '{mod_name}'.")
         return getattr(importlib.import_module(mod_name), cls_name)
 
@@ -499,24 +500,30 @@ class WorkerRuntime:
             if needs_route_stop:
                 location_reset_attempted = True
                 stop_ok = False
+                reset_executed = False
                 try:
                     if owner_app is not None and callable(getattr(owner_app, "stop_route", None)):
                         stop_fn = owner_app.stop_route
                         sig = inspect.signature(stop_fn)
                         if "reset_location" in sig.parameters:
                             stop_fn(reset_location=True)
+                            reset_executed = True
                         else:
                             stop_fn()
+                            if primary_driver is not None and callable(getattr(primary_driver, "reset_location", None)):
+                                primary_driver.reset_location()
+                                reset_executed = True
                         stop_ok = True
                     elif primary_driver is not None and callable(getattr(primary_driver, "stop_route", None)):
                         primary_driver.stop_route(reset_location=True)
+                        reset_executed = True
                         stop_ok = True
                     else:
                         errors.append("no_route_stop_method_on_owned_driver")
                 except Exception as exc:
                     errors.append(f"stop_route_failed:{type(exc).__name__}:{action_runner._redact_text(str(exc))[:200]}")
                 post_finished = _check_driver_route_finished(primary_driver)
-                if stop_ok and post_finished is True:
+                if stop_ok and reset_executed and post_finished is True:
                     route_stopped = True
                     location_reset_confirmed = True
                     location_spoofed = False
@@ -525,9 +532,16 @@ class WorkerRuntime:
                     st["location_spoofed"] = False
                     st["location_reset_confirmed"] = True
                 else:
+                    if stop_ok and post_finished is True:
+                        route_stopped = True
+                        st["route_active"] = False
+                        st["route_stopped"] = True
                     location_reset_confirmed = False
                     residual = True
-                    if stop_ok and post_finished is None:
+                    if stop_ok and not reset_executed:
+                        errors.append("reset_location_not_explicitly_executed")
+                        notes.append("App stop_route() does not accept reset_location=True and driver reset_location() was unavailable; residual location state remains possible.")
+                    elif stop_ok and post_finished is None:
                         errors.append("is_route_finished_unavailable_after_stop")
                     elif stop_ok and post_finished is False:
                         errors.append("route_still_active_after_stop")
@@ -545,14 +559,15 @@ class WorkerRuntime:
                 except Exception as exc:
                     errors.append(f"reset_location_failed:{type(exc).__name__}:{action_runner._redact_text(str(exc))[:200]}")
                 post_finished = _check_driver_route_finished(primary_driver)
-                if reset_ok and post_finished is not False:
+                if reset_ok and post_finished is True:
                     location_reset_confirmed = True
                     location_spoofed = False
-                    if post_finished is None:
-                        notes.append("Driver reset_location returned without error; driver exposes no is_route_finished().")
                 else:
                     location_reset_confirmed = False
                     residual = True
+                    if reset_ok and post_finished is None:
+                        errors.append("is_route_finished_unavailable_after_reset")
+                        notes.append("Driver reset_location returned without error, but is_route_finished() is unavailable; residual location state remains possible.")
 
             st["location_reset_attempted"] = location_reset_attempted
             st["location_reset_confirmed"] = location_reset_confirmed
@@ -561,6 +576,7 @@ class WorkerRuntime:
             if (location_reset_attempted or route_started or location_spoofed) and _is_emulator_env(
                 binding, {"device_environment": self._last_device_env}
             ):
+                residual = True
                 notes.append(_EMULATOR_RESET_CAVEAT)
             if location_reset_confirmed and not notes:
                 notes.append("Confirmed from driver return and is_route_finished() check; not physical GPS verification.")
@@ -956,11 +972,23 @@ class PersistentSessionWorkerClient:
         return rc, msg, term
 
     def _terminate_owned_child(self) -> None:
-        """Terminate/kill ONLY our owned child subprocess handle."""
+        """Terminate/kill ONLY our owned child subprocess handle and authenticated grandchild PID."""
         proc = self._proc
+        worker_pid = self._worker_pid
         if proc is None:
             return
         if proc.poll() is None:
+            if sys.platform == "win32":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
             try:
                 proc.terminate()
             except OSError:
@@ -975,6 +1003,24 @@ class PersistentSessionWorkerClient:
                 try:
                     proc.wait(timeout=5.0)
                 except subprocess.TimeoutExpired:
+                    pass
+        if worker_pid and proc is not None and worker_pid != proc.pid:
+            if sys.platform == "win32":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(worker_pid), "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            else:
+                try:
+                    import signal
+                    os.kill(worker_pid, signal.SIGKILL)
+                except OSError:
                     pass
         self._broken = True
 

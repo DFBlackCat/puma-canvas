@@ -879,8 +879,11 @@ def _validate_gpx_parse_if_exists(gpx_file: str) -> str:
     return ""
 
 
-def _validate_live_gpx_file(gpx_file: str) -> str:
-    """Validate GPX path safety, existence, and parseability right before live execution."""
+_GPX_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _validate_live_gpx_file(gpx_file: str, *, base_dir: Path | None = None) -> str:
+    """Validate GPX path safety, symlink containment, size ceiling, existence, and parseability right before live execution."""
     if not isinstance(gpx_file, str) or not gpx_file.strip():
         return "Provide a non-empty .gpx file path."
     raw = gpx_file.strip()
@@ -890,10 +893,38 @@ def _validate_live_gpx_file(gpx_file: str) -> str:
     if ".." in parts:
         return "GPX route path must not contain parent-directory traversal ('..')."
     p = Path(raw)
+    if os.path.islink(p):
+        try:
+            target = p.resolve(strict=True)
+        except OSError:
+            return f"GPX route symlink could not be resolved: {_redact_text(raw)[:200]}"
+        if not target.name.lower().endswith(".gpx"):
+            return "GPX route symlink target must end with '.gpx'."
+        gpx_root_env = str(os.environ.get("PUMA_GPX_ROOT") or "").strip()
+        allowed_root = (base_dir or (Path(gpx_root_env) if gpx_root_env else p.parent)).resolve()
+        try:
+            target.relative_to(allowed_root)
+        except ValueError:
+            return "GPX route symlink target escapes the allowed GPX directory."
+        p = target
+    else:
+        gpx_root_env = str(os.environ.get("PUMA_GPX_ROOT") or "").strip()
+        eff_root = base_dir or (Path(gpx_root_env) if gpx_root_env else None)
+        if eff_root is not None:
+            try:
+                p.resolve().relative_to(eff_root.resolve())
+            except ValueError:
+                return "GPX route file path escapes the allowed GPX directory."
     if not p.exists():
         return f"GPX route file was not found: {_redact_text(raw)[:200]}"
     if not p.is_file():
         return f"GPX route path is not a regular file: {_redact_text(raw)[:200]}"
+    try:
+        file_size = p.stat().st_size
+    except OSError as exc:
+        return f"Could not inspect GPX file '{p.name}': {type(exc).__name__}"
+    if file_size > _GPX_MAX_BYTES:
+        return f"GPX file '{p.name}' exceeds the 16 MiB size ceiling."
     try:
         points = _parse_gpx_points(str(p))
     except Exception as exc:
@@ -2272,7 +2303,7 @@ def _execute(
                                 worker_state["route_active"] = False
                         elif _act_name == "stop_route":
                             _reset_requested = bool(step["arguments"].get("reset_location", True))
-                            _fin_ok = True
+                            _fin_ok = False
                             if _drv_inst is not None and callable(getattr(_drv_inst, "is_route_finished", None)):
                                 try:
                                     _fin_ok = bool(_drv_inst.is_route_finished())
@@ -2296,7 +2327,7 @@ def _execute(
                                     if _reset_verified:
                                         worker_state["location_spoofed"] = False
                         elif _act_name == "reset_location":
-                            _fin_ok = True
+                            _fin_ok = False
                             if _drv_inst is not None and callable(getattr(_drv_inst, "is_route_finished", None)):
                                 try:
                                     _fin_ok = bool(_drv_inst.is_route_finished())
@@ -2880,10 +2911,11 @@ def _native_parameter_bounds_error(config):
                 if tname and tname not in {"CAR", "WALK", "TRANSIT", "BIKE"}:
                     return "Choose an Apple Maps transport mode: CAR, WALK, TRANSIT or BIKE."
             if action == "start_route":
-                if "speed" in arguments:
-                    speed = arguments.get("speed")
-                    if isinstance(speed, bool) or type(speed) is not int or speed < 0:
-                        return "Enter a whole number of at least 0 for Apple Maps start_route speed."
+                if "speed" not in arguments:
+                    return "Enter a whole number of at least 0 for Apple Maps start_route speed."
+                speed = arguments.get("speed")
+                if isinstance(speed, bool) or type(speed) is not int or speed < 0:
+                    return "Enter a whole number of at least 0 for Apple Maps start_route speed."
                 if "transport_type" in arguments:
                     tval = arguments.get("transport_type")
                     tname = tval.name if isinstance(tval, enum.Enum) else str(tval or "").strip().split(".")[-1].upper()
