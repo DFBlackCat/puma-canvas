@@ -1002,6 +1002,93 @@ def _read_ios_observed_versions(app, config: dict) -> dict:
     }
 
 
+def _build_runner_version_decision(
+    config: dict,
+    *,
+    platform_name: str,
+    observed_version: str,
+    device_os_version: str,
+    observation_source: str,
+    observed_at_utc: str,
+    version_decision_mode: str,
+    remembered_exception_id: str,
+    parent_scenario_run_id: str,
+    approved_version: str = "",
+) -> dict:
+    app_id = str(config.get("id") or "").strip()
+    app_name = str(config.get("name") or app_id or "app").strip()
+    pkg = str(config.get("package") or "").strip()
+    pinned = str(config.get("version") or "").strip()
+    obs_ver = str(observed_version or "").strip()
+    obs_src = str(observation_source or "").strip()
+    is_os_derived = bool(
+        config.get("is_os_derived") is True
+        or obs_src == "ios_os_derived_bundled_app"
+    )
+    if not is_os_derived and platform_name == "ios" and obs_ver:
+        try:
+            from puma_canvas import version_policy as _vp
+            is_os_derived = bool(
+                _vp.is_bundled_ios_app(app_id, pkg)
+                and device_os_version
+                and obs_ver == device_os_version
+                and (
+                    str(config.get("observation_source") or "").strip() == "ios_os_derived_bundled_app"
+                    or obs_src == "ios_driver.get_app_version"
+                )
+            )
+            obs_label = _vp.build_observation_label(
+                platform=platform_name,
+                app_id=app_id,
+                app_name=app_name,
+                observed_version=obs_ver,
+                observation_source=("ios_os_derived_bundled_app" if is_os_derived else obs_src),
+                is_os_derived=is_os_derived,
+            )
+            schema_ver = _vp.SCHEMA_VERSION
+        except Exception:
+            obs_label = f"{app_name} {obs_ver}" if obs_ver else f"No trusted version reading for {app_name}"
+            schema_ver = "canvas.version-decision/1"
+    else:
+        try:
+            from puma_canvas import version_policy as _vp
+            obs_label = _vp.build_observation_label(
+                platform=platform_name,
+                app_id=app_id,
+                app_name=app_name,
+                observed_version=obs_ver,
+                observation_source=obs_src,
+                is_os_derived=is_os_derived,
+            )
+            schema_ver = _vp.SCHEMA_VERSION
+        except Exception:
+            if not obs_ver:
+                obs_label = f"No trusted version reading for {app_name}"
+            elif platform_name == "ios" and is_os_derived:
+                obs_label = f"iOS {obs_ver} reported for {app_name} (OS-derived; {app_name} is bundled with iOS)"
+            else:
+                obs_label = f"{app_name} {obs_ver}"
+            schema_ver = "canvas.version-decision/1"
+    return {
+        "schema_version": schema_ver,
+        "version_decision_mode": version_decision_mode,
+        "platform": platform_name,
+        "app_id": app_id,
+        "app_name": app_name,
+        "package_name": pkg,
+        "pinned_version": pinned,
+        "observed_version": obs_ver,
+        "device_os_version": str(device_os_version or "").strip(),
+        "observation_source": obs_src,
+        "observation_label": obs_label,
+        "is_os_derived": is_os_derived,
+        "observed_at": str(observed_at_utc or "").strip(),
+        "approved_version": str(approved_version or "").strip(),
+        "remembered_exception_id": str(remembered_exception_id or "").strip(),
+        "parent_scenario_run_id": str(parent_scenario_run_id or "").strip(),
+    }
+
+
 def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha=""):
     disposable_route = None
     if config.get("allow_disposable_emulator") is True:
@@ -1015,19 +1102,56 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         android = ""
     req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
     ver_drifted = bool(version and config.get("version") and version != config["version"])
+    approved_inst = config.get("exploratory_installation") if isinstance(config.get("exploratory_installation"), dict) else {}
+    approved_ver = str(approved_inst.get("version") or "").strip()
+    remembered_exc_id = str(
+        config.get("remembered_exception_id")
+        or approved_inst.get("exception_id")
+        or ""
+    ).strip()
+    parent_srun_id = str(
+        config.get("parent_scenario_run_id")
+        or (config.get("provenance") or {}).get("parent_scenario_run_id")
+        or ""
+    ).strip()
     reg_snap = config.get("interruption_registry_snapshot") if isinstance(config.get("interruption_registry_snapshot"), dict) else {}
+    init_obs_src = "" if is_ios else ("adb_dumpsys_package" if version else "")
+    init_obs_at = "" if is_ios else (_now() if (version or android) else "")
+    init_vd_mode = (
+        ("exploratory_remembered" if remembered_exc_id else "exploratory_once")
+        if (ver_drifted and not req_ver)
+        else ("version_unavailable" if (is_ios and not version) else ("pinned_mismatch" if ver_drifted else "strict_match"))
+    )
+    init_vd = _build_runner_version_decision(
+        config,
+        platform_name=platform_name,
+        observed_version=("" if is_ios else version),
+        device_os_version=("" if is_ios else str(android or "")),
+        observation_source=init_obs_src,
+        observed_at_utc=init_obs_at,
+        version_decision_mode=init_vd_mode,
+        remembered_exception_id=remembered_exc_id,
+        parent_scenario_run_id=parent_srun_id,
+        approved_version=approved_ver,
+    )
     metadata = {
         "run_id": run_id, "app_package": config["package"], "app_id": config["id"], "started_utc": _now(),
         "platform": platform_name,
         "device_os_version": ("" if is_ios else str(android or "")),
         "device_os_version_source": ("" if is_ios else ("adb_getprop_release" if android else "")),
         "observed_app_version": ("" if is_ios else version),
-        "observed_app_version_source": ("" if is_ios else ("adb_dumpsys_package" if version else "")),
-        "observed_at_utc": ("" if is_ios else (_now() if (version or android) else "")),
+        "observed_app_version_source": init_obs_src,
+        "observed_at_utc": init_obs_at,
         "supported_version": config["version"], "android_release": ("" if is_ios else android),
         "template_revision": config["revision"], "commit": config["commit"],
         "registry_version": int(reg_snap.get("registry_version") or 1),
         "version_mode": ("exploratory_drifted" if (ver_drifted and not req_ver) else ("version_unavailable" if (is_ios and not version) else "pinned_match")),
+        "version_decision_mode": init_vd_mode,
+        "observation_label": init_vd["observation_label"],
+        "is_os_derived": init_vd["is_os_derived"],
+        "remembered_exception_id": remembered_exc_id,
+        "parent_scenario_run_id": parent_srun_id,
+        "version_decision": init_vd,
         "interruption_policy": (config.get("policies") or {}).get("interruption_policy") or _DEFAULT_INTERRUPTION_POLICY,
         "predicted_entry_state": config.get("predicted_entry_state", ""),
         "predicted_end_state": config.get("predicted_end_state", ""),
@@ -1327,6 +1451,29 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             ios_obs = _read_ios_observed_versions(app, config)
             version = ios_obs["observed_app_version"]
             ver_drifted = bool(version and config.get("version") and version != config["version"])
+            approval_changed = bool(not req_ver and approved_ver and version != approved_ver)
+            if approval_changed:
+                vd_mode = "approval_version_changed"
+            elif ver_drifted and req_ver:
+                vd_mode = "pinned_mismatch"
+            elif ver_drifted and not req_ver:
+                vd_mode = "exploratory_remembered" if remembered_exc_id else "exploratory_once"
+            elif not version:
+                vd_mode = "version_unavailable"
+            else:
+                vd_mode = "strict_match"
+            ios_vd = _build_runner_version_decision(
+                config,
+                platform_name="ios",
+                observed_version=version,
+                device_os_version=ios_obs["device_os_version"],
+                observation_source=ios_obs["observed_app_version_source"],
+                observed_at_utc=ios_obs["observed_at_utc"],
+                version_decision_mode=vd_mode,
+                remembered_exception_id=remembered_exc_id,
+                parent_scenario_run_id=parent_srun_id,
+                approved_version=approved_ver,
+            )
             metadata.update({
                 "platform": "ios",
                 "device_os_version": ios_obs["device_os_version"],
@@ -1336,9 +1483,16 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "observed_at_utc": ios_obs["observed_at_utc"],
                 "android_release": "",
                 "version_mode": (
-                    "exploratory_drifted" if (ver_drifted and not req_ver)
-                    else ("version_unavailable" if not version else ("pinned_mismatch" if ver_drifted else "pinned_match"))
+                    "approval_version_changed" if approval_changed
+                    else ("exploratory_drifted" if (ver_drifted and not req_ver)
+                          else ("version_unavailable" if not version else ("pinned_mismatch" if ver_drifted else "pinned_match")))
                 ),
+                "version_decision_mode": vd_mode,
+                "observation_label": ios_vd["observation_label"],
+                "is_os_derived": ios_vd["is_os_derived"],
+                "remembered_exception_id": remembered_exc_id,
+                "parent_scenario_run_id": parent_srun_id,
+                "version_decision": ios_vd,
             })
             ctx["app_version"] = version
             _write_report(output, metadata, scenarios)
@@ -1347,8 +1501,55 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     **ios_obs,
                     "supported_version": config["version"],
                     "version_mode": metadata["version_mode"],
+                    "version_decision_mode": vd_mode,
+                    "observation_label": ios_vd["observation_label"],
+                    "is_os_derived": ios_vd["is_os_derived"],
+                    "remembered_exception_id": remembered_exc_id,
+                    "parent_scenario_run_id": parent_srun_id,
                 })
                 ledger.write_manifest()
+            if approval_changed and config.get("steps"):
+                changed_msg = (
+                    f"Live observed iOS app version '{version or 'unavailable'}' does not match "
+                    f"approved version '{approved_ver}' (approval_version_changed)."
+                )
+                scenarios["version-check"] = {
+                    "action": "Observed iOS version check",
+                    "expected": f"Approved version {approved_ver}",
+                    "status": "FAIL", "utc": _now(),
+                    "observed": {"observed_app_version": version, "approved_version": approved_ver},
+                    "attempt_id": metadata["attempt_id"],
+                    "platform": "ios",
+                    "device_os_version": ios_obs["device_os_version"],
+                    "device_os_version_source": ios_obs["device_os_version_source"],
+                    "observed_app_version": version,
+                    "observed_app_version_source": ios_obs["observed_app_version_source"],
+                    "observed_at_utc": ios_obs["observed_at_utc"],
+                    "app_version": version,
+                    "supported_version": config["version"],
+                    "version_decision_mode": vd_mode,
+                    "observation_label": ios_vd["observation_label"],
+                    "is_os_derived": ios_vd["is_os_derived"],
+                    "remembered_exception_id": remembered_exc_id,
+                    "parent_scenario_run_id": parent_srun_id,
+                    "version_decision": ios_vd,
+                    "execution_stage": "pre_activity_not_started",
+                    "outcome_status": "approval_version_changed",
+                    "observation_code": changed_msg,
+                    "retry_eligible": False,
+                    "reconciliation_reason": changed_msg,
+                    "diagnostics": {
+                        "exception_type": "VersionMismatchError",
+                        "exception_message": changed_msg,
+                        "execution_stage": "pre_activity_not_started",
+                        "outcome_status": "approval_version_changed",
+                        "reconciliation_reason": changed_msg,
+                        "retry_eligible": False,
+                    },
+                }
+                _write_report(output, metadata, scenarios)
+                print(changed_msg, flush=True)
+                return 2
             if ver_drifted and req_ver and config.get("steps"):
                 mismatch_msg = (
                     f"Observed iOS app version '{version}' does not match pinned version '{config['version']}' "
@@ -1367,6 +1568,12 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     "observed_at_utc": ios_obs["observed_at_utc"],
                     "app_version": version,
                     "supported_version": config["version"],
+                    "version_decision_mode": vd_mode,
+                    "observation_label": ios_vd["observation_label"],
+                    "is_os_derived": ios_vd["is_os_derived"],
+                    "remembered_exception_id": remembered_exc_id,
+                    "parent_scenario_run_id": parent_srun_id,
+                    "version_decision": ios_vd,
                     "execution_stage": "pre_activity_not_started",
                     "outcome_status": "pre_activity_not_started",
                     "observation_code": mismatch_msg,

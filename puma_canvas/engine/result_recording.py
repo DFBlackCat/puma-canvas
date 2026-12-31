@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from typing import Any
 
 import evidence
@@ -148,6 +149,39 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
     registry_version = raw_row.get("registry_version", meta.get("registry_version"))
     observed_states = diag.get("observed_states", raw_row.get("observed_states"))
     interruptions = raw_row.get("interruptions", diag.get("interruptions"))
+    raw_vd = raw_row.get("version_decision") if isinstance(raw_row.get("version_decision"), dict) else (
+        meta.get("version_decision") if isinstance(meta.get("version_decision"), dict) else {}
+    )
+    version_decision = dict(raw_vd) if raw_vd else {}
+    version_decision_mode = str(
+        version_decision.get("version_decision_mode")
+        or raw_row.get("version_decision_mode")
+        or meta.get("version_decision_mode")
+        or ""
+    ).strip()
+    observation_label = str(
+        version_decision.get("observation_label")
+        or raw_row.get("observation_label")
+        or meta.get("observation_label")
+        or ""
+    ).strip()
+    is_os_derived = bool(
+        version_decision.get("is_os_derived")
+        if "is_os_derived" in version_decision
+        else (raw_row.get("is_os_derived") or meta.get("is_os_derived"))
+    )
+    remembered_exception_id = str(
+        version_decision.get("remembered_exception_id")
+        or raw_row.get("remembered_exception_id")
+        or meta.get("remembered_exception_id")
+        or ""
+    ).strip()
+    parent_scenario_run_id = str(
+        version_decision.get("parent_scenario_run_id")
+        or raw_row.get("parent_scenario_run_id")
+        or meta.get("parent_scenario_run_id")
+        or ""
+    ).strip()
     return {
         "exception_type": exc_type,
         "exception_message": exc_msg,
@@ -168,6 +202,12 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         "commit": str(raw_row.get("commit") or meta.get("commit") or cfg.get("commit") or ""),
         "registry_version": registry_version if type(registry_version) is int else 1,
         "version_mode": str(meta.get("version_mode") or ""),
+        "version_decision_mode": version_decision_mode,
+        "observation_label": observation_label,
+        "is_os_derived": is_os_derived,
+        "remembered_exception_id": remembered_exception_id,
+        "parent_scenario_run_id": parent_scenario_run_id,
+        "version_decision": version_decision,
         "execution_stage": str(diag.get("execution_stage") or raw_row.get("execution_stage") or ""),
         "outcome_status": str(diag.get("outcome_status") or raw_row.get("outcome_status") or ""),
         "retry_eligible": diag.get("retry_eligible", raw_row.get("retry_eligible")) is True,
@@ -226,7 +266,7 @@ def _resolve_runner_outcome(
         "unknown state" in output.lower() or "state mismatch" in output.lower()
     )):
         return "failed", "runtime_state_mismatch", f"Runtime UI state mismatch observed ({error or 'see runner log'})."
-    if disposition in {"driver_start_failed", "pre_activity_not_started"}:
+    if disposition in {"driver_start_failed", "pre_activity_not_started", "approval_version_changed"}:
         return "failed", disposition, reason or error or "Action could not start."
     if not cases:
         return "inconclusive", "uncertain_outcome", reason or error or f"No usable runner results (exit {rc})."
@@ -421,6 +461,43 @@ def _persist_partial_evidence_on_exception(
     return run_id, shot_path, list(norm.get("artifacts") or []), diag, attempt_id, step_id, subj
 
 
+def _persist_observed_version(node: dict, cfg: dict, dev: dict, serial: str, diag: dict, run_id: str) -> None:
+    """Persist trustworthy observed app versions (including VersionMismatchError exits)."""
+    obs_ver = str(diag.get("observed_app_version") or "").strip()
+    if not obs_ver:
+        return
+    did = str(node.get("device_id") or cfg.get("device_id") or "").strip()
+    app_id = str(cfg.get("id") or node.get("app_id") or "").strip()
+    pkg = str(cfg.get("package") or "").strip()
+    plat = str(diag.get("platform") or cfg.get("platform") or dev.get("platform") or "").strip().lower()
+    obs_src = str(diag.get("observed_app_version_source") or "").strip()
+    if not did or not app_id or not plat or not obs_src:
+        return
+    try:
+        from puma_canvas import version_policy
+        with wb.transaction() as db:
+            version_policy.record_version_observation(
+                db,
+                device_id=did,
+                epoch_id=str(dev.get("active_epoch_id") or cfg.get("epoch_id") or "").strip(),
+                hardware_serial=str(dev.get("hardware_serial") or serial or "").strip(),
+                platform=plat,
+                host_os=sys.platform,
+                app_id=app_id,
+                app_name=str(cfg.get("name") or app_id).strip(),
+                package_name=pkg,
+                observed_version=obs_ver,
+                observation_source=obs_src,
+                observation_label=str(diag.get("observation_label") or "").strip(),
+                is_os_derived=bool(diag.get("is_os_derived")),
+                observed_at=str(diag.get("observed_at_utc") or "").strip(),
+                run_id=str(run_id or "").strip(),
+            )
+    except Exception:
+        # Missing table or mock DB must never break result recording.
+        pass
+
+
 def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, elapsed_ms, *,
                           cancelled, termination_reason=""):
     """Interpret and persist the runner's result before making output consumable."""
@@ -523,6 +600,18 @@ def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, el
                 nmeta["observed_app_version_source"] = diag["observed_app_version_source"]
             if diag.get("observed_at_utc"):
                 nmeta["observed_at_utc"] = diag["observed_at_utc"]
+            if diag.get("version_decision_mode"):
+                nmeta["version_decision_mode"] = diag["version_decision_mode"]
+            if diag.get("observation_label"):
+                nmeta["observation_label"] = diag["observation_label"]
+            if "is_os_derived" in diag:
+                nmeta["is_os_derived"] = bool(diag["is_os_derived"])
+            if diag.get("remembered_exception_id"):
+                nmeta["remembered_exception_id"] = diag["remembered_exception_id"]
+            if diag.get("parent_scenario_run_id"):
+                nmeta["parent_scenario_run_id"] = diag["parent_scenario_run_id"]
+            if isinstance(diag.get("version_decision"), dict) and diag["version_decision"]:
+                nmeta["version_decision"] = dict(diag["version_decision"])
             if diag.get("platform") == "ios":
                 nmeta["android_release"] = ""
                 norm["android"] = ""
@@ -534,6 +623,7 @@ def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, el
             cases = details["case_rows"]
         except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
             problem = f"Runner evidence could not be published ({type(exc).__name__})."
+    _persist_observed_version(node, cfg, dev, serial, diag, result.run_id)
     if problem:
         diag.update(exception_message=problem, reconciliation_reason=problem, retry_eligible=False)
         if verdict != "cancelled":
