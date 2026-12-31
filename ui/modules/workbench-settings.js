@@ -993,8 +993,10 @@ export function createWorkbenchSettings({
             : "Off by default. When enabled, Canvas captures lightweight read-only OS and target-app version checkpoints around runs without launching apps or Appium.";
         }
       };
+      let obsMutationSeq = 0;
+      const statusFetchSeq = obsMutationSeq;
       void api("observer/status").then((res) => {
-        if (!obsToggle.isConnected || !dlg.open) return;
+        if (!obsToggle.isConnected || !dlg.open || statusFetchSeq !== obsMutationSeq) return;
         cfg.observer = {
           checkpoints_enabled: Boolean(res?.checkpoints_enabled),
           source: String(res?.setting_source || "default"),
@@ -1003,6 +1005,7 @@ export function createWorkbenchSettings({
         renderObsNote(res);
       }).catch(() => {});
       obsToggle.onchange = async () => {
+        obsMutationSeq += 1;
         const desired = Boolean(obsToggle.checked);
         obsToggle.disabled = true;
         try {

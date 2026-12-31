@@ -788,6 +788,168 @@ class TestObserverSliceAAndC(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 observer_store.save_observer_attachment({"source_path": str(sym_path)})
 
+    def test_review_remediations_m1_m2_m3_l1_l2_l6(self) -> None:
+        seeded = _seed_journal_fixture()
+        raw_a = seeded["raw_serial_a"]
+        raw_b = seeded["raw_serial_b"]
+
+        # OBS-M3: cross-device serial scrubbing and checkpoint target_identifier/detail_code scrubbing.
+        obs_cross = observer_store.record_observation(
+            {
+                "device_id": "dev-obs-a",
+                "category": "incoming_sms",
+                "event_source": "carrier_sms_banner",
+                "description": f"Text mentioned peer device {raw_b}",
+                "details": {"peer_ref": raw_b},
+                "observed_at_utc": "2026-12-31T09:01:05+01:00",
+            },
+            source_key="obs:rem:m3-obs",
+        )
+        self.assertNotIn(raw_b, obs_cross["description"])
+        self.assertNotIn(raw_b, json.dumps(obs_cross["details"]))
+
+        chk_scrub = observer_store.record_checkpoint(
+            None,
+            checkpoint_group_id="grp-rem-m3",
+            checkpoint_kind="before_run",
+            device_id="dev-obs-a",
+            target_kind="app",
+            target_identifier=f"com.example.{raw_b}",
+            field="app_version",
+            value=f"v-{raw_b}",
+            status="failed",
+            collection_method="adb_dumpsys_package_targeted",
+            observed_at_utc="2026-12-31T09:00:00Z",
+            detail_code=f"err_{raw_b}",
+            error_summary=f"failed on {raw_a} and {raw_b}",
+            source_key="chk:rem:m3",
+        )
+        self.assertNotIn(raw_b, chk_scrub["target_identifier"])
+        self.assertNotIn(raw_b, chk_scrub["detail_code"])
+        self.assertNotIn(raw_a, chk_scrub["error_summary"])
+        self.assertNotIn(raw_b, chk_scrub["error_summary"])
+
+        # OBS-L6: boolean expected_revision rejected explicitly.
+        with self.assertRaises(ValueError):
+            observer_store.amend_observation(
+                obs_cross["id"],
+                {"amendment_reason": "bool rev check", "expected_revision": True},
+                source_key="obs:rem:l6-bool",
+            )
+
+        # OBS-L2: supersedes_review_id targeting a different observation refused.
+        obs_b = observer_store.record_observation(
+            {
+                "device_id": "dev-obs-b",
+                "category": "notification",
+                "description": "Peer notification between runs",
+                "scenario_run_id": "",
+                "observed_at_utc": "2026-12-31T09:02:00Z",
+            },
+            source_key="obs:rem:dev-b-runless",
+        )
+        rev_a = observer_store.record_review(
+            {
+                "target_kind": "observation",
+                "target_id": obs_cross["id"],
+                "device_id": "dev-obs-a",
+                "disposition": "acknowledged",
+                "rationale": "Initial review on device A.",
+            },
+            source_key="rev:rem:a",
+        )
+        with self.assertRaises(ValueError):
+            observer_store.record_review(
+                {
+                    "target_kind": "observation",
+                    "target_id": obs_b["id"],
+                    "device_id": "dev-obs-b",
+                    "supersedes_review_id": rev_a["id"],
+                    "disposition": "benign_noise",
+                    "rationale": "Cross-target supersede must fail.",
+                },
+                source_key="rev:rem:bad-sup",
+            )
+
+        # OBS-M2: scenario_run_ids export must not leak unrelated dev-b runless rows, and includes overlapping actions.
+        observer_store.record_checkpoint(
+            None,
+            checkpoint_group_id="grp-rem-m2-1",
+            checkpoint_kind="before_run",
+            device_id="dev-obs-a",
+            device_epoch_id="ep-obs-a-1",
+            platform="android",
+            target_kind="app",
+            target_identifier="com.google.android.apps.messaging",
+            field="app_version",
+            value="20261201_00",
+            status="observed",
+            collection_method="adb_dumpsys_package_targeted",
+            observed_at_utc="2026-12-31T09:00:00Z",
+            scenario_run_id="srun-obs-a",
+            source_key="chk:rem:m2-1",
+        )
+        observer_store.record_checkpoint(
+            None,
+            checkpoint_group_id="grp-rem-m2-2",
+            checkpoint_kind="after_run",
+            device_id="dev-obs-a",
+            device_epoch_id="ep-obs-a-1",
+            platform="android",
+            target_kind="app",
+            target_identifier="com.google.android.apps.messaging",
+            field="app_version",
+            value="20261215_00",
+            status="observed",
+            collection_method="adb_dumpsys_package_targeted",
+            observed_at_utc="2026-12-31T09:05:00Z",
+            scenario_run_id="srun-obs-a",
+            source_key="chk:rem:m2-2",
+        )
+        _zname, _zct, zbytes = export.export_observer_companion_package(
+            scenario_run_ids=["srun-obs-a"],
+            stem="rem-m2",
+        )
+        with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+            obs_lines = [
+                json.loads(line)
+                for line in zf.read("environment-observations.jsonl").decode("utf-8").splitlines()
+                if line.strip()
+            ]
+            analysis = json.loads(zf.read("observer-analysis.json").decode("utf-8"))
+        self.assertTrue(obs_lines)
+        self.assertTrue(all(r["device_id"] == "dev-obs-a" for r in obs_lines))
+        self.assertFalse(any(r["id"] == obs_b["id"] for r in obs_lines))
+        self.assertTrue(analysis.get("potentially_affected_actions"))
+
+        # OBS-L1: action_runner._matches_exploratory_installation strips hidden/disabled/dexopt sections.
+        import action_runner
+        dumpsys_hidden = (
+            "Packages:\n"
+            "  Package [com.example.app]\n"
+            "Hidden system packages:\n"
+            "  Package [com.example.app]\n"
+            "    versionName=1.0.0\n"
+            "    versionCode=10\n"
+        )
+        self.assertFalse(
+            action_runner._matches_exploratory_installation(
+                dumpsys_hidden, {"version": "1.0.0", "build": "10"}
+            )
+        )
+
+        # OBS-M1: verify_observer_ledger detects column mutation even when payload_sha256 is left unchanged.
+        self.assertIs(observer_store.verify_observer_ledger()["valid"], True)
+        with wb.transaction() as db:
+            db.execute("DROP TRIGGER trg_observer_observations_no_update")
+            db.execute(
+                "UPDATE observer_observations SET description = 'tampered text' WHERE id = ?",
+                (obs_cross["id"],),
+            )
+        bad = observer_store.verify_observer_ledger()
+        self.assertIs(bad["valid"], False)
+        self.assertTrue(any("SQLite column digest mismatch" in e for e in bad["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

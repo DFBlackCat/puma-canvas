@@ -475,6 +475,19 @@ def _table_exists(db: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
+def _all_registered_raw_serials(db: sqlite3.Connection) -> tuple[str, ...]:
+    """Return all registered raw device serials strictly for outbound redaction."""
+    if not _table_exists(db, "devices"):
+        return ()
+    rows = db.execute("SELECT serial FROM devices").fetchall()
+    seen: list[str] = []
+    for row in rows:
+        val = str(row["serial"] or "").strip()
+        if val and val not in seen:
+            seen.append(val)
+    return tuple(seen)
+
+
 def _lookup_device_context(db: sqlite3.Connection, device_id: str) -> dict[str, str]:
     """Read non-sensitive metadata and raw serial (for scrubbing only) for device_id."""
     ctx = {"device_epoch_id": "", "device_label": "", "device_platform": "", "raw_serial": ""}
@@ -1132,7 +1145,7 @@ def _normalize_observation_fields(
     if not device_id:
         raise ValueError("device_id is required for an observer observation.")
     dev_ctx = _lookup_device_context(db, device_id)
-    raw_serials = (dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ()
+    raw_serials = _all_registered_raw_serials(db) or ((dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ())
 
     raw_epoch = body["device_epoch_id"] if "device_epoch_id" in body else (base["device_epoch_id"] if base else "")
     device_epoch_id = str(raw_epoch or "").strip() or dev_ctx["device_epoch_id"]
@@ -1400,8 +1413,7 @@ def amend_observation(
             raise ValueError("amendment_reason (or reason) is required when amending an observation.")
 
         fields = _normalize_observation_fields(conn, body, source_key=source_key, base=current)
-        dev_ctx = _lookup_device_context(conn, fields["device_id"])
-        raw_serials = (dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ()
+        raw_serials = _all_registered_raw_serials(conn)
         fields["amendment_reason"] = _scrub_text(amendment_reason, raw_serials=raw_serials)
         fields["retracted"] = retracted
         fields["retraction_reason"] = _scrub_text(raw_ret_reason, raw_serials=raw_serials) if retracted else ""
@@ -1419,6 +1431,8 @@ def amend_observation(
             return dup
 
         if "expected_revision" in body and body["expected_revision"] is not None:
+            if isinstance(body["expected_revision"], bool):
+                raise ValueError("expected_revision must be an integer, not a boolean.")
             expected_rev = int(body["expected_revision"])
             if expected_rev != int(current["revision_n"]):
                 raise wb.ConflictError(
@@ -1595,14 +1609,14 @@ def record_checkpoint(
     with _LEDGER_LOCK, _db_ctx(db, write=True) as conn:
         ensure_schema(conn)
         dev_ctx = _lookup_device_context(conn, dev_id)
-        raw_serials = (dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ()
+        raw_serials = _all_registered_raw_serials(conn) or ((dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ())
         eff_epoch = str(device_epoch_id or "").strip() or dev_ctx["device_epoch_id"]
         eff_plat = str(platform or "").strip().lower() or dev_ctx["device_platform"]
-        eff_target_id = str(target_identifier or "").strip()
+        eff_target_id = _scrub_text(target_identifier, raw_serials=raw_serials, skip_legacy_udid=False)
         eff_value = _scrub_text(value, raw_serials=raw_serials, skip_legacy_udid=False)
         eff_err = _scrub_text(error_summary, raw_serials=raw_serials, max_len=_MAX_ERROR_SUMMARY_CHARS)
         eff_method = str(collection_method or "").strip()
-        eff_detail_code = str(detail_code or "").strip()
+        eff_detail_code = _scrub_text(detail_code, raw_serials=raw_serials, skip_legacy_udid=False)
         eff_srun = str(scenario_run_id or "").strip()
         eff_run = str(run_id or "").strip()
         eff_node = str(node_id or "").strip()
@@ -1801,7 +1815,7 @@ def record_review(
                     snap_in = obs_dict
 
         dev_ctx = _lookup_device_context(conn, dev_id) if dev_id else {"device_epoch_id": "", "raw_serial": ""}
-        raw_serials = (dev_ctx["raw_serial"],) if dev_ctx["raw_serial"] else ()
+        raw_serials = _all_registered_raw_serials(conn)
         if dev_id and not dev_epoch:
             dev_epoch = dev_ctx["device_epoch_id"]
 
@@ -1821,6 +1835,11 @@ def record_review(
             ).fetchone()
             if not sup_row:
                 raise LookupError(f"Prior review not found: {supersedes_id}")
+            if str(sup_row["target_kind"]) != target_kind or str(sup_row["target_id"]) != target_id:
+                raise ValueError(
+                    f"Prior review '{supersedes_id}' targets {sup_row['target_kind']}:{sup_row['target_id']}, "
+                    f"not {target_kind}:{target_id}."
+                )
             rev_n = int(sup_row["revision_n"]) + 1
         elif prior_rows:
             supersedes_id = str(prior_rows[-1]["id"])
@@ -2049,7 +2068,7 @@ def verify_observer_ledger(db: sqlite3.Connection | None = None) -> dict[str, An
     with _db_ctx(db, write=False) as conn:
         for tbl in _LEDGER_TABLES:
             if _table_exists(conn, tbl):
-                rows = conn.execute(f"SELECT id, seq, payload_sha256, ledger_hash FROM {tbl} ORDER BY seq ASC").fetchall()
+                rows = conn.execute(f"SELECT * FROM {tbl} ORDER BY seq ASC").fetchall()
             else:
                 rows = []
             sqlite_rows[tbl] = rows
@@ -2118,6 +2137,78 @@ def verify_observer_ledger(db: sqlite3.Connection | None = None) -> dict[str, An
                 errors.append(f"{tbl} row '{rid}' payload_sha256 does not match ledger entry.")
             if int(led_row.get("table_seq") or 0) != int(db_row["seq"]):
                 errors.append(f"{tbl} row '{rid}' seq mismatch against ledger entry.")
+            # Recompute canonical payload digest directly from SQLite row columns (detects DB tampering).
+            if tbl == "observer_observations":
+                recomp = _sha256_canonical(_observation_payload_for_hash({
+                    "category": str(db_row["category"]),
+                    "event_source": str(db_row["event_source"]),
+                    "recorder_type": str(db_row["recorder_type"]),
+                    "recorder_name": str(db_row["recorder_name"]),
+                    "review_state": str(db_row["review_state"]),
+                    "device_id": str(db_row["device_id"]),
+                    "device_epoch_id": str(db_row["device_epoch_id"]),
+                    "device_label": str(db_row["device_label"]),
+                    "device_platform": str(db_row["device_platform"]),
+                    "scenario_run_id": str(db_row["scenario_run_id"]),
+                    "run_id": str(db_row["run_id"]),
+                    "node_id": str(db_row["node_id"]),
+                    "session_id": str(db_row["session_id"]),
+                    "observed_at_utc": str(db_row["observed_at_utc"]),
+                    "observed_tz_offset": str(db_row["observed_tz_offset"]),
+                    "occurred_start_utc": str(db_row["occurred_start_utc"]),
+                    "occurred_end_utc": str(db_row["occurred_end_utc"]),
+                    "occurred_tz_offset": str(db_row["occurred_tz_offset"]),
+                    "time_basis": str(db_row["time_basis"]),
+                    "description": str(db_row["description"]),
+                    "details": _safe_json_loads(db_row["details_json"], {}),
+                    "evidence_refs": _safe_json_loads(db_row["evidence_refs_json"], []),
+                    "amendment_reason": str(db_row["amendment_reason"]),
+                    "retracted": bool(db_row["retracted"]),
+                    "retraction_reason": str(db_row["retraction_reason"]),
+                }))
+            elif tbl == "observer_checkpoints":
+                recomp = _sha256_canonical({
+                    "checkpoint_group_id": str(db_row["checkpoint_group_id"]),
+                    "checkpoint_kind": str(db_row["checkpoint_kind"]),
+                    "device_id": str(db_row["device_id"]),
+                    "device_epoch_id": str(db_row["device_epoch_id"]),
+                    "hardware_serial_sha256": str(db_row["hardware_serial_sha256"]),
+                    "endpoint_sha256": str(db_row["endpoint_sha256"]),
+                    "platform": str(db_row["platform"]),
+                    "target_kind": str(db_row["target_kind"]),
+                    "target_identifier": str(db_row["target_identifier"]),
+                    "field": str(db_row["field"]),
+                    "value": str(db_row["value"]),
+                    "status": str(db_row["status"]),
+                    "collection_method": str(db_row["collection_method"]),
+                    "is_os_derived": bool(db_row["is_os_derived"]),
+                    "observed_at_utc": str(db_row["observed_at_utc"]),
+                    "observed_tz_offset": str(db_row["observed_tz_offset"]),
+                    "scenario_run_id": str(db_row["scenario_run_id"]),
+                    "run_id": str(db_row["run_id"]),
+                    "node_id": str(db_row["node_id"]),
+                    "detail_code": str(db_row["detail_code"]),
+                    "error_summary": str(db_row["error_summary"]),
+                })
+            else:
+                recomp = _sha256_canonical({
+                    "target_kind": str(db_row["target_kind"]),
+                    "target_id": str(db_row["target_id"]),
+                    "target_revision_id": str(db_row["target_revision_id"]),
+                    "device_id": str(db_row["device_id"]),
+                    "device_epoch_id": str(db_row["device_epoch_id"]),
+                    "scenario_run_id": str(db_row["scenario_run_id"]),
+                    "supersedes_review_id": str(db_row["supersedes_review_id"]),
+                    "reviewer": str(db_row["reviewer"]),
+                    "disposition": str(db_row["disposition"]),
+                    "affected_action_ids": _safe_json_loads(db_row["affected_action_ids_json"], []),
+                    "rationale": str(db_row["rationale"]),
+                    "original_snapshot": _safe_json_loads(db_row["original_snapshot_json"], {}),
+                })
+            if recomp != psha:
+                errors.append(
+                    f"{tbl} row '{rid}' SQLite column digest mismatch against stored payload_sha256."
+                )
 
     for eh, led_row in entries_by_hash.items():
         tbl = str(led_row.get("table") or "")

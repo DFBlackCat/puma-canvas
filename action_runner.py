@@ -152,8 +152,13 @@ def _admit_activity(output, on_admitted=None):
 
 
 def _matches_exploratory_installation(package, approved):
-    version = re.search(r"(?m)^\s*versionName=(.+)$", package)
-    build = re.search(r"(?m)^\s*versionCode=(\d+)", package)
+    active_section = re.split(
+        r"(?m)^(?:Hidden system packages:|Disabled system packages:|Dexopt state:)",
+        str(package or ""),
+        maxsplit=1,
+    )[0]
+    version = re.search(r"(?m)^\s*versionName=(.+)$", active_section)
+    build = re.search(r"(?m)^\s*versionCode=(\d+)", active_section)
     return bool(version and version.group(1).strip() == approved["version"] and (
         not approved["build"] or (build and build.group(1) == str(approved["build"]))
     ))

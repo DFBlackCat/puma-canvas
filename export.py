@@ -7292,6 +7292,7 @@ def export_observer_companion_package(
     stem: str = "observer",
 ) -> tuple[str, str, bytes]:
     """Build a deterministic SHA-256 companion ZIP of observer records and checkpoint analysis."""
+    import journal_store
     from puma_canvas import observer_store
 
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="Europe/London")
@@ -7303,18 +7304,46 @@ def export_observer_companion_package(
     all_chk = observer_store.list_checkpoints(epoch_id=ep, limit=0)
     all_rev = observer_store.list_reviews(epoch_id=ep)
 
+    # Restrict runless (between-run) rows to devices participating in the requested scenario runs.
+    allowed_devs = set(clean_devs)
+    if clean_sruns and not allowed_devs:
+        for row in (*all_obs, *all_chk, *all_rev):
+            if str(row.get("scenario_run_id") or "").strip() in clean_sruns:
+                r_dev = str(row.get("device_id") or "").strip()
+                if r_dev:
+                    allowed_devs.add(r_dev)
+        try:
+            for srid in clean_sruns:
+                j_res = journal_store.list_entries(scenario_run_id=srid, limit=5000)
+                for je in (j_res.get("entries") or []):
+                    jd = str(je.get("device_id") or "").strip()
+                    if jd:
+                        allowed_devs.add(jd)
+        except Exception:
+            pass
+
     def _keep(row: dict) -> bool:
         r_dev = str(row.get("device_id") or "").strip()
         r_srun = str(row.get("scenario_run_id") or "").strip()
-        if clean_devs and r_dev not in clean_devs:
+        if allowed_devs and r_dev not in allowed_devs:
             return False
-        if clean_sruns and r_srun not in clean_sruns and r_srun != "":
+        if clean_sruns:
+            if r_srun in clean_sruns:
+                return True
+            if r_srun == "" and r_dev in allowed_devs:
+                return True
             return False
         return True
 
     obs_rows = [_scrub_json_value(r) for r in all_obs if _keep(r)]
     chk_rows = [_scrub_json_value(r) for r in all_chk if _keep(r)]
     rev_rows = [_scrub_json_value(r) for r in all_rev if _keep(r)]
+
+    def _load_journal_entries_for_device(did: str) -> list[dict]:
+        try:
+            return list((journal_store.list_entries(device_id=did, limit=5000) or {}).get("entries") or [])
+        except Exception:
+            return []
 
     analysis: dict
     try:
@@ -7327,9 +7356,12 @@ def export_observer_companion_package(
                 for r in chk_rows
                 if str(r.get("device_id") or "").strip()
             })
+            # Load journal entries BEFORE opening wb.transaction() to avoid nested BEGIN IMMEDIATE locks.
+            journal_entries_by_dev = {did: _load_journal_entries_for_device(did) for did in target_devs}
             with wb.transaction() as db:
                 if len(target_devs) == 1:
-                    raw_analysis = analyse_fn(db, target_devs[0], epoch_id=ep)
+                    did0 = target_devs[0]
+                    raw_analysis = analyse_fn(db, did0, epoch_id=ep, journal_entries=journal_entries_by_dev.get(did0, []))
                     analysis = (
                         _scrub_json_value(raw_analysis)
                         if isinstance(raw_analysis, dict)
@@ -7337,7 +7369,9 @@ def export_observer_companion_package(
                     )
                 else:
                     per_device = {
-                        did: _scrub_json_value(analyse_fn(db, did, epoch_id=ep))
+                        did: _scrub_json_value(
+                            analyse_fn(db, did, epoch_id=ep, journal_entries=journal_entries_by_dev.get(did, []))
+                        )
                         for did in target_devs
                     }
                     analysis = {
@@ -7349,6 +7383,9 @@ def export_observer_companion_package(
                         "differences": [d for a in per_device.values() for d in (a.get("differences") or [])],
                         "coverage_warnings": [w for a in per_device.values() for w in (a.get("coverage_warnings") or [])],
                         "gaps": [g for a in per_device.values() for g in (a.get("gaps") or [])],
+                        "potentially_affected_actions": [
+                            p for a in per_device.values() for p in (a.get("potentially_affected_actions") or [])
+                        ],
                     }
         else:
             analysis = _observer_fallback_analysis(chk_rows)
