@@ -10,7 +10,7 @@
   <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
-# PUMA Canvas `0.9.0-rc.3`
+# PUMA Canvas `0.9.0-rc.4`
 
 Local visual scenario workbench, device manager, synthetic dataset generator, and persistent activity journal for mobile ground-truth and training data generation on pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) (`pumapy==7.1.0`).
 
@@ -178,7 +178,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 
 ## Platform support and status
 
-| Area | Status in `0.9.0-rc.3` |
+| Area | Status in `0.9.0-rc.4` |
 | --- | --- |
 | Windows x64 authoring, **Home**, **Library**, **Datasets & Packs**, **Device Manager**, **Journal**, and online/offline installer | Operational (pinned NFI PUMA `7.1.0`) |
 | Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed) |
@@ -208,7 +208,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 ### Install and launch
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.3'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.4'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -231,7 +231,7 @@ See [Installation and configuration](docs/installation-and-configuration.md) and
 
 ## Known limitations
 
-Key boundaries in `0.9.0-rc.3` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
+Key boundaries in `0.9.0-rc.4` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
 
 - Physical iOS execution and `whatsapp_business` Android execution are unavailable on Windows x64 / NFI PUMA `7.1.0`.
 - Unscoped physical transport fails closed; live runs use Quick Run or strict reviewed bench profiles.

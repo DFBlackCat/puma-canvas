@@ -246,7 +246,7 @@ class TestMacLaunchHelperGitBash(unittest.TestCase):
             )
             env = _bash_env(self.bash, layout["bin_dir"], puma_python=layout["broken_python"])
             proc = subprocess.run(
-                [self.bash, _to_bash_path(layout["command"], self.bash), "--check-only"],
+                [self.bash, _to_bash_path(layout["launch"], self.bash), "--check-only"],
                 env=env,
                 capture_output=True,
                 text=True,

@@ -8,7 +8,7 @@ set -euo pipefail
 # and strictly excluded from shareable outputs and archives.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_VERSION="0.9.0-rc.3"
+KIT_VERSION="0.9.0-rc.4"
 NON_INTERACTIVE=0
 STATE_DIR="${KIT_STATE_DIR:-${SCRIPT_DIR}/evidence}"
 FAILURE_STAGE="${PUMA_FAILURE_STAGE:-}"

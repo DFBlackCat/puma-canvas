@@ -202,7 +202,7 @@ class TestKitBuilderAndVerifier(unittest.TestCase):
 
             # Verify POSIX modes, create_system=3, and zero CR inside scripts.
             with zipfile.ZipFile(zip_path, "r") as zf:
-                root_folder = "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3"
+                root_folder = "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4"
                 for zi in zf.infolist():
                     self.assertEqual(zi.create_system, 3, f"Bad create_system for {zi.filename}")
                     mode = (zi.external_attr >> 16) & 0o777
@@ -218,7 +218,7 @@ class TestKitBuilderAndVerifier(unittest.TestCase):
             extract_dir = tmp_path / "extracted"
             with zipfile.ZipFile(zip_path, "r") as zf:
                 zf.extractall(extract_dir)
-            kit_root = extract_dir / "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3"
+            kit_root = extract_dir / "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4"
             _verify_sha256sums_file(kit_root / "SHA256SUMS.txt", kit_root)
 
             # Build with synthetic darwin-arm64-bundle.
@@ -238,7 +238,7 @@ class TestKitBuilderAndVerifier(unittest.TestCase):
             # Verify --verify catches tampered script mode and CRLF.
             bad_zip = tmp_path / "tampered.zip"
             with zipfile.ZipFile(bad_zip, "w") as zf:
-                zi = zipfile.ZipInfo("PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3/Start.command")
+                zi = zipfile.ZipInfo("PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4/Start.command")
                 zi.create_system = 3
                 zi.external_attr = (0o100644) << 16
                 zf.writestr(zi, b"#!/usr/bin/env bash\r\necho hi\r\n")
@@ -264,7 +264,7 @@ class TestGitBashExecution(unittest.TestCase):
         extract_dir = self.tmp_path / "kit extract"
         with zipfile.ZipFile(res["zip_path"], "r") as zf:
             zf.extractall(extract_dir)
-        self.kit_root = extract_dir / "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3"
+        self.kit_root = extract_dir / "PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -452,8 +452,8 @@ class TestGitBashExecution(unittest.TestCase):
         self.assertFalse((share_dir / "logs" / "private_capture.png").exists())
 
         # Verify archive contents exclude raw/ and state/.
-        tar_path = share_dir / "PUMA-Canvas-Mac-Evidence-0.9.0-rc.3.tar.gz"
-        zip_path = share_dir / "PUMA-Canvas-Mac-Evidence-0.9.0-rc.3.zip"
+        tar_path = share_dir / "PUMA-Canvas-Mac-Evidence-0.9.0-rc.4.tar.gz"
+        zip_path = share_dir / "PUMA-Canvas-Mac-Evidence-0.9.0-rc.4.zip"
         if zip_path.is_file():
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = zf.namelist()

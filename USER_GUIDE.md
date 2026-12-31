@@ -1,6 +1,6 @@
 # PUMA Canvas user guide
 
-This guide provides the task overview for PUMA Canvas `0.9.0-rc.3` on Windows x64. Deep procedures, parameter tables, and edge cases live in the linked workspace guides under `docs/`.
+This guide provides the task overview for PUMA Canvas `0.9.0-rc.4` on Windows x64. Deep procedures, parameter tables, and edge cases live in the linked workspace guides under `docs/`.
 
 ## Workspace navigation
 

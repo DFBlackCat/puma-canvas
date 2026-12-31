@@ -1,6 +1,6 @@
 # Feature reference
 
-This document provides the complete technical inventory of PUMA Canvas `0.9.0-rc.3` features, status classifications, command-line subcommands, keyboard shortcuts, theme support, audio cues, and Settings panels.
+This document provides the complete technical inventory of PUMA Canvas `0.9.0-rc.4` features, status classifications, command-line subcommands, keyboard shortcuts, theme support, audio cues, and Settings panels.
 
 ## Status definitions
 

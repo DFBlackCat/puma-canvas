@@ -1,6 +1,6 @@
 # PUMA Canvas documentation
 
-This index maps the documentation estate for PUMA Canvas `0.9.0-rc.3` by topic type. Each topic serves as the single source of truth for its subject.
+This index maps the documentation estate for PUMA Canvas `0.9.0-rc.4` by topic type. Each topic serves as the single source of truth for its subject.
 
 ## Getting started and user guides
 
@@ -25,7 +25,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.3` by topic t
 | [Feature reference](feature-reference.md) | Reference | Complete capability inventory with status labels, CLI subcommands (`puma-canvas`, `synthetic_core`, `profile_preservation`), keyboard shortcuts, theme matrix, audio cues, and Settings tabs |
 | [Application compatibility](application-compatibility.md) | Reference | Complete 23-application / 252-action register for NFI PUMA `7.1.0`, seven-state honesty matrix, nine diagnostic categories, runtime adapters, Integration Hub, and upstream tracking |
 | [Troubleshooting](../TROUBLESHOOTING.md) | Troubleshooting | Symptom-based error index covering installation, startup, ADB/Appium, execution holds, locale and version drift, Journal, exports, and offline mode |
-| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.9.0-rc.3` quirks |
+| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.9.0-rc.4` quirks |
 | [Strict bench Windows eligibility](WINDOWS-NORMAL-ELIGIBILITY.md) | Reference | Optional strict reviewed Windows bench profile procedure, observation tools, and authenticated cleanup reconciliation boundary |
 
 ## Architecture, development, and governance
@@ -36,14 +36,23 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.3` by topic t
 | [Distributed execution ADR](DISTRIBUTED_EXECUTION_ADR.md) | Architecture and procedure | Experimental `canvas.remote-node/1` decision record (Option A versus B versus C), security boundaries, clock semantics, macOS acceptance procedure, and Acceptance Ladder status |
 | [Development and contribution](development-and-contribution.md) | Task | Local development setup, test suites, archive packaging, receipt auditing, documentation checks, and upstream NFI PUMA boundary |
 | [Contributing](../CONTRIBUTING.md) | Policy | Scope rules, asset and privacy hygiene, documentation requirement, and pull-request checks |
-| [Release notes](release-notes.md) | Release | Current `0.9.0-rc.3` summary, tagged release history, release-stage rules, and schema migration notes |
-| [macOS acceptance kit](macos-acceptance-kit.md) | Task | Guide for verifying, extracting, and running `Start.command` in `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip` |
+| [Release notes](release-notes.md) | Release | Current `0.9.0-rc.4` summary, tagged release history, release-stage rules, and schema migration notes |
+| [macOS acceptance kit](macos-acceptance-kit.md) | Task | Guide for verifying, extracting, and running `Start.command` in `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4.zip` |
 | [Changelog](../CHANGELOG.md) | Release | Chronological version-by-version change record |
 | [Roadmap](roadmap.md) | Planning | Distinct record of released, experimental, partial or gated, and unimplemented capabilities |
 | [Security policy](../SECURITY.md) | Policy | Loopback trust model, containment safeguards, upstream `pumapy==7.1.0` advisory reachability, and private reporting |
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Policy | Expected behaviour and enforcement |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Legal | `EUPL-1.2` licensing, Leaflet `1.9.4`, 24 `CC0-1.0` audio cues, original icons, 33 locked wheels, and IANA timezone data |
 | [Repository agent guidance](../AGENTS.md) | Policy | Permanent documentation maintenance policy, technical writing rules, and verification commands |
+
+## Version drift remediation (`0.9.0-rc.4`)
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [Drift root-cause report](drift/DRIFT_ROOT_CAUSE_REPORT.md) | Analysis | Five-link RC3 causal chain, unmodified-RC3 reproduction, and `canvas.version-decision/1` remediation summary |
+| [Drift Mac run card](drift/DRIFT_MAC_RUN_CARD.md) | Task | Short physical Apple Silicon Mac acceptance procedure using `Start-Canvas-Mac.command` and `scripts/mac_launch_rc4.sh` |
+| [Drift test evidence index](drift/DRIFT_TEST_EVIDENCE_INDEX.md) | Evidence | Controlled reproduction, unit, browser end-to-end, screenshot, and packaging verification records |
+| [Drift gate decision](drift/DRIFT_GATE_DECISION.md) | Governance | Preserved FOUNDATION Gates A to J crosswalk and readiness decision for controlled physical testing |
 
 ## macOS and iOS bridge sweep (`0.9.0-rc.3`)
 

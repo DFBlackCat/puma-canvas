@@ -1,6 +1,6 @@
 # Platform support and known limitations
 
-This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.3` (pinned to NFI PUMA `7.1.0`; physical macOS and iPhone verification remains pending).
+This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.4` (pinned to NFI PUMA `7.1.0`; physical macOS and iPhone verification remains pending).
 
 ## Platform support
 

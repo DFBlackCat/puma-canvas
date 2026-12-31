@@ -506,7 +506,7 @@ class TestValidatorIosReadiness(unittest.TestCase):
         wb.PREVIEW_ONLY = self._orig_preview
         self._tmp.cleanup()
 
-    def _seed_dfu_phone_6(self, *, record_hw_alias: bool = True) -> str:
+    def _seed_dfu_phone_6(self, *, record_hw_alias: bool = True, os_version: str = "26.6.1") -> str:
         rec = farm_domain.register_device({
             "alias": "DFU Phone 6",
             "platform": "ios",
@@ -528,7 +528,7 @@ class TestValidatorIosReadiness(unittest.TestCase):
                         "device_origin": "physical",
                         "origin_provenance": "ios_discovery",
                         "model": "iPhone",
-                        "os_version": "26.6.1",
+                        "os_version": os_version,
                         "packages": [],
                     }),
                     did,
@@ -591,7 +591,7 @@ class TestValidatorIosReadiness(unittest.TestCase):
         }
 
     def test_macos_maps_enderby_warwick_and_safari_pass_operational_readiness(self) -> None:
-        did = self._seed_dfu_phone_6()
+        did = self._seed_dfu_phone_6(os_version="26.2")
         scn = self._maps_and_safari_scenario(did)
         with (
             mock.patch.object(sys, "platform", "darwin"),

@@ -1,4 +1,4 @@
-# PUMA Canvas macOS acceptance kit (`0.9.0-rc.3`)
+# PUMA Canvas macOS acceptance kit (`0.9.0-rc.4`)
 
 This kit provides a reproducible, non-destructive workflow for diagnosing an Apple Silicon macOS host, provisioning the isolated PUMA Canvas managed Python 3.12 runtime, comparing native pinned `pumapy==7.1.0` Safari execution against Canvas execution, and exporting a sanitised evidence packet.
 
@@ -17,7 +17,7 @@ Every stage can be executed individually or orchestrated in order by `Start.comm
 
 ## Quick start
 
-1. Extract `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip` using Archive Utility or `ditto -x -k` so executable permission bits are preserved.
+1. Extract `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4.zip` using Archive Utility or `ditto -x -k` so executable permission bits are preserved.
 2. Open the extracted folder in Finder and double-click `Start.command`, or run `./Start.command` from Terminal.
 3. Review the dry-run plan in stage 02 and enter `y` to authorise managed runtime installation.
 4. Select your connected iPhone by number in stages 03 and 04 when prompted, then confirm before Safari opens.
@@ -51,4 +51,4 @@ Stage 05 runs with zero Python dependency and scrubs user home paths, raw iOS Un
 
 ## Verification status
 
-Released on 31 December 2026 as a candidate kit (`0.9.0-rc.3`). Script syntax, failure orchestration, replay prevention, and pure-shell redaction have been verified in Git Bash on Windows. Physical end-to-end execution on Apple Silicon macOS with a trusted iPhone remains required for hardware qualification.
+Released on 31 December 2026 as a candidate kit (`0.9.0-rc.4`). Script syntax, failure orchestration, replay prevention, and pure-shell redaction have been verified in Git Bash on Windows. Physical end-to-end execution on Apple Silicon macOS with a trusted iPhone remains required for hardware qualification.

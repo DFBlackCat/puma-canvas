@@ -962,12 +962,21 @@ class TestBridgeBrowserE2E(unittest.TestCase):
             pledge_info = cdp.eval_js(
                 """(() => {
                     const box = document.querySelector('#qr-pledge-all-check');
+                    const driftOnce = document.querySelector('#qr-drift-once');
                     const html = document.querySelector('#aux-dialog-body')?.innerHTML || '';
                     if (box && !box.checked) box.click();
-                    return { had_checkbox: Boolean(box), checked: Boolean(box && box.checked), html_has_ios_or_confirmed: /iOS UDID|Confirm below|Confirmed/.test(html) };
+                    if (driftOnce && !driftOnce.checked) driftOnce.click();
+                    return {
+                        had_checkbox: Boolean(box),
+                        checked: Boolean(box && box.checked),
+                        had_drift_once: Boolean(driftOnce),
+                        drift_checked: Boolean(driftOnce && driftOnce.checked),
+                        html_has_ios_or_confirmed: /iOS UDID|Confirm below|Confirmed/.test(html),
+                    };
                 })()"""
             )
             self.assertTrue(pledge_info["html_has_ios_or_confirmed"], f"Unexpected pledge state: {pledge_info}")
+            self.assertTrue(pledge_info["had_drift_once"] and pledge_info["drift_checked"], f"Expected RC4 Run once radio (#qr-drift-once) for 26.6.1 vs 26.2: {pledge_info}")
             cdp.eval_js("document.querySelector('#qr-run-btn').click(); true;")
 
             # Wait for controlled double to dispatch all 3 steps and finish scenario run.
