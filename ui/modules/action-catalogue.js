@@ -110,11 +110,33 @@ export function createActionCatalogue({
   function canonicalFieldNumber(kind, value) {
     if (kind === "integer") return value === "null" ? value : (/^-?[0-9]+$/.test(value) ? BigInt(value).toString() : null);
     if (kind === "number") {
+      if (value === "null") return value;
       if (!/^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value)) return null;
       const num = Number(value);
-      return Number.isFinite(num) ? String(num) : null;
+      return Number.isFinite(num) ? value : null;
     }
     return value;
+  }
+
+  function actionSearchHaystack(app, appName, act) {
+    const pres = act?.presentation || {};
+    const aliases = Array.isArray(pres.search_aliases) ? pres.search_aliases : (Array.isArray(act?.search_aliases) ? act.search_aliases : []);
+    const lims = Array.isArray(pres.limitations) ? pres.limitations : (Array.isArray(act?.limitations) ? act.limitations : []);
+    const fields = (act?.fields || []).flatMap((f) => [f?.name, f?.label, f?.presentation?.display_name]);
+    return [appName, app?.name, app?.id, act?.label, act?.id, act?.description, ...aliases, ...lims, ...fields]
+      .filter((x) => x !== null && x !== undefined && x !== "")
+      .join(" ")
+      .toLowerCase();
+  }
+
+  function platformCompatReason(app, activePlat) {
+    const appPlat = appPlatformOf(app);
+    if (!activePlat || activePlat === "all" || activePlat === appPlat) return "";
+    if (appPlat === "ios") {
+      const needsMac = /macOS|Xcode|WDA/i.test(String(app?.execution_note || ""));
+      return needsMac ? "Requires iOS device (macOS host with Xcode/WDA)" : "Requires iOS device";
+    }
+    return "Requires Android device";
   }
 
   function followStateBadge(c, {template = false} = {}) {
@@ -359,13 +381,24 @@ export function createActionCatalogue({
     if (deferInventoryRender()) return;
     renderBlueprintInventory();
     const q = (state.actSearch ?? state.search ?? "").trim().toLowerCase();
+    const qTerms = q ? q.split(/\s+/).filter(Boolean) : [];
     const selId = state.selectedNodes.size === 1 ? Array.from(state.selectedNodes)[0] : "";
+    const selNode = selId ? (state.scenario?.nodes || []).find((n) => n.id === selId) : null;
+    const selDev = selNode?.device_id ? (state.devices || []).find((d) => d.id === selNode.device_id) : null;
+    const activePhonePlat = selDev?.platform
+      ? (selDev.platform === "ios" ? "ios" : "android")
+      : connectedDevicePlatform(state.devices);
     const compatApps = (selId && state.nextCompat?.selected_node_id === selId && state.nextCompat.planKey === scenarioDirtyFingerprint()) ? state.nextCompat?.apps : null;
     const plat = state.platformFilter || "all";
     const appPlatform = (app) => (app?.platform === "ios" ? "ios" : "android");
     const onPlatform = (app) => plat === "all" || appPlatform(app) === plat;
     const origin = state.originFilter;
     const matchesAction = (app, action) => origin === "all" || actionOrigin(app, action) === origin;
+    const matchesActionTerms = (app, appName, action) => {
+      if (!qTerms.length) return true;
+      const hay = actionSearchHaystack(app, appName, action);
+      return qTerms.every((term) => hay.includes(term));
+    };
     const scopedCandidate = state.selectedAppId && state.apps[state.selectedAppId] ? state.apps[state.selectedAppId] : null;
     const scopedApp = scopedCandidate && onPlatform(scopedCandidate) && matchesOrigin(scopedCandidate) ? scopedCandidate : null;
     const isBp = state.inventoryTab === "blueprints";
@@ -386,10 +419,11 @@ export function createActionCatalogue({
     const platformIds = state.appIds.filter((aid) => onPlatform(state.apps[aid]) && matchesOrigin(state.apps[aid]));
     const matchingApps = platformIds.filter((aid) => {
       const app = state.apps[aid];
-      if (!q || aid === state.selectedAppId) return true;
-      const label = inventoryAppName(app).toLowerCase();
-      return label.includes(q) || app.name.toLowerCase().includes(q) ||
-        app.actions.some((a) => matchesAction(app, a) && (a.label.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)));
+      if (!qTerms.length || aid === state.selectedAppId) return true;
+      const appName = inventoryAppName(app);
+      const appHay = `${appName} ${app.name} ${app.id || ""}`.toLowerCase();
+      return qTerms.every((term) => appHay.includes(term)) ||
+        app.actions.some((a) => matchesAction(app, a) && matchesActionTerms(app, appName, a));
     });
     matchingApps.sort((a, b) => {
       const pa = appPlatformOf(state.apps[a]) === "ios" ? 1 : 0;
@@ -454,9 +488,10 @@ export function createActionCatalogue({
     for (const aid of candidateAppIds) {
       const app = state.apps[aid];
       if (!app) continue;
+      const appName = inventoryAppName(app);
       for (const act of app.actions) {
-        if (matchesAction(app, act) && (!q || act.label.toLowerCase().includes(q) || act.id.toLowerCase().includes(q) || (!scopedApp && app.name.toLowerCase().includes(q)))) {
-          actionsList.push({ appId: aid, appName: inventoryAppName(app), act });
+        if (matchesAction(app, act) && matchesActionTerms(app, appName, act)) {
+          actionsList.push({ appId: aid, appName, act });
         }
       }
     }
@@ -487,15 +522,19 @@ export function createActionCatalogue({
       ? (scopedApp ? `No actions in ${scopedLabel} are known to follow this step. Try All apps or turn off the sequence filter.` : "No actions are known to follow this step. Turn off the sequence filter to see all actions.")
       : (scopedApp && q ? `No actions matching "${q}" in ${scopedLabel} — click ${scopedLabel} or All apps to search globally.` : "No matching actions.");
     $("#action-chips").innerHTML = actionsList.map(({ appId, appName, act }) => {
+      const app = state.apps[appId];
       const compat = compatApps?.[appId]?.[act.id];
       const tone = compat ? (compat.tone || (compat.status === "compatible" ? "green" : compat.status === "incompatible" ? "grey" : "amber")) : "";
       const compatCls = compat ? ` ic-tone-${tone} ic-compat-${compat.status}` : "";
       const compatDot = followStateBadge(compat);
       const sequence = actionSequenceLabel(compat?.status);
-      const tip = `${act.description || act.label} (${appName})`;
+      const platReason = platformCompatReason(app, activePhonePlat);
+      const tip = [act.description || act.label, `(${appName})`, platReason].filter(Boolean).join(" ");
       const appNameHtml = showAppInAction ? ` <span class="ic-muted">${esc(appName)}</span>` : "";
+      const platNoteHtml = platReason ? ` <span class="ic-muted" title="${esc(platReason)}">· ${esc(platReason)}</span>` : "";
+      const ariaParts = [act.label, sequence, platReason].filter(Boolean).join(" · ");
       return `<div class="ic-chip ic-chip-action${compatCls}" draggable="true" tabindex="0" role="button" data-drag-app="${esc(appId)}" data-drag-action="${esc(act.id)}" ` +
-        `title="${esc(tip)}" aria-label="${esc(act.label)}${sequence ? ` · ${esc(sequence)}` : ""}"><span class="ic-with-logo">${appLogo(appId, 16)}<span>${esc(act.label)}</span></span>${appNameHtml}${compatDot}${originBadge(actionOrigin(state.apps[appId], act))}</div>`;
+        `title="${esc(tip)}" aria-label="${esc(ariaParts)}"><span class="ic-with-logo">${appLogo(appId, 16)}<span>${esc(act.label)}</span></span>${appNameHtml}${compatDot}${platNoteHtml}${originBadge(actionOrigin(app, act))}</div>`;
     }).join("") || `<span class="ic-muted">${esc(emptyMsg)}</span>`;
     renderSequenceDetails(actionsList, compatApps);
     revealCatalogue();

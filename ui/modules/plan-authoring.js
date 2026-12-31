@@ -180,7 +180,9 @@ export function createPlanAuthoring({
     const nid = "n-" + Math.random().toString(36).slice(2, 8);
     const inputs = {};
     for (const f of act.fields) {
-      if (f.required && f.default && f.default !== "None") inputs[f.name] = String(f.default).replace(/^['"]|['"]$/g, "");
+      if (f.required && f.default !== undefined && f.default !== null && String(f.default) !== "" && f.default !== "None") {
+        inputs[f.name] = String(f.default).replace(/^['"]|['"]$/g, "");
+      }
     }
     const laneRole = assignedLaneRole(state.scenario,laneDeviceId);
     const srcNode = connectFromId ? state.scenario.nodes.find((n) => n.id === connectFromId) : null;

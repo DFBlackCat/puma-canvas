@@ -3372,6 +3372,107 @@ export function createJournalWorkspace({
       },
     });
     recalculateStickyOffsets(scroll);
+    decorateSimulatedLocationRows(scroll, displayedEntries);
+  }
+
+  function decorateSimulatedLocationRows(scroll, entries) {
+    if (!scroll || !Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (!entry?.id) continue;
+      const isSim = entry.simulated_location === true;
+      const isResidual = entry.residual_location_state_possible === true;
+      if (!isSim && !isResidual) continue;
+      const tr = scroll.querySelector(`[data-ov-row="${CSS.escape(entry.id)}"]`);
+      if (!tr) continue;
+      const line = tr.querySelector(".ov-activity-line");
+      if (!line) continue;
+      if (isSim && !line.querySelector(".ic-sim-loc-badge")) {
+        const badge = document.createElement("span");
+        badge.className = "ic-sim-loc-badge";
+        badge.textContent = "Simulated location";
+        badge.title = "Simulated location (not physical travel)";
+        line.appendChild(badge);
+      }
+      if (isResidual && !line.querySelector(".ic-sim-loc-badge.is-residual")) {
+        const warnTag = document.createElement("span");
+        warnTag.className = "ic-sim-loc-badge is-residual";
+        warnTag.textContent = "Residual location possible";
+        warnTag.title = "Residual simulated location possible — driver reset was not independently confirmed. Verify or reset device location before physical testing.";
+        line.appendChild(warnTag);
+      }
+    }
+  }
+
+  function formatLocationProvValue(val) {
+    if (val === null || val === undefined || val === "") return "—";
+    if (typeof val === "object") {
+      try { return JSON.stringify(val, null, 2); } catch { return String(val); }
+    }
+    return String(val);
+  }
+
+  function decorateSimulatedLocationInspector(el, entry) {
+    if (!el || !entry) return;
+    const prev = el.querySelector("[data-ic-sim-loc-panel]");
+    if (prev) prev.remove();
+    const isSim = entry.simulated_location === true;
+    const isResidual = entry.residual_location_state_possible === true;
+    if (!isSim && !isResidual) return;
+    const bodyEl = el.querySelector(".ov-insp-body");
+    if (!bodyEl) return;
+    const prov = entry.location_provenance && typeof entry.location_provenance === "object"
+      ? entry.location_provenance
+      : null;
+    const provRows = [];
+    if (prov) {
+      if (prov.planned_source !== undefined && prov.planned_source !== null && prov.planned_source !== "") {
+        provRows.push(["Planned source", prov.planned_source, false]);
+      }
+      if (prov.observed_driver_status !== undefined && prov.observed_driver_status !== null && prov.observed_driver_status !== "") {
+        provRows.push(["Observed driver status", prov.observed_driver_status, typeof prov.observed_driver_status === "object"]);
+      }
+      if (prov.worker_pid !== undefined && prov.worker_pid !== null && prov.worker_pid !== "") {
+        provRows.push(["Worker PID", prov.worker_pid, false]);
+      }
+      if (prov.cleanup_evidence !== undefined && prov.cleanup_evidence !== null && prov.cleanup_evidence !== "") {
+        provRows.push(["Cleanup evidence", prov.cleanup_evidence, typeof prov.cleanup_evidence === "object"]);
+      }
+    }
+    const panel = document.createElement("div");
+    panel.className = "ic-sim-loc-panel";
+    panel.dataset.icSimLocPanel = "1";
+    const parts = [];
+    if (isSim) {
+      parts.push(
+        `<div class="ic-sim-loc-head">` +
+          `<span class="ic-sim-loc-badge" title="Simulated location (not physical travel)">Simulated location</span>` +
+          `<span class="ic-sim-loc-sub">Simulated location (not physical travel)</span>` +
+        `</div>`,
+      );
+    }
+    if (isResidual) {
+      parts.push(
+        `<div class="ic-residual-loc-warn" role="alert">` +
+          `Residual simulated location possible — driver reset was not independently confirmed. Verify or reset device location before physical testing.` +
+        `</div>`,
+      );
+    }
+    if (provRows.length) {
+      const rowsHtml = provRows.map(([k, v, isObj]) => {
+        const text = formatLocationProvValue(v);
+        return isObj
+          ? `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><pre class="ov-json-pre ic-sim-loc-pre">${esc(text)}</pre></div>`
+          : `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><span class="ov-kv-val">${esc(text)}</span></div>`;
+      }).join("");
+      parts.push(
+        `<details class="ic-sim-loc-prov">` +
+          `<summary>Location provenance</summary>` +
+          `<div class="ic-sim-loc-prov-body">${rowsHtml}</div>` +
+        `</details>`,
+      );
+    }
+    panel.innerHTML = parts.join("");
+    bodyEl.insertBefore(panel, bodyEl.firstChild);
   }
 
   function renderBatchBar() {
@@ -3490,6 +3591,7 @@ export function createJournalWorkspace({
       inspAutoSave.syncEntry(entry);
       inspAutoSave.attach(el);
     }
+    decorateSimulatedLocationInspector(el, entry);
   }
 
   async function ensureFarmDevicesLoaded() {

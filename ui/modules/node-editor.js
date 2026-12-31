@@ -164,6 +164,66 @@ export function createNodeEditor({
   const SENSITIVE_PARAM_RE = /(password|passcode|cookie|secret|token|credential|auth|(^|_)pin($|_)|(^|_)key($|_))/i;
   const APP_PACKAGE_FIELDS = new Set(["package", "app_package", "package_name", "target_package", "bundle_id", "app_id_package"]);
 
+  function hasValue(val) {
+    return val !== "" && val !== null && val !== undefined;
+  }
+
+  function rawInputValue(obj, key) {
+    if (!obj || !Object.prototype.hasOwnProperty.call(obj, key)) return "";
+    const v = obj[key];
+    if (v === null) return "null";
+    if (v === undefined) return "";
+    return String(v);
+  }
+
+  function rawDefaultValue(val) {
+    if (val === undefined || val === null) return "";
+    const s = String(val);
+    if (s === "" || s === "None") return "";
+    return s.replace(/^['"]|['"]$/g, "");
+  }
+
+  function isNullableField(fieldDef) {
+    return Boolean(fieldDef?.nullable || fieldDef?.presentation?.nullable || fieldDef?.default === "None");
+  }
+
+  function isWaypointField(fieldDef) {
+    return fieldDef?.json_schema_kind === "waypoints";
+  }
+
+  function isGpxFileField(fieldDef) {
+    return fieldDef?.format === "gpx_file" || fieldDef?.presentation?.picker?.type === "gpx_file";
+  }
+
+  function isDatetimeField(fieldDef) {
+    return fieldDef?.format === "datetime";
+  }
+
+  function formatSliderValue(raw) {
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return "";
+    const s = String(num);
+    return s.includes(".") ? s : `${s}.0`;
+  }
+
+  function isOptionalFieldSet(fieldDef, rawStr) {
+    if (!hasValue(rawStr)) return false;
+    const pm = fieldDef?.presentation || {};
+    const defDisp = pm.default_display !== undefined && pm.default_display !== null ? String(pm.default_display) : "";
+    const cleanDef = rawDefaultValue(fieldDef?.default);
+    const isBool = fieldDef?.kind === "boolean";
+    const norm = (s) => (isBool ? String(s).trim().toLowerCase() : String(s).trim());
+    const cur = norm(rawStr);
+    const defCand = norm(defDisp || cleanDef);
+    if ((fieldDef?.kind === "number" || fieldDef?.kind === "integer") && cur !== "null" && defCand !== "" && defCand !== "null") {
+      const curNum = Number(cur);
+      const defNum = Number(defCand);
+      if (Number.isFinite(curNum) && Number.isFinite(defNum)) return curNum !== defNum;
+    }
+    if (defCand !== "" && cur === defCand) return false;
+    return true;
+  }
+
   function isAppPackageField(fieldName, fieldDef = null) {
     const name = String(fieldName || "").trim();
     if (!name) return false;
@@ -219,6 +279,7 @@ export function createNodeEditor({
 
   function isJsonListField(fieldDef, fieldName, rawVal = "") {
     if (!fieldDef || fieldDef.kind !== "json") return false;
+    if (isWaypointField(fieldDef)) return false;
     const name = String(fieldName || "").trim();
     if (name === "recipients" || RECIPIENT_FIELDS.has(name)) return true;
     const typeHint = [
@@ -646,7 +707,7 @@ export function createNodeEditor({
     const optionalParamRows = [];
     for (let index = 0; index < exposedParams.length; index++) {
       const p = exposedParams[index];
-      const rawCurVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? (pvals[p.name] ?? "") : (p.default ?? "");
+      const rawCurVal = Object.prototype.hasOwnProperty.call(pvals, p.name) ? rawInputValue(pvals, p.name) : rawDefaultValue(p.default);
       const fkind = p.kind || "text";
       const isListJson = isJsonListField(p, p.name, rawCurVal);
       const isPkgField = isAppPackageField(p.name, p);
@@ -654,18 +715,19 @@ export function createNodeEditor({
       const { choices } = getBlueprintParamMeta(p, snap);
       const scopeInfo = deriveParamScopeLabel(p);
       const scopeHtml = scopeInfo.short ? `<span class="ic-bp-param-scope" title="${esc(scopeInfo.full)}">${esc(scopeInfo.short)}</span>` : "";
+      const defValAttr = rawDefaultValue(p.default);
       let rowHtml = "";
       if (fkind === "choice" || choices.length > 0) {
-        const cleanDef = String(p.default ?? "").replace(/^['"]|['"]$/g, "");
+        const cleanDef = defValAttr;
         const defChoice = choices.find((c) => String(c.value) === cleanDef || String(c.label) === cleanDef);
         const unsetLabel = defChoice ? `${defChoice.label} (default)` : (cleanDef || "Select…");
-        const hasCustomCur = curVal !== "" && !choices.some((c) => String(c.value) === String(curVal));
+        const hasCustomCur = hasValue(curVal) && !choices.some((c) => String(c.value) === String(curVal));
         const optsHtml = `<option value="">${esc(unsetLabel)}</option>` +
           choices.map((c) => `<option value="${esc(c.value)}"${String(curVal) === String(c.value) ? " selected" : ""}>${esc(c.label)}</option>`).join("") +
           (hasCustomCur ? `<option value="${esc(curVal)}" selected>${esc(curVal)}</option>` : "");
         rowHtml = `<div class="ic-sc-token-row">` +
           `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
-          `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
+          `<span class="ic-sc-token-wrap${hasValue(curVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(defValAttr)}">` +
           `<select class="ic-sc-token-select" name="bp_param:${esc(p.name)}" aria-label="${esc(p.label || p.name)}">${optsHtml}</select>` +
           `</span></div>`;
       } else {
@@ -691,7 +753,7 @@ export function createNodeEditor({
         rowHtml = `<div class="ic-sc-token-row">` +
           `<span class="ic-sc-token-lbl">${esc(p.label || p.name)}${p.required ? " *" : ""}${scopeHtml}</span>` +
           `<div style="flex:1;min-width:0;">` +
-          `<span class="ic-sc-token-wrap${curVal ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(String(p.default || ""))}">` +
+          `<span class="ic-sc-token-wrap${hasValue(curVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="bp_param:${esc(p.name)}" data-field-kind="${esc(fkind)}" data-default-val="${esc(defValAttr)}">` +
           `<input type="text" class="ic-sc-token-input" inputmode="${mode}" name="bp_param:${esc(p.name)}" value="${esc(curVal)}" placeholder="${esc(ph)}"${listAttr}${jsonListAttr}${urlAttrs} aria-label="${esc(p.label || p.name)}">` +
           `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="bp_param:${esc(p.name)}" title="Remove variable">×</button></span>` +
           `<button type="button" class="ic-sc-var-btn" data-open-var="bp_param:${esc(p.name)}" data-var-kind="${esc(fkind)}" title="Insert Magic Variable">{x}</button>` +
@@ -1120,48 +1182,99 @@ export function createNodeEditor({
 
     const renderInlineField = (f) => {
       const pm = f.presentation || {};
-      const rawVal = node.inputs[f.name] ?? "";
-      const effVal = resolved?.inputs?.[f.name] ?? rawVal;
-      const defDisp = pm.default_display ?? "";
+      const rawVal = rawInputValue(node.inputs, f.name);
+      const effVal = Object.prototype.hasOwnProperty.call(resolved?.inputs || {}, f.name) ? rawInputValue(resolved.inputs, f.name) : rawVal;
+      const defDisp = pm.default_display !== undefined && pm.default_display !== null ? String(pm.default_display) : "";
       const src = resolved?.sources?.[`in:${f.name}`];
-      const isInherited = !rawVal && src && ["app_profile", "device_profile", "persona", "device_default", "scenario_default", "schema_default"].includes(src.source);
-      const isListJson = isJsonListField(f, f.name, rawVal !== "" ? rawVal : effVal);
+      const isInherited = !hasValue(rawVal) && src && ["app_profile", "device_profile", "persona", "device_default", "scenario_default", "schema_default"].includes(src.source);
+      const isWaypoint = isWaypointField(f);
+      const isGpx = isGpxFileField(f);
+      const isDt = isDatetimeField(f);
+      const isSlider = pm.widget === "range_slider" || f.widget === "range_slider";
+      const isNullable = isNullableField(f);
+      const isListJson = isJsonListField(f, f.name, hasValue(rawVal) ? rawVal : effVal);
       const isPkgField = isAppPackageField(f.name, f);
-      const rawDisplayedVal = rawVal !== "" ? rawVal : (isInherited ? effVal : defDisp);
+      const rawDisplayedVal = hasValue(rawVal) ? rawVal : (isInherited ? effVal : defDisp);
       const displayedVal = isListJson ? formatJsonListForDisplay(rawDisplayedVal) : rawDisplayedVal;
       const listAttr = isPkgField && appPackageDatalist
         ? ` list="ic-app-package-suggestions"`
         : (suggestions.length && (RECIPIENT_FIELDS.has(f.name) || isListJson) ? ` list="ic-recipient-suggestions"` : "");
       const rawPh = pm.placeholder || "";
-      const ph = isListJson
-        ? ((!rawPh || /\[|\bjson\b/i.test(rawPh)) ? "e.g. Alice, Bob" : rawPh)
-        : isPkgField
-          ? (rawPh || "Search app name or package ID…")
-          : (rawPh || `Enter ${(pm.display_name || f.label).toLowerCase()}`);
-      const provHint = rawVal && defDisp !== "" && rawVal !== defDisp
+      const ph = isGpx
+        ? "Path to .gpx file (e.g. routes/sample.gpx)"
+        : isWaypoint
+          ? '[{"latitude": 52.583, "longitude": -1.213}, {"latitude": 52.282, "longitude": -1.584}]'
+          : isDt
+            ? "YYYY-MM-DDTHH:MM:SS"
+            : isListJson
+              ? ((!rawPh || /\[|\bjson\b/i.test(rawPh)) ? "e.g. Alice, Bob" : rawPh)
+              : isPkgField
+                ? (rawPh || "Search app name or package ID…")
+                : (rawPh || `Enter ${(pm.display_name || f.label).toLowerCase()}`);
+      const provHint = hasValue(rawVal) && defDisp !== "" && rawVal !== defDisp
         ? `Custom value (default: ${isListJson ? formatJsonListForDisplay(defDisp) : defDisp})`
         : (isInherited ? `${src.label}: ${isListJson ? formatJsonListForDisplay(effVal) : effVal}. Edit to override.` : (defDisp !== "" ? `Default: ${isListJson ? formatJsonListForDisplay(defDisp) : defDisp}` : ""));
       const fullTip = [pm.help, provHint].filter(Boolean).join(" · ");
       const attrs = fieldAttributes(f, `in:${f.name}`, pm.display_name || f.label);
 
       if (f.kind === "boolean") {
-        return `<span class="ic-sc-token-wrap" data-field-wrap="in:${esc(f.name)}" data-default-val="${esc(defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>` +
-          `<option value="">${defDisp !== "" ? esc(defDisp) : (isInherited ? esc(effVal) : "Select…")}</option>` +
+        if (isNullable) {
+          const isFrontCam = f.name === "front_camera";
+          const trueLbl = isFrontCam ? "Front camera (true)" : "True";
+          const falseLbl = isFrontCam ? "Rear camera (false)" : "False";
+          const explicitNullOpt = rawVal === "null" ? `<option value="null" selected>Null (keep current)</option>` : "";
+          return `<span class="ic-sc-token-wrap${hasValue(rawVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="boolean" data-default-val="${esc(defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>` +
+            `<option value="">Default (keep current)</option>` +
+            `<option value="true"${rawVal === "true" ? " selected" : ""}>${esc(trueLbl)}</option>` +
+            `<option value="false"${rawVal === "false" ? " selected" : ""}>${esc(falseLbl)}</option>` +
+            `${explicitNullOpt}</select></span>`;
+        }
+        return `<span class="ic-sc-token-wrap${hasValue(rawVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="boolean" data-default-val="${esc(defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>` +
+          `<option value="">${defDisp !== "" ? `Default (${esc(defDisp)})` : (isInherited ? esc(effVal) : "Select…")}</option>` +
           `<option value="true"${rawVal === "true" ? " selected" : ""}>true</option>` +
           `<option value="false"${rawVal === "false" ? " selected" : ""}>false</option></select></span>`;
       }
       const choices = (Array.isArray(f.choices) && f.choices.length ? f.choices : (Array.isArray(pm.choices) ? pm.choices : []));
       if (f.kind === "choice" || choices.length > 0) {
-        const cleanDef = String(f.default ?? "").replace(/^['"]|['"]$/g, "");
+        const cleanDef = rawDefaultValue(f.default);
         const defChoice = choices.find((c) => String(c.value) === cleanDef || String(c.value) === String(effVal) || String(c.label) === defDisp);
         const unsetLabel = defChoice
           ? `${defChoice.label} (default)`
           : (defDisp !== "" ? defDisp : (isInherited ? effVal : "Select…"));
-        const hasCustomRaw = rawVal !== "" && !choices.some((c) => String(c.value) === String(rawVal));
+        const hasCustomRaw = hasValue(rawVal) && !choices.some((c) => String(c.value) === String(rawVal));
         const optsHtml = `<option value="">${esc(unsetLabel)}</option>` +
           choices.map((c) => `<option value="${esc(c.value)}"${String(rawVal) === String(c.value) ? " selected" : ""}>${esc(c.label)}</option>`).join("") +
           (hasCustomRaw ? `<option value="${esc(rawVal)}" selected>${esc(rawVal)}</option>` : "");
-        return `<span class="ic-sc-token-wrap${rawVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-default-val="${esc(defChoice?.value ?? defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>${optsHtml}</select></span>`;
+        return `<span class="ic-sc-token-wrap${hasValue(rawVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-default-val="${esc(defChoice?.value ?? defDisp)}" title="${esc(fullTip)}"><select class="ic-sc-token-select" ${attrs}>${optsHtml}</select></span>`;
+      }
+      if (isSlider) {
+        const min = f.minimum !== undefined && f.minimum !== null ? Number(f.minimum) : 0;
+        const max = f.maximum !== undefined && f.maximum !== null ? Number(f.maximum) : 1;
+        const step = pm.step !== undefined && pm.step !== null ? Number(pm.step) : (f.step !== undefined && f.step !== null ? Number(f.step) : 0.05);
+        const rLabels = pm.range_labels || f.range_labels || {};
+        const minLbl = rLabels.min || `${min.toFixed(1)} (Min)`;
+        const maxLbl = rLabels.max || `${max.toFixed(1)} (Max)`;
+        const resetTarget = defDisp !== "" ? defDisp : formatSliderValue(min);
+        const numRaw = hasValue(rawVal) ? rawVal : (isInherited ? effVal : resetTarget);
+        const parsedNum = Number(numRaw);
+        const sliderVal = Number.isFinite(parsedNum) ? Math.max(min, Math.min(max, parsedNum)) : min;
+        const srcOrigin = describeFieldSource(f.name, numRaw, resolved, Boolean(f.required));
+        const srcChipHtml = `<button type="button" class="ic-src-chip ${srcOrigin.cls}" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="${esc(srcOrigin.title)} — click to choose value source">` +
+          `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span></button>`;
+        return `<div class="ic-sc-zoom-slider" data-zoom-slider="in:${esc(f.name)}" data-zoom-default="${esc(resetTarget)}" data-zoom-min="${esc(String(min))}" data-zoom-max="${esc(String(max))}">` +
+          `<div class="ic-sc-zoom-row">` +
+            `<input type="range" class="ic-sc-zoom-range" data-range-for="in:${esc(f.name)}" min="${esc(String(min))}" max="${esc(String(max))}" step="${esc(String(step))}" value="${esc(String(sliderVal))}" aria-label="${esc(pm.display_name || f.label)} slider">` +
+            `<span class="ic-sc-token-wrap${hasValue(numRaw) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(defDisp)}" data-inherited-val="${isInherited ? esc(effVal) : ""}" title="${esc(fullTip)}">` +
+              `<input type="text" class="ic-sc-token-input ic-sc-zoom-num" inputmode="decimal" ${attrs} value="${esc(numRaw)}" placeholder="${esc(ph || resetTarget)}">` +
+              `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="in:${esc(f.name)}" title="Remove variable" aria-label="Remove variable">×</button></span>` +
+              `${srcChipHtml}` +
+              `<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button>` +
+            `</span>` +
+            `<button type="button" class="ic-btn-xs ic-sc-zoom-reset" data-zoom-reset="in:${esc(f.name)}" title="Reset to default (${esc(resetTarget)})">Reset</button>` +
+          `</div>` +
+          `<div class="ic-sc-zoom-labels"><span>${esc(minLbl)}</span><span>${esc(maxLbl)}</span></div>` +
+          `<div class="ic-sc-zoom-caption">Normalised control bar fraction (0.0 to 1.0). 0.5 is halfway through the bar, not 2x optical magnification.</div>` +
+        `</div>`;
       }
       const pickerSpec = pm.picker;
       const hasPicker = Boolean(pickerSpec && window.PumaPickers?.has(pickerSpec.type));
@@ -1174,19 +1287,34 @@ export function createNodeEditor({
         `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span></button>`;
       const isSecretInp = /(password|passcode|secret|token|pin|cookie)/i.test(f.name) && !/^\{\{[^}]+\}\}$/.test(String(displayedVal || ""));
       const jsonListAttr = isListJson ? ` data-json-list="1"` : "";
-      const inp = (f.kind === "multiline" || (f.kind === "json" && !isListJson))
-        ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} rows="1" placeholder="${esc(ph)}">${esc(displayedVal)}</textarea>`
+      const isTextarea = f.kind === "multiline" || isWaypoint || (f.kind === "json" && !isListJson);
+      const inp = isTextarea
+        ? `<textarea class="ic-sc-token-input ic-sc-token-area" ${attrs} rows="${isWaypoint ? "3" : "1"}" placeholder="${esc(ph)}">${esc(displayedVal)}</textarea>`
         : `<input type="${isSecretInp ? "password" : "text"}" class="ic-sc-token-input" inputmode="${inputMode(f.kind)}" ${attrs}${jsonListAttr} value="${esc(displayedVal)}" placeholder="${esc(ph)}"${listAttr}>`;
       const chipsHtml = isListJson && suggestions.length && RECIPIENT_FIELDS.has(f.name)
         ? renderSuggestionChipsHtml(`in:${f.name}`, suggestions)
         : "";
-      return `<span class="ic-sc-token-wrap${displayedVal ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(isListJson ? formatJsonListForDisplay(defDisp) : defDisp)}" data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}" title="${esc(fullTip)}">` +
+      const gpxExtraHtml = isGpx
+        ? `<button type="button" class="ic-btn-xs ic-sc-gpx-browse" data-gpx-browse="in:${esc(f.name)}">Browse .gpx</button>` +
+          `<input type="file" accept=".gpx" data-gpx-file-for="in:${esc(f.name)}" hidden>` +
+          `<div class="ic-sc-field-hint" data-gpx-hint="in:${esc(f.name)}">.gpx track file on the test host. Browser selection supplies filename only.</div>`
+        : "";
+      const waypointHintHtml = isWaypoint
+        ? `<div class="ic-sc-field-hint">&gt;= 2 waypoints, lat -90..90, lon -180..180</div>`
+        : "";
+      const dtHintHtml = isDt
+        ? `<div class="ic-sc-field-hint">ISO-8601 date/time (e.g. 2026-12-31T10:00:00)</div>`
+        : "";
+      const routePauseHintHtml = f.name === "speed" && /^(start_route|update_route_speed)/.test(act?.id || "")
+        ? `<div class="ic-sc-field-hint">0 km/h pauses the simulated route at the current location.</div>`
+        : "";
+      return `<span class="ic-sc-token-wrap${hasValue(displayedVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(isListJson ? formatJsonListForDisplay(defDisp) : defDisp)}" data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}" title="${esc(fullTip)}">` +
         `${inp}` +
         `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="in:${esc(f.name)}" title="Remove variable" aria-label="Remove variable">×</button></span>` +
         `${pickerBtnHtml}` +
         `${srcChipHtml}` +
         `<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button>` +
-        `</span>${chipsHtml}`;
+        `</span>${gpxExtraHtml}${waypointHintHtml}${dtHintHtml}${routePauseHintHtml}${chipsHtml}`;
     };
 
     const sentSpec = act?.presentation?.sentence || act?.sentence;
@@ -1256,7 +1384,7 @@ export function createNodeEditor({
         primaryHtml += `<div class="ic-sc-token-rows">` + ungroupedNames.map(renderExtraRow).join("") + `</div>`;
       }
       if (routeMatchNames.length) {
-        const missingMatchCount = routeMatchNames.filter((fn) => !String(node.inputs?.[fn] ?? "").trim()).length;
+        const missingMatchCount = routeMatchNames.filter((fn) => !rawInputValue(node.inputs, fn).trim()).length;
         primaryHtml += `<details class="ic-sc-subgrp" data-field-group="route_matching" open>` +
           `<summary class="ic-sc-subgrp-sum">` +
           `<span>Android UI matching (required)</span>` +
@@ -1277,17 +1405,17 @@ export function createNodeEditor({
     );
     const missingReqSessFields = allSessFields.filter((f) =>
       f.required && f.name !== "writes_authorized" &&
-      !String(resolved?.session_inputs?.[f.name] ?? node.session_inputs?.[f.name] ?? "").trim()
+      !String(Object.prototype.hasOwnProperty.call(resolved?.session_inputs || {}, f.name) ? rawInputValue(resolved.session_inputs, f.name) : rawInputValue(node.session_inputs, f.name)).trim()
     );
     const missingReqSessNames = new Set(missingReqSessFields.map((f) => f.name));
     const renderSessCtrl = (f) => {
-      const rawVal = node.session_inputs?.[f.name] ?? "";
-      const effVal = resolved?.session_inputs?.[f.name] ?? rawVal;
+      const rawVal = rawInputValue(node.session_inputs, f.name);
+      const effVal = Object.prototype.hasOwnProperty.call(resolved?.session_inputs || {}, f.name) ? rawInputValue(resolved.session_inputs, f.name) : rawVal;
       const src = resolved?.sources?.[`session:${f.name}`];
-      const isInherited = !rawVal && effVal !== "";
-      const isListJson = isJsonListField(f, f.name, rawVal !== "" ? rawVal : effVal);
+      const isInherited = !hasValue(rawVal) && hasValue(effVal);
+      const isListJson = isJsonListField(f, f.name, hasValue(rawVal) ? rawVal : effVal);
       const isPkgField = isAppPackageField(f.name, f);
-      const rawShown = rawVal !== "" ? rawVal : (isInherited ? effVal : "");
+      const rawShown = hasValue(rawVal) ? rawVal : (isInherited ? effVal : "");
       const shown = isListJson ? formatJsonListForDisplay(rawShown) : rawShown;
       const badge = isInherited
         ? `<span class="ic-inherit-badge">${esc(src?.label || "Inherited")}</span>`
@@ -1330,8 +1458,9 @@ export function createNodeEditor({
     const pol = resolved?.policies || {};
     const checks = [["manual", "Operator review"], ["true", "Returns true"], ["false", "Returns false"], ["contains", "Contains text"], ["equals", "Equals text"]];
 
-    // Determine exception-based active overrides cleanly (preserves backwards compatibility with existing saved scenarios)
-    const activeOverrides = new Set(node.overrides || []);
+    // Determine exception-based active overrides cleanly (run policies & session only; optional action params live in More options)
+    const legacyInOverrides = new Set((node.overrides || []).filter((k) => String(k).startsWith("in:")));
+    const activeOverrides = new Set((node.overrides || []).filter((k) => !String(k).startsWith("in:")));
     if ((Number(node.repeat?.count || 1) > 1) || (Number(node.repeat?.delay_ms || 0) > 0)) {
       activeOverrides.add("repeat");
     }
@@ -1344,15 +1473,47 @@ export function createNodeEditor({
     const identityShown = new Set(configuredSessFields.map((f) => f.name));
     const shownSessNames = new Set([...missingReqSessNames, ...identityShown]);
     for (const k of Object.keys(node.session_inputs || {})) {
-      if (!shownSessNames.has(k) && String(node.session_inputs[k] ?? "") !== "") {
+      if (!shownSessNames.has(k) && hasValue(rawInputValue(node.session_inputs, k))) {
         activeOverrides.add(`sess:${k}`);
       }
     }
-    for (const f of remainingFields) {
-      if (String(node.inputs?.[f.name] ?? "") !== "") {
-        activeOverrides.add(`in:${f.name}`);
-      }
-    }
+
+    const moreFieldsSetCount = remainingFields.filter((f) =>
+      isOptionalFieldSet(f, rawInputValue(node.inputs, f.name))
+    ).length;
+    const hasLegacyMoreOverride = remainingFields.some((f) => legacyInOverrides.has(`in:${f.name}`));
+    const openMoreOptions = Boolean(
+      opts.expandMoreOptions
+      || moreFieldsSetCount > 0
+      || hasLegacyMoreOverride
+      || (opts.focusField && remainingFields.some((f) => f.name === opts.focusField || `in:${f.name}` === opts.focusField)),
+    );
+    const moreSummaryText = moreFieldsSetCount > 0
+      ? `More options · ${moreFieldsSetCount} set`
+      : `More options (${remainingFields.length})`;
+    const moreRowsHtml = remainingFields.map((f) => {
+      const pm = f.presentation || {};
+      const rawVal = rawInputValue(node.inputs, f.name);
+      const isSet = isOptionalFieldSet(f, rawVal);
+      const showCompactHelp = Boolean(pm.help && pm.widget !== "range_slider" && f.widget !== "range_slider" && !isGpxFileField(f) && !isWaypointField(f) && !isDatetimeField(f) && !(f.name === "speed" && /^(start_route|update_route_speed)/.test(act?.id || "")));
+      return `<div class="ic-sc-more-row" data-more-row="in:${esc(f.name)}" data-field-name="${esc(f.name)}">` +
+        `<div class="ic-sc-more-row-main">` +
+          `<span class="ic-sc-token-lbl" title="${esc(pm.help || "")}">${esc(pm.display_name || f.label)}</span>` +
+          `${renderInlineField(f)}` +
+          (pm.unit ? `<span class="ic-sc-word">${esc(pm.unit)}</span>` : "") +
+          `<button type="button" class="ic-btn-xs ic-sc-field-reset" data-reset-field="in:${esc(f.name)}"${isSet ? "" : " hidden"} title="Reset to default">Reset</button>` +
+        `</div>` +
+        (showCompactHelp ? `<div class="ic-sc-field-hint">${esc(pm.help)}</div>` : "") +
+      `</div>`;
+    }).join("");
+    const moreOptionsHtml = remainingFields.length
+      ? `<details class="ic-sc-more-options"${openMoreOptions ? " open" : ""}>` +
+          `<summary id="sc-more-summary">` +
+            `<span class="ic-sc-sum-left" id="sc-more-summary-text">${esc(moreSummaryText)}</span>` +
+          `</summary>` +
+          `<div class="ic-sc-more-list">${moreRowsHtml}</div>` +
+        `</details>`
+      : "";
 
     const buildOverrideCatalog = () => {
       const defMs = Number(scnDef.delay_before_ms ?? 0);
@@ -1377,12 +1538,6 @@ export function createNodeEditor({
         { key: "gt_tag", group: "Evidence & verification", label: "Evidence tag", inherited: "None" },
         { key: "require_app_version", group: "Safety & version", label: "Enforce pinned app version", inherited: defVer ? "Yes" : "No" },
         ...(act?.requires_recipient || node.target_device_id || node.target_device_role_id ? [{ key: "target_device_id", group: "Context & profile", label: "Target phone profile", inherited: "Explicit / profile" }] : []),
-        ...remainingFields.map((f) => ({
-          key: `in:${f.name}`,
-          group: "Action parameters",
-          label: f.presentation?.display_name || f.label,
-          inherited: f.presentation?.default_display || "Unset",
-        })),
         ...allSessFields.filter((f) => !missingReqSessNames.has(f.name)).map((f) => ({
           key: `sess:${f.name}`,
           group: "Account & session",
@@ -1576,10 +1731,39 @@ export function createNodeEditor({
     const stepDescHtml = stepDescText
       ? `<p class="ic-sc-step-desc">${esc(stepDescText)}</p>`
       : "";
+    const rawLimitations = Array.isArray(act?.presentation?.limitations)
+      ? act.presentation.limitations
+      : (Array.isArray(act?.limitations) ? act.limitations : []);
+    const isSimulatedLoc = act?.simulated_location === true;
+    const limitationsHtml = (isSimulatedLoc || rawLimitations.length)
+      ? `<div class="ic-sc-limitations" role="note">` +
+          (isSimulatedLoc ? `<div><span class="ic-sim-loc-badge" title="Simulated location (not physical travel)">Simulated location (not physical travel)</span></div>` : "") +
+          (rawLimitations.length === 1
+            ? `<p>${esc(rawLimitations[0])}</p>`
+            : (rawLimitations.length > 1 ? `<ul>${rawLimitations.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : "")) +
+        `</div>`
+      : "";
+    const rawFollowOns = Array.isArray(act?.presentation?.follow_on_actions)
+      ? act.presentation.follow_on_actions
+      : (Array.isArray(act?.follow_on_actions) ? act.follow_on_actions : []);
+    const validFollowOns = rawFollowOns.filter((fo) =>
+      fo?.app_id && fo?.action_id && state.apps[fo.app_id]?.actions?.some((a) => a.id === fo.action_id),
+    );
+    const followOnsHtml = validFollowOns.length
+      ? `<div class="ic-sc-follow-ons" role="group" aria-label="Follow-on actions">` +
+          `<span class="ic-sc-follow-ons-lbl">Next steps</span>` +
+          `<div class="ic-sc-follow-ons-list">` +
+            validFollowOns.map((fo) =>
+              `<button type="button" class="ic-btn-xs ic-sc-follow-chip" data-follow-app="${esc(fo.app_id)}" data-follow-action="${esc(fo.action_id)}" title="${esc(fo.reason || fo.label)}">+ ${esc(fo.label)}</button>`,
+            ).join("") +
+          `</div>` +
+        `</div>`
+      : "";
     $("#node-config-form").innerHTML = `
       <div class="ic-sc-body">
         <div id="node-form-error" class="ic-form-error" hidden role="alert"></div>
         ${stepDescHtml}
+        ${limitationsHtml}
         <p class="ic-inspector-help">Edit this step’s inputs, then select Apply.</p>
         <div id="sc-acct-strip-wrap">${buildAccountStripHtml(resolved)}</div>
         <div id="sc-recip-warn-wrap">${buildRecipWarningHtml(resolved)}</div>
@@ -1589,10 +1773,12 @@ export function createNodeEditor({
         ${primaryHtml}
         ${identitySessHtml ? `<div class="ic-sc-token-rows">${identitySessHtml}</div>` : ""}
         ${requiredSessHtml ? `<div class="ic-sc-req-sess">${requiredSessHtml}</div>` : ""}
+        ${moreOptionsHtml}
         ${inheritedNotes.length ? `<div class="ic-sc-inherit-note">${inheritedNotes.join(" · ")} <span class="ic-muted">Edit a value to override it. Type any recipient; suggestions are optional.</span></div>` : ""}
         ${actionUnavailableHtml}
         ${node.app_id === "whatsapp" && node.action_id === "send_message" && node.target_device_id ?
           '<button type="button" id="sc-draft-reply" class="ic-btn-xs">Draft a reply</button>' : ""}
+        ${followOnsHtml}
 
         <details class="ic-sc-details"${openAdvanced ? " open" : ""}>
           <summary class="ic-sc-details-sum">
@@ -1748,29 +1934,119 @@ export function createNodeEditor({
     };
     syncAssertionVisibility();
 
+    const syncMoreOptionsCount = () => {
+      const moreRows = $$("[data-more-row]", form);
+      if (!moreRows.length) return;
+      let setCount = 0;
+      for (const row of moreRows) {
+        const fname = row.dataset.fieldName || "";
+        const fdef = fieldMap[fname];
+        const ctrl = $(`[name="in:${CSS.escape(fname)}"]`, row);
+        const curVal = ctrl ? String(ctrl.value ?? "") : "";
+        const isSet = isOptionalFieldSet(fdef, curVal);
+        if (isSet) setCount += 1;
+        const resetBtn = $(`[data-reset-field="in:${CSS.escape(fname)}"]`, row);
+        if (resetBtn) resetBtn.hidden = !isSet;
+      }
+      const sumText = $("#sc-more-summary-text", form);
+      if (sumText) {
+        sumText.textContent = setCount > 0
+          ? `More options · ${setCount} set`
+          : `More options (${moreRows.length})`;
+      }
+    };
+    form._syncMoreOptionsCount = syncMoreOptionsCount;
+    form._isOptionalFieldSet = isOptionalFieldSet;
+    form._rawDefaultValue = rawDefaultValue;
+
     const syncConditionalParams = () => {
       for (const f of fields) {
         const vw = f.presentation?.visible_when;
         if (f.required || !vw || !Array.isArray(vw.all)) continue;
-        const row = $(`[data-primary-row="in:${CSS.escape(f.name)}"]`, form);
-        if (!row) continue;
+        const rows = $$(`[data-primary-row="in:${CSS.escape(f.name)}"], [data-more-row="in:${CSS.escape(f.name)}"]`, form);
+        if (!rows.length) continue;
         const show = vw.all.every((cond) => {
           const ctrl = $(`[name="in:${CSS.escape(cond.field)}"]`, form);
-          const cur = ctrl ? String(ctrl.value || "") : "";
+          const cur = ctrl ? String(ctrl.value ?? "") : "";
           if ("not_equals" in cond) return cur !== String(cond.not_equals);
           if ("equals" in cond) return cur === String(cond.equals);
           return true;
         });
-        row.hidden = !show;
+        for (const row of rows) row.hidden = !show;
       }
     };
     syncConditionalParams();
-    form.addEventListener("change", (ev) => {
-      if (ev.target?.name === "check") syncAssertionVisibility();
-      if (ev.target?.classList?.contains("ic-sc-token-select")) {
-        ev.target.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", ev.target.value === "");
+    syncMoreOptionsCount();
+    const markUserEdited = (el) => {
+      if (el && el.name && el.name.startsWith("in:")) {
+        el.dataset.userEdited = "1";
+        delete el.dataset.resetToDefault;
       }
+    };
+    form.addEventListener("input", (ev) => {
+      const target = ev.target;
+      if (target?.dataset?.rangeFor) {
+        const fkey = target.dataset.rangeFor;
+        const numInp = $(`[name="${CSS.escape(fkey)}"]`, form);
+        if (numInp) {
+          numInp.value = formatSliderValue(target.value);
+          markUserEdited(numInp);
+          numInp.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return;
+      }
+      if (target?.classList?.contains("ic-sc-zoom-num")) {
+        const sliderBox = target.closest("[data-zoom-slider]");
+        const rangeEl = sliderBox ? $(".ic-sc-zoom-range", sliderBox) : null;
+        if (rangeEl) {
+          const num = Number(target.value);
+          const min = Number(sliderBox.dataset.zoomMin ?? 0);
+          const max = Number(sliderBox.dataset.zoomMax ?? 1);
+          if (target.value.trim() !== "" && Number.isFinite(num)) {
+            rangeEl.value = String(Math.max(min, Math.min(max, num)));
+          }
+        }
+      }
+      if (ev.isTrusted) markUserEdited(target);
       syncConditionalParams();
+      syncMoreOptionsCount();
+    });
+    form.addEventListener("change", (ev) => {
+      const target = ev.target;
+      if (target?.dataset?.gpxFileFor) {
+        const fkey = target.dataset.gpxFileFor;
+        const file = target.files?.[0];
+        if (file) {
+          const pathInp = $(`[name="${CSS.escape(fkey)}"]`, form);
+          if (pathInp) {
+            pathInp.value = file.name;
+            markUserEdited(pathInp);
+            pathInp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          const hintEl = $(`[data-gpx-hint="${CSS.escape(fkey)}"]`, form);
+          if (hintEl) {
+            hintEl.textContent = `Selected "${file.name}" — browser only supplies the filename; enter the full path on the test host if needed.`;
+          }
+        }
+        return;
+      }
+      if (target?.dataset?.rangeFor) {
+        const fkey = target.dataset.rangeFor;
+        const numInp = $(`[name="${CSS.escape(fkey)}"]`, form);
+        if (numInp) {
+          numInp.value = formatSliderValue(target.value);
+          markUserEdited(numInp);
+          numInp.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return;
+      }
+      if (target?.name === "check") syncAssertionVisibility();
+      if (target?.classList?.contains("ic-sc-token-select")) {
+        target.closest(".ic-sc-token-wrap")?.classList.toggle("ic-sc-token-empty", target.value === "");
+      }
+      if (ev.isTrusted) markUserEdited(target);
+      syncConditionalParams();
+      syncMoreOptionsCount();
     });
 
     const devSel = $(`[name="device_id"]`, form);
@@ -1827,6 +2103,8 @@ export function createNodeEditor({
         $(`[name="sess:${CSS.escape(opts.focusField)}"]`, form) ||
         $(`[name="${CSS.escape(opts.focusField)}"]`, form);
       if (targetInput) {
+        const detailsParent = targetInput.closest("details.ic-sc-more-options");
+        if (detailsParent) detailsParent.open = true;
         const wrap = targetInput.closest(".ic-sc-token-wrap");
         if (wrap) {
           const b = $(".ic-sc-var-badge", wrap);

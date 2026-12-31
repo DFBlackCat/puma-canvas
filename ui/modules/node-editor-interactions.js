@@ -8,8 +8,13 @@ const RECIPIENT_LIST_NAMES = new Set([
   "phone_number", "mobile", "msisdn", "person",
 ]);
 
+function isNullableField(fieldDef) {
+  return Boolean(fieldDef?.nullable || fieldDef?.presentation?.nullable || fieldDef?.default === "None");
+}
+
 function isJsonListField(fieldDef, fieldName, rawVal = "") {
   if (!fieldDef || fieldDef.kind !== "json") return false;
+  if (fieldDef.json_schema_kind === "waypoints") return false;
   const name = String(fieldName || "").trim();
   if (name === "recipients" || RECIPIENT_LIST_NAMES.has(name)) return true;
   const typeHint = [
@@ -169,11 +174,21 @@ export function bindNodeEditorInteractions({
           return false;
         }
       } else if (fkind === "integer") {
-        if (val === "null" || canonicalFieldNumber("integer",val) === null) {
+        if (val === "null") {
+          if (isNullableField(fdef)) return true;
+          showFormError(fieldKey, `${lbl}: Enter a whole number or {{variable}}.`);
+          return false;
+        }
+        if (canonicalFieldNumber("integer", val) === null) {
           showFormError(fieldKey, `${lbl}: Enter a whole number or {{variable}}.`);
           return false;
         }
         const num = Number(val);
+        const exMin = fdef?.exclusive_minimum;
+        if (exMin !== undefined && exMin !== null && num <= exMin) {
+          showFormError(fieldKey, `${lbl}: Enter a whole number greater than ${exMin}.`);
+          return false;
+        }
         if (min !== undefined && min !== null && max !== undefined && max !== null) {
           if (num < min || num > max) {
             showFormError(fieldKey, `${lbl}: Enter a whole number between ${min} and ${max}.`);
@@ -187,11 +202,21 @@ export function bindNodeEditorInteractions({
           return false;
         }
       } else if (fkind === "number") {
-        if (canonicalFieldNumber("number",val) === null) {
+        if (val === "null") {
+          if (isNullableField(fdef)) return true;
+          showFormError(fieldKey, `${lbl}: Enter a valid number (e.g. 1.5 or -0.12) or {{variable}}.`);
+          return false;
+        }
+        if (canonicalFieldNumber("number", val) === null) {
           showFormError(fieldKey, `${lbl}: Enter a valid number (e.g. 1.5 or -0.12) or {{variable}}.`);
           return false;
         }
         const num = Number(val);
+        const exMin = fdef?.exclusive_minimum;
+        if (exMin !== undefined && exMin !== null && num <= exMin) {
+          showFormError(fieldKey, `${lbl}: Enter a value greater than ${exMin}.`);
+          return false;
+        }
         if (min !== undefined && min !== null && max !== undefined && max !== null) {
           if (num < min || num > max) {
             showFormError(fieldKey, `${lbl}: Enter a value between ${min} and ${max}.`);
@@ -242,8 +267,8 @@ export function bindNodeEditorInteractions({
           } else {
             const extraMeta = getBlueprintParamMeta(pdef, snap);
             if (!validateScalarBoundsAndChoice(k, pdef, pLabel, val, extraMeta)) return;
-            if (pdef.kind === "boolean" && !/^(true|false)$/.test(val)) {
-              showFormError(k, `${pLabel}: Enter true, false or {{variable}}.`);
+            if (pdef.kind === "boolean" && !(val === "true" || val === "false" || (val === "null" && isNullableField(pdef)))) {
+              showFormError(k, `${pLabel}: Enter true, false${isNullableField(pdef) ? ", null" : ""} or {{variable}}.`);
               return;
             }
             if (pdef.kind === "json") {
@@ -329,19 +354,24 @@ export function bindNodeEditorInteractions({
       const fdef = fieldMap[fname];
       const inpEl = $(`[name="in:${CSS.escape(fname)}"]`, form);
       const isListField = Boolean(inpEl?.dataset?.jsonList === "1" || isJsonListField(fdef, fname, node.inputs?.[fname]));
-      const defDisp = fdef?.presentation?.default_display ?? "";
-      const isAdvParam = !fdef?.required && fdef?.presentation?.placement === "advanced";
-      if (isAdvParam && !active.has(k)) continue;
+      const defDisp = fdef?.presentation?.default_display !== undefined && fdef?.presentation?.default_display !== null
+        ? String(fdef.presentation.default_display)
+        : "";
       const wasExplicit = Object.prototype.hasOwnProperty.call(node.inputs || {}, fname);
+      const userEdited = inpEl?.dataset?.userEdited === "1";
+      const resetToDefault = inpEl?.dataset?.resetToDefault === "1";
       const cmpDefDisp = isListField ? formatJsonListForDisplay(defDisp) : defDisp;
-      if (!fdef?.required && !wasExplicit && !active.has(k) && cmpDefDisp !== "" && (val === defDisp || val === cmpDefDisp)) {
+      if (resetToDefault && cmpDefDisp !== "" && (val === defDisp || val === cmpDefDisp)) {
+        continue;
+      }
+      if (!fdef?.required && !wasExplicit && !userEdited && !active.has(k) && cmpDefDisp !== "" && (val === defDisp || val === cmpDefDisp)) {
         continue;
       }
       const inheritedSrc = form._resolvedContext?.sources?.[`in:${fname}`];
       const inheritedVal = String(form._resolvedContext?.inputs?.[fname] ?? "");
       const cmpInheritedVal = isListField ? formatJsonListForDisplay(inheritedVal) : inheritedVal;
       const fromProfile = inheritedSrc && ["app_profile", "device_profile"].includes(inheritedSrc.source);
-      if (!wasExplicit && fromProfile && (val === inheritedVal || val === cmpInheritedVal)) continue;
+      if (!wasExplicit && !userEdited && fromProfile && (val === inheritedVal || val === cmpInheritedVal)) continue;
       const hasVar = /\{\{[a-zA-Z0-9_.-]+\}\}/.test(val);
       if (fdef && !hasVar) {
         const fLabel = fdef.presentation?.display_name || fdef.label || fname;
@@ -362,12 +392,16 @@ export function bindNodeEditorInteractions({
             if (!["http:", "https:"].includes(u.protocol) || !host || (!host.includes(".") && host !== "localhost" && !host.includes(":")) || u.username || u.password) {
               throw new Error("bad url");
             }
-            const inpEl = $(`[name="in:${CSS.escape(fname)}"]`, form);
             if (inpEl) inpEl.value = cand;
             parsedInputs[fname] = cand;
             continue;
           } catch {
             showFormError(k, `${fLabel}: Enter an HTTP(S) URL without credentials (e.g. https://example.com or www.google.com).`);
+            return;
+          }
+        } else if (fdef.kind === "boolean") {
+          if (!(val === "true" || val === "false" || (val === "null" && isNullableField(fdef)))) {
+            showFormError(k, `${fLabel}: Choose true, false${isNullableField(fdef) ? ", or null" : ""}, or {{variable}}.`);
             return;
           }
         } else if (fdef.kind === "json") {
@@ -389,7 +423,7 @@ export function bindNodeEditorInteractions({
           return;
         }
       }
-      parsedInputs[fname] = fdef && !hasVar ? canonicalFieldNumber(fdef.kind,val) : val;
+      parsedInputs[fname] = fdef && !hasVar ? canonicalFieldNumber(fdef.kind, val) : val;
     }
 
     if (active.has("assertions")) {
@@ -677,6 +711,77 @@ export function bindNodeEditorInteractions({
     }
     if (e.target.id === "sc-view-inherited-btn" || e.target.id === "sc-foot-status") {
       if (form?.dataset.nodeId) openInheritedSettingsModal(form.dataset.nodeId);
+      return;
+    }
+    const resetFieldBtn = e.target.closest("[data-reset-field]");
+    if (resetFieldBtn) {
+      const fkey = resetFieldBtn.dataset.resetField || "";
+      const ctrl = fkey ? $(`[name="${CSS.escape(fkey)}"]`, form) : null;
+      if (ctrl) {
+        ctrl.value = "";
+        delete ctrl.dataset.userEdited;
+        ctrl.dataset.resetToDefault = "1";
+        const sliderBox = ctrl.closest("[data-zoom-slider]");
+        const rangeEl = sliderBox ? $(".ic-sc-zoom-range", sliderBox) : null;
+        if (rangeEl) rangeEl.value = sliderBox.dataset.zoomMin ?? "0";
+        if (ctrl.tagName === "SELECT") {
+          ctrl.closest(".ic-sc-token-wrap")?.classList.add("ic-sc-token-empty");
+        }
+        ctrl.dispatchEvent(new Event("input", { bubbles: true }));
+        ctrl.dispatchEvent(new Event("change", { bubbles: true }));
+        form._syncMoreOptionsCount?.();
+        form._syncAllSourceChips?.();
+        syncNodeCardDirtyIndicator();
+      }
+      return;
+    }
+    const zoomResetBtn = e.target.closest("[data-zoom-reset]");
+    if (zoomResetBtn) {
+      const fkey = zoomResetBtn.dataset.zoomReset || "";
+      const sliderBox = zoomResetBtn.closest("[data-zoom-slider]");
+      const ctrl = fkey ? $(`[name="${CSS.escape(fkey)}"]`, form) : null;
+      if (ctrl && sliderBox) {
+        const defVal = sliderBox.dataset.zoomDefault ?? "0.0";
+        const rangeEl = $(".ic-sc-zoom-range", sliderBox);
+        ctrl.value = defVal;
+        delete ctrl.dataset.userEdited;
+        ctrl.dataset.resetToDefault = "1";
+        if (rangeEl) rangeEl.value = String(Number.isFinite(Number(defVal)) ? Number(defVal) : Number(sliderBox.dataset.zoomMin ?? 0));
+        ctrl.dispatchEvent(new Event("input", { bubbles: true }));
+        ctrl.dispatchEvent(new Event("change", { bubbles: true }));
+        form._syncMoreOptionsCount?.();
+        form._syncAllSourceChips?.();
+        syncNodeCardDirtyIndicator();
+      }
+      return;
+    }
+    const gpxBrowseBtn = e.target.closest("[data-gpx-browse]");
+    if (gpxBrowseBtn) {
+      const fkey = gpxBrowseBtn.dataset.gpxBrowse || "";
+      const fileInp = fkey ? $(`[data-gpx-file-for="${CSS.escape(fkey)}"]`, form) : null;
+      fileInp?.click();
+      return;
+    }
+    const followChip = e.target.closest("[data-follow-app][data-follow-action]");
+    if (followChip) {
+      const curNode = state.scenario.nodes.find((n) => n.id === form.dataset.nodeId);
+      const foApp = followChip.dataset.followApp || "";
+      const foAct = followChip.dataset.followAction || "";
+      if (curNode && foApp && foAct) {
+        const devChoice = readChoice(form.elements.namedItem("device_id"), state.scenario.phone_roles);
+        const outCount = (state.scenario.edges || []).filter((ed) => ed.from === curNode.id).length;
+        const opts = devChoice.deviceId && devChoice.deviceId !== curNode.device_id
+          ? { laneDeviceId: devChoice.deviceId }
+          : {};
+        const spawned = spawnActionNode(foApp, foAct, curNode.x + 340, curNode.y + outCount * 116, curNode.id, null, opts);
+        if (spawned) {
+          if (devChoice.roleId && devChoice.roleId !== spawned.device_role_id) {
+            spawned.device_role_id = devChoice.roleId;
+            renderCanvas();
+          }
+          toast(`Added "${spawned.label}" connected after this step.`);
+        }
+      }
       return;
     }
     const remOvr = e.target.closest("[data-remove-override]");
