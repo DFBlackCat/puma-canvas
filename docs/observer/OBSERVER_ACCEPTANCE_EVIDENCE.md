@@ -71,7 +71,17 @@ The headless Chrome DevTools Protocol (CDP) evidence receipt was written outside
 | `observer_environment_tab_1280x720.png` | 93692 | `d9355c5408219c8fbd4df5644180b6b1c79db4bcdaeec68e063c6bed939a0d52` |
 | `observer_review_modal_1366x768.png` | 131812 | `12ad441d8c48043dffa589aad0b802a88587ed9a8dbe70fb31f62085f29ab4f7` |
 
+## Wave 4 independent review and post-remediation verification
+
+The zero-authoring independent assurance review is recorded in [Operation OBSERVER independent review](OBSERVER_INDEPENDENT_REVIEW.md). The initial audit returned `CHANGES-REQUIRED` with zero Critical, zero High, four Medium (`OBS-M1` through `OBS-M4`), and six Low (`OBS-L1` through `OBS-L6`) findings.
+
+Targeted remediation closed all four Medium findings plus `OBS-L1`, `OBS-L2`, and `OBS-L6`, and the same reviewer independently re-probed every fix and appended the post-remediation verification addendum:
+
+- **Updated overall recommendation:** `APPROVED-WITH-MINOR-FINDINGS` for offline merge readiness (zero Critical, zero High, zero open Medium).
+- **Closed findings:** `OBS-M1` (SQLite column digest recomputation in `verify_observer_ledger()`), `OBS-M2` (`scenario_run_ids`-only scoping and `journal_entries` pre-load outside `wb.transaction()` in `export_observer_companion_package()`), `OBS-M3` (cross-device raw serial scrubbing and `target_identifier`/`detail_code` scrubbing), `OBS-M4` (`obsMutationSeq` race guard on the Settings toggle), `OBS-L1` (hidden/disabled/dexopt stripping in `_matches_exploratory_installation()`), `OBS-L2` (cross-target `supersedes_review_id` rejection), and `OBS-L6` (boolean `expected_revision` rejection in `amend_observation()`).
+- **Deferred non-blocking Low notes:** `OBS-L3` (`limit=500`/`5000` overlap cap), `OBS-L4` (string timestamp bound check in `_observer_row_in_range()`), `OBS-L5` (unscoped review placement in `observer-panel.js`), indented header matching in `_matches_exploratory_installation()`, and `export.py` scrub-key parity.
+- **Post-remediation verification totals:** Staged Observer and docs suites `39/39 OK` (`42.288s`, including `test_review_remediations_m1_m2_m3_l1_l2_l6`); standalone `tests.test_wave1_exports_markers_ux22` `7/7 OK` (`2.459s`); reviewer independent delta run `1/1` baseline, `9/9` Slice A, `18/18` Slice B, `1/1` browser E2E (`37.219s`), `7/7` UX-22, and `10/10` docs integrity. Final full offline `unittest discover` runs immediately prior to the Wave 4 remediation commits.
+
 ## Pending work
 
-1. **Wave 4 independent review:** Author `docs/observer/OBSERVER_INDEPENDENT_REVIEW.md` independently verifying negative controls, privacy hygiene, and diff boundaries.
-2. **Physical Acceptance Case 12 (`BLOCKED-HARDWARE`):** Execute [Operation OBSERVER physical run card](OBSERVER_PHYSICAL_RUN_CARD.md) on dedicated physical Android and iOS test handsets and attach scrubbed evidence.
+1. **Physical Acceptance Case 12 (`BLOCKED-HARDWARE`):** Execute [Operation OBSERVER physical run card](OBSERVER_PHYSICAL_RUN_CARD.md) on dedicated physical Android and iOS test handsets and attach scrubbed evidence.
