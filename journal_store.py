@@ -807,6 +807,299 @@ def _safe_nonneg_int(value: Any, default: int = 0) -> int:
         return default
 
 
+SIMULATED_LOCATION_LABEL = "Simulated location (not physical travel)"
+
+_SIMULATED_LOCATION_ACTIONS: frozenset[tuple[str, str]] = frozenset({
+    ("google_maps", "start_route"),
+    ("google_maps", "stop_route"),
+    ("ios_apple_maps", "start_route"),
+    ("ios_apple_maps", "stop_route"),
+    ("device_location", "set_location"),
+    ("device_location", "reset_location"),
+    ("device_location", "start_route_with_points"),
+    ("device_location", "start_route_with_gpx"),
+    ("device_location", "start_route_with_queries"),
+    ("device_location", "update_route_speed"),
+    ("device_location", "is_route_finished"),
+    ("device_location", "wait_until_route_finished"),
+    ("device_location", "stop_route"),
+    ("ios_device_location", "set_location"),
+    ("ios_device_location", "reset_location"),
+    ("ios_device_location", "start_route_with_points"),
+    ("ios_device_location", "start_route_with_gpx"),
+    ("ios_device_location", "start_route_with_queries"),
+    ("ios_device_location", "update_route_speed"),
+    ("ios_device_location", "is_route_finished"),
+    ("ios_device_location", "wait_until_route_finished"),
+    ("ios_device_location", "stop_route"),
+})
+
+_LOCATION_PARAM_KEYS: tuple[str, ...] = (
+    "from_query",
+    "to_query",
+    "transport_type",
+    "transport_mode",
+    "speed",
+    "variance_absolute",
+    "variance_relative",
+    "gpx_file",
+    "points",
+    "latitude",
+    "longitude",
+    "altitude",
+    "timeout",
+    "reset_location",
+    "search_string",
+)
+
+
+def _coerce_optional_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    return None
+
+
+def _coerce_optional_pid(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _infer_planned_location_source(app_id: str, action_id: str) -> str:
+    aid = str(app_id or "").strip().lower()
+    act = str(action_id or "").strip().lower()
+    if act == "start_route_with_gpx":
+        return "gpx_file"
+    if act == "start_route_with_points":
+        return "explicit_points"
+    if act == "start_route_with_queries":
+        return "osm_nominatim_osrm"
+    if (aid, act) == ("google_maps", "start_route"):
+        return "google_maps_osm_nominatim_osrm"
+    if (aid, act) == ("ios_apple_maps", "start_route"):
+        return "apple_maps_osm_nominatim_osrm"
+    if act == "set_location":
+        return "explicit_coordinates"
+    if act in {"stop_route", "reset_location", "update_route_speed", "is_route_finished", "wait_until_route_finished"}:
+        return "active_route_worker"
+    return ""
+
+
+def _normalise_location_provenance(
+    *,
+    app_id: str = "",
+    action_id: str = "",
+    parameters: dict[str, Any] | None = None,
+    explicit_simulated_location: Any = None,
+    explicit_location_provenance: Any = None,
+    explicit_residual_possible: Any = None,
+    diagnostics: Any = None,
+    observed: Any = None,
+    row_data: dict[str, Any] | None = None,
+) -> tuple[bool, dict[str, Any] | None, bool]:
+    """Derive and normalize simulated-location provenance without claiming physical travel."""
+    params = parameters if isinstance(parameters, dict) else {}
+    rdata = row_data if isinstance(row_data, dict) else {}
+    diag = (
+        diagnostics
+        if isinstance(diagnostics, dict)
+        else (
+            params.get("diagnostics")
+            if isinstance(params.get("diagnostics"), dict)
+            else (rdata.get("diagnostics") if isinstance(rdata.get("diagnostics"), dict) else {})
+        )
+    )
+    obs = (
+        observed
+        if isinstance(observed, dict)
+        else (
+            params.get("observed")
+            if isinstance(params.get("observed"), dict)
+            else (rdata.get("observed") if isinstance(rdata.get("observed"), dict) else {})
+        )
+    )
+    dl: dict[str, Any] = {}
+    for cand_dl in (
+        diag.get("driver_lifecycle"),
+        obs.get("driver_lifecycle"),
+        params.get("driver_lifecycle"),
+        rdata.get("driver_lifecycle"),
+    ):
+        if isinstance(cand_dl, dict) and cand_dl:
+            dl = cand_dl
+            break
+
+    raw_lp: dict[str, Any] = {}
+    for cand_lp in (
+        explicit_location_provenance,
+        rdata.get("location_provenance"),
+        params.get("location_provenance"),
+        diag.get("location_provenance"),
+        obs.get("location_provenance"),
+    ):
+        if isinstance(cand_lp, dict):
+            raw_lp = cand_lp
+            break
+
+    has_explicit_lp = (
+        isinstance(explicit_location_provenance, dict)
+        or isinstance(rdata.get("location_provenance"), dict)
+        or isinstance(params.get("location_provenance"), dict)
+        or isinstance(diag.get("location_provenance"), dict)
+        or isinstance(obs.get("location_provenance"), dict)
+    )
+
+    aid = str(app_id or rdata.get("app_id") or "").strip().lower()
+    act = str(action_id or rdata.get("action_id") or "").strip().lower()
+
+    sim_val: bool | None = None
+    for cand_sim in (
+        explicit_simulated_location,
+        rdata.get("simulated_location"),
+        diag.get("simulated_location"),
+        obs.get("simulated_location"),
+        raw_lp.get("simulated_location"),
+        params.get("simulated_location"),
+        dl.get("simulated_location"),
+    ):
+        coerced = _coerce_optional_bool(cand_sim)
+        if coerced is not None:
+            sim_val = coerced
+            break
+    if sim_val is None:
+        if (aid, act) in _SIMULATED_LOCATION_ACTIONS:
+            sim_val = True
+        elif dl.get("route_active") is True or dl.get("location_spoofed") is True:
+            sim_val = True
+        else:
+            sim_val = False
+    simulated_location = bool(sim_val)
+
+    cleanup_ev: Any = None
+    for cand_ce in (
+        raw_lp.get("cleanup_evidence"),
+        diag.get("cleanup_evidence"),
+        obs.get("cleanup_evidence"),
+        dl if dl else None,
+    ):
+        if cand_ce is not None and cand_ce != "":
+            cleanup_ev = _scrub_ios_signing_params(cand_ce)
+            break
+
+    obs_driver_status: Any = None
+    for cand_ds in (
+        raw_lp.get("observed_driver_status"),
+        diag.get("observed_driver_status"),
+        obs.get("observed_driver_status"),
+        diag.get("driver_status"),
+        obs.get("driver_status"),
+    ):
+        if cand_ds is not None and cand_ds != "":
+            obs_driver_status = _scrub_ios_signing_params(cand_ds)
+            break
+
+    worker_pid: int | None = None
+    for cand_pid in (
+        raw_lp.get("worker_pid"),
+        diag.get("worker_pid"),
+        obs.get("worker_pid"),
+        dl.get("worker_pid"),
+    ):
+        parsed_pid = _coerce_optional_pid(cand_pid)
+        if parsed_pid is not None:
+            worker_pid = parsed_pid
+            break
+
+    session_uid = ""
+    for cand_uid in (
+        raw_lp.get("session_uid"),
+        diag.get("session_uid"),
+        obs.get("session_uid"),
+        dl.get("session_uid"),
+    ):
+        txt = str(cand_uid or "").strip()
+        if txt:
+            session_uid = txt
+            break
+
+    planned_source = ""
+    for cand_src in (
+        raw_lp.get("planned_source"),
+        diag.get("planned_source"),
+        obs.get("planned_source"),
+    ):
+        txt = str(cand_src or "").strip()
+        if txt:
+            planned_source = txt
+            break
+    if not planned_source and simulated_location:
+        planned_source = _infer_planned_location_source(aid, act)
+
+    if isinstance(raw_lp.get("requested_parameters"), dict):
+        req_params = _scrub_ios_signing_params(dict(raw_lp["requested_parameters"]))
+    else:
+        extracted = {k: params[k] for k in _LOCATION_PARAM_KEYS if k in params}
+        req_params = _scrub_ios_signing_params(extracted)
+
+    residual_val: bool | None = None
+    for cand_res in (
+        explicit_residual_possible,
+        rdata.get("residual_location_state_possible"),
+        raw_lp.get("residual_location_state_possible"),
+        diag.get("residual_location_state_possible"),
+        obs.get("residual_location_state_possible"),
+        params.get("residual_location_state_possible"),
+    ):
+        coerced = _coerce_optional_bool(cand_res)
+        if coerced is not None:
+            residual_val = coerced
+            break
+    if residual_val is None:
+        if not simulated_location:
+            residual_val = False
+        elif params.get("reset_location") is False:
+            residual_val = True
+        elif isinstance(cleanup_ev, dict) and _coerce_optional_bool(cleanup_ev.get("residual_location_state_possible")) is not None:
+            residual_val = _coerce_optional_bool(cleanup_ev.get("residual_location_state_possible"))
+        elif isinstance(cleanup_ev, dict) and cleanup_ev.get("reset_location") is False:
+            residual_val = True
+        elif isinstance(cleanup_ev, dict) and (
+            cleanup_ev.get("location_reset_confirmed") is True
+            or cleanup_ev.get("verified") is True
+            or cleanup_ev.get("location_reset_verified") is True
+            or cleanup_ev.get("reset_verified") is True
+            or cleanup_ev.get("independent_cleanup_verified") is True
+        ):
+            residual_val = False
+        elif isinstance(dl, dict) and dl.get("independent_cleanup_verified") is False:
+            residual_val = True
+        else:
+            # Conservative forensic default: simulated location may persist until verified reset.
+            residual_val = True
+    residual_possible = bool(residual_val)
+
+    location_provenance: dict[str, Any] | None
+    if simulated_location or has_explicit_lp or residual_possible or bool(dl):
+        location_provenance = {
+            "planned_source": planned_source,
+            "requested_parameters": req_params,
+            "observed_driver_status": obs_driver_status,
+            "cleanup_evidence": cleanup_ev,
+            "worker_pid": worker_pid,
+            "session_uid": session_uid,
+            "physical_travel_claim": False,
+            "label": SIMULATED_LOCATION_LABEL if simulated_location else "",
+        }
+    else:
+        location_provenance = None
+
+    return simulated_location, location_provenance, residual_possible
+
+
 def _normalise_runtime_identity(
     raw: Any,
     *,
@@ -1470,6 +1763,40 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             raw_dimensions=params_to_store["provenance_dimensions"],
             strict=True,
         )
+    raw_sim_loc = row.get("simulated_location")
+    raw_loc_prov = row.get("location_provenance")
+    raw_residual = row.get("residual_location_state_possible")
+    raw_diag = row.get("diagnostics")
+    raw_obs = row.get("observed")
+    if (
+        raw_sim_loc is not None
+        or isinstance(raw_loc_prov, dict)
+        or raw_residual is not None
+        or isinstance(raw_diag, dict)
+        or isinstance(raw_obs, dict)
+        or "simulated_location" in params_to_store
+        or "location_provenance" in params_to_store
+        or "residual_location_state_possible" in params_to_store
+        or isinstance(params_to_store.get("diagnostics"), dict)
+        or isinstance(params_to_store.get("observed"), dict)
+        or (str(row.get("app_id") or "").strip().lower(), str(row.get("action_id") or "").strip().lower()) in _SIMULATED_LOCATION_ACTIONS
+    ):
+        sim_loc, loc_prov, residual_poss = _normalise_location_provenance(
+            app_id=str(row.get("app_id") or ""),
+            action_id=str(row.get("action_id") or ""),
+            parameters=params_to_store,
+            explicit_simulated_location=raw_sim_loc,
+            explicit_location_provenance=raw_loc_prov,
+            explicit_residual_possible=raw_residual,
+            diagnostics=raw_diag,
+            observed=raw_obs,
+            row_data=row,
+        )
+        if sim_loc or loc_prov is not None or residual_poss:
+            params_to_store["simulated_location"] = sim_loc
+            params_to_store["residual_location_state_possible"] = residual_poss
+            if loc_prov is not None:
+                params_to_store["location_provenance"] = loc_prov
     evidence = row.get("evidence_refs") if isinstance(row.get("evidence_refs"), list) else _safe_json_loads(row.get("evidence_refs_json"), [])
     relations = row.get("relations") if isinstance(row.get("relations"), list) else _safe_json_loads(row.get("relations_json"), [])
     started_at = str(row.get("started_at") or "").strip()
@@ -1558,6 +1885,9 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
         "retracted": retracted,
         "retraction_reason": retraction_reason,
     }
+    if params_to_store.get("simulated_location") or params_to_store.get("residual_location_state_possible"):
+        payload_for_hash["simulated_location"] = bool(params_to_store.get("simulated_location"))
+        payload_for_hash["residual_location_state_possible"] = bool(params_to_store.get("residual_location_state_possible"))
     ledger_hash = str(row.get("ledger_hash") or "")
     # Append to SHA-256 ledger BEFORE INSERT so journal_entries never needs a post-insert UPDATE.
     if not ledger_hash and not row.get("_skip_ledger"):
@@ -1729,6 +2059,16 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["pinned_version"] = ""
         d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
         d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
+        sim_loc, loc_prov, residual_poss = _normalise_location_provenance(
+            app_id=str(d.get("app_id") or ""),
+            action_id=str(d.get("action_id") or ""),
+            parameters={},
+            row_data=d,
+        )
+        d["simulated_location"] = sim_loc
+        d["simulated_location_label"] = SIMULATED_LOCATION_LABEL if sim_loc else ""
+        d["location_provenance"] = loc_prov
+        d["residual_location_state_possible"] = residual_poss
         d["parameters"] = {}
     else:
         raw_params = _safe_json_loads(params_text, {})
@@ -1741,6 +2081,9 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             )
             pd_cand = raw_params.pop("provenance_dimensions", None)
             pd_raw = dict(pd_cand) if isinstance(pd_cand, dict) else None
+            sim_raw = raw_params.pop("simulated_location", None)
+            lp_raw = raw_params.pop("location_provenance", None)
+            res_raw = raw_params.pop("residual_location_state_possible", None)
             retro_raw = raw_params.pop("retrospective", False)
             d["retrospective"] = bool(retro_raw)
             m_sha_raw = raw_params.pop("mission_sha256", "")
@@ -1786,6 +2129,19 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
                 d["partial_completion"] = bool(raw_params["partial_completion"])
             else:
                 d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
+            sim_loc, loc_prov, residual_poss = _normalise_location_provenance(
+                app_id=str(d.get("app_id") or ""),
+                action_id=str(d.get("action_id") or ""),
+                parameters=raw_params,
+                explicit_simulated_location=sim_raw,
+                explicit_location_provenance=lp_raw,
+                explicit_residual_possible=res_raw,
+                row_data=d,
+            )
+            d["simulated_location"] = sim_loc
+            d["simulated_location_label"] = SIMULATED_LOCATION_LABEL if sim_loc else ""
+            d["location_provenance"] = loc_prov
+            d["residual_location_state_possible"] = residual_poss
             d["parameters"] = raw_params
         else:
             d["device_snapshot"] = None
@@ -1809,6 +2165,16 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["pinned_version"] = ""
             d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
             d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
+            sim_loc, loc_prov, residual_poss = _normalise_location_provenance(
+                app_id=str(d.get("app_id") or ""),
+                action_id=str(d.get("action_id") or ""),
+                parameters={},
+                row_data=d,
+            )
+            d["simulated_location"] = sim_loc
+            d["simulated_location_label"] = SIMULATED_LOCATION_LABEL if sim_loc else ""
+            d["location_provenance"] = loc_prov
+            d["residual_location_state_possible"] = residual_poss
             d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
     ev_text = d.pop("evidence_refs_json", "[]")
@@ -2725,6 +3091,11 @@ def get_expected_outcomes(run_id: str) -> dict[str, Any] | None:
     return _expected_outcomes_row_to_dict(row) if row is not None else None
 
 
+def get_entry(entry_id: str) -> dict[str, Any]:
+    """Return a single hydrated Journal entry with provenance and simulated-location metadata."""
+    return get_entry_inspector_metadata(entry_id)["entry"]
+
+
 def get_entry_inspector_metadata(entry_id: str) -> dict[str, Any]:
     """Fetch inspector-side detail (provenance, expected outcomes, lifecycle events) for one entry."""
     eid = str(entry_id or "").strip()
@@ -2891,6 +3262,11 @@ def record_automated_action(
     remembered_exception_id: str = "",
     parent_scenario_run_id: str = "",
     exploratory_exception_scope: str = "",
+    simulated_location: bool | None = None,
+    location_provenance: dict[str, Any] | None = None,
+    residual_location_state_possible: bool | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    observed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = _scrub_ios_signing_params(dict(parameters) if isinstance(parameters, dict) else {})
@@ -3036,6 +3412,11 @@ def record_automated_action(
             "payload_sha256": payload_sha256,
             "mission_sha256": resolved_mission_sha,
             "runtime_identity": resolved_runtime_identity,
+            **({"simulated_location": bool(simulated_location)} if simulated_location is not None else {}),
+            **({"location_provenance": dict(location_provenance)} if isinstance(location_provenance, dict) else {}),
+            **({"residual_location_state_possible": bool(residual_location_state_possible)} if residual_location_state_possible is not None else {}),
+            **({"diagnostics": dict(diagnostics)} if isinstance(diagnostics, dict) else {}),
+            **({"observed": dict(observed)} if isinstance(observed, dict) else {}),
         })
 
 
@@ -3599,6 +3980,31 @@ def amend_entry(entry_id: str, body: dict[str, Any], *, source_key: str = "") ->
             amend_row["device_snapshot"] = latest_dict.get("device_snapshot")
         if isinstance(latest_dict.get("synthetic_provenance"), dict):
             amend_row["synthetic_provenance"] = latest_dict["synthetic_provenance"]
+        if (
+            latest_dict.get("simulated_location")
+            or isinstance(latest_dict.get("location_provenance"), dict)
+            or body.get("simulated_location") is not None
+            or isinstance(body.get("location_provenance"), dict)
+            or body.get("residual_location_state_possible") is not None
+        ):
+            eff_sim = bool(latest_dict.get("simulated_location") or body.get("simulated_location"))
+            amend_row["simulated_location"] = eff_sim
+            merged_lp = dict(latest_dict["location_provenance"]) if isinstance(latest_dict.get("location_provenance"), dict) else {}
+            if isinstance(body.get("location_provenance"), dict):
+                for lk, lv in body["location_provenance"].items():
+                    if lk == "physical_travel_claim":
+                        continue
+                    if lv not in (None, ""):
+                        merged_lp[lk] = lv
+            merged_lp["physical_travel_claim"] = False
+            merged_lp["label"] = SIMULATED_LOCATION_LABEL if eff_sim else ""
+            amend_row["location_provenance"] = merged_lp
+            if body.get("residual_location_state_possible") is not None:
+                amend_row["residual_location_state_possible"] = bool(body["residual_location_state_possible"])
+            elif isinstance(body.get("location_provenance"), dict) and body["location_provenance"].get("cleanup_evidence") is not None:
+                pass  # Allow _normalise_location_provenance to derive from updated cleanup_evidence.
+            elif latest_dict.get("residual_location_state_possible") is not None:
+                amend_row["residual_location_state_possible"] = bool(latest_dict["residual_location_state_possible"])
         if isinstance(body.get("provenance_dimensions"), dict):
             merged_pd = dict(latest_dict.get("provenance_dimensions") or {})
             merged_pd.update(body["provenance_dimensions"])
@@ -4656,6 +5062,22 @@ def _hydrate_with_amendments(
         item["effective_finished_at"] = str(latest.get("finished_at") or "")
         item["finished_at"] = str(latest.get("finished_at") or "")
         item["amendment_count"] = len(am_sorted)
+        am_lp = latest.get("location_provenance") if isinstance(latest.get("location_provenance"), dict) else None
+        if am_lp is not None:
+            merged_lp = dict(item["location_provenance"]) if isinstance(item.get("location_provenance"), dict) else {}
+            for lk, lv in am_lp.items():
+                if lk == "physical_travel_claim":
+                    continue
+                if lv not in (None, "", {}):
+                    merged_lp[lk] = lv
+            merged_lp["physical_travel_claim"] = False
+            eff_sim = bool(item.get("simulated_location") or latest.get("simulated_location"))
+            merged_lp["label"] = SIMULATED_LOCATION_LABEL if eff_sim else ""
+            item["simulated_location"] = eff_sim
+            item["simulated_location_label"] = SIMULATED_LOCATION_LABEL if eff_sim else ""
+            item["location_provenance"] = merged_lp
+            if latest.get("residual_location_state_possible") is not None and am_lp.get("cleanup_evidence") is not None:
+                item["residual_location_state_possible"] = bool(latest.get("residual_location_state_possible"))
 
     for item in originals.values():
         did = str(item.get("device_id") or "")
@@ -6290,6 +6712,10 @@ def query_entries(body: dict[str, Any]) -> dict[str, Any]:
                 "effective_relations",
                 "relationships",
                 "derived_relations",
+                "simulated_location",
+                "simulated_location_label",
+                "location_provenance",
+                "residual_location_state_possible",
             ):
                 r[eff_key] = hyd[eff_key]
         r["clock_discrepancy"] = None

@@ -66,6 +66,51 @@ _SIGNING_IDENTITY_RE = re.compile(
 )
 _IOS_MODERN_UDID_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}(?![0-9A-Fa-f])")
 
+ALLOWLISTED_DRIVER_LOCATION_METHODS = frozenset({
+    "set_location",
+    "reset_location",
+    "start_route_with_points",
+    "start_route_with_gpx",
+    "start_route_with_queries",
+    "update_route_speed",
+    "is_route_finished",
+    "wait_until_route_finished",
+    "stop_route",
+})
+
+SIMULATED_LOCATION_ACTIONS = frozenset({
+    "start_route",
+    "stop_route",
+    "set_location",
+    "reset_location",
+    "start_route_with_points",
+    "start_route_with_gpx",
+    "start_route_with_queries",
+    "update_route_speed",
+    "is_route_finished",
+    "wait_until_route_finished",
+})
+
+DRIVER_LOCATION_APP_IDS = frozenset({"device_location", "ios_device_location"})
+DEFAULT_MAX_ROUTE_WAIT_S = 600.0
+_ROUTE_WAIT_POLL_INTERVAL_S = 0.25
+_EMULATOR_RESET_CAVEAT = (
+    "On Android emulators, reset_location stops the Appium mock location service "
+    "but the emulator retains the last spoofed coordinates because it has no real GPS hardware."
+)
+_PLANNED_LOCATION_SOURCE_BY_ACTION = {
+    "start_route": "openstreetmap_query",
+    "start_route_with_queries": "openstreetmap_query",
+    "start_route_with_points": "explicit_waypoints",
+    "start_route_with_gpx": "gpx_file",
+    "set_location": "explicit_coordinates",
+    "reset_location": "location_reset",
+    "update_route_speed": "route_speed_update",
+    "is_route_finished": "route_status_query",
+    "wait_until_route_finished": "route_status_query",
+    "stop_route": "route_stop",
+}
+
 _DEFAULT_INTERRUPTION_POLICY = {
     "default_app": "dismiss",
     "notifications": "dismiss",
@@ -170,12 +215,12 @@ def _write_preflight_rejection(config, output_root, message, version="", *, obse
     output.mkdir(parents=True)
     plat = str(config.get("platform") or "android").strip().lower()
     metadata = {
-        "run_id": run_id, "app_package": config["package"], "app_id": config["id"],
+        "run_id": run_id, "app_package": config.get("package", ""), "app_id": config.get("id", ""),
         "platform": plat, "android_release": "",
         "started_utc": _now(), "observed_app_version": version,
         "observed_app_build": str(observed_build or "").strip(),
-        "supported_version": config["version"],
-        "commit": config["commit"], "version_mode": "preflight_blocked",
+        "supported_version": config.get("version", ""),
+        "commit": config.get("commit", ""), "version_mode": "preflight_blocked",
     }
     report = {"preflight": {
         "action": "Installation check", "status": "FAIL", "observation_code": message,
@@ -227,6 +272,8 @@ def _run_verify_with(app, action_name: str, verify_with, arguments: dict) -> boo
 
 def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=None) -> list[str]:
     """Wrap all @action-decorated methods on app so nested calls never trigger upstream bare except: retries."""
+    if getattr(app, "_canvas_nested_hardened", False):
+        return []
     hardened: list[str] = []
     cls = type(app)
     for attr in dir(cls):
@@ -243,6 +290,11 @@ def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=
             sig = inspect.signature(fn)
 
             def _safe_bound(*args, **kwargs):
+                step_ctx = getattr(app, "_canvas_step_ctx", None) or {}
+                eff_controller = step_ctx.get("controller", controller)
+                eff_output = step_ctx.get("output", output)
+                eff_ledger = step_ctx.get("ledger", ledger)
+                eff_check_owner = step_ctx.get("check_owner", check_owner)
                 verify_with = kwargs.pop("verify_with", None)
                 if verify_with is not None and not callable(verify_with):
                     raise TypeError(f"'verify_with' must be a callable, instead is: {type(verify_with)}")
@@ -253,13 +305,13 @@ def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=
                 bound_args = dict(bound.arguments)
                 bound_args.pop("self", None)
                 prev_stage = getattr(app, "_current_exec_stage", "activity_attempted")
-                _check_cancelled(output)
-                if controller is not None:
-                    controller.inspect_and_handle(app, stage="pre_activity_navigation")
+                _check_cancelled(eff_output)
+                if eff_controller is not None:
+                    eff_controller.inspect_and_handle(app, stage="pre_activity_navigation")
                 if hasattr(app, "go_to_state"):
-                    if check_owner is not None: check_owner()
+                    if eff_check_owner is not None: eff_check_owner()
                     app.go_to_state(req, **bound_args)
-                _admit_activity(output, check_owner)
+                _admit_activity(eff_output, eff_check_owner)
                 app._current_exec_stage = "activity_attempted"
                 try:
                     res = fn(app, *args, **kwargs)
@@ -268,8 +320,8 @@ def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=
                 except Exception as exc:
                     if type(exc).__name__ == "UncertainActionOutcomeError":
                         raise
-                    if ledger is not None:
-                        ledger.append("nested_action_retry_blocked", {
+                    if eff_ledger is not None:
+                        eff_ledger.append("nested_action_retry_blocked", {
                             "action": act_name,
                             "error": f"{type(exc).__name__}: {_redact_text(str(exc))}",
                         })
@@ -293,6 +345,10 @@ def _harden_nested_actions(app, controller, output, ledger=None, *, check_owner=
 
         setattr(app, attr, _make_safe_bound())
         hardened.append(attr)
+    try:
+        app._canvas_nested_hardened = True
+    except Exception:
+        pass
     return hardened
 
 
@@ -633,6 +689,11 @@ def _outcome(step, result):
     check = step["check"]
     if check == "manual":
         if result is False:
+            if step.get("action") in {"is_route_finished", "wait_until_route_finished"}:
+                return (
+                    "INCONCLUSIVE",
+                    "The action returned false (route is still active or wait timed out).",
+                )
             return "FAIL", "The action returned false."
         return "INCONCLUSIVE", "The action returned. The expected result needs operator review."
     if check in {"true", "false"}:
@@ -738,6 +799,228 @@ def _parse_iso_datetime(value: str) -> datetime:
         ) from None
 
 
+def _is_driver_capability(config) -> bool:
+    """Return True when config targets a shared PumaDriver capability rather than an app package."""
+    if not isinstance(config, dict):
+        return False
+    return bool(
+        config.get("driver_capability") is True
+        or str(config.get("id") or "") in DRIVER_LOCATION_APP_IDS
+    )
+
+
+def _is_simulated_location_step(config, step) -> bool:
+    if not isinstance(step, dict):
+        return False
+    app_id = str((config or {}).get("id") or "")
+    action = str(step.get("action") or "")
+    return app_id in DRIVER_LOCATION_APP_IDS or action in SIMULATED_LOCATION_ACTIONS
+
+
+def _location_planned_source(action: str) -> str:
+    return _PLANNED_LOCATION_SOURCE_BY_ACTION.get(str(action or ""), "driver_location_capability")
+
+
+def _is_finite_number(value) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _validate_waypoint(item) -> str:
+    """Validate one waypoint entry for start_route_with_points; return error string or ''."""
+    if isinstance(item, dict):
+        if "latitude" not in item or "longitude" not in item:
+            return "Each waypoint must include latitude and longitude."
+        lat = item.get("latitude")
+        lon = item.get("longitude")
+        alt = item.get("altitude")
+        if not _is_finite_number(lat) or not (-90.0 <= float(lat) <= 90.0):
+            return "Waypoint latitude must be a finite number between -90 and 90."
+        if not _is_finite_number(lon) or not (-180.0 <= float(lon) <= 180.0):
+            return "Waypoint longitude must be a finite number between -180 and 180."
+        if alt is not None and not _is_finite_number(alt):
+            return "Waypoint altitude must be a finite number when provided."
+        return ""
+    if isinstance(item, (list, tuple)) and len(item) in (2, 3):
+        lat, lon = item[0], item[1]
+        alt = item[2] if len(item) == 3 else None
+        if not _is_finite_number(lat) or not (-90.0 <= float(lat) <= 90.0):
+            return "Waypoint latitude must be a finite number between -90 and 90."
+        if not _is_finite_number(lon) or not (-180.0 <= float(lon) <= 180.0):
+            return "Waypoint longitude must be a finite number between -180 and 180."
+        if alt is not None and not _is_finite_number(alt):
+            return "Waypoint altitude must be a finite number when provided."
+        return ""
+    return "Each waypoint must be a {latitude, longitude, altitude?} object or a 2- or 3-element coordinate list."
+
+
+def _parse_gpx_points(gpx_file: str):
+    """Parse a GPX file with pinned puma.utils.route_simulator.read_gpx."""
+    from puma.utils.route_simulator import read_gpx
+    return read_gpx(str(gpx_file))
+
+
+def _validate_gpx_parse_if_exists(gpx_file: str) -> str:
+    """Validate GPX parse when the file already exists locally (without blocking offline paths)."""
+    p = Path(gpx_file)
+    try:
+        exists = p.is_file()
+    except OSError:
+        return ""
+    if not exists:
+        return ""
+    try:
+        points = _parse_gpx_points(str(p))
+    except ImportError:
+        return ""
+    except Exception as exc:
+        return f"Could not parse GPX file '{p.name}': {type(exc).__name__}: {_redact_text(str(exc))[:180]}"
+    if not points:
+        return f"GPX file '{p.name}' contains no track points."
+    return ""
+
+
+def _validate_live_gpx_file(gpx_file: str) -> str:
+    """Validate GPX path safety, existence, and parseability right before live execution."""
+    if not isinstance(gpx_file, str) or not gpx_file.strip():
+        return "Provide a non-empty .gpx file path."
+    raw = gpx_file.strip()
+    if not raw.lower().endswith(".gpx"):
+        return "GPX route file must end with '.gpx'."
+    parts = re.split(r"[\\/]+", raw)
+    if ".." in parts:
+        return "GPX route path must not contain parent-directory traversal ('..')."
+    p = Path(raw)
+    if not p.exists():
+        return f"GPX route file was not found: {_redact_text(raw)[:200]}"
+    if not p.is_file():
+        return f"GPX route path is not a regular file: {_redact_text(raw)[:200]}"
+    try:
+        points = _parse_gpx_points(str(p))
+    except Exception as exc:
+        return f"Could not parse GPX file '{p.name}': {type(exc).__name__}: {_redact_text(str(exc))[:180]}"
+    if not points:
+        return f"GPX file '{p.name}' contains no track points."
+    return ""
+
+
+def _to_geopy_point(item):
+    """Convert a validated waypoint dict/list/tuple into a geopy.Point(lat, lon, alt)."""
+    if hasattr(item, "latitude") and hasattr(item, "longitude"):
+        return item
+    from geopy import Point
+    if isinstance(item, dict):
+        lat = float(item["latitude"])
+        lon = float(item["longitude"])
+        raw_alt = item.get("altitude")
+    else:
+        lat = float(item[0])
+        lon = float(item[1])
+        raw_alt = item[2] if len(item) == 3 else None
+    alt = float(raw_alt) if raw_alt is not None else 0.0
+    return Point(lat, lon, alt)
+
+
+class _DriverCapabilityApp:
+    """Thin allowlisted adapter exposing only approved PumaDriver location/route methods."""
+
+    def __init__(self, driver) -> None:
+        self.driver = driver
+        self.states: list = []
+        self.app_popups: list = []
+        self.gtl_logger = getattr(driver, "gtl_logger", logging.getLogger("action_runner.driver"))
+        for method_name in ALLOWLISTED_DRIVER_LOCATION_METHODS:
+            if hasattr(driver, method_name):
+                setattr(self, method_name, self._make_proxy(method_name))
+
+    def _make_proxy(self, method_name: str):
+        if method_name not in ALLOWLISTED_DRIVER_LOCATION_METHODS:
+            raise PermissionError(f"Driver method '{method_name}' is not allowlisted.")
+
+        def _call(*args, **kwargs):
+            fn = getattr(self.driver, method_name)
+            return fn(*args, **kwargs)
+
+        return _call
+
+
+def _instantiate_driver_capability(cls, device: str, config: dict, session: dict):
+    """Instantiate a PumaDriver (AndroidPumaDriver/IOSPumaDriver) for driver_capability configs."""
+    platform_name = str(config.get("platform") or "android").strip().lower()
+    if isinstance(cls, _DriverCapabilityApp):
+        return cls
+    # Allow tests to pass an already-constructed driver factory or a PumaDriver subclass/class.
+    sig = inspect.signature(cls)
+    params = sig.parameters
+    kwargs = dict(session)
+    if "appium_server" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        kwargs.setdefault("appium_server", config["appium"])
+    if "platform" in params:
+        try:
+            from puma.state_graph.puma_driver import Platform
+            kwargs.setdefault("platform", Platform.IOS if platform_name == "ios" else Platform.ANDROID)
+        except Exception:
+            kwargs.setdefault("platform", "iOS" if platform_name == "ios" else "Android")
+    if "app_package" in params:
+        drv = cls(udid=device, app_package="", **kwargs)
+    elif "udid" in params:
+        drv = cls(udid=device, **kwargs)
+    else:
+        drv = cls(device, **kwargs)
+    if hasattr(drv, "driver") and all(not hasattr(drv, m) for m in ("set_location", "reset_location")):
+        return drv
+    return _DriverCapabilityApp(drv)
+
+
+def _cancel_aware_wait_until_route_finished(
+    driver,
+    *,
+    timeout: float | None = None,
+    max_cap_s: float = DEFAULT_MAX_ROUTE_WAIT_S,
+    output_dir: Path | None = None,
+    cancel_check=None,
+) -> bool:
+    """Poll driver.is_route_finished() with cancellation checks and a bounded wait cap."""
+    eff_cap = max(0.01, float(max_cap_s)) if max_cap_s is not None else DEFAULT_MAX_ROUTE_WAIT_S
+    if timeout is None:
+        deadline = time.monotonic() + eff_cap
+    else:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        _check_cancelled(output_dir)
+        if callable(cancel_check):
+            cancel_check()
+        if bool(driver.is_route_finished()):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_ROUTE_WAIT_POLL_INTERVAL_S, remaining))
+
+
+def _coerce_driver_arguments(config, cls, step):
+    """Coerce geopy.Point waypoints and ISO-8601 datetimes for driver and iOS calendar/reminders actions."""
+    if not isinstance(step, dict) or step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
+        return step
+    app_id = str((config or {}).get("id") or "")
+    action = str(step.get("action") or "")
+    arguments = dict(step.get("arguments") or {})
+    changed = False
+    if (_is_driver_capability(config) or app_id in DRIVER_LOCATION_APP_IDS) and action == "start_route_with_points":
+        raw_pts = arguments.get("points")
+        if isinstance(raw_pts, list):
+            arguments["points"] = [_to_geopy_point(pt) for pt in raw_pts]
+            changed = True
+    if app_id in {"ios_calendar", "ios_reminders"}:
+        for dt_key in ("start", "end", "due", "date"):
+            if dt_key in arguments and isinstance(arguments[dt_key], str):
+                arguments[dt_key] = _parse_iso_datetime(arguments[dt_key])
+                changed = True
+    if changed:
+        step = dict(step)
+        step["arguments"] = arguments
+    return step
+
+
 def _coerce_enum_arguments(cls, step):
     """Coerce string arguments into Enum members or datetimes declared by the target action signature."""
     if step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
@@ -781,13 +1064,16 @@ def _coerce_enum_arguments(cls, step):
     return step
 
 
-def _bind_action_signature(cls, step):
+def _bind_action_signature(cls, step, *, config=None):
     if step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
         return
+    if _is_driver_capability(config) and step.get("action") not in ALLOWLISTED_DRIVER_LOCATION_METHODS:
+        raise PermissionError(f"Driver capability action '{step.get('action')}' is not allowlisted.")
     method = getattr(cls, step["action"])
     # Unwrap @action decorator if present because PUMA's wrapper does not preserve __wrapped__.
     target_fn = getattr(method, "action_function", method)
     bound_step = _coerce_enum_arguments(cls, step)
+    bound_step = _coerce_driver_arguments(config, cls, bound_step)
     inspect.signature(target_fn).bind(None, **bound_step["arguments"])
 
 
@@ -1097,10 +1383,34 @@ def _build_runner_version_decision(
     }
 
 
-def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha="", observed_build=""):
+def _execute(
+    config,
+    cls,
+    session,
+    device,
+    output,
+    version,
+    android,
+    *,
+    direct_hw_sha="",
+    observed_build="",
+    shared_session_state=None,
+):
     disposable_route = None
     if config.get("allow_disposable_emulator") is True:
         disposable_route = validate_disposable_emulator_route(config, device)
+    is_driver_cap = _is_driver_capability(config)
+    worker_state = shared_session_state if isinstance(shared_session_state, dict) else None
+    retain_for_worker = bool(config.get("retain_session_for_worker") is True or worker_state is not None)
+    worker_session_uid = str(
+        config.get("worker_session_uid")
+        or (worker_state.get("session_uid") if worker_state is not None else "")
+        or ""
+    ).strip()
+    worker_cancel_event = worker_state.get("cancel_event") if worker_state is not None else None
+    def _worker_cancel_check():
+        if worker_cancel_event is not None and worker_cancel_event.is_set():
+            raise RunnerCancelledError("Execution cancelled by operator (worker cancel signal).")
     run_id = "WB-" + uuid4().hex[:12]
     output = output / run_id
     output.mkdir(parents=True)
@@ -1108,8 +1418,14 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
     is_ios = platform_name == "ios"
     if is_ios:
         android = ""
+    dev_env_name = str(
+        config.get("device_environment")
+        or (worker_state.get("device_environment") if worker_state is not None else "")
+        or ""
+    ).strip().lower()
+    is_emulator_android = (not is_ios) and (dev_env_name == "virtual" or str(device or "").strip().startswith("emulator-"))
     req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
-    ver_drifted = bool(version and config.get("version") and version != config["version"])
+    ver_drifted = bool((not is_driver_cap) and version and config.get("version") and version != config["version"])
     approved_inst = config.get("exploratory_installation") if isinstance(config.get("exploratory_installation"), dict) else {}
     approved_ver = str(approved_inst.get("version") or "").strip()
     remembered_exc_id = str(
@@ -1216,6 +1532,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
     scoped_bench = config.pop("_private_normal_bench_context", None)
 
     teardown = "not_required_no_preparation"
+    location_reset_verified_in_run: bool | None = None
     _write_report(output, metadata, scenarios)
     root_logger = logging.getLogger()
     if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
@@ -1255,6 +1572,11 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         "account_id": str(config.get("account_id") or ""),
         "authorisation_ref": str(config.get("authorisation_ref") or ""),
     }
+    def _combined_cancel_check():
+        _worker_cancel_check()
+        if supervised:
+            require_owned_transport()
+
     controller = _InterruptionController(
         ({key: "stop" for key in _DEFAULT_INTERRUPTION_POLICY} if supervised else
           (config.get("policies") or {}).get("interruption_policy")),
@@ -1262,7 +1584,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         context=ctx,
         ledger=ledger,
         registry_rules=reg_snap.get("rules"),
-        cancel_check=require_owned_transport if supervised else None,
+        cancel_check=_combined_cancel_check if (supervised or worker_cancel_event is not None) else None,
     )
     try:
         from contextlib import ExitStack, nullcontext
@@ -1285,6 +1607,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             raise PermissionError("An append-only ledger is required before supervised device activity.")
         try:
             _check_cancelled(output)
+            _worker_cancel_check()
             session = _read_only_discord_session(config, session)
             if owned_dispatch:
                 from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
@@ -1315,7 +1638,56 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     })
             else:
                 adapter_stack.enter_context(nullcontext(None))
-            if persistent_opts["enabled"] and persistent_opts["server_url"]:
+            if retain_for_worker:
+                # Persistent per-device worker path: reuse process-local driver/app instances keyed by
+                # (appium_server, udid) so puma_driver.__drivers and _routes[udid] survive across steps.
+                session_key = (str(config.get("appium") or ""), str(device or ""))
+                app_key = (session_key[0], session_key[1], str(config.get("id") or ""))
+                ws_apps = worker_state.setdefault("apps", {}) if worker_state is not None else None
+                ws_drivers = worker_state.setdefault("drivers", {}) if worker_state is not None else None
+                ws_remotes = worker_state.setdefault("remotes", {}) if worker_state is not None else None
+                cached_app = ws_apps.get(app_key) if ws_apps is not None else None
+                if cached_app is not None:
+                    app = cached_app
+                    initial_session_reused = True
+                elif is_driver_cap and ws_drivers is not None and session_key in ws_drivers:
+                    app = _DriverCapabilityApp(ws_drivers[session_key])
+                    initial_session_reused = True
+                else:
+                    drv_t0 = time.perf_counter()
+                    if is_driver_cap:
+                        app = _instantiate_driver_capability(cls, device, config, session)
+                    else:
+                        app = cls(device, appium_server=config["appium"], **session)
+                    initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
+                    initial_session_reused = bool(ws_remotes is not None and session_key in ws_remotes)
+                if ws_apps is not None and not is_driver_cap:
+                    ws_apps[app_key] = app
+                elif ws_apps is not None and is_driver_cap:
+                    ws_apps[app_key] = app
+                _drv_obj = getattr(app, "driver", None)
+                if ws_drivers is not None and _drv_obj is not None:
+                    ws_drivers[session_key] = _drv_obj
+                _rem_obj = _remote(app)
+                if ws_remotes is not None and _rem_obj is not None:
+                    ws_remotes[session_key] = _rem_obj
+                _sid_val = str(getattr(_rem_obj, "session_id", "") or "")
+                if _sid_val:
+                    initial_session_id_hash = hashlib.sha256(_sid_val.encode("utf-8")).hexdigest()
+                driver_uses_persistent_session = True
+                persistent_external_owned = True
+                persistent_fallback_reason = ""
+                metadata["persistent_appium"] = {
+                    "enabled": True,
+                    "session_reused": initial_session_reused,
+                    "session_id_hash": initial_session_id_hash,
+                    "fallback_reason": "",
+                    "environment_epoch_id": str(config.get("environment_epoch_id") or config.get("epoch_id") or "default"),
+                    "worker_retained": True,
+                    "worker_pid": os.getpid(),
+                    "session_uid": worker_session_uid,
+                }
+            elif persistent_opts["enabled"] and persistent_opts["server_url"]:
                 from puma_canvas.persistent_appium import (
                     AppiumSessionError,
                     LeaseIsolationError,
@@ -1332,7 +1704,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     persistent_fallback_reason = "driver_class_does_not_support_session_reuse"
                     initial_session_reused = False
                     drv_t0 = time.perf_counter()
-                    app = cls(device, appium_server=config["appium"], **session)
+                    if is_driver_cap:
+                        app = _instantiate_driver_capability(cls, device, config, session)
+                    else:
+                        app = cls(device, appium_server=config["appium"], **session)
                     initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
                 else:
                     if persistent_manager is None:
@@ -1369,7 +1744,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         persistent_fallback_reason = f"{type(p_err).__name__}: {_redact_text(str(p_err))[:200]}"
                         initial_session_reused = False
                         drv_t0 = time.perf_counter()
-                        app = cls(device, appium_server=config["appium"], **session)
+                        if is_driver_cap:
+                            app = _instantiate_driver_capability(cls, device, config, session)
+                        else:
+                            app = cls(device, appium_server=config["appium"], **session)
                         initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
                 metadata["persistent_appium"] = {
                     "enabled": True,
@@ -1380,7 +1758,10 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 }
             else:
                 drv_t0 = time.perf_counter()
-                app = cls(device, appium_server=config["appium"], **session)
+                if is_driver_cap:
+                    app = _instantiate_driver_capability(cls, device, config, session)
+                else:
+                    app = cls(device, appium_server=config["appium"], **session)
                 initial_new_session_ms = max(0.0, (time.perf_counter() - drv_t0) * 1000.0)
             if owned_dispatch:
                 driver = _remote(app)
@@ -1456,7 +1837,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 ledger.write_manifest()
             print(reason, flush=True)
             return 2
-        if is_ios:
+        if is_ios and not is_driver_cap:
             ios_obs = _read_ios_observed_versions(app, config)
             version = ios_obs["observed_app_version"]
             ver_drifted = bool(version and config.get("version") and version != config["version"])
@@ -1600,6 +1981,15 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 _write_report(output, metadata, scenarios)
                 print(mismatch_msg, flush=True)
                 return 2
+        try:
+            app._canvas_step_ctx = {
+                "controller": controller,
+                "output": output,
+                "ledger": ledger,
+                "check_owner": require_owned_transport if supervised else None,
+            }
+        except Exception:
+            pass
         quarantined = _harden_puma_popups(app)
         hardened_actions = _harden_nested_actions(app, controller, output, ledger=ledger,
                                                check_owner=require_owned_transport if supervised else None)
@@ -1609,9 +1999,14 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             ledger.append("nested_actions_hardened", {"actions": hardened_actions})
 
         orig_handle_popups = getattr(app, "_handle_popups", None)
-        if callable(orig_handle_popups):
+        if callable(orig_handle_popups) and not getattr(app, "_canvas_popup_guarded", False):
             def _guarded_popups():
-                _check_cancelled(output)
+                _sctx = getattr(app, "_canvas_step_ctx", None) or {}
+                _eff_out = _sctx.get("output", output)
+                _eff_ctrl = _sctx.get("controller", controller)
+                _eff_ledger = _sctx.get("ledger", ledger)
+                _check_cancelled(_eff_out)
+                _worker_cancel_check()
                 if supervised:
                     from puma.state_graph.state_graph import known_popups_for
                     require_owned_transport()
@@ -1620,11 +2015,11 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         return handler.is_popup_window(app.driver)
                     if any(owned_popup(handler) for handler in known_popups_for(app.driver.platform) + app.app_popups):
                         raise InterruptionError("An unexpected browser or device prompt stopped the supervised test.")
-                    controller.inspect_and_handle(app, stage="supervised_navigation")
+                    _eff_ctrl.inspect_and_handle(app, stage="supervised_navigation")
                     return
-                if controller.inspect_and_handle(app, stage=getattr(app, "_current_exec_stage", "navigation")):
+                if _eff_ctrl.inspect_and_handle(app, stage=getattr(app, "_current_exec_stage", "navigation")):
                     return
-                kbd_ev = controller.check_unexpected_keyboard(app)
+                kbd_ev = _eff_ctrl.check_unexpected_keyboard(app)
                 if kbd_ev and kbd_ev.get("action") == "hidden":
                     return
                 try:
@@ -1642,11 +2037,15 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         "policy": "app_handler", "action_taken": "state_graph_popup_handler",
                         "repeat_count": 1, "state_changed": True, "utc": _now(),
                     }
-                    controller.step_events.append(ev)
-                    if ledger:
-                        ledger.append("native_popup_handled", ev)
+                    _eff_ctrl.step_events.append(ev)
+                    if _eff_ledger:
+                        _eff_ledger.append("native_popup_handled", ev)
                     logging.info("Interruption handled: %s", json.dumps(ev))
             app._handle_popups = _guarded_popups
+            try:
+                app._canvas_popup_guarded = True
+            except Exception:
+                pass
 
         for index, step in enumerate(config["steps"], 1):
             name = f"step-{index:02d}-{step['action']}"
@@ -1664,6 +2063,19 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
             ui_xml_elapsed = 0.0
             step_interruptions = controller.reset_step_events()
             redacted_args = _redact_secrets(step.get("arguments") or {})
+            is_sim_loc = _is_simulated_location_step(config, step)
+            loc_provenance = None
+            if is_sim_loc:
+                loc_provenance = {
+                    "planned_source": _location_planned_source(step["action"]),
+                    "requested_parameters": redacted_args,
+                    "observed_driver_status": "pending",
+                    "worker_pid": os.getpid(),
+                    "session_uid": worker_session_uid,
+                    "physical_travel_claim": False,
+                }
+                if is_emulator_android and step["action"] in {"stop_route", "reset_location"}:
+                    loc_provenance["environment_caveat"] = _EMULATOR_RESET_CAVEAT
             row = {
                 "action": step["label"], "expected": step["expected"], "utc": _now(),
                 "observed": {}, "status": "INCONCLUSIVE",
@@ -1681,6 +2093,9 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 "interruptions": step_interruptions,
                 "compatibility_adapters_applied": list(adapter_applied),
             }
+            if is_sim_loc and loc_provenance is not None:
+                row["simulated_location"] = True
+                row["location_provenance"] = loc_provenance
             if disposable_route is not None:
                 row["execution_route"] = disposable_route["execution_route"]
                 row["device_environment"] = disposable_route["device_environment"]
@@ -1692,14 +2107,25 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     "redacted_parameters": redacted_args, "predicted_entry_state": row["predicted_entry_state"],
                     "predicted_end_state": row["predicted_end_state"],
                 }
+                if is_sim_loc and loc_provenance is not None:
+                    start_ev["simulated_location"] = True
+                    start_ev["location_provenance"] = dict(loc_provenance)
                 if isinstance(bp_prov, dict) and bp_prov:
                     start_ev["blueprint_provenance"] = bp_prov
                 ledger.append("attempt_started", start_ev)
             try:
                 print(f"{index}. {step['label']}", flush=True)
                 _check_cancelled(output)
+                _worker_cancel_check()
                 raw_step = step
                 step = _coerce_enum_arguments(cls, step)
+                step = _coerce_driver_arguments(config, cls, step)
+                if is_driver_cap and step["action"] not in ALLOWLISTED_DRIVER_LOCATION_METHODS:
+                    raise PermissionError(f"Driver capability action '{step['action']}' is not allowlisted.")
+                if is_driver_cap and step["action"] == "start_route_with_gpx":
+                    gpx_err = _validate_live_gpx_file(step["arguments"].get("gpx_file"))
+                    if gpx_err:
+                        raise ValueError(gpx_err)
                 if step.get("kind") == "manual_checkpoint" or step["action"] == "manual_checkpoint":
                     row["observed"] = {"instruction": step.get("arguments", {}).get("instruction", step["expected"])}
                     row["status"] = "INCONCLUSIVE"
@@ -1801,10 +2227,94 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         act_t0 = time.monotonic()
                         act_perf_t0 = time.perf_counter()
                         try:
-                            result = method(**step["arguments"])
+                            if is_driver_cap and step["action"] == "wait_until_route_finished":
+                                _drv_for_wait = getattr(app, "driver", app)
+                                _max_cap = float(config.get("max_route_wait_s") or DEFAULT_MAX_ROUTE_WAIT_S)
+                                result = _cancel_aware_wait_until_route_finished(
+                                    _drv_for_wait,
+                                    timeout=step["arguments"].get("timeout"),
+                                    max_cap_s=_max_cap,
+                                    output_dir=output,
+                                    cancel_check=_worker_cancel_check if worker_cancel_event is not None else None,
+                                )
+                            else:
+                                result = method(**step["arguments"])
                         finally:
                             act_ms = int((time.monotonic() - act_t0) * 1000)
                             act_perf_ms = max(0.0, (time.perf_counter() - act_perf_t0) * 1000.0)
+
+                    # Track active simulated-location & route lifecycle state for worker cleanup and provenance.
+                    _act_name = step["action"]
+                    _drv_inst = getattr(app, "driver", None)
+                    if is_sim_loc and loc_provenance is not None:
+                        if _act_name in {"start_route", "start_route_with_points", "start_route_with_gpx", "start_route_with_queries"}:
+                            loc_provenance["observed_driver_status"] = "route_started"
+                            if worker_state is not None:
+                                worker_state["route_started"] = True
+                                worker_state["route_active"] = True
+                                worker_state["route_stopped"] = False
+                                worker_state["route_owner_app"] = app
+                                worker_state["location_spoofed"] = True
+                                worker_state["location_reset_confirmed"] = False
+                        elif _act_name == "set_location":
+                            loc_provenance["observed_driver_status"] = "location_set_call_returned"
+                            if worker_state is not None:
+                                worker_state["location_spoofed"] = True
+                                worker_state["location_reset_confirmed"] = False
+                        elif _act_name == "update_route_speed":
+                            loc_provenance["observed_driver_status"] = "route_speed_updated"
+                        elif _act_name in {"is_route_finished", "wait_until_route_finished"}:
+                            _finished_flag = bool(result)
+                            loc_provenance["observed_driver_status"] = (
+                                "route_finished" if _finished_flag else "route_active_or_timeout"
+                            )
+                            if worker_state is not None and _finished_flag:
+                                worker_state["route_active"] = False
+                        elif _act_name == "stop_route":
+                            _reset_requested = bool(step["arguments"].get("reset_location", True))
+                            _fin_ok = True
+                            if _drv_inst is not None and callable(getattr(_drv_inst, "is_route_finished", None)):
+                                try:
+                                    _fin_ok = bool(_drv_inst.is_route_finished())
+                                except Exception:
+                                    _fin_ok = False
+                            _reset_verified = bool(_reset_requested and _fin_ok)
+                            loc_provenance["observed_driver_status"] = (
+                                "stopped_and_reset_call_confirmed" if _reset_verified
+                                else ("stopped_without_reset" if not _reset_requested else "stop_returned_unverified")
+                            )
+                            loc_provenance["location_reset_verified"] = _reset_verified
+                            location_reset_verified_in_run = _reset_verified
+                            if worker_state is not None:
+                                worker_state["route_active"] = not _fin_ok
+                                worker_state["route_stopped"] = _fin_ok
+                                if _fin_ok:
+                                    worker_state["route_owner_app"] = None
+                                if _reset_requested:
+                                    worker_state["location_reset_attempted"] = True
+                                    worker_state["location_reset_confirmed"] = _reset_verified
+                                    if _reset_verified:
+                                        worker_state["location_spoofed"] = False
+                        elif _act_name == "reset_location":
+                            _fin_ok = True
+                            if _drv_inst is not None and callable(getattr(_drv_inst, "is_route_finished", None)):
+                                try:
+                                    _fin_ok = bool(_drv_inst.is_route_finished())
+                                except Exception:
+                                    _fin_ok = False
+                            loc_provenance["observed_driver_status"] = (
+                                "reset_call_confirmed" if _fin_ok else "reset_returned_route_still_active"
+                            )
+                            loc_provenance["location_reset_verified"] = _fin_ok
+                            location_reset_verified_in_run = _fin_ok
+                            if worker_state is not None:
+                                worker_state["location_reset_attempted"] = True
+                                worker_state["location_reset_confirmed"] = _fin_ok
+                                if _fin_ok:
+                                    worker_state["location_spoofed"] = False
+                        else:
+                            loc_provenance["observed_driver_status"] = "returned_ok"
+                        row["location_provenance"] = dict(loc_provenance)
 
                     if supervised:
                         row["host_activity_returned_ns"] = time.monotonic_ns()
@@ -1847,6 +2357,26 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         err = int_err
                 exc_type = type(err).__name__
                 exc_msg = _redact_text(str(err))
+                if is_sim_loc and loc_provenance is not None:
+                    loc_provenance["observed_driver_status"] = (
+                        "cancelled"
+                        if (isinstance(err, RunnerCancelledError) or "cancelled" in exc_type.lower())
+                        else f"error:{exc_type}"
+                    )
+                    if step["action"] in {"start_route", "start_route_with_points", "start_route_with_gpx", "start_route_with_queries"} and worker_state is not None:
+                        _d_err = getattr(app, "driver", None) if app is not None else None
+                        if _d_err is not None and callable(getattr(_d_err, "is_route_finished", None)):
+                            try:
+                                if not _d_err.is_route_finished():
+                                    worker_state["route_started"] = True
+                                    worker_state["route_active"] = True
+                                    worker_state["route_owner_app"] = app
+                                    worker_state["location_spoofed"] = True
+                                    worker_state["location_reset_confirmed"] = False
+                            except Exception:
+                                worker_state["location_spoofed"] = True
+                                worker_state["location_reset_confirmed"] = False
+                    row["location_provenance"] = dict(loc_provenance)
                 appium_err = _extract_appium_error(err)
                 obs_states, fg_pkg = _observe_app_states(app) if app is not None and not supervised else ([], "")
                 row["observed_states"] = obs_states
@@ -1934,6 +2464,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                         "pending_interruption": controller.last_pending_interruption,
                         "ui_hierarchy_xml": ui_xml,
                         "compatibility_adapters_applied": list(adapter_applied),
+                        **({"simulated_location": True, "location_provenance": dict(loc_provenance)} if (is_sim_loc and loc_provenance is not None) else {}),
                         **({"compatibility_diagnostic": compat_diag} if compat_diag is not None else {}),
                     },
                 )
@@ -2116,6 +2647,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                     pass
         metadata["driver_lifecycle"] = {"preparation_started": preparation,
             "teardown": teardown, "independent_cleanup_verified": False,
+            **({"location_reset_verified": location_reset_verified_in_run} if location_reset_verified_in_run is not None else {}),
             "host_monotonic_ns": time.monotonic_ns(), "closed_utc": _now()}
         _write_report(output, metadata, scenarios)
         if ledger:
@@ -2341,11 +2873,170 @@ def _native_parameter_bounds_error(config):
                 tname = tval.name if isinstance(tval, enum.Enum) else tval
                 if tname not in {"CAR", "BIKE"}:
                     return "Choose a Google Maps transport mode: CAR or BIKE."
-        if app_id == "ios_apple_maps" and action in {"get_directions", "start_navigation"} and "transport_type" in arguments:
-            tval = arguments.get("transport_type")
-            tname = tval.name if isinstance(tval, enum.Enum) else str(tval or "").strip().split(".")[-1].upper()
-            if tname and tname not in {"CAR", "WALK", "TRANSIT", "BIKE"}:
-                return "Choose an Apple Maps transport mode: CAR, WALK, TRANSIT or BIKE."
+        if app_id == "ios_apple_maps":
+            if action in {"get_directions", "start_navigation"} and "transport_type" in arguments:
+                tval = arguments.get("transport_type")
+                tname = tval.name if isinstance(tval, enum.Enum) else str(tval or "").strip().split(".")[-1].upper()
+                if tname and tname not in {"CAR", "WALK", "TRANSIT", "BIKE"}:
+                    return "Choose an Apple Maps transport mode: CAR, WALK, TRANSIT or BIKE."
+            if action == "start_route":
+                if "speed" in arguments:
+                    speed = arguments.get("speed")
+                    if isinstance(speed, bool) or type(speed) is not int or speed < 0:
+                        return "Enter a whole number of at least 0 for Apple Maps start_route speed."
+                if "transport_type" in arguments:
+                    tval = arguments.get("transport_type")
+                    tname = tval.name if isinstance(tval, enum.Enum) else str(tval or "").strip().split(".")[-1].upper()
+                    if tname not in {"CAR", "WALK", "BIKE"}:
+                        return "Choose an Apple Maps route transport mode: CAR, WALK or BIKE (TRANSIT cannot be simulated)."
+        if app_id in DRIVER_LOCATION_APP_IDS or config.get("driver_capability") is True:
+            if action not in ALLOWLISTED_DRIVER_LOCATION_METHODS:
+                return f"Driver location action '{action}' is not allowlisted."
+            if action == "set_location":
+                if "latitude" not in arguments or not _is_finite_number(arguments.get("latitude")) or not (-90.0 <= float(arguments["latitude"]) <= 90.0):
+                    return "Enter a finite latitude between -90 and 90."
+                if "longitude" not in arguments or not _is_finite_number(arguments.get("longitude")) or not (-180.0 <= float(arguments["longitude"]) <= 180.0):
+                    return "Enter a finite longitude between -180 and 180."
+            else:
+                if "latitude" in arguments and arguments["latitude"] is not None:
+                    if not _is_finite_number(arguments["latitude"]) or not (-90.0 <= float(arguments["latitude"]) <= 90.0):
+                        return "Enter a finite latitude between -90 and 90."
+                if "longitude" in arguments and arguments["longitude"] is not None:
+                    if not _is_finite_number(arguments["longitude"]) or not (-180.0 <= float(arguments["longitude"]) <= 180.0):
+                        return "Enter a finite longitude between -180 and 180."
+            if "altitude" in arguments and arguments["altitude"] is not None and not _is_finite_number(arguments["altitude"]):
+                return "Enter a finite number for altitude."
+            if "speed" in arguments and arguments["speed"] is not None:
+                if not _is_finite_number(arguments["speed"]) or float(arguments["speed"]) < 0:
+                    return "Enter a finite speed of at least 0."
+            if "variance_absolute" in arguments and arguments["variance_absolute"] is not None:
+                if not _is_finite_number(arguments["variance_absolute"]) or float(arguments["variance_absolute"]) < 0:
+                    return "Enter a finite variance_absolute of at least 0."
+            if "variance_relative" in arguments and arguments["variance_relative"] is not None:
+                if not _is_finite_number(arguments["variance_relative"]) or not (0.0 <= float(arguments["variance_relative"]) <= 1.0):
+                    return "Enter a finite variance_relative between 0.0 and 1.0."
+            if action == "wait_until_route_finished" and "timeout" in arguments and arguments["timeout"] is not None:
+                if not _is_finite_number(arguments["timeout"]) or float(arguments["timeout"]) <= 0:
+                    return "Enter a finite timeout greater than 0 for wait_until_route_finished."
+            if action == "start_route_with_queries":
+                if "transport_mode" in arguments:
+                    tmode = arguments.get("transport_mode")
+                    if not isinstance(tmode, str) or tmode not in {"car", "bike", "foot"}:
+                        return "Choose a transport_mode for start_route_with_queries: car, bike or foot."
+                if "speed" in arguments and (not _is_finite_number(arguments.get("speed")) or float(arguments["speed"]) < 0):
+                    return "Enter a finite speed of at least 0."
+            if action == "start_route_with_points":
+                pts = arguments.get("points")
+                if not isinstance(pts, list) or len(pts) < 2:
+                    return "Provide a list of at least 2 valid waypoints for start_route_with_points."
+                for pt in pts:
+                    pt_err = _validate_waypoint(pt)
+                    if pt_err:
+                        return pt_err
+                if "speed" in arguments and (not _is_finite_number(arguments.get("speed")) or float(arguments["speed"]) < 0):
+                    return "Enter a finite speed of at least 0."
+            if action == "start_route_with_gpx":
+                gpx_file = arguments.get("gpx_file")
+                if not isinstance(gpx_file, str) or not gpx_file.strip() or not gpx_file.strip().lower().endswith(".gpx"):
+                    return "Provide a non-empty .gpx file path for start_route_with_gpx."
+                parse_err = _validate_gpx_parse_if_exists(gpx_file.strip())
+                if parse_err:
+                    return parse_err
+                if "speed" in arguments and (not _is_finite_number(arguments.get("speed")) or float(arguments["speed"]) < 0):
+                    return "Enter a finite speed of at least 0."
+            if action == "update_route_speed" and "speed" in arguments:
+                if not _is_finite_number(arguments.get("speed")) or float(arguments["speed"]) < 0:
+                    return "Enter a finite speed of at least 0."
+        if app_id == "google_camera" and action == "record_video" and "duration" in arguments:
+            duration = arguments.get("duration")
+            if isinstance(duration, bool) or type(duration) is not int or duration < 1:
+                return "Enter a whole number of at least 1 for the Google Camera recording duration."
+        if app_id in {"telegram", "telegram_web"}:
+            if action == "create_group" and "auto_delete" in arguments and arguments["auto_delete"] is not None:
+                auto_del = arguments.get("auto_delete")
+                if isinstance(auto_del, bool) or type(auto_del) is not int or auto_del not in {1, 2, 3}:
+                    return "Choose a supported Telegram auto_delete option: 1, 2 or 3."
+            if action == "send_live_location" and "duration_option" in arguments and arguments["duration_option"] is not None:
+                dur_opt = arguments.get("duration_option")
+                if isinstance(dur_opt, bool):
+                    return "Enter a positive integer or non-empty label for Telegram duration_option."
+                if isinstance(dur_opt, int):
+                    if dur_opt < 1:
+                        return "Enter a whole number of at least 1 for Telegram duration_option."
+                elif isinstance(dur_opt, str):
+                    if not dur_opt.strip():
+                        return "Enter a non-empty label for Telegram duration_option."
+                else:
+                    return "Enter a positive integer or non-empty label for Telegram duration_option."
+            if action == "send_media_from_gallery":
+                if "media_index" in arguments and arguments["media_index"] is not None:
+                    media_index = arguments.get("media_index")
+                    if type(media_index) is int:
+                        if media_index < 1:
+                            return "Enter a whole number of at least 1 for the Telegram media index."
+                    elif type(media_index) is list:
+                        if not media_index or any(type(i) is not int or i < 1 for i in media_index):
+                            return "Provide a non-empty list of whole numbers of at least 1 for the Telegram media index."
+                    else:
+                        return "Enter a whole number of at least 1 or a list of indices for the Telegram media index."
+                if "folder" in arguments and arguments["folder"] is not None:
+                    folder = arguments.get("folder")
+                    if isinstance(folder, bool):
+                        return "Enter a positive folder index or non-empty folder name for Telegram."
+                    if isinstance(folder, int):
+                        if folder < 1:
+                            return "Enter a whole number of at least 1 for the Telegram folder index."
+                    elif isinstance(folder, str):
+                        if not folder.strip():
+                            return "Enter a non-empty folder name for Telegram."
+                    else:
+                        return "Enter a positive folder index or non-empty folder name for Telegram."
+            if action in {"send_voice_message", "send_video_message"} and "duration" in arguments and arguments["duration"] is not None:
+                if type(arguments["duration"]) is not int or arguments["duration"] < 1:
+                    return f"Enter a whole number of at least 1 for the Telegram {action.replace('send_', '').replace('_', ' ')} duration."
+            if action == "add_members" and "new_members" in arguments:
+                new_members = arguments.get("new_members")
+                if not isinstance(new_members, list) or len(new_members) < 1 or any(not isinstance(m, str) or not m.strip() for m in new_members):
+                    return "Provide at least 1 non-empty member for Telegram add_members."
+        if app_id == "snapchat" and action == "send_snap":
+            my_story = arguments.get("my_story")
+            public_story = arguments.get("public_story")
+            if my_story is True and public_story is True:
+                return "Choose either my_story or public_story for Snapchat send_snap, not both."
+            if not my_story and not public_story:
+                recipients = arguments.get("recipients")
+                if not isinstance(recipients, list) or len(recipients) < 1 or any(not isinstance(r, str) or not r.strip() for r in recipients):
+                    return "Provide at least 1 non-empty recipient when neither my_story nor public_story is selected for Snapchat send_snap."
+        if app_id == "whatsapp":
+            if action == "send_voice_message" and "duration" in arguments and arguments["duration"] is not None:
+                if type(arguments["duration"]) is not int or arguments["duration"] < 1:
+                    return "Enter a whole number of at least 1 for the WhatsApp voice duration."
+            if action in {"send_media", "change_profile_picture"} and "index" in arguments and arguments["index"] is not None:
+                if type(arguments["index"]) is not int or arguments["index"] < 1:
+                    return "Enter a whole number of at least 1 for the WhatsApp media index."
+            if action == "send_broadcast" and "receivers" in arguments:
+                receivers = arguments.get("receivers")
+                if not isinstance(receivers, list) or len(receivers) < 2 or any(not isinstance(r, str) or not r.strip() for r in receivers):
+                    return "Provide at least 2 non-empty receivers for WhatsApp send_broadcast."
+            if action in {"create_group", "group_exists"} and "members" in arguments:
+                members = arguments.get("members")
+                valid_str = isinstance(members, str) and bool(members.strip())
+                valid_list = isinstance(members, list) and len(members) >= 1 and all(isinstance(m, str) and m.strip() for m in members)
+                if not (valid_str or valid_list):
+                    return "Provide a non-empty member name or non-empty list of member names for WhatsApp."
+            if "implicit_wait" in arguments and arguments["implicit_wait"] is not None:
+                if not _is_finite_number(arguments["implicit_wait"]) or float(arguments["implicit_wait"]) < 0:
+                    return "Enter a non-negative implicit_wait value for WhatsApp."
+        if app_id == "teleguard":
+            if action == "send_picture" and "picture_id" in arguments and arguments["picture_id"] is not None:
+                if type(arguments["picture_id"]) is not int or arguments["picture_id"] < 1:
+                    return "Enter a whole number of at least 1 for TeleGuard picture_id."
+            if action == "invite_received" and "max_swipes" in arguments and arguments["max_swipes"] is not None:
+                if type(arguments["max_swipes"]) is not int or arguments["max_swipes"] < 1:
+                    return "Enter a whole number of at least 1 for TeleGuard max_swipes."
+        if app_id == "google_play_store" and action in {"install_app", "update_app"} and "timeout" in arguments and arguments["timeout"] is not None:
+            if type(arguments["timeout"]) is not int or arguments["timeout"] < 1:
+                return "Enter a whole number of at least 1 for the Google Play Store timeout."
         if app_id == "ios_app_store" and action in {"install_app", "update_app"} and "timeout" in arguments:
             timeout = arguments.get("timeout")
             if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
@@ -2366,6 +3057,13 @@ def _native_parameter_bounds_error(config):
                 members = arguments["members"]
                 if type(members) is not list or len(members) < 2 or any(not isinstance(m, str) or not m.strip() for m in members):
                     return "Provide at least 2 non-empty members for an iOS Messages group."
+            if action == "add_members" and "new_members" in arguments:
+                new_members = arguments.get("new_members")
+                if not isinstance(new_members, list) or len(new_members) < 1 or any(not isinstance(m, str) or not m.strip() for m in new_members):
+                    return "Provide at least 1 non-empty member for iOS Messages add_members."
+            if "implicit_wait" in arguments and arguments["implicit_wait"] is not None:
+                if not _is_finite_number(arguments["implicit_wait"]) or float(arguments["implicit_wait"]) < 0:
+                    return "Enter a non-negative implicit_wait value for iOS Messages."
         if app_id == "ios_whatsapp":
             if action in {"send_media", "change_profile_picture"} and "index" in arguments and arguments["index"] is not None:
                 if type(arguments["index"]) is not int or arguments["index"] < 1:
@@ -2384,6 +3082,18 @@ def _native_parameter_bounds_error(config):
                 caption = arguments.get("caption")
                 if not isinstance(caption, str) or not caption.strip():
                     return "Enter a caption for the iOS WhatsApp text status."
+            if action == "group_exists" and "members" in arguments:
+                members = arguments.get("members")
+                valid_str = isinstance(members, str) and bool(members.strip())
+                valid_list = isinstance(members, list) and len(members) >= 1 and all(isinstance(m, str) and m.strip() for m in members)
+                if not (valid_str or valid_list):
+                    return "Provide a non-empty member name or non-empty list of member names for iOS WhatsApp."
+            if action in {"answer_call", "decline_call"} and "timeout" in arguments and arguments["timeout"] is not None:
+                if not _is_finite_number(arguments["timeout"]) or float(arguments["timeout"]) < 0:
+                    return "Enter a non-negative timeout for iOS WhatsApp call handling."
+            if "implicit_wait" in arguments and arguments["implicit_wait"] is not None:
+                if not _is_finite_number(arguments["implicit_wait"]) or float(arguments["implicit_wait"]) < 0:
+                    return "Enter a non-negative implicit_wait value for iOS WhatsApp."
         if app_id == "ios_telegram" and action == "send_media_from_gallery" and "media_index" in arguments:
             media_index = arguments["media_index"]
             if type(media_index) is int:
@@ -2512,6 +3222,12 @@ def main(config):
         except ImportError:
             parser.error("Use the reviewed Canvas installation; the local safety gates are unavailable.")
     preflight_error = _native_chrome_tab_error(config) or _native_parameter_bounds_error(config)
+    if not preflight_error and not args.validate and _is_driver_capability(config):
+        for step in config.get("steps") or []:
+            if step.get("action") == "start_route_with_gpx":
+                preflight_error = _validate_live_gpx_file((step.get("arguments") or {}).get("gpx_file"))
+                if preflight_error:
+                    break
     if preflight_error:
         if args.validate:
             parser.error(preflight_error)
@@ -2561,9 +3277,26 @@ def main(config):
             participants = {key: str(value).casefold() for key, value in session.items() if "username" in key}
             fingerprint = hashlib.sha256(json.dumps(participants, sort_keys=True).encode()).hexdigest()[:20]
             session["journal_dir"] = Path(config["journal_root"]) / config["id"] / fingerprint
-        inspect.signature(cls).bind(args.device or "validation", appium_server=config["appium"], **session)
+        if _is_driver_capability(config):
+            _dc_params = inspect.signature(cls).parameters
+            _dc_kwargs = dict(session)
+            if "appium_server" in _dc_params:
+                _dc_kwargs["appium_server"] = config["appium"]
+            if "platform" in _dc_params:
+                _plat_val = str(config.get("platform") or "android").strip().lower()
+                try:
+                    from puma.state_graph.puma_driver import Platform
+                    _dc_kwargs.setdefault("platform", Platform.IOS if _plat_val == "ios" else Platform.ANDROID)
+                except Exception:
+                    _dc_kwargs.setdefault("platform", "iOS" if _plat_val == "ios" else "Android")
+            if "app_package" in _dc_params:
+                inspect.signature(cls).bind(udid=args.device or "validation", app_package="", **_dc_kwargs)
+            else:
+                inspect.signature(cls).bind(args.device or "validation", **_dc_kwargs)
+        else:
+            inspect.signature(cls).bind(args.device or "validation", appium_server=config["appium"], **session)
         for step in config["steps"]:
-            _bind_action_signature(cls, step)
+            _bind_action_signature(cls, step, config=config)
         if args.validate:
             print(f"Validated {len(config['steps'])} actions on {config['name']} {config['version']} without a device.")
             return 0
@@ -2602,35 +3335,40 @@ def main(config):
                 return _write_preflight_rejection(
                     config, args.output.resolve(), "The selected phone no longer matches its independently reviewed hardware identity.",
                 )
-        package = subprocess.check_output([*prefix, "dumpsys", "package", config["package"]],
-                                          text=True, encoding="utf-8", errors="replace", timeout=15)
-        from puma_canvas.observer_collector import parse_dumpsys_package_version
-        parsed_pkg = parse_dumpsys_package_version(package)
-        req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
-        observed = parsed_pkg["version_name"] if parsed_pkg["found"] else ""
-        observed_build = parsed_pkg["version_code"] if parsed_pkg["found"] else ""
-        if not observed or (req_ver and observed != config["version"]):
-            return _write_preflight_rejection(
-                config, out_root, f"Install {config['name']} {config['version']} on the selected device.", observed,
-                observed_build=observed_build,
-            )
-        target = config.get("exploratory_target_installation")
-        if target:
-            target_package = subprocess.check_output(
-                ["adb", "-s", target["serial"], "shell", "dumpsys", "package", config["package"]],
-                text=True, encoding="utf-8", errors="replace", timeout=15,
-            )
-            if not _matches_exploratory_installation(target_package, target):
+        if _is_driver_capability(config):
+            # Driver capabilities have no target app package to pin via dumpsys package.
+            observed = ""
+            observed_build = ""
+        else:
+            package = subprocess.check_output([*prefix, "dumpsys", "package", config["package"]],
+                                              text=True, encoding="utf-8", errors="replace", timeout=15)
+            from puma_canvas.observer_collector import parse_dumpsys_package_version
+            parsed_pkg = parse_dumpsys_package_version(package)
+            req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
+            observed = parsed_pkg["version_name"] if parsed_pkg["found"] else ""
+            observed_build = parsed_pkg["version_code"] if parsed_pkg["found"] else ""
+            if not observed or (req_ver and observed != config["version"]):
                 return _write_preflight_rejection(
-                    config, out_root, "Target installation changed after exploratory authorisation.", observed,
+                    config, out_root, f"Install {config['name']} {config['version']} on the selected device.", observed,
                     observed_build=observed_build,
                 )
-        approved = config.get("exploratory_installation")
-        if approved and not _matches_exploratory_installation(package, approved):
-            return _write_preflight_rejection(
-                config, out_root, "Installed application changed after exploratory authorisation.", observed,
-                observed_build=observed_build,
-            )
+            target = config.get("exploratory_target_installation")
+            if target:
+                target_package = subprocess.check_output(
+                    ["adb", "-s", target["serial"], "shell", "dumpsys", "package", config["package"]],
+                    text=True, encoding="utf-8", errors="replace", timeout=15,
+                )
+                if not _matches_exploratory_installation(target_package, target):
+                    return _write_preflight_rejection(
+                        config, out_root, "Target installation changed after exploratory authorisation.", observed,
+                        observed_build=observed_build,
+                    )
+            approved = config.get("exploratory_installation")
+            if approved and not _matches_exploratory_installation(package, approved):
+                return _write_preflight_rejection(
+                    config, out_root, "Installed application changed after exploratory authorisation.", observed,
+                    observed_build=observed_build,
+                )
         android = subprocess.check_output([*prefix, "getprop", "ro.build.version.release"], text=True, timeout=10).strip()
         try:
             _check_cancelled(out_root)

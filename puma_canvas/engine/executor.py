@@ -554,4 +554,277 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     return _RunnerCompletion(rc, log_text, termination_reason)
 
 
+def _validate_physical_dispatch_guards(config: dict, serial: str, output_dir: Path):
+    """Shared fail-closed physical containment, ownership, pledge, and iOS authorization checks."""
+    from scenario_engine import _derive_device_origin, _pending_reconciliations_for_devices
+    prov = config.get("provenance") if isinstance(config.get("provenance"), dict) else {}
+    snap = prov.get("configuration_snapshot") if isinstance(prov.get("configuration_snapshot"), dict) else {}
+    channels = {
+        str(obj.get("execution_channel") or "").strip().lower()
+        for obj in (config, prov, snap)
+        if obj.get("execution_channel") is not None
+    }
+    origins = {
+        str(obj.get("device_origin") or "").strip().lower()
+        for obj in (config, prov, snap)
+        if obj.get("device_origin") is not None
+    }
+    if "synthetic" in channels or any(bool(obj.get("is_synthetic")) for obj in (config, prov, snap)):
+        raise PermissionError("Physical runner dispatch blocked: synthetic fixtures cannot invoke action_runner.py.")
+    if str(serial or "").strip().upper().startswith("SYNTH"):
+        raise PermissionError("Physical runner dispatch blocked: synthetic serial cannot invoke action_runner.py.")
+    if origins & {"synthetic", "unknown"}:
+        bad = sorted(origins & {"synthetic", "unknown"})[0]
+        raise PermissionError(f"Physical runner dispatch blocked: ineligible device origin '{bad}'.")
+    bench = None
+    outer_bench = None
+    is_direct = config.get("direct_local_run") is True
+    owned_dispatch_verified = False
+    target_platform = str(config.get("platform") or snap.get("platform") or "").strip().lower()
+    if is_direct and config.get("normal_bench_sha256"):
+        raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
+    if config.get("normal_bench_sha256"):
+        from puma_canvas.normal_bench import check_compiled, load_profile, target_profile
+        outer_bench = load_profile(wb.DATA, project=wb.PROJECT)
+        bench = target_profile(outer_bench, config.get("device_id"))
+        check_compiled(config, serial, bench)
+        from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
+        check_owned_dispatch(config, serial, "executor")
+        owned_dispatch_verified = True
+    elif is_direct:
+        if wb.PREVIEW_ONLY:
+            raise PermissionError("Direct local run is not available in Demo mode.")
+        from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
+        check_owned_dispatch(config, serial, "executor")
+        owned_dispatch_verified = True
+    else:
+        wb.require_qualified_physical_transport()
+    target_did = str(config.get("device_id") or snap.get("device_id") or "").strip()
+    from puma_canvas.test_device_registry import require_current_pledge
+    pledge_verified = False
+    with wb.transaction() as db:
+        require_current_pledge(db, target_did, serial=serial)
+        pledge_verified = True
+    live_devs = wb.devices()
+    live_by_id = {d["id"]: d for d in live_devs}
+    _verify_recipient_scope(config, live_by_id)
+    receiving_id = (config.get("recipient_scope") or {}).get("target_device_id")
+    if receiving_id and receiving_id != target_did:
+        with wb.transaction() as db:
+            require_current_pledge(db, receiving_id, serial=live_by_id[receiving_id].get("serial") or "")
+    matched_devs = [
+        d for d in live_devs
+        if (target_did and d["id"] == target_did) or (serial and d.get("serial") == serial)
+    ]
+    for matched in matched_devs:
+        if _derive_device_origin(matched) != "physical":
+            raise PermissionError(
+                f"Physical runner dispatch blocked for non-physical device '{matched.get('alias', matched['id'])}'."
+            )
+    is_ios = target_platform == "ios" or any(
+        str(m.get("platform") or "").strip().lower() == "ios" for m in matched_devs
+    )
+    allow_ios_execution = False
+    matched_ios_target: dict | None = None
+    if is_ios:
+        allow_ios_execution, matched_ios_target = _verify_ios_dispatch_authorization(
+            config,
+            serial,
+            target_did,
+            matched_devs,
+            owned_dispatch_verified=owned_dispatch_verified,
+            pledge_verified=pledge_verified,
+        )
+    if target_did in live_by_id and _pending_reconciliations_for_devices({target_did: live_by_id[target_did]}):
+        raise PermissionError("Physical runner dispatch blocked: target device has unresolved identity ambiguity.")
+    if serial:
+        try:
+            with wb.transaction() as db:
+                pend = db.execute(
+                    "SELECT 1 FROM device_reconciliations WHERE status = 'pending' AND candidate_serial = ? LIMIT 1",
+                    (serial,),
+                ).fetchone()
+            if pend:
+                raise PermissionError(f"Physical runner dispatch blocked: pending reconciliation for serial '{serial}'.")
+        except (OSError, sqlite3.Error):
+            pass
+    serials = {serial}
+    direct_hw_sha = ""
+    if bench and bench.get("hardware_serial_sha256"):
+        serials.add("physical-asset:" + bench["hardware_serial_sha256"])
+    elif is_direct:
+        if is_ios:
+            hw_sha = _ios_direct_hardware_sha256(target_did, serial, matched_ios_target)
+        else:
+            from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+            hw_sha = direct_hardware_sha256(target_did)
+        if not hw_sha:
+            raise PermissionError("Direct local run requires confirmed hardware serial identity.")
+        direct_hw_sha = hw_sha
+        serials.add("physical-asset:" + hw_sha)
+    if not is_direct and receiving_id and receiving_id != target_did:
+        serials.add(live_by_id[receiving_id].get("serial") or "")
+    attempt = str(config.get("attempt_id") or output_dir.name)
+    srun_id = prov.get("scenario_run_id") or (config.get("owned_plan_dispatch") or {}).get("run")
+    owned_digest = (config.get("owned_plan_dispatch") or {}).get("digest")
+    allow_same_run = False
+    if is_direct and srun_id and owned_digest:
+        allow_same_run = True
+    elif outer_bench is not None and srun_id and owned_digest:
+        from puma_canvas.normal_bench import is_v2_profile
+        allow_same_run = bool(is_v2_profile(outer_bench))
+    return {
+        "bench": bench,
+        "outer_bench": outer_bench,
+        "is_direct": is_direct,
+        "is_ios": is_ios,
+        "allow_ios_execution": allow_ios_execution,
+        "target_did": target_did,
+        "serials": serials,
+        "direct_hw_sha": direct_hw_sha,
+        "attempt": attempt,
+        "srun_id": srun_id,
+        "owned_digest": owned_digest,
+        "allow_same_run": allow_same_run,
+    }
+
+
+def execute_step_via_persistent_worker(
+    worker_client,
+    config: dict,
+    serial: str,
+    output_dir: Path,
+    timeout_s: int,
+    cancel_event: threading.Event,
+) -> _RunnerCompletion:
+    """Execute one step on a scoped PersistentSessionWorkerClient with full physical containment."""
+    import action_runner
+    from puma_canvas.normal_lifecycle import begin, finish
+
+    guard = _validate_physical_dispatch_guards(config, serial, output_dir)
+    is_direct = guard["is_direct"]
+    bench = guard["bench"]
+    attempt = guard["attempt"]
+    srun_id = guard["srun_id"]
+    owned_digest = guard["owned_digest"]
+    direct_hw_sha = guard["direct_hw_sha"]
+    if is_direct:
+        try:
+            _supersede_previous_direct_markers(wb.DATA, guard["serials"], attempt)
+        except (OSError, ValueError, PermissionError, DeviceBusy):
+            pass
+    quarantine = begin(
+        wb.DATA, guard["serials"], attempt,
+        scenario_run_id=srun_id, owned_plan_digest=owned_digest,
+        allow_same_run=guard["allow_same_run"], direct_local_run=is_direct,
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    is_driver_cap = action_runner._is_driver_capability(config)
+    version = ""
+    observed_build = ""
+    android = ""
+    if not guard["is_ios"]:
+        prefix = ["adb", "-s", serial, "shell"]
+        expected_hw_sha = bench["hardware_serial_sha256"] if bench else direct_hw_sha
+        if expected_hw_sha:
+            try:
+                hardware = subprocess.check_output(
+                    [*prefix, "getprop", "ro.serialno"], text=True, encoding="utf-8", timeout=8,
+                ).strip()
+            except (OSError, UnicodeError, subprocess.SubprocessError):
+                hardware = ""
+            if not hardware:
+                try:
+                    boot_hw = subprocess.check_output(
+                        [*prefix, "getprop", "ro.boot.serialno"], text=True, encoding="utf-8", timeout=8,
+                    ).strip()
+                except (OSError, UnicodeError, subprocess.SubprocessError):
+                    boot_hw = ""
+                if boot_hw and boot_hw.casefold() not in {"unknown", "0123456789abcdef", "0000000000000000", "emulator", "none", "null"}:
+                    hardware = boot_hw
+            if not hardware or hashlib.sha256(hardware.encode("utf-8")).hexdigest() != expected_hw_sha:
+                rc = action_runner._write_preflight_rejection(
+                    config, output_dir.resolve(),
+                    "The selected phone no longer matches its independently reviewed hardware identity.",
+                )
+                finish(wb.DATA, quarantine, attempt, stage="hardware_identity_mismatch", clean_worker_exit=False)
+                return _RunnerCompletion(rc, "Hardware identity mismatch before worker step.", "preflight_blocked")
+        if not is_driver_cap:
+            package = subprocess.check_output(
+                [*prefix, "dumpsys", "package", config["package"]],
+                text=True, encoding="utf-8", errors="replace", timeout=15,
+            )
+            from puma_canvas.observer_collector import parse_dumpsys_package_version
+            parsed_pkg = parse_dumpsys_package_version(package)
+            req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
+            version = parsed_pkg["version_name"] if parsed_pkg["found"] else ""
+            observed_build = parsed_pkg["version_code"] if parsed_pkg["found"] else ""
+            if not version or (req_ver and version != config["version"]):
+                msg = f"Install {config['name']} {config['version']} on the selected device."
+                rc = action_runner._write_preflight_rejection(
+                    config, output_dir.resolve(), msg, version, observed_build=observed_build,
+                )
+                finish(wb.DATA, quarantine, attempt, stage="app_version_mismatch", clean_worker_exit=False)
+                return _RunnerCompletion(rc, msg, "preflight_blocked")
+            target = config.get("exploratory_target_installation")
+            if target:
+                target_package = subprocess.check_output(
+                    ["adb", "-s", target["serial"], "shell", "dumpsys", "package", config["package"]],
+                    text=True, encoding="utf-8", errors="replace", timeout=15,
+                )
+                if not action_runner._matches_exploratory_installation(target_package, target):
+                    msg = "Target installation changed after exploratory authorisation."
+                    rc = action_runner._write_preflight_rejection(
+                        config, output_dir.resolve(), msg, version, observed_build=observed_build,
+                    )
+                    finish(wb.DATA, quarantine, attempt, stage="exploratory_target_mismatch", clean_worker_exit=False)
+                    return _RunnerCompletion(rc, msg, "preflight_blocked")
+            approved = config.get("exploratory_installation")
+            if approved and not action_runner._matches_exploratory_installation(package, approved):
+                msg = "Installed application changed after exploratory authorisation."
+                rc = action_runner._write_preflight_rejection(
+                    config, output_dir.resolve(), msg, version, observed_build=observed_build,
+                )
+                finish(wb.DATA, quarantine, attempt, stage="exploratory_app_mismatch", clean_worker_exit=False)
+                return _RunnerCompletion(rc, msg, "preflight_blocked")
+        try:
+            android = subprocess.check_output(
+                [*prefix, "getprop", "ro.build.version.release"], text=True, timeout=10,
+            ).strip()
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            android = ""
+    cfg_for_worker = copy.deepcopy(config)
+    if bench:
+        bench_json = json.loads(json.dumps(bench, default=str))
+        cfg_for_worker["_private_normal_bench_context"] = bench_json
+    from scenario_engine import ExecutionStop
+    if isinstance(cancel_event, ExecutionStop):
+        with cancel_event.dispatch_lock:
+            cancel_event.check_dispatch(device_id=guard["target_did"])
+            cancel_event.runner_directories.add(output_dir)
+    try:
+        rc, log_text, termination_reason = worker_client.run_step(
+            cfg_for_worker,
+            output_dir,
+            timeout_s=timeout_s,
+            cancel_event=cancel_event,
+            version=version,
+            android=android,
+            direct_hw_sha=direct_hw_sha,
+            observed_build=observed_build,
+            allow_ios_execution=bool(guard["allow_ios_execution"]),
+        )
+    finally:
+        if isinstance(cancel_event, ExecutionStop):
+            with cancel_event.dispatch_lock:
+                cancel_event.runner_directories.discard(output_dir)
+    clean_exit = bool((bench or is_direct) and rc == 0 and not termination_reason and not cancel_event.is_set())
+    finish(
+        wb.DATA, quarantine, attempt,
+        stage=termination_reason or "persistent_worker_step_returned",
+        clean_worker_exit=clean_exit,
+    )
+    return _RunnerCompletion(rc, log_text, termination_reason)
+
+
 _REAL_PHYSICAL_NODE_EXECUTOR = _default_node_executor

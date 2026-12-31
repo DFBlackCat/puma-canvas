@@ -576,11 +576,240 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
     return None
 
 
+def _render_sheets_to_xlsx_xlsxwriter(sheets: list[dict], tz_name: str = "UTC") -> bytes:
+    """Fallback styled multi-sheet XLSX renderer using xlsxwriter when openpyxl is unavailable."""
+    try:
+        import xlsxwriter
+    except ImportError as exc:
+        raise RuntimeError(
+            "XLSX export requires optional dependency 'openpyxl' or 'xlsxwriter'; "
+            "CSV, JSONL, HTML dossier, and manifest exports work without Excel libraries."
+        ) from exc
+
+    canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
+    date_num_fmt = canvas_tz.excel_date_number_format(canonical_tz)
+    font_name = "Segoe UI"
+    border_color = "#CBD5E1"
+    base_b = {"border": 1, "border_color": border_color, "font_name": font_name, "font_size": 10, "font_color": "#0F172A"}
+
+    status_columns = {
+        "Execution outcome",
+        "Outcome detail",
+        "Practitioner review",
+        "Independent verification",
+        "Result",
+        "Status",
+        "State",
+        "Evidence integrity",
+        "Execution",
+        "Verification",
+        "Outcome",
+        "Comparison",
+        "Integrity",
+    }
+    summary_status_keys = {
+        "Execution state",
+        "Verification status",
+        "Evidence integrity",
+        "Integrity exceptions",
+    }
+
+    def sheet_tab_color(name: str) -> str:
+        low = name.lower()
+        if "summary" in low:
+            return "#1E3A8A"
+        if "activit" in low:
+            return "#2563EB"
+        if "marker" in low:
+            return "#0F766E"
+        return "#475569"
+
+    def safe_str(val: object) -> str:
+        txt = str(_sanitize_formula_text("" if val is None else str(val)))
+        if len(txt) > _XLSX_MAX_CELL_CHARS:
+            return txt[: _XLSX_MAX_CELL_CHARS - len(_XLSX_TRUNC_SUFFIX)] + _XLSX_TRUNC_SUFFIX
+        return txt
+
+    output = io.BytesIO()
+    book = xlsxwriter.Workbook(
+        output,
+        {
+            "in_memory": True,
+            "strings_to_formulas": False,
+            "strings_to_urls": False,
+            "strings_to_numbers": False,
+            "nan_inf_to_errors": True,
+        },
+    )
+    fmt_title = book.add_format({
+        "font_name": font_name, "font_size": 14, "bold": True, "font_color": "#FFFFFF",
+        "bg_color": "#0F172A", "align": "left", "valign": "vcenter", "indent": 1,
+    })
+    fmt_caption = book.add_format({
+        "font_name": font_name, "font_size": 10, "italic": True, "font_color": "#334155",
+        "bg_color": "#EFF6FF", "align": "left", "valign": "vcenter", "indent": 1,
+        "text_wrap": True, "bottom": 2, "bottom_color": "#2563EB",
+    })
+    fmt_hdr = book.add_format({
+        "font_name": font_name, "font_size": 10.5, "bold": True, "font_color": "#FFFFFF",
+        "bg_color": "#1E3A5F", "align": "left", "valign": "vcenter", "text_wrap": True,
+        "left": 1, "right": 1, "top": 1, "bottom": 2, "border_color": border_color,
+        "bottom_color": "#0F172A",
+    })
+    fmt_hdr2 = book.add_format({
+        "font_name": font_name, "font_size": 10.5, "bold": True, "font_color": "#FFFFFF",
+        "bg_color": "#334155", "align": "left", "valign": "vcenter", "text_wrap": True,
+        "left": 1, "right": 1, "top": 1, "bottom": 2, "border_color": border_color,
+        "bottom_color": "#0F172A",
+    })
+    fmt_key = book.add_format({
+        **base_b, "bold": True, "font_color": "#1E293B", "bg_color": "#F1F5F9",
+        "align": "left", "valign": "vcenter", "text_wrap": True,
+    })
+    fmt_text = (
+        book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter", "text_wrap": True, "num_format": "@"}),
+        book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "left", "valign": "vcenter", "text_wrap": True, "num_format": "@"}),
+    )
+    fmt_date = (
+        book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter", "num_format": date_num_fmt}),
+        book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "left", "valign": "vcenter", "num_format": date_num_fmt}),
+    )
+    fmt_num = (
+        book.add_format({**base_b, "bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+        book.add_format({**base_b, "bg_color": "#F8FAFC", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+    )
+    badge_cache: dict[tuple[str, str, bool], object] = {}
+
+    def get_badge_fmt(bg_argb: str, fg_argb: str, centered: bool):
+        bg_hex = _xlsx_argb_to_rgb(bg_argb)
+        fg_hex = _xlsx_argb_to_rgb(fg_argb)
+        ck = (bg_hex, fg_hex, centered)
+        fmt = badge_cache.get(ck)
+        if fmt is None:
+            fmt = book.add_format({
+                **base_b, "bold": True, "bg_color": bg_hex, "font_color": fg_hex,
+                "align": "center" if centered else "left", "valign": "vcenter",
+                "text_wrap": True, "num_format": "@",
+            })
+            badge_cache[ck] = fmt
+        return fmt
+
+    for sheet in sheets:
+        spec = _typed_sheet(sheet, tz_name=canonical_tz)
+        ws = book.add_worksheet(spec["name"][:31])
+        ws.set_tab_color(sheet_tab_color(spec["name"]))
+        cols = spec["columns"]
+        numbers = set(spec["numberColumns"])
+        date_col_set = set(spec["dateColumns"])
+        color_column = spec.get("colorColumn")
+        is_summary = spec["name"].lower() == "execution summary"
+        is_activities = spec["name"].lower() == "activities & attempts"
+
+        ws.freeze_panes(4, 0)
+        ws.hide_gridlines(2)
+        ws.set_row(0, 32)
+        ws.set_row(1, 24)
+        ws.set_row(2, 8)
+        ws.set_row(3, 28)
+
+        col_widths: list[float] = []
+        for col_idx, name in enumerate(cols):
+            max_len = len(str(name))
+            is_date_col = name in date_col_set
+            for row in spec["rows"]:
+                val = row[col_idx] if col_idx < len(row) else None
+                if val is None:
+                    continue
+                if is_date_col:
+                    max_len = max(max_len, 27)
+                else:
+                    s = str(val)
+                    longest_line = max((len(part) for part in s.splitlines()), default=0)
+                    max_len = max(max_len, longest_line)
+            if is_date_col:
+                col_widths.append(min(max(max_len + 2, 27), 36))
+            elif is_summary and col_idx == 0:
+                col_widths.append(min(max(max_len + 4, 26), 42))
+            elif is_summary and col_idx == 1:
+                col_widths.append(min(max(max_len + 4, 48), 76))
+            else:
+                col_widths.append(min(max(max_len + 4, 12), 52))
+
+        for idx, width_chars in enumerate(col_widths):
+            ws.set_column(idx, idx, width_chars)
+
+        if cols:
+            last_col = len(cols) - 1
+            title_val = safe_str(spec.get("title") or f"PUMA Canvas · {spec['name']}")
+            sub_val = safe_str(spec["subtitle"])
+            if last_col == 0:
+                ws.write_string(0, 0, title_val, fmt_title)
+                ws.write_string(1, 0, sub_val, fmt_caption)
+            else:
+                ws.merge_range(0, 0, 0, last_col, title_val, fmt_title)
+                ws.merge_range(1, 0, 1, last_col, sub_val, fmt_caption)
+
+        for idx, name in enumerate(cols):
+            ws.write_string(3, idx, safe_str(name), fmt_hdr2 if (is_activities and idx > 11) else fmt_hdr)
+
+        for row_offset, (values, dates) in enumerate(zip(spec["rows"], spec["dateCells"])):
+            r_no = 4 + row_offset
+            z = row_offset % 2
+            est_lines = 1
+            row_key = str(values[0] or "") if is_summary and values else ""
+
+            for c_idx, (name, value, is_date) in enumerate(zip(cols, values, dates)):
+                cell_fmt = fmt_text[z]
+                is_badge = False
+                if is_summary and c_idx == 0:
+                    cell_fmt = fmt_key
+                else:
+                    check_badge = (
+                        name == color_column
+                        or name in status_columns
+                        or (is_summary and c_idx == 1 and row_key in summary_status_keys)
+                    )
+                    if check_badge and value is not None:
+                        pal = _status_badge_palette(value)
+                        if pal:
+                            cell_fmt = get_badge_fmt(pal[0], pal[1], centered=not is_summary)
+                            is_badge = True
+
+                if is_date and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    ws.write_number(r_no, c_idx, value, cell_fmt if is_badge else fmt_date[z])
+                elif name in numbers and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    ws.write_number(r_no, c_idx, value, cell_fmt if is_badge else fmt_num[z])
+                elif value is None:
+                    ws.write_blank(r_no, c_idx, None, cell_fmt)
+                else:
+                    ws.write_string(r_no, c_idx, safe_str(value), cell_fmt)
+                    s_val = str(value)
+                    w_chars = max(col_widths[c_idx] - 2, 10)
+                    for part in s_val.splitlines() or [""]:
+                        est_lines = max(est_lines, int((len(part) + w_chars - 1) // w_chars))
+                    est_lines = max(est_lines, s_val.count("\n") + 1)
+
+            ws.set_row(r_no, min(max(est_lines * 15 + 6, 22), 78))
+
+        if spec["rows"] and cols:
+            ws.autofilter(3, 0, 3 + len(spec["rows"]), len(cols) - 1)
+        ws.set_landscape()
+        ws.set_paper(9)
+        ws.fit_to_pages(1, 0)
+        ws.repeat_rows(0, 3)
+
+    book.close()
+    return output.getvalue()
+
+
 def _render_sheets_to_xlsx(sheets: list[dict], tz_name: str = "UTC") -> bytes:
     """Build a styled, print-ready multi-sheet Excel workbook without Node or scratch files."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        return _render_sheets_to_xlsx_xlsxwriter(sheets, tz_name=tz_name)
 
     canonical_tz = canvas_tz.normalize_timezone(tz_name, default="UTC")
 
@@ -3997,6 +4226,67 @@ def _collect_journal_export_context(
     }
 
 
+_SIMULATED_LOCATION_LABEL_FALLBACK = "Simulated location (not physical travel)"
+
+
+def _entry_simulated_location_fields(entry: dict) -> tuple[bool, str, bool, dict | None]:
+    """Return (is_simulated, label, residual_possible, location_provenance) for a journal entry."""
+    if not isinstance(entry, dict):
+        return False, "", False, None
+    raw_lp = entry.get("location_provenance")
+    lp = raw_lp if isinstance(raw_lp, dict) else None
+    sim = bool(entry.get("simulated_location") or (lp and lp.get("simulated_location")))
+    residual = bool(
+        entry.get("residual_location_state_possible")
+        or (lp and lp.get("residual_location_state_possible"))
+    )
+    if sim:
+        label = str(
+            entry.get("simulated_location_label")
+            or (lp.get("label") if lp else "")
+            or _SIMULATED_LOCATION_LABEL_FALLBACK
+        ).strip() or _SIMULATED_LOCATION_LABEL_FALLBACK
+    else:
+        label = ""
+    return sim, label, residual, lp
+
+
+def _format_location_provenance_cell(entry: dict) -> str:
+    sim, label, residual, lp = _entry_simulated_location_fields(entry)
+    if not sim and not residual and lp is None:
+        return ""
+    parts: list[str] = []
+    if label:
+        parts.append(label)
+    if lp:
+        if lp.get("planned_source"):
+            parts.append(f"source={lp['planned_source']}")
+        if lp.get("worker_pid"):
+            parts.append(f"worker_pid={lp['worker_pid']}")
+        if lp.get("session_uid"):
+            parts.append(f"session_uid={lp['session_uid']}")
+        if lp.get("physical_travel_claim") is False:
+            parts.append("physical_travel_claim=false")
+        obs_ds = lp.get("observed_driver_status")
+        if obs_ds not in (None, "", {}):
+            if isinstance(obs_ds, dict):
+                parts.append("driver_status=" + json.dumps(_scrub_json_value(obs_ds), ensure_ascii=False, sort_keys=True))
+            else:
+                parts.append(f"driver_status={obs_ds}")
+        cleanup_ev = lp.get("cleanup_evidence")
+        if cleanup_ev not in (None, "", {}):
+            if isinstance(cleanup_ev, dict):
+                parts.append("cleanup=" + json.dumps(_scrub_json_value(cleanup_ev), ensure_ascii=False, sort_keys=True))
+            else:
+                parts.append(f"cleanup={cleanup_ev}")
+        req_p = lp.get("requested_parameters")
+        if isinstance(req_p, dict) and req_p:
+            parts.append("requested=" + json.dumps(_scrub_json_value(req_p), ensure_ascii=False, sort_keys=True))
+    if residual:
+        parts.append("WARNING: Residual simulated location state possible until reset is verified")
+    return _scrub_text(" | ".join(parts))
+
+
 def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
     canonical_tz = ctx["tz_name"]
     finished_hdr = "Finished UTC" if canonical_tz == "UTC" else f"Finished ({canonical_tz})"
@@ -4019,6 +4309,8 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
         "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
+        "Simulated Location", "Simulated Location Label",
+        "Residual Location State Possible", "Location Provenance",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
@@ -4029,6 +4321,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         started_str = _format_csv_timestamp(entry.get("started_at") or "", canonical_tz)
         phone_dt_str, phone_tz_str = _format_phone_time_columns(entry)
         finished_str = _format_csv_timestamp(entry.get("finished_at") or "", canonical_tz)
+        sim_loc, sim_loc_label, residual_loc, _ = _entry_simulated_location_fields(entry)
         writer.writerow([
             int(entry.get("seq") or 0),
             _clean_csv_text(entry.get("id") or ""),
@@ -4079,6 +4372,10 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(entry.get("payload_sha256") or ""),
             _clean_csv_text(_entry_mission_sha256(entry)),
             _clean_csv_text(_format_epistemic_summary(entry)),
+            _clean_csv_text("Yes" if sim_loc else "No"),
+            _clean_csv_text(sim_loc_label),
+            _clean_csv_text("Yes" if residual_loc else "No"),
+            _clean_csv_text(_format_location_provenance_cell(entry)),
             _clean_csv_text(_entry_origin_class(entry)),
             _clean_csv_text(_entry_truth_domain(entry)),
             _clean_csv_text(_entry_expected_artefact(entry)),
@@ -4181,7 +4478,13 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
     with an explicit notice recorded on the Overview sheet (full text remains in CSV/JSONL/HTML/ZIP).
     """
     import tempfile
-    import xlsxwriter
+    try:
+        import xlsxwriter
+    except ImportError as exc:
+        raise RuntimeError(
+            "XLSX export requires optional dependency 'openpyxl' or 'xlsxwriter'; "
+            "CSV, JSONL, HTML dossier, and manifest exports work without Excel libraries."
+        ) from exc
 
     canonical_tz = ctx["tz_name"]
     date_num_fmt = canvas_tz.excel_date_number_format(canonical_tz)
@@ -5353,6 +5656,33 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             'Synthetic-attributed entries are never conflated with organic or human activity.'
             f'<ul>{syn_dossier_items}</ul></div>'
         )
+    sim_loc_entries = [e for e in entries if _entry_simulated_location_fields(e)[0]]
+    residual_loc_entries = [e for e in entries if _entry_simulated_location_fields(e)[2]]
+    sim_loc_banner_parts: list[str] = []
+    if sim_loc_entries:
+        sim_loc_items = "".join(
+            f"<li><code>{esc(s)}</code></li>"
+            for s in dict.fromkeys(_format_location_provenance_cell(e) for e in sim_loc_entries)
+            if s
+        )
+        sim_loc_banner_parts.append(
+            '<div class="chain-box" style="border-left:4px solid #2563eb;background:#eff6ff;margin-top:10px;">'
+            f'<strong>{_SIMULATED_LOCATION_LABEL_FALLBACK} ({len(sim_loc_entries)} entr{"y" if len(sim_loc_entries) == 1 else "ies"}):</strong> '
+            'GPS coordinates and routes recorded by these actions were spoofed or simulated inputs and are NOT physical travel.'
+            f'<ul>{sim_loc_items}</ul></div>'
+        )
+    if residual_loc_entries:
+        res_refs = ", ".join(
+            f"seq {int(e.get('seq') or 0)} ({esc(_scrub_text(e.get('id') or 'unknown'))})"
+            for e in residual_loc_entries
+        )
+        sim_loc_banner_parts.append(
+            '<div class="chain-box" style="border-left:4px solid #c2410c;background:#fff7ed;margin-top:10px;">'
+            f'<strong>Residual location state warning ({len(residual_loc_entries)} entr{"y" if len(residual_loc_entries) == 1 else "ies"}):</strong> '
+            'Residual simulated location state is possible on the device until location reset is independently verified. '
+            f'Affected entries: {res_refs}.</div>'
+        )
+    sim_loc_banner_html = "".join(sim_loc_banner_parts)
 
     ev_by_entry: dict[str, list[dict]] = {}
     for item in ev_list:
@@ -5660,6 +5990,22 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             ]
             if isinstance(e.get("synthetic_provenance"), dict) and e["synthetic_provenance"].get("is_synthetic") is True:
                 review_bits.append(f'<div class="meta-sub"><strong>SYNTHETIC:</strong> <code>{esc(_format_synthetic_provenance_cell(e["synthetic_provenance"]))}</code></div>')
+            sim_loc, sim_loc_label, residual_loc, _ = _entry_simulated_location_fields(e)
+            if sim_loc:
+                review_bits.append(
+                    f'<div class="meta-sub"><span class="badge badge-info">{esc(sim_loc_label)}</span> '
+                    f'<code>{esc(_format_location_provenance_cell(e))}</code></div>'
+                )
+            elif residual_loc:
+                review_bits.append(
+                    f'<div class="meta-sub"><code>{esc(_format_location_provenance_cell(e))}</code></div>'
+                )
+            if residual_loc:
+                review_bits.append(
+                    '<div class="meta-sub" style="color:#9a3412;font-weight:700;">'
+                    'WARNING: Residual simulated location state possible until reset is verified.'
+                    '</div>'
+                )
             if isinstance(e.get("device_snapshot"), dict) and e["device_snapshot"]:
                 review_bits.append(f'<div class="meta-sub">Snapshot: {esc(_format_device_snapshot_cell(e["device_snapshot"]))}</div>')
             if note:
@@ -5706,7 +6052,9 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td>{esc(_scrub_text(e.get('counterparty_device_label') or e.get('counterparty_device_id') or '—'))}</td>"
         f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
         f"<td>{esc(_format_activity_cell(e) or '—')}"
-        f"{'<div class=\"retract-tag\">RETRACTED</div>' if _entry_is_retracted(e) else ''}</td>"
+        f"{'<div class=\"retract-tag\">RETRACTED</div>' if _entry_is_retracted(e) else ''}"
+        f"{('<div class=\"meta-sub\"><strong>' + esc(_entry_simulated_location_fields(e)[1]) + '</strong></div>') if _entry_simulated_location_fields(e)[0] else ''}"
+        f"{'<div class=\"meta-sub\" style=\"color:#9a3412;font-weight:700;\">Residual simulated location state possible</div>' if _entry_simulated_location_fields(e)[2] else ''}</td>"
         f"<td class=\"num\">{round(max(0, int(e.get('duration_ms') or 0)) / 1000.0, 3):.3f}s</td>"
         f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '—'))}</div>"
         f"<div class=\"meta-sub\"><code>{esc(_scrub_text(e.get('scenario_run_id') or e.get('run_id') or ''))}</code></div></td>"
@@ -6124,6 +6472,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <div class="tz-notice"><strong>Timezone notice:</strong> Human-readable dates and times in this dossier are displayed in <strong>{esc(tz_name)}</strong>. Canonical machine-readable timestamps remain stored and exported in UTC (ISO 8601).</div>
     <div class="chain-box"><strong>SHA-256 ledger chain summary:</strong> {chain_html}</div>
     {syn_dossier_banner_html}
+    {sim_loc_banner_html}
   </section>
 
   <section id="epistemic-notice">

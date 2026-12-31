@@ -626,6 +626,25 @@ def get_template(template_id: str, revision: int) -> dict:
     return _template(row)
 
 
+def list_workflow_presets(platform: str | None = None) -> list[dict]:
+    """Return deep copies of built-in, inspectable multi-step workflow presets.
+
+    Built-in presets are composed of ordinary visible Canvas action nodes.
+    Listing them is strictly read-only and never alters or overwrites
+    user-saved scenarios, templates, or blueprints.
+    """
+    from puma_canvas.parity.presets import list_parity_presets
+
+    return list_parity_presets(platform=platform)
+
+
+def get_workflow_preset(preset_id: str) -> dict | None:
+    """Return a deep copy of one built-in inspectable workflow preset, or None."""
+    from puma_canvas.parity.presets import get_parity_preset
+
+    return get_parity_preset(preset_id)
+
+
 def _adb(*arguments: str, timeout: int = 15) -> str:
     adb = shutil.which("adb")
     if not adb:

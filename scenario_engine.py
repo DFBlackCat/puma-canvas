@@ -276,9 +276,11 @@ def _resolve_execution_channel_and_executor(
         for field in ("device_id", "target_device_id")
         if n.get(field)
     ]
+    is_persistent_dispatcher = getattr(node_executor, "_is_persistent_run_dispatcher", False) is True
     explicit_arg = (
         node_executor
         if node_executor is not None
+        and not is_persistent_dispatcher
         and node_executor is not _default_node_executor
         and node_executor is not _REAL_PHYSICAL_NODE_EXECUTOR
         else None
@@ -355,7 +357,7 @@ def _resolve_execution_channel_and_executor(
                 raise PermissionError(f"Appium is not ready on {wb.APPIUM}.")
         else:
             wb.require_qualified_physical_transport()
-    phys_exec = explicit_arg or _default_node_executor
+    phys_exec = explicit_arg or (node_executor if is_persistent_dispatcher else _default_node_executor)
     return classification, phys_exec
 
 
@@ -372,6 +374,25 @@ class ExecutionStop(threading.Event):
         self.transport_failed = False
         self.device_transport_failed = set()
         self.runner_directories = set()
+        self._cancel_hooks = []
+
+    def register_cancel_hook(self, fn):
+        with self.dispatch_lock:
+            if fn not in self._cancel_hooks:
+                self._cancel_hooks.append(fn)
+            already_set = self.is_set()
+        if already_set:
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def unregister_cancel_hook(self, fn):
+        with self.dispatch_lock:
+            try:
+                self._cancel_hooks.remove(fn)
+            except ValueError:
+                pass
 
     def set(self):
         with self.dispatch_lock:
@@ -379,6 +400,12 @@ class ExecutionStop(threading.Event):
             for output_dir in self.runner_directories:
                 with runner_activity_gate(output_dir):
                     (output_dir / ".cancel").write_text("cancelled", encoding="utf-8")
+            hooks = list(self._cancel_hooks)
+        for fn in hooks:
+            try:
+                fn()
+            except Exception:
+                pass
 
     def block_transport(self):
         with self.dispatch_lock:
@@ -1596,6 +1623,154 @@ def _append_lifecycle_safe(
         return None
 
 
+class _PersistentRunDispatcher:
+    """Routes stateful devices to scoped per-(run, device) persistent workers; others stay on legacy path."""
+
+    _is_persistent_run_dispatcher = True
+
+    def __init__(
+        self,
+        *,
+        srun_id: str,
+        stateful_device_ids: set[str],
+        devices: dict[str, dict[str, Any]],
+        device_serials: dict[str, str],
+        artifacts_dir: Path,
+        normal_bench_sha256: str = "",
+        direct_local_run: bool = False,
+        cancel_event: ExecutionStop | None = None,
+    ) -> None:
+        self.srun_id = str(srun_id or "")
+        self.stateful_device_ids = {str(d) for d in stateful_device_ids if d}
+        self.devices = dict(devices or {})
+        self.device_serials = dict(device_serials or {})
+        self.artifacts_dir = Path(artifacts_dir)
+        self.normal_bench_sha256 = str(normal_bench_sha256 or "")
+        self.direct_local_run = bool(direct_local_run)
+        self.cancel_event = cancel_event
+        self._lock = threading.Lock()
+        self._device_locks: dict[str, threading.Lock] = {}
+        self._clients: dict[str, Any] = {}
+        self._port_stacks: dict[str, ExitStack] = {}
+        self._cancel_hooks: dict[str, Any] = {}
+        self._cleanup_evidence: dict[str, dict[str, Any]] = {}
+        self._cleaned = False
+
+    def _get_or_create_client(self, device_id: str, serial: str, config: dict[str, Any]):
+        from puma_canvas.engine.executor import _ios_wda_port
+        from puma_canvas.engine.persistent_session_worker import PersistentSessionWorkerClient
+        from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+
+        with self._lock:
+            existing = self._clients.get(device_id)
+            if existing is not None:
+                return existing
+            if self._cleaned:
+                raise RuntimeError("Persistent run dispatcher already cleaned up.")
+            dev_obj = self.devices.get(device_id) or {}
+            platform = str(config.get("platform") or dev_obj.get("platform") or "android").strip().lower()
+            hw_sha = ""
+            port_stack = ExitStack()
+            if self.normal_bench_sha256:
+                try:
+                    from puma_canvas.normal_bench import load_profile, target_profile
+                    outer = load_profile(wb.DATA, project=wb.PROJECT)
+                    tgt = target_profile(outer, device_id)
+                    hw_sha = str(tgt.get("hardware_serial_sha256") or "")
+                    if platform != "ios" and tgt.get("system_port"):
+                        port_stack.enter_context(claim_devices([f"PUMA-UIA2-PORT-{tgt['system_port']}"]))
+                except Exception:
+                    port_stack.close()
+                    raise
+            if not hw_sha:
+                hw_sha = direct_hardware_sha256(device_id) or hashlib.sha256(serial.encode("utf-8")).hexdigest()
+            if platform == "ios":
+                try:
+                    port_stack.enter_context(claim_devices([f"PUMA-IOS-WDA-PORT-{_ios_wda_port(serial)}"]))
+                except Exception:
+                    port_stack.close()
+                    raise
+            dev_env = _infer_device_environment_safe(dev_obj, serial)
+            client = PersistentSessionWorkerClient(
+                scenario_run_id=self.srun_id,
+                device_id=device_id,
+                serial=serial,
+                hardware_serial_sha256=hw_sha,
+                platform=platform,
+                appium_server=str(config.get("appium") or wb.APPIUM or ""),
+                device_environment=dev_env,
+                python_executable=wb.PYTHON,
+                project_root=wb.PROJECT,
+                log_dir=self.artifacts_dir / "persistent-workers" / device_id[:12],
+                env_overrides={"PUMA_WORKBENCH_DATA": str(wb.DATA)},
+            )
+            self._clients[device_id] = client
+            self._port_stacks[device_id] = port_stack
+            if isinstance(self.cancel_event, ExecutionStop):
+                hook = client.cancel_active
+                self._cancel_hooks[device_id] = hook
+                self.cancel_event.register_cancel_hook(hook)
+            return client
+
+    def __call__(self, config: dict, serial: str, output_dir: Path, timeout_s: int,
+                 cancel_event: threading.Event) -> _RunnerCompletion:
+        did = str(config.get("device_id") or "").strip()
+        if did not in self.stateful_device_ids:
+            return _default_node_executor(config, serial, output_dir, timeout_s, cancel_event)
+        from puma_canvas.engine.executor import execute_step_via_persistent_worker
+        with self._lock:
+            dlock = self._device_locks.setdefault(did, threading.Lock())
+        with dlock:
+            client = self._get_or_create_client(did, serial, config)
+            return execute_step_via_persistent_worker(client, config, serial, output_dir, timeout_s, cancel_event)
+
+    def cleanup_all(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            if self._cleaned:
+                return dict(self._cleanup_evidence)
+            self._cleaned = True
+            items = list(self._clients.items())
+            stacks = dict(self._port_stacks)
+            hooks = dict(self._cancel_hooks)
+            self._clients.clear()
+            self._port_stacks.clear()
+            self._cancel_hooks.clear()
+        evidence: dict[str, dict[str, Any]] = {}
+        for did, client in items:
+            if isinstance(self.cancel_event, ExecutionStop) and did in hooks:
+                self.cancel_event.unregister_cancel_hook(hooks[did])
+            try:
+                evidence[did] = client.cleanup_and_close()
+            except Exception as exc:
+                evidence[did] = {
+                    "route_active_at_end": False,
+                    "route_stopped": False,
+                    "location_reset_attempted": False,
+                    "location_reset_confirmed": False,
+                    "residual_location_state_possible": True,
+                    "worker_pid": getattr(client, "worker_pid", None),
+                    "session_uid": getattr(client, "session_uid", ""),
+                    "driver_quit_attempted": False,
+                    "driver_quit_returned": False,
+                    "error": f"cleanup_exception:{type(exc).__name__}",
+                    "note": str(exc)[:240],
+                }
+            finally:
+                stack = stacks.pop(did, None)
+                if stack is not None:
+                    try:
+                        stack.close()
+                    except Exception:
+                        pass
+        for stack in stacks.values():
+            try:
+                stack.close()
+            except Exception:
+                pass
+        self._cleanup_evidence = evidence
+        return dict(evidence)
+
+
 def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionStop, device_serials: dict,
                                *, owner: ExitStack, synthetic_profile=None, **kwargs):
     provider = device_provider.get_device_provider()
@@ -1605,6 +1780,7 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
     devs: dict[str, dict[str, Any]] = {}
     eo_manifest = None
     run_errored = False
+    persistent_dispatcher: _PersistentRunDispatcher | None = None
     _obs_enabled = False
     _obs_collector = None
     _obs_targets_by_device: dict[str, list[dict[str, Any]]] = {}
@@ -1838,6 +2014,37 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
                 except Exception:
                     _LOG.exception("Observer before_run checkpoint failed for run %s", srun_id)
 
+        worker_kwargs = dict(kwargs)
+        if worker_kwargs.get("node_executor") is None and synthetic_profile is None and not wb.PREVIEW_ONLY and device_ids:
+            try:
+                from puma_canvas.engine.persistent_session_worker import scenario_device_needs_persistent_worker
+                _sel_ids = worker_kwargs.get("selected_node_ids")
+                if worker_kwargs.get("mode") == "selected" and _sel_ids:
+                    _sel_set = set(_expand_selected_node_ids(exec_scn, _sel_ids))
+                    _nodes_for_stateful = [n for n in active_nodes_eo if n.get("id") in _sel_set]
+                else:
+                    _nodes_for_stateful = active_nodes_eo
+                _stateful_dids = {
+                    did for did in device_ids
+                    if scenario_device_needs_persistent_worker(_nodes_for_stateful, did)
+                    and _derive_device_origin(devs.get(did) or {}) != "synthetic"
+                }
+                if _stateful_dids:
+                    persistent_dispatcher = _PersistentRunDispatcher(
+                        srun_id=srun_id,
+                        stateful_device_ids=_stateful_dids,
+                        devices=devs,
+                        device_serials=device_serials,
+                        artifacts_dir=_run_artifacts_dir(srun_id),
+                        normal_bench_sha256=str(worker_kwargs.get("normal_bench_sha256") or ""),
+                        direct_local_run=bool(worker_kwargs.get("direct_local_run")),
+                        cancel_event=cancel_event,
+                    )
+                    worker_kwargs["node_executor"] = persistent_dispatcher
+            except Exception:
+                _LOG.exception("Failed initializing persistent session worker dispatcher for run %s", srun_id)
+                raise
+
         _execute_scenario_worker(
             srun_id,
             exec_scn,
@@ -1845,7 +2052,7 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
             devices=devs,
             device_snapshots=device_snapshots,
             device_epochs=device_epochs,
-            **kwargs,
+            **worker_kwargs,
         )
     except Exception as err:
         run_errored = True
@@ -1859,6 +2066,84 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
             db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
                           WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
     finally:
+        if persistent_dispatcher is not None:
+            try:
+                cleanup_by_device = persistent_dispatcher.cleanup_all()
+            except Exception as _c_err:
+                _LOG.exception("Persistent worker cleanup raised unexpectedly for run %s", srun_id)
+                cleanup_by_device = {
+                    did: {
+                        "route_active_at_end": False,
+                        "route_stopped": False,
+                        "location_reset_attempted": False,
+                        "location_reset_confirmed": False,
+                        "residual_location_state_possible": True,
+                        "worker_pid": None,
+                        "session_uid": "",
+                        "error": f"dispatcher_cleanup_failed:{type(_c_err).__name__}",
+                        "note": str(_c_err)[:240],
+                    }
+                    for did in persistent_dispatcher.stateful_device_ids
+                }
+            if cleanup_by_device:
+                any_residual = any(
+                    bool(ev.get("residual_location_state_possible"))
+                    for ev in cleanup_by_device.values()
+                    if isinstance(ev, dict)
+                )
+                try:
+                    _lc_path = _run_artifacts_dir(srun_id) / "location_cleanup.json"
+                    _lc_path.parent.mkdir(parents=True, exist_ok=True)
+                    _lc_path.write_text(
+                        json.dumps(
+                            {
+                                "scenario_run_id": srun_id,
+                                "residual_location_state_possible": any_residual,
+                                "devices": cleanup_by_device,
+                            },
+                            indent=2,
+                            sort_keys=True,
+                            ensure_ascii=False,
+                        ) + "\n",
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
+                try:
+                    with wb.transaction() as db:
+                        row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+                        if row is not None:
+                            fit = json.loads(row["fitness_json"] or "{}")
+                            if not isinstance(fit, dict):
+                                fit = {}
+                            fit["persistent_session_cleanup"] = cleanup_by_device
+                            fit["location_cleanup_evidence"] = cleanup_by_device
+                            fit["residual_location_state_possible"] = any_residual
+                            if any_residual:
+                                fit["location_cleanup_warning"] = (
+                                    "One or more simulated-location workers did not confirm route stop and location reset. "
+                                    "Verify the device location before reusing it."
+                                )
+                            db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+                except Exception:
+                    _LOG.exception("Failed persisting location cleanup evidence for run %s", srun_id)
+                for _cdid, _cev in cleanup_by_device.items():
+                    _cdev = devs.get(_cdid) or {}
+                    _cser = str(_cdev.get("serial") or device_serials.get(_cdid, "") or "").strip()
+                    _append_lifecycle_safe(
+                        event_type=(
+                            "location_cleanup_unverified"
+                            if _cev.get("residual_location_state_possible")
+                            else "location_cleanup_completed"
+                        ),
+                        run_id=srun_id,
+                        device_id=str(_cdid),
+                        device_serial=_cser,
+                        device_environment=_infer_device_environment_safe(_cdev, _cser),
+                        environment_epoch_id=device_epochs.get(str(_cdid), ""),
+                        details=_cev,
+                    )
+
         final_state = "failed" if run_errored else "completed"
         try:
             with wb.transaction() as db:
