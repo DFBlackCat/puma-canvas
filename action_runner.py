@@ -159,7 +159,7 @@ def _matches_exploratory_installation(package, approved):
     ))
 
 
-def _write_preflight_rejection(config, output_root, message, version=""):
+def _write_preflight_rejection(config, output_root, message, version="", *, observed_build=""):
     run_id = "WB-" + uuid4().hex[:12]
     output = output_root / run_id
     output.mkdir(parents=True)
@@ -167,7 +167,9 @@ def _write_preflight_rejection(config, output_root, message, version=""):
     metadata = {
         "run_id": run_id, "app_package": config["package"], "app_id": config["id"],
         "platform": plat, "android_release": "",
-        "started_utc": _now(), "observed_app_version": version, "supported_version": config["version"],
+        "started_utc": _now(), "observed_app_version": version,
+        "observed_app_build": str(observed_build or "").strip(),
+        "supported_version": config["version"],
         "commit": config["commit"], "version_mode": "preflight_blocked",
     }
     report = {"preflight": {
@@ -968,7 +970,8 @@ def _read_ios_observed_versions(app, config: dict) -> dict:
                 raw_cap_ver = caps.get("platformVersion") or caps.get("appium:platformVersion")
                 if raw_cap_ver is not None and str(raw_cap_ver).strip():
                     obs_os_ver = str(raw_cap_ver).strip()
-                    obs_os_src = "appium_capabilities.platformVersion"
+                    # User-supplied capability is not a verified live device OS reading.
+                    obs_os_src = "appium_capability_unverified"
 
         get_ver_fn = getattr(drv, "get_app_version", None)
         if callable(get_ver_fn):
@@ -1089,7 +1092,7 @@ def _build_runner_version_decision(
     }
 
 
-def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha=""):
+def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha="", observed_build=""):
     disposable_route = None
     if config.get("allow_disposable_emulator") is True:
         disposable_route = validate_disposable_emulator_route(config, device)
@@ -1140,6 +1143,7 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
         "device_os_version": ("" if is_ios else str(android or "")),
         "device_os_version_source": ("" if is_ios else ("adb_getprop_release" if android else "")),
         "observed_app_version": ("" if is_ios else version),
+        "observed_app_build": ("" if is_ios else str(observed_build or "").strip()),
         "observed_app_version_source": init_obs_src,
         "observed_at_utc": init_obs_at,
         "supported_version": config["version"], "android_release": ("" if is_ios else android),
@@ -2595,12 +2599,15 @@ def main(config):
                 )
         package = subprocess.check_output([*prefix, "dumpsys", "package", config["package"]],
                                           text=True, encoding="utf-8", errors="replace", timeout=15)
-        version = re.search(r"(?m)^\s*versionName=(.+)$", package)
+        from puma_canvas.observer_collector import parse_dumpsys_package_version
+        parsed_pkg = parse_dumpsys_package_version(package)
         req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
-        observed = version.group(1).strip() if version else ""
+        observed = parsed_pkg["version_name"] if parsed_pkg["found"] else ""
+        observed_build = parsed_pkg["version_code"] if parsed_pkg["found"] else ""
         if not observed or (req_ver and observed != config["version"]):
             return _write_preflight_rejection(
                 config, out_root, f"Install {config['name']} {config['version']} on the selected device.", observed,
+                observed_build=observed_build,
             )
         target = config.get("exploratory_target_installation")
         if target:
@@ -2611,21 +2618,28 @@ def main(config):
             if not _matches_exploratory_installation(target_package, target):
                 return _write_preflight_rejection(
                     config, out_root, "Target installation changed after exploratory authorisation.", observed,
+                    observed_build=observed_build,
                 )
         approved = config.get("exploratory_installation")
         if approved and not _matches_exploratory_installation(package, approved):
             return _write_preflight_rejection(
                 config, out_root, "Installed application changed after exploratory authorisation.", observed,
+                observed_build=observed_build,
             )
         android = subprocess.check_output([*prefix, "getprop", "ro.build.version.release"], text=True, timeout=10).strip()
         try:
             _check_cancelled(out_root)
         except RunnerCancelledError:
-            return _write_preflight_rejection(config, out_root, "Stopped before application startup.", observed)
+            return _write_preflight_rejection(
+                config, out_root, "Stopped before application startup.", observed, observed_build=observed_build,
+            )
         if reviewed_bench:
             config["_private_normal_bench_context"] = reviewed_bench
         try:
-            return _execute(config, cls, session, args.device, out_root, observed, android, direct_hw_sha=direct_hw_sha)
+            return _execute(
+                config, cls, session, args.device, out_root, observed, android,
+                direct_hw_sha=direct_hw_sha, observed_build=observed_build,
+            )
         finally:
             _copy_native_gtl(isolation, out_root)
             logging.shutdown()

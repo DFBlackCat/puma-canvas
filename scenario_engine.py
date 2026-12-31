@@ -1605,6 +1605,9 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
     devs: dict[str, dict[str, Any]] = {}
     eo_manifest = None
     run_errored = False
+    _obs_enabled = False
+    _obs_collector = None
+    _obs_targets_by_device: dict[str, list[dict[str, Any]]] = {}
     passed_transitions = kwargs.pop("environment_transition", None)
     provisioning_manifest = kwargs.pop("provisioning_manifest", None)
     allow_disp = kwargs.pop("allow_disposable_emulator", False)
@@ -1784,6 +1787,57 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
                 details={"scenario_id": str(exec_scn.get("id") or "")},
             )
 
+        # Opt-in Observer checkpoints (zero collector/ADB/iOS calls when disabled).
+        if device_ids:
+            try:
+                from puma_canvas import observer_store as _obs_store
+                _obs_enabled = bool(_obs_store.is_checkpoint_collection_enabled())
+            except Exception:
+                _obs_enabled = False
+            if _obs_enabled:
+                try:
+                    from puma_canvas import observer_collector as _obs_collector
+                    try:
+                        _obs_defs = action_catalog.definitions(wb.RESEARCH)
+                    except Exception:
+                        _obs_defs = {}
+                    _obs_seen: dict[str, set[str]] = {did: set() for did in device_ids}
+                    for _node in (exec_scn.get("nodes") or []):
+                        if not isinstance(_node, dict) or _node.get("kind") != "action":
+                            continue
+                        _aid = str(_node.get("app_id") or "").strip()
+                        if not _aid or _aid == "synthetic":
+                            continue
+                        _ndid = str(_node.get("device_id") or "").strip()
+                        if not _ndid and len(device_ids) == 1:
+                            _ndid = device_ids[0]
+                        if _ndid not in _obs_seen:
+                            continue
+                        _adef = _obs_defs.get(_aid) if isinstance(_obs_defs, dict) else None
+                        _pkg = str((_adef or {}).get("package") or "").strip() if isinstance(_adef, dict) else ""
+                        _tkey = _pkg or _aid
+                        if _tkey in _obs_seen[_ndid]:
+                            continue
+                        _obs_seen[_ndid].add(_tkey)
+                        _obs_targets_by_device.setdefault(_ndid, []).append({
+                            "app_id": _aid,
+                            "package": _pkg,
+                        })
+                    for did in device_ids:
+                        _dev_obs = dict(devs.get(did) or {"id": did})
+                        _dev_obs.setdefault("id", did)
+                        _dev_obs["serial"] = str(_dev_obs.get("serial") or device_serials.get(did) or "").strip()
+                        if device_epochs.get(did):
+                            _dev_obs["active_epoch_id"] = device_epochs[did]
+                        _obs_collector.collect_checkpoint_safe(
+                            _dev_obs,
+                            _obs_targets_by_device.get(did, ()),
+                            checkpoint_kind="before_run",
+                            scenario_run_id=srun_id,
+                        )
+                except Exception:
+                    _LOG.exception("Observer before_run checkpoint failed for run %s", srun_id)
+
         _execute_scenario_worker(
             srun_id,
             exec_scn,
@@ -1857,6 +1911,23 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
                 clock_offset_ms=device_snapshots.get(str(did or ""), {}).get("clock_offset_ms"),
                 details={"final_state": final_state},
             )
+
+        if _obs_enabled and _obs_collector is not None and device_ids:
+            for did in device_ids:
+                try:
+                    _dev_obs = dict(devs.get(did) or {"id": did})
+                    _dev_obs.setdefault("id", did)
+                    _dev_obs["serial"] = str(_dev_obs.get("serial") or device_serials.get(did, "") or "").strip()
+                    if device_epochs.get(did):
+                        _dev_obs["active_epoch_id"] = device_epochs[did]
+                    _obs_collector.collect_checkpoint_safe(
+                        _dev_obs,
+                        _obs_targets_by_device.get(did, ()),
+                        checkpoint_kind="after_run",
+                        scenario_run_id=srun_id,
+                    )
+                except Exception:
+                    _LOG.exception("Observer after_run checkpoint failed for run %s", srun_id)
 
         if lease is not None:
             try:

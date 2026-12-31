@@ -113,6 +113,12 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         or raw_row.get("app_version")
         or ""
     ).strip()
+    observed_app_build = str(
+        raw_row.get("observed_app_build")
+        or meta.get("observed_app_build")
+        or raw_row.get("app_build")
+        or ""
+    ).strip()
     observed_app_version_source = str(
         raw_row.get("observed_app_version_source")
         or meta.get("observed_app_version_source")
@@ -194,6 +200,7 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         "device_os_version": device_os_version,
         "device_os_version_source": device_os_version_source,
         "observed_app_version": observed_app_version,
+        "observed_app_build": observed_app_build,
         "observed_app_version_source": observed_app_version_source,
         "observed_at_utc": observed_at_utc,
         "android_release": android_release,
@@ -490,6 +497,7 @@ def _persist_observed_version(node: dict, cfg: dict, dev: dict, serial: str, dia
                 app_name=str(cfg.get("name") or app_id).strip(),
                 package_name=pkg,
                 observed_version=obs_ver,
+                observed_build=str(diag.get("observed_app_build") or "").strip(),
                 observation_source=obs_src,
                 observation_label=str(diag.get("observation_label") or "").strip(),
                 is_os_derived=bool(diag.get("is_os_derived")),
@@ -599,6 +607,9 @@ def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, el
             if diag.get("observed_app_version") is not None:
                 nmeta["observed_app_version"] = diag["observed_app_version"]
                 norm["app_version"] = diag["observed_app_version"]
+            if diag.get("observed_app_build"):
+                nmeta["observed_app_build"] = diag["observed_app_build"]
+                norm["app_build"] = diag["observed_app_build"]
             if diag.get("observed_app_version_source"):
                 nmeta["observed_app_version_source"] = diag["observed_app_version_source"]
             if diag.get("observed_at_utc"):
