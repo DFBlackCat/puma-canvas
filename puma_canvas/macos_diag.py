@@ -24,14 +24,12 @@ import json
 import os
 from pathlib import Path
 import platform
-import plistlib
 import re
 import shutil
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import uuid
-import xml.parsers.expat
 
 SCHEMA_VERSION = "canvas.macos-diag/1"
 SYSTEM_VERSION_PLIST_PATH = "/System/Library/CoreServices/SystemVersion.plist"
@@ -400,6 +398,8 @@ def _invoke_runner(
 
 
 def _default_plist_reader(path: str) -> Mapping[str, Any]:
+    import plistlib
+
     with open(path, "rb") as fh:
         data = plistlib.load(fh)
     if not isinstance(data, Mapping):
@@ -540,6 +540,13 @@ def _deduplicate_interpreters(candidates: Sequence[str]) -> List[Tuple[str, List
     return [grouped[key] for key in order]
 
 
+def _is_plist_import_error(exc: BaseException) -> bool:
+    if isinstance(exc, ImportError):
+        return True
+    msg = str(exc or "").lower()
+    return any(tok in msg for tok in ("pyexpat", "plistlib", "libexpat", "xml_set", "expat"))
+
+
 def _read_system_version_plist(
     effective_system: str,
     plist_reader: Optional[PlistReaderFn],
@@ -553,6 +560,38 @@ def _read_system_version_plist(
             "error_type": None,
             "error": None,
         }
+
+    invalid_exc_types: List[type] = [ValueError, TypeError]
+    if plist_reader is None:
+        try:
+            import plistlib as _plistlib
+            import xml.parsers.expat as _expat
+        except (ImportError, OSError, AttributeError, Exception) as exc:
+            err_msg = str(exc)
+            return {
+                "status": "plistlib_import_error",
+                "path": SYSTEM_VERSION_PLIST_PATH,
+                "fields": {field: None for field in PLIST_ALLOWED_FIELDS},
+                "product_version_parsed": None,
+                "plistlib_import_error": True,
+                "error_type": type(exc).__name__,
+                "error": err_msg,
+                "error_message": err_msg,
+            }
+        invalid_exc_types.extend([_plistlib.InvalidFileException, _expat.ExpatError])
+    else:
+        try:
+            import plistlib as _plistlib
+
+            invalid_exc_types.append(_plistlib.InvalidFileException)
+        except Exception:
+            pass
+        try:
+            import xml.parsers.expat as _expat
+
+            invalid_exc_types.append(_expat.ExpatError)
+        except Exception:
+            pass
 
     reader = plist_reader if plist_reader is not None else _default_plist_reader
     try:
@@ -575,12 +614,7 @@ def _read_system_version_plist(
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
-    except (
-        plistlib.InvalidFileException,
-        xml.parsers.expat.ExpatError,
-        ValueError,
-        TypeError,
-    ) as exc:
+    except tuple(invalid_exc_types) as exc:
         return {
             "status": "invalid_plist",
             "path": SYSTEM_VERSION_PLIST_PATH,
@@ -589,23 +623,26 @@ def _read_system_version_plist(
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
-    except OSError as exc:
+    except (ImportError, OSError, AttributeError, Exception) as exc:
+        err_msg = str(exc)
+        if _is_plist_import_error(exc):
+            return {
+                "status": "plistlib_import_error",
+                "path": SYSTEM_VERSION_PLIST_PATH,
+                "fields": {field: None for field in PLIST_ALLOWED_FIELDS},
+                "product_version_parsed": None,
+                "plistlib_import_error": True,
+                "error_type": type(exc).__name__,
+                "error": err_msg,
+                "error_message": err_msg,
+            }
         return {
             "status": "error",
             "path": SYSTEM_VERSION_PLIST_PATH,
             "fields": {field: None for field in PLIST_ALLOWED_FIELDS},
             "product_version_parsed": None,
             "error_type": type(exc).__name__,
-            "error": str(exc),
-        }
-    except Exception as exc:
-        return {
-            "status": "error",
-            "path": SYSTEM_VERSION_PLIST_PATH,
-            "fields": {field: None for field in PLIST_ALLOWED_FIELDS},
-            "product_version_parsed": None,
-            "error_type": type(exc).__name__,
-            "error": str(exc),
+            "error": err_msg,
         }
 
     if not isinstance(raw_plist, Mapping):
@@ -1177,6 +1214,23 @@ def _classify_findings(
                 scope="host",
                 evidence={
                     "product_version": (plist_info.get("fields") or {}).get("ProductVersion"),
+                },
+                error_type=plist_info.get("error_type"),
+                error=plist_info.get("error"),
+            )
+        )
+    elif plist_status == "plistlib_import_error":
+        findings.append(
+            _make_finding(
+                "system_version_plist_import_error",
+                "unconfirmed_root_cause",
+                "error",
+                "Failed to import plistlib/pyexpat to read SystemVersion.plist; independent probes continued.",
+                scope="host",
+                evidence={
+                    "plist_status": plist_status,
+                    "plistlib_import_error": True,
+                    "error_message": plist_info.get("error_message") or plist_info.get("error"),
                 },
                 error_type=plist_info.get("error_type"),
                 error=plist_info.get("error"),

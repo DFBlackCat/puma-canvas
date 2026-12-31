@@ -2,8 +2,11 @@
 
 import copy
 import json
+import os
 import random
 from typing import Any
+
+IOS_WDA_COLD_START_TIMEOUT_S = 360.0
 
 import action_catalog
 import workbench as wb
@@ -54,7 +57,8 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
                         runtime_states: dict[str, str] | None = None,
                         produced_file_receipts: dict[str, list[dict[str, Any]]] | None = None,
                         strict_runtime: bool = False, planned_markers=None,
-                        marker_iteration: int = 1, marker_repetition: int = 1) -> dict:
+                        marker_iteration: int = 1, marker_repetition: int = 1,
+                        include_ios_signing_env: bool = True) -> dict:
     """Compile a single scenario node (applying 5-layer configuration inheritance & Magic Variables) into action_runner config."""
     from scenario_engine import (
         _build_intended_activity, _derive_device_origin, _peer_device_bindings,
@@ -369,7 +373,16 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     resolved_assert_expected = str(_resolve_seeded_value(
         node["assertions"]["expected"], rng, assert_bindings, seq, strict=False
     ))
-    policies = rconf["policies"]
+    policies = dict(rconf["policies"])
+    effective_platform = str(app_def.get("platform") or dev_obj.get("platform") or "").strip().lower()
+    if effective_platform == "ios":
+        raw_timeout = policies.get("timeout_s")
+        try:
+            eff_timeout = float(raw_timeout) if raw_timeout is not None else 0.0
+        except (TypeError, ValueError):
+            eff_timeout = 0.0
+        if eff_timeout < IOS_WDA_COLD_START_TIMEOUT_S:
+            policies["timeout_s"] = IOS_WDA_COLD_START_TIMEOUT_S
     allow_static_node_vars = uses_node_var and not strict_runtime
     steps = action_catalog.validate_steps(app_def, [{
         "action": node["action_id"],
@@ -382,7 +395,26 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     session_fields = action_catalog.session_fields_for_action(app_def, node["action_id"])
     sess = action_catalog.validate_session({**app_def, "session_fields": session_fields}, resolved_session,
                                            allow_vars=allow_static_node_vars)
-    runner_meta = {k: v for k, v in app_def.items() if k not in {"actions", "session_fields"}}
+    runner_meta = {k: copy.deepcopy(v) for k, v in app_def.items() if k not in {"actions", "session_fields"}}
+    if effective_platform:
+        runner_meta["platform"] = effective_platform
+    if effective_platform == "ios" and include_ios_signing_env:
+        ios_caps: dict[str, str] = {}
+        for env_key, cap_key in (
+            ("PUMA_IOS_XCODE_ORG_ID", "appium:xcodeOrgId"),
+            ("PUMA_IOS_XCODE_SIGNING_ID", "appium:xcodeSigningId"),
+            ("PUMA_IOS_UPDATED_WDA_BUNDLE_ID", "appium:updatedWDABundleId"),
+        ):
+            env_val = str(os.environ.get(env_key) or "").strip()
+            if env_val:
+                ios_caps[cap_key] = env_val
+        if ios_caps:
+            ns_defaults = dict(runner_meta.get("native_session_defaults") or {})
+            existing_caps = dict(ns_defaults.get("desired_capabilities") or {})
+            for cap_k, cap_v in ios_caps.items():
+                existing_caps.setdefault(cap_k, cap_v)
+            ns_defaults["desired_capabilities"] = existing_caps
+            runner_meta["native_session_defaults"] = ns_defaults
     sim_entry = sim_states.get(node["id"]) or {}
     prof = rconf.get("profile") or {}
     auth_ref = str((prof.get("session_defaults") or {}).get("authorisation_ref") or prof.get("authorisation_ref") or "")
@@ -441,7 +473,7 @@ def compile_scenario_to_python(scenario_id: str) -> str:
                 "device_id": node["device_id"],
                 "serial_hint": devs.get(node["device_id"], {}).get("serial", ""),
                 "repeat": dict(node.get("repeat") or {"count": 1, "delay_ms": 0}),
-                "config": compile_node_config(node, scn, devs, seq),
+                "config": compile_node_config(node, scn, devs, seq, include_ios_signing_env=False),
             }
     runner_src = (wb.PROJECT / "action_runner.py").read_text(encoding="utf-8")
     bundle = {

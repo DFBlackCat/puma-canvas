@@ -12,6 +12,7 @@ import tempfile
 import threading
 import zipfile
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -103,6 +104,7 @@ INTERNAL_HELPERS = {
 VERIFICATION_PREDICATES = {
     "is_message_marked_sent",
     "is_message_marked_delivered",
+    "is_message_marked_not_delivered",
     "is_message_marked_read",
     "in_connected_call",
     "group_exists",
@@ -248,6 +250,7 @@ def catalog_cache_key(research: Path) -> tuple:
         bundles,
         bundle_mtime,
         _repo_head(Path(research) / "puma"),
+        sys.platform,
     )
 
 
@@ -256,14 +259,21 @@ def _git(repo: Path, *args: str) -> str:
                                    stderr=subprocess.DEVNULL, timeout=15).strip()
 
 
+def _unwrapped_annotation(node: ast.arg) -> str:
+    annotation = ast.unparse(node.annotation) if node.annotation else ""
+    annotation = annotation.strip("'\"").replace("typing.", "").replace("None | ", "").replace(" | None", "").strip()
+    if annotation.startswith("Optional[") and annotation.endswith("]"):
+        annotation = annotation[9:-1].strip()
+    return annotation
+
+
 def _field_kind(node: ast.arg, default: ast.expr | None) -> str:
     name = node.arg
-    annotation = ast.unparse(node.annotation) if node.annotation else ""
-    annotation = annotation.strip("'\"").replace("typing.", "").replace("None | ", "").replace(" | None", "")
-    if annotation.startswith("Optional["):
-        annotation = annotation[9:-1]
+    annotation = _unwrapped_annotation(node)
     if name in {"url", "url_string"} or name.endswith("_url"):
         return "url"
+    if annotation in {"datetime", "datetime.datetime"}:
+        return "text"
     if annotation in {"bool", "int", "float"}:
         return {"bool": "boolean", "int": "integer", "float": "number"}[annotation]
     if annotation and annotation != "str":
@@ -285,7 +295,7 @@ def _session_fields(owner: ast.ClassDef) -> tuple[list[dict], bool]:
             any(field["name"] == "journal_dir" for field in fields))
 
 
-def _fields(method: ast.FunctionDef, action: str, *, class_name: str = "") -> list[dict] | None:
+def _fields(method: ast.FunctionDef, action: str, *, class_name: str = "", app_id: str = "") -> list[dict] | None:
     args = method.args
     if args.posonlyargs or args.vararg:
         return None
@@ -298,13 +308,23 @@ def _fields(method: ast.FunctionDef, action: str, *, class_name: str = "") -> li
             if default is None:
                 return None
             continue
+        optional_ios_conversation = (
+            app_id.startswith("ios_")
+            and name == "conversation"
+            and isinstance(default, ast.Constant)
+            and default.value is None
+        )
         # Snapchat.send_snap supports my_story / public_story with recipients=None.
+        # On iOS messaging apps, conversation=None defaults to the currently open chat.
         force_target = bool(REQUIRES_TARGET.match(action)) and name in TARGETS and not (
-            class_name == "Snapchat" and action == "send_snap" and name == "recipients"
+            (class_name == "Snapchat" and action == "send_snap" and name == "recipients")
+            or optional_ios_conversation
         )
         field = {"name": name, "label": LABELS.get(name, name.replace("_", " ").capitalize()),
                  "kind": _field_kind(node, default),
                  "required": default is None or force_target}
+        if _unwrapped_annotation(node) in {"datetime", "datetime.datetime"}:
+            field["format"] = "datetime"
         if default is not None:
             field["default"] = ast.unparse(default)
         fields.append(field)
@@ -318,6 +338,37 @@ APPLE_MAPS_TRANSPORT_CHOICES = [
     {"value": "BIKE", "label": "Cycling"},
 ]
 APPLE_MAPS_TRANSPORT_ACTIONS = {"get_directions", "start_navigation"}
+MESSAGES_REACTION_CHOICES = [
+    {"value": "HEART", "label": "Heart"},
+    {"value": "THUMBS_UP", "label": "Thumbs up"},
+    {"value": "THUMBS_DOWN", "label": "Thumbs down"},
+    {"value": "HAHA", "label": "Haha"},
+    {"value": "EMPHASIZE", "label": "Emphasize"},
+    {"value": "QUESTION", "label": "Question"},
+]
+WHATSAPP_ABOUT_DURATION_CHOICES = [
+    {"value": "1 hour", "label": "1 hour"},
+    {"value": "8 hours", "label": "8 hours"},
+    {"value": "1 day", "label": "1 day"},
+    {"value": "2 days", "label": "2 days"},
+    {"value": "1 week", "label": "1 week"},
+]
+
+
+def _parse_iso_datetime(raw: str) -> datetime:
+    text = str(raw).strip()
+    if not text:
+        raise ValueError("Enter an ISO-8601 date or date/time (e.g. 2026-12-31T10:00:00).")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        text = f"{text}T00:00:00"
+    elif text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            "Enter a valid ISO-8601 date or date/time (e.g. 2026-12-31T10:00:00, 2026-12-31T10:00:00Z, or 2026-12-31)."
+        ) from None
 
 
 def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> list[dict]:
@@ -364,6 +415,40 @@ def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> l
                 ],
                 default="ONE_HOUR",
             )
+    if app_id == "ios_messages" and action == "react_to_message" and "reaction" in by_name:
+        by_name["reaction"].update(
+            kind="choice",
+            enum_class="Reaction",
+            choices=[dict(choice) for choice in MESSAGES_REACTION_CHOICES],
+        )
+    if app_id == "ios_messages" and action == "send_media" and "index" in by_name:
+        by_name["index"]["minimum"] = 1
+    if app_id == "ios_messages" and action == "send_voice_message" and "duration" in by_name:
+        by_name["duration"]["minimum"] = 1
+    if app_id == "ios_messages" and action == "create_group" and "members" in by_name:
+        by_name["members"]["min_items"] = 2
+    if app_id == "ios_reminders" and "list_name" in by_name and by_name["list_name"].get("default") == "DEFAULT_LIST":
+        by_name["list_name"]["default"] = "'Reminders'"
+    if app_id == "ios_safari" and action in {"visit_url", "bookmark_page", "load_bookmark", "delete_bookmark"} and "tab_index" in by_name:
+        by_name["tab_index"]["minimum"] = 1
+    if app_id == "ios_telegram" and action == "send_media_from_gallery" and "media_index" in by_name:
+        by_name["media_index"].update(minimum=1, union_accepts="pos_int_or_pos_int_list")
+    if app_id == "ios_whatsapp" and action == "add_status" and "caption" in by_name:
+        by_name["caption"]["required"] = True
+        by_name["caption"].pop("default", None)
+    if app_id == "ios_whatsapp" and action == "set_about" and "duration" in by_name:
+        by_name["duration"].update(
+            kind="choice",
+            choices=[dict(choice) for choice in WHATSAPP_ABOUT_DURATION_CHOICES],
+        )
+    if app_id == "ios_whatsapp" and action in {"send_media", "change_profile_picture"} and "index" in by_name:
+        by_name["index"]["minimum"] = 1
+    if app_id == "ios_whatsapp" and action == "send_voice_message" and "duration" in by_name:
+        by_name["duration"]["minimum"] = 1
+    if app_id == "ios_whatsapp" and action == "send_broadcast" and "receivers" in by_name:
+        by_name["receivers"]["min_items"] = 2
+    if app_id == "ios_whatsapp" and action == "create_group" and "members" in by_name:
+        by_name["members"]["union_accepts"] = "str_or_str_list"
     # NFI PUMA 7.1.0 puma/apps/android/settings/settings.py:set_brightness
     # rejects percentage outside this closed interval before doing any work.
     if app_id == "settings" and action == "set_brightness" and "percentage" in by_name:
@@ -424,7 +509,7 @@ def _extract_class_actions(repo: Path, commit: str, path: str, class_name: str,
             module = item_path[:-3].replace("/", ".")
             session_fields, needs_journal = _session_fields(owner)
         function = find_method(owner, name)
-        fields = _fields(function, name, class_name=class_name) if function else None
+        fields = _fields(function, name, class_name=class_name, app_id=app_id) if function else None
         if fields is not None:
             if native_chrome:
                 for field in fields:
@@ -582,16 +667,21 @@ def _disabled_apps() -> set[str]:
         return set()
 
 
-IOS_HOST_MESSAGE = (
-    "iOS actions can be planned here, but live iOS runs require a macOS host "
-    "with Xcode and Appium XCUITest (WebDriverAgent)."
-)
+from puma_canvas.ios_readiness import IOS_HOST_MESSAGE, IOS_MACOS_NOTE
 
 _IOS_TITLES = {"AppleMaps": "Apple Maps", "AppStore": "App Store"}
+_IOS_REQUIRES_ACCOUNT = {"app_store", "messages", "telegram", "whatsapp"}
 _IOS_DEVICE_NOTES = {
-    "app_store": "Simulators have no App Store.",
-    "whatsapp": "WhatsApp cannot be installed on a simulator.",
-    "telegram": "Telegram cannot be installed on a simulator.",
+    "app_store": "Simulators have no App Store. Requires an Apple Account (passwordless free downloads configured), a 2-letter storefront country code, and internet access to itunes.apple.com/lookup.",
+    "apple_maps": "Turn-by-turn navigation (start_navigation) is only available on real devices, not the iOS simulator. Requires English device language.",
+    "calendar": "Requires English device language.",
+    "contacts": "Requires English device language.",
+    "messages": "On a simulator, start_conversation works for pre-existing threads only; reply_to_message, edit_message, delete_message_for_everyone, send_voice_message, send_live_location, search_conversations, and group_exists require a real device. Real-device iMessage features require an iMessage account. Assumes English tapback verbs.",
+    "reminders": "Requires English device language. Default list is 'Reminders'.",
+    "safari": "On real devices, visit_url_private raises PrivateBrowsingLockedError when private browsing is locked with Face ID. Requires English device language.",
+    "settings": "Simulators have no Display & Brightness or Auto-Lock; get_auto_lock and set_auto_lock only work on real devices.",
+    "telegram": "Telegram cannot be installed on a simulator; requires a physical iPhone with a signed-in Telegram account. Assumes English month names for message timestamps.",
+    "whatsapp": "WhatsApp cannot be installed on a simulator; requires a physical iPhone with a signed-in WhatsApp account. Requires English device language.",
 }
 
 
@@ -680,6 +770,7 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
         if not module or not version or not actions:
             gaps.append(f"{app_id}: no @action methods with a resolvable contract")
             continue
+        is_macos = sys.platform == "darwin"
         apps[app_id] = {
             "id": app_id,
             "name": _class_title(owner.name),
@@ -693,9 +784,9 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
             "actions": actions,
             "session_fields": session_fields,
             "needs_journal": needs_journal,
-            "requires_account": False,
-            "executable_on_host": False,
-            "execution_note": IOS_HOST_MESSAGE,
+            "requires_account": stem in _IOS_REQUIRES_ACCOUNT,
+            "executable_on_host": is_macos,
+            "execution_note": IOS_MACOS_NOTE if is_macos else IOS_HOST_MESSAGE,
             "device_note": _IOS_DEVICE_NOTES.get(stem, ""),
             "unresolved_actions": missing,
         }
@@ -704,9 +795,15 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
 
 def _ios_registry_rows(ios_defs) -> list[dict]:
     """Registry rows for local iOS apps, using the same action contracts as definitions()."""
+    is_macos = sys.platform == "darwin"
     rows = []
     for d in ios_defs:
-        limits = [IOS_HOST_MESSAGE, "Not physically verified in this local Windows workspace."]
+        exec_here = bool(d.get("executable_on_host", is_macos))
+        limits = (
+            [IOS_MACOS_NOTE, "Target app version is verified when the iOS session opens."]
+            if is_macos
+            else [IOS_HOST_MESSAGE, "Not physically verified in this local Windows workspace."]
+        )
         if d.get("device_note"):
             limits.append(d["device_note"])
         if d.get("unresolved_actions"):
@@ -718,9 +815,9 @@ def _ios_registry_rows(ios_defs) -> list[dict]:
             "package": d.get("package") or "",
             "branch": "HEAD",
             "source_kind": "local",
-            "availability": "upstream_ios_requires_macos",
-            "executable_on_host": False,
-            "status": ["UPSTREAM_SUPPORTED", "IOS_REQUIRES_MACOS"],
+            "availability": "implemented" if is_macos else "upstream_ios_requires_macos",
+            "executable_on_host": exec_here,
+            "status": ["UPSTREAM_SUPPORTED", "IOS_LOCAL_MACOS"] if is_macos else ["UPSTREAM_SUPPORTED", "IOS_REQUIRES_MACOS"],
             "pins": [d["version"]] if d.get("version") else [],
             "builder_version": d.get("version") or "",
             "upstream_version": d.get("version") or "",
@@ -736,7 +833,7 @@ def _ios_registry_rows(ios_defs) -> list[dict]:
             "actions": d.get("actions") or [],
             "action_count": len(d.get("actions") or []),
             "session_fields": d.get("session_fields") or [],
-            "requires_account": False,
+            "requires_account": bool(d.get("requires_account", False)),
             "verification_category": "upstream_only",
         })
     return rows
@@ -925,8 +1022,15 @@ def action_output_spec(act_def: dict) -> dict:
     """Describe the honest runtime output contract of an action from its real Python return annotation."""
     ret = str(act_def.get("return_type") or "unknown").strip()
     aid = str(act_def.get("id") or "")
-    norm_ret = ret.replace(" | None", "").strip()
-    if not ret or ret in {"None", "unknown"}:
+    norm_ret = ret.replace("typing.", "").strip()
+    nullable = False
+    if norm_ret.startswith("Optional[") and norm_ret.endswith("]"):
+        nullable = True
+        norm_ret = norm_ret[9:-1].strip()
+    if " | None" in norm_ret or "None | " in norm_ret:
+        nullable = True
+        norm_ret = norm_ret.replace(" | None", "").replace("None | ", "").strip()
+    if not ret or ret in {"None", "unknown"} or norm_ret == "None":
         return {
             "has_output": False,
             "type": "none",
@@ -936,7 +1040,6 @@ def action_output_spec(act_def: dict) -> dict:
             "device_local_file": False,
             "reason": "This action does not return a typed programmatic output.",
         }
-    nullable = "| None" in ret
     if norm_ret == "str":
         out_type = "url" if aid in URL_OUTPUT_ACTIONS else "string"
     elif norm_ret == "bool":
@@ -964,6 +1067,8 @@ def action_output_spec(act_def: dict) -> dict:
 
 def is_file_like_field(field_name: str, app_id: str = "") -> bool:
     if field_name == "destination" and app_id == "google_maps":
+        return False
+    if field_name == "directory_name" and app_id == "ios_whatsapp":
         return False
     return field_name in DEVICE_LOCAL_FILE_FIELDS
 
@@ -1193,6 +1298,10 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
     if allow_vars and contains_template_var(raw):
         return raw
     kind = field["kind"]
+    if field.get("format") == "datetime":
+        text = raw.strip()
+        _parse_iso_datetime(text)
+        return text
     choices = field.get("choices") or []
     if kind == "choice" or choices:
         allowed = [
@@ -1234,6 +1343,27 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
                 value = int(numeric)
         elif kind == "integer" and re.fullmatch(r"-?[0-9]+", numeric):
             value = int(numeric)
+        elif kind == "json" and field.get("union_accepts") == "str_or_str_list":
+            if not numeric:
+                raise ValueError("Enter a contact name or a JSON list of contact names.")
+            if numeric.startswith("["):
+                try:
+                    value = json.loads(raw, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
+                except json.JSONDecodeError as exc:
+                    raise ValueError('Enter a contact name or a JSON list of contact names (e.g. ["Alice", "Bob"]).') from exc
+                if type(value) is not list or not value or any(not isinstance(item, str) or not item.strip() for item in value):
+                    raise ValueError('Enter a contact name or a non-empty JSON list of non-empty contact names (e.g. ["Alice", "Bob"]).')
+            else:
+                try:
+                    parsed = json.loads(numeric, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
+                except json.JSONDecodeError:
+                    if numeric.startswith("{"):
+                        raise ValueError('Enter a contact name or a JSON list of contact names (e.g. ["Alice", "Bob"]).') from None
+                    value = numeric
+                else:
+                    if not isinstance(parsed, str) or not parsed.strip():
+                        raise ValueError('Enter a contact name or a JSON list of contact names (e.g. ["Alice", "Bob"]).')
+                    value = parsed
         else:
             try:
                 value = json.loads(raw, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
@@ -1243,6 +1373,20 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
                  "number": type(value) in {int, float}, "json": True}
         if not valid[kind]:
             raise ValueError(f"Enter a valid {kind}.")
+        if kind == "json" and field.get("union_accepts") == "pos_int_or_pos_int_list":
+            min_idx = int(field.get("minimum") or 1)
+            if type(value) is int:
+                if value < min_idx:
+                    raise ValueError(f"Enter a whole number of at least {min_idx} or a JSON list of indices (e.g. [1, 2]).")
+            elif type(value) is list:
+                if not value or any(type(item) is not int or item < min_idx for item in value):
+                    raise ValueError(f"Enter a non-empty JSON list of whole numbers of at least {min_idx} (e.g. [1, 2]).")
+            else:
+                raise ValueError(f"Enter a whole number of at least {min_idx} or a JSON list of indices (e.g. [1, 2]).")
+        if kind == "json" and field.get("min_items") is not None:
+            min_items = int(field["min_items"])
+            if type(value) is not list or len(value) < min_items or any(not isinstance(item, str) or not item.strip() for item in value):
+                raise ValueError(f"Enter a JSON list of at least {min_items} non-empty items.")
         if kind in {"integer", "number"}:
             wording = "whole number" if kind == "integer" else "number"
             minimum = field.get("minimum")
@@ -1291,7 +1435,12 @@ def validate_session(definition: dict, raw: object, *, allow_vars: bool = True) 
         if not isinstance(value, str) or len(value) > 120:
             raise ValueError(f"{field['label']} must be at most 120 characters.")
         if value.strip():
-            values[name] = _value(field, value.strip(), allow_vars=allow_vars)
+            parsed = _value(field, value.strip(), allow_vars=allow_vars)
+            if (definition.get("id") == "ios_app_store" and name == "country"
+                    and not (allow_vars and isinstance(parsed, str) and contains_template_var(parsed))):
+                if not isinstance(parsed, str) or not re.fullmatch(r"[A-Za-z]{2}", parsed.strip()):
+                    raise ValueError("Country must be a two-letter ISO storefront code (e.g. 'nl' or 'us').")
+            values[name] = parsed
         elif field["required"]:
             raise ValueError(f"Enter {field['label']}.")
     return {"session_inputs": raw, "session": values}

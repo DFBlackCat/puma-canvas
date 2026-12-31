@@ -54,27 +54,50 @@ _HOST_PATH_RE = re.compile(
 )
 _BEARER_HEADER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}")
 _KV_SECRET_RE = re.compile(
-    r"(?i)(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|access_?token|refresh_?token)\s*[:=]"
+    r"(?i)(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|access_?token|refresh_?token|xcode_?org_?id|development_?team|team_?id|appium:xcodeOrgId)\s*[:=]"
 )
+_IOS_MODERN_UDID_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}(?![0-9A-Fa-f])")
+_IOS_LEGACY_UDID_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])")
+_TEAM_ID_KV_RE = re.compile(
+    r"""(?i)\b(DEVELOPMENT_TEAM|team[_ -]?id|team|xcode[_ -]?org[_ -]?id|appium:xcodeOrgId)\s*([:=]\s*|\s+)["']?(?=[A-Z0-9]{6,}\b)[A-Z0-9]{6,16}["']?"""
+)
+_SIGNING_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:Apple\s+(?:Development|Distribution)|iPhone\s+(?:Developer|Distribution))\s*:[^\r\n\"';]*(?:\([A-Z0-9]{10}\))?"
+)
+_HASH_LIKE_KEY_RE = re.compile(r"(?:sha256|digest|hash|commit|revision|fingerprint|ledger)", re.I)
 
 
-def _scrub_text(value: object) -> str:
+def _scrub_text(value: object, *, _skip_legacy_udid: bool = False) -> str:
     if value is None or value == "":
         return ""
     text = value if isinstance(value, str) else str(value)
     if not text:
         return ""
+    env_team = str(os.environ.get("PUMA_IOS_XCODE_ORG_ID") or "").strip()
+    has_env_team = bool(len(env_team) >= 6 and env_team.lower() in text.lower())
     has_sep = (":" in text) or ("=" in text)
     has_slash = ("\\" in text) or ("/" in text)
-    if not has_sep and not has_slash:
+    has_udid_hint = ("-" in text and len(text) >= 25) or (not _skip_legacy_udid and len(text) >= 40)
+    if not has_sep and not has_slash and not has_env_team and not has_udid_hint:
         if " " not in text:
             return text
-        if "bearer" not in text.lower() and "PRIVATE KEY" not in text:
+        low = text.lower()
+        if "bearer" not in low and "PRIVATE KEY" not in text and "apple " not in low and "iphone " not in low and "team" not in low:
             return text
     if (has_sep and _KV_SECRET_RE.search(text)) or ("PRIVATE KEY" in text and ("BEGIN PRIVATE KEY" in text or "BEGIN RSA PRIVATE KEY" in text)):
         return "[REDACTED]"
+    if has_env_team:
+        text = re.sub(re.escape(env_team), "<TEAM_ID>", text, flags=re.I)
     if "bearer" in text.lower():
         text = _BEARER_HEADER_RE.sub("Bearer [REDACTED]", text)
+    if "apple " in text.lower() or "iphone " in text.lower():
+        text = _SIGNING_IDENTITY_RE.sub("<SIGNING_IDENTITY>", text)
+    if "team" in text.lower() or "xcode" in text.lower():
+        text = _TEAM_ID_KV_RE.sub(r"\1\2<TEAM_ID>", text)
+    if "-" in text:
+        text = _IOS_MODERN_UDID_RE.sub("<DEVICE_ID>", text)
+    if not _skip_legacy_udid and len(text) >= 40:
+        text = _IOS_LEGACY_UDID_RE.sub("<DEVICE_ID>", text)
     if has_slash:
         text = _HOST_PATH_RE.sub("[PATH_REDACTED]", text)
     return text
@@ -226,7 +249,13 @@ def sheets_for(runs: list[dict], tz_name: str = "UTC") -> list[dict]:
             or meta_obj.get("device_platform")
             or ("android" if _version(run.get("android")) else "")
         ).strip().lower()
-        os_ver = _version(run.get("android") or run.get("os_version") or meta_obj.get("os_version") or "")
+        os_ver = _version(
+            run.get("device_os_version")
+            or meta_obj.get("device_os_version")
+            or run.get("os_version")
+            or meta_obj.get("os_version")
+            or ("" if raw_plat == "ios" else run.get("android") or "")
+        )
         plat_names = {
             "android": "Android",
             "ios": "iOS",
@@ -892,7 +921,7 @@ def _safe_export_stem(scenario_name: str, started_at: str, srun_id: str, *, is_s
 
 
 _SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|[_-])(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|pin)(?:$|[_-])|accessToken|refreshToken|apiKey|privateKey",
+    r"(?:^|[_-])(password|passcode|passwd|otp|secret|bearer|token|api_?key|authorization|cookie|credential|private_?key|pin|xcode_?org_?id|xcode_?signing_?id|updated_?wda_?bundle_?id|development_?team|team_?id|signing_?identity)(?:$|[_-])|accessToken|refreshToken|apiKey|privateKey|xcodeOrgId|xcodeSigningId|updatedWDABundleId",
     re.I,
 )
 
@@ -902,12 +931,14 @@ def _is_sensitive_field_name(name: object) -> bool:
     return bool(norm and _SENSITIVE_KEY_RE.search(norm))
 
 
-def _scrub_json_value(value: object, *, _redact_scalars: bool = False) -> object:
+def _scrub_json_value(value: object, *, _redact_scalars: bool = False, _key_name: str = "") -> object:
     """Recursively scrub host paths and secrets out of arbitrary JSON-serializable payloads."""
     if isinstance(value, str):
-        return "[REDACTED]" if (_redact_scalars and value) else _scrub_text(value)
+        return "[REDACTED]" if (_redact_scalars and value) else _scrub_text(
+            value, _skip_legacy_udid=bool(_HASH_LIKE_KEY_RE.search(_key_name))
+        )
     if isinstance(value, list):
-        return [_scrub_json_value(item, _redact_scalars=_redact_scalars) for item in value]
+        return [_scrub_json_value(item, _redact_scalars=_redact_scalars, _key_name=_key_name) for item in value]
     if isinstance(value, dict):
         diff_label = value.get("field") or value.get("label")
         redact_diff_vals = False
@@ -926,13 +957,13 @@ def _scrub_json_value(value: object, *, _redact_scalars: bool = False) -> object
             redact_child = _redact_scalars or (redact_diff_vals and kl in _diff_val_keys) or _is_sensitive_field_name(kl)
             if redact_child:
                 if isinstance(v, (dict, list)):
-                    scrubbed[str(k)] = _scrub_json_value(v, _redact_scalars=True)
+                    scrubbed[str(k)] = _scrub_json_value(v, _redact_scalars=True, _key_name=str(k))
                 elif v not in (None, ""):
                     scrubbed[str(k)] = "[REDACTED]"
                 else:
                     scrubbed[str(k)] = v
                 continue
-            scrubbed[str(k)] = _scrub_json_value(v)
+            scrubbed[str(k)] = _scrub_json_value(v, _key_name=str(k))
         return scrubbed
     return "[REDACTED]" if (_redact_scalars and value is not None) else value
 
@@ -2806,9 +2837,9 @@ def _scrub_journal_entry(entry: dict) -> dict:
         elif k in {"source_key"}:
             continue
         elif isinstance(v, str):
-            clean[k] = _scrub_text(v)
+            clean[k] = _scrub_text(v, _skip_legacy_udid=bool(_HASH_LIKE_KEY_RE.search(str(k))))
         else:
-            clean[k] = _scrub_json_value(v)
+            clean[k] = _scrub_json_value(v, _key_name=str(k))
     if "provenance_dimensions" not in clean:
         clean["provenance_dimensions"] = _scrub_json_value(_resolve_entry_provenance_dimensions(entry))
     clean["epistemic_stages"] = _scrub_json_value(_entry_epistemic_stages(entry))
@@ -3964,7 +3995,11 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Note", "Scenario", "Run ID", "Session", "Parameters",
         "Evidence Refs", "Amendments", "Ledger Hash",
         "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
-        "Execution Host", "Platform", "Correlation ID",
+        "Execution Host", "Platform",
+        "Device OS Version", "Device OS Version Source",
+        "Observed App Version", "Observed App Version Source",
+        "Observed At (UTC)", "Android Release",
+        "Correlation ID",
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
         "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
@@ -4009,6 +4044,12 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(_format_synthetic_provenance_cell(entry.get("synthetic_provenance"))),
             _clean_csv_text(entry.get("execution_host_id") or ""),
             _clean_csv_text(entry.get("device_platform") or ""),
+            _clean_csv_text(entry.get("device_os_version") or ""),
+            _clean_csv_text(entry.get("device_os_version_source") or ""),
+            _clean_csv_text(entry.get("observed_app_version") or entry.get("app_version") or ""),
+            _clean_csv_text(entry.get("observed_app_version_source") or ""),
+            _clean_csv_text(entry.get("observed_at_utc") or ""),
+            _clean_csv_text("" if str(entry.get("device_platform") or "").strip().lower() == "ios" else (entry.get("android_release") or "")),
             _clean_csv_text(entry.get("correlation_id") or ""),
             _clean_csv_text(entry.get("source_occurred_at") or ""),
             _clean_csv_text(entry.get("controller_received_at") or ""),
@@ -4179,6 +4220,12 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             _format_synthetic_provenance_cell(entry.get("synthetic_provenance")),
             str(entry.get("execution_host_id") or ""),
             str(entry.get("device_platform") or ""),
+            str(entry.get("device_os_version") or ""),
+            str(entry.get("device_os_version_source") or ""),
+            str(entry.get("observed_app_version") or entry.get("app_version") or ""),
+            str(entry.get("observed_app_version_source") or ""),
+            str(entry.get("observed_at_utc") or ""),
+            "" if str(entry.get("device_platform") or "").strip().lower() == "ios" else str(entry.get("android_release") or ""),
             str(entry.get("correlation_id") or ""),
             str(entry.get("source_occurred_at") or ""),
             str(entry.get("controller_received_at") or ""),
@@ -4206,7 +4253,11 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Practitioner Outcome", "Note", "Scenario", "Run ID", "Session",
         "Parameters", "Evidence Refs", "Amendments", "Ledger Hash",
         "Device Epoch ID", "Device Snapshot", "Synthetic Provenance",
-        "Execution Host", "Platform", "Correlation ID",
+        "Execution Host", "Platform",
+        "Device OS Version", "Device OS Version Source",
+        "Observed App Version", "Observed App Version Source",
+        "Observed At (UTC)", "Android Release",
+        "Correlation ID",
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
         "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
@@ -4231,7 +4282,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         elif c_idx == 4:
             ja_widths.append(26.0)
         else:
-            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 27, 28, 33, 34, 35} else 44
+            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 33, 34, 39, 40, 41} else 44
             ja_widths.append(float(min(max(ja_max_lens[c_idx] + 4, 12), cap)))
 
     # Pre-count cells exceeding Excel's 32,767-char limit across long text columns so Overview can disclose accurately.
@@ -6314,6 +6365,20 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
         dev_os_ver = _scrub_text(str(e.get("device_os_version") or ""))
         if dev_os_ver:
             node["puma:deviceOsVersion"] = dev_os_ver
+        dev_os_src = _scrub_text(str(e.get("device_os_version_source") or ""))
+        if dev_os_src:
+            node["puma:deviceOsVersionSource"] = dev_os_src
+        obs_app_ver = _scrub_text(str(e.get("observed_app_version") or e.get("app_version") or ""))
+        if obs_app_ver:
+            node["puma:observedAppVersion"] = obs_app_ver
+        obs_app_src = _scrub_text(str(e.get("observed_app_version_source") or ""))
+        if obs_app_src:
+            node["puma:observedAppVersionSource"] = obs_app_src
+        obs_at = _scrub_text(str(e.get("observed_at_utc") or ""))
+        if obs_at:
+            node["puma:observedAtUtc"] = obs_at
+        if str(e.get("device_platform") or "").strip().lower() == "ios":
+            node["puma:androidRelease"] = ""
         pl_sha = _scrub_text(str(e.get("payload_sha256") or ""))
         if pl_sha:
             node["puma:payloadSha256"] = pl_sha

@@ -230,6 +230,8 @@ CURATED_PARAM_PLACEHOLDERS: dict[tuple[str, str, str], str] = {
     ("google_maps", "start_route", "speed"): "Enter speed in km/h",
     ("open_camera", "take_picture", "zoom_amount"): "0.0 to 1.0",
     ("open_camera", "take_video", "zoom_amount"): "0.0 to 1.0",
+    ("ios_telegram", "send_media_from_gallery", "media_index"): "Enter 1 or a list like [1, 2]",
+    ("ios_whatsapp", "create_group", "members"): 'Enter contact name or ["Alice", "Bob"]',
 }
 
 CURATED_PARAM_UNITS = {
@@ -346,8 +348,39 @@ TRANSPORT_TYPE_CHOICES = (
 )
 
 CURATED_PARAM_CHOICES: dict[tuple[str, str, str], list[dict[str, str]]] = {
-    ("google_maps", action_id, "transport_type"): [dict(choice) for choice in TRANSPORT_TYPE_CHOICES]
-    for action_id in ("get_directions", "start_navigation", "start_route")
+    **{
+        ("google_maps", action_id, "transport_type"): [dict(choice) for choice in TRANSPORT_TYPE_CHOICES]
+        for action_id in ("get_directions", "start_navigation", "start_route")
+    },
+    **{
+        ("ios_apple_maps", action_id, "transport_type"): [
+            {"value": "CAR", "label": "Driving"},
+            {"value": "WALK", "label": "Walking"},
+            {"value": "TRANSIT", "label": "Transit"},
+            {"value": "BIKE", "label": "Cycling"},
+        ]
+        for action_id in ("get_directions", "start_navigation")
+    },
+    ("ios_messages", "send_live_location", "duration"): [
+        {"value": "ONE_HOUR", "label": "1 hour"},
+        {"value": "END_OF_DAY", "label": "Until end of day"},
+        {"value": "INDEFINITELY", "label": "Indefinitely"},
+    ],
+    ("ios_messages", "react_to_message", "reaction"): [
+        {"value": "HEART", "label": "Heart"},
+        {"value": "THUMBS_UP", "label": "Thumbs up"},
+        {"value": "THUMBS_DOWN", "label": "Thumbs down"},
+        {"value": "HAHA", "label": "Haha"},
+        {"value": "EMPHASIZE", "label": "Emphasize"},
+        {"value": "QUESTION", "label": "Question"},
+    ],
+    ("ios_whatsapp", "set_about", "duration"): [
+        {"value": "1 hour", "label": "1 hour"},
+        {"value": "8 hours", "label": "8 hours"},
+        {"value": "1 day", "label": "1 day"},
+        {"value": "2 days", "label": "2 days"},
+        {"value": "1 week", "label": "1 week"},
+    ],
 }
 
 # How a source default is worded when the raw default is not the user-facing text.
@@ -355,6 +388,9 @@ CURATED_PARAM_DEFAULT_DISPLAY: dict[tuple[str, str, str], str] = {
     ("google_maps", "get_directions", "transport_type"): "Driving",
     ("google_maps", "start_navigation", "transport_type"): "Driving",
     ("google_maps", "start_route", "transport_type"): "Driving",
+    ("ios_apple_maps", "get_directions", "transport_type"): "Driving",
+    ("ios_apple_maps", "start_navigation", "transport_type"): "Driving",
+    ("ios_messages", "send_live_location", "duration"): "1 hour",
 }
 
 # Display names that the generic field label gets wrong for a specific contract.
@@ -529,6 +565,15 @@ CURATED_OUTPUT_LABELS = {
     ("google_maps", "search"): "Resolved map result",
     ("google_maps", "calculate_route"): "Calculated route details",
     ("gmail", "compose_draft"): "Draft metadata",
+    ("ios_calendar", "get_event_details"): "Event details",
+    ("ios_contacts", "get_contact_details"): "Contact details",
+    ("ios_reminders", "get_reminder_details"): "Reminder details",
+    ("ios_messages", "get_messages"): "Visible message history",
+    ("ios_messages", "is_message_marked_delivered"): "Message delivery status",
+    ("ios_messages", "is_message_marked_not_delivered"): "Message delivery failure status",
+    ("ios_messages", "is_message_marked_read"): "Message read status",
+    ("ios_messages", "stop_live_location"): "Live location stopped",
+    ("ios_safari", "delete_bookmark"): "Bookmark deleted",
 }
 
 KNOWN_DICT_KEYS = {
@@ -644,6 +689,8 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
         placeholder = str(ov["placeholder"])
     elif (app_id, action_id, fname) in CURATED_PARAM_PLACEHOLDERS:
         placeholder = CURATED_PARAM_PLACEHOLDERS[(app_id, action_id, fname)]
+    elif field.get("format") == "datetime":
+        placeholder = "Enter ISO-8601 date/time (e.g. 2026-12-31T10:00:00)"
     elif fname == "name" and action_id in {"create_folder", "rename_folder"}:
         placeholder = "Enter folder name"
     elif fname == "destination" and app_id == "files_by_google":
@@ -672,6 +719,8 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
         missing_placeholder = str(ov["missing_placeholder"])
     elif (app_id, action_id, fname) in CURATED_MISSING_PLACEHOLDERS:
         missing_placeholder = CURATED_MISSING_PLACEHOLDERS[(app_id, action_id, fname)]
+    elif field.get("format") == "datetime":
+        missing_placeholder = "Enter date/time"
     elif fname in MISSING_PARAM_PLACEHOLDERS:
         missing_placeholder = MISSING_PARAM_PLACEHOLDERS[fname]
     else:
@@ -732,7 +781,14 @@ def output_presentation(app_id: str, action_id: str, out_spec: dict, return_doc:
         }
     curated = CURATED_OUTPUT_LABELS.get((app_id, action_id), "")
     desc = str(ov.get("description") or return_doc or "").strip()
-    first_clause = desc.split(".")[0].strip()[:64] if desc else ""
+    first_clause = ""
+    if desc:
+        first_clause = re.split(r"(?<!\be\.g)(?<!\bi\.e)\.(?:\s|$)", desc, maxsplit=1)[0].strip()
+        if len(first_clause) > 64:
+            cut = first_clause[:63]
+            if " " in cut:
+                cut = cut.rsplit(" ", 1)[0]
+            first_clause = cut.rstrip(" ,;:-") + "…"
     fallback_by_type = {
         "url": "Observed URL",
         "boolean": "Verification result",

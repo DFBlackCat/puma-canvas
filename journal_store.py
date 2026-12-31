@@ -701,7 +701,7 @@ def infer_device_environment(
     if (
         tr_low in _PHYSICAL_TRANSPORT_TOKENS
         or eff_origin == "physical"
-        or eff_prov == "adb_discovery"
+        or eff_prov in {"adb_discovery", "ios_discovery"}
     ):
         classified = _classify_origin_safe(
             eff_serial,
@@ -774,6 +774,26 @@ def _validate_retry_count(value: Any) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("retry_count must be an integer >= 0.")
+    return value
+
+
+_IOS_SIGNING_KEY_RE = re.compile(
+    r"(?i)(xcode_?org_?id|xcode_?signing_?id|updated_?wda_?bundle_?id|development_?team|team_?id|signing_?identity)"
+)
+
+
+def _scrub_ios_signing_params(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if _IOS_SIGNING_KEY_RE.search(str(k)) else _scrub_ios_signing_params(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_ios_signing_params(item) for item in value]
+    if isinstance(value, str):
+        env_team = str(os.environ.get("PUMA_IOS_XCODE_ORG_ID") or "").strip()
+        if len(env_team) >= 6 and env_team.lower() in value.lower():
+            return re.sub(re.escape(env_team), "<TEAM_ID>", value, flags=re.I)
     return value
 
 
@@ -1694,6 +1714,11 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["mission_sha256"] = ""
         d["runtime_identity"] = None
         d["device_os_version"] = ""
+        d["device_os_version_source"] = ""
+        d["observed_app_version"] = str(d.get("app_version") or "").strip()
+        d["observed_app_version_source"] = ""
+        d["observed_at_utc"] = ""
+        d["android_release"] = ""
         d["retry_count"] = 0
         d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
         d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
@@ -1724,6 +1749,14 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
                 else None
             )
             d["device_os_version"] = str(raw_params.get("device_os_version") or "").strip()
+            d["device_os_version_source"] = str(raw_params.get("device_os_version_source") or "").strip()
+            d["observed_app_version"] = str(raw_params.get("observed_app_version") or d.get("app_version") or "").strip()
+            d["observed_app_version_source"] = str(raw_params.get("observed_app_version_source") or "").strip()
+            d["observed_at_utc"] = str(raw_params.get("observed_at_utc") or "").strip()
+            d["android_release"] = (
+                "" if str(d.get("device_platform") or "").strip().lower() == "ios"
+                else str(raw_params.get("android_release") or "").strip()
+            )
             d["retry_count"] = _safe_nonneg_int(raw_params.get("retry_count"), default=0)
             if "cancelled" in raw_params and raw_params["cancelled"] is not None:
                 d["cancelled"] = bool(raw_params["cancelled"])
@@ -1741,6 +1774,11 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["mission_sha256"] = ""
             d["runtime_identity"] = None
             d["device_os_version"] = ""
+            d["device_os_version_source"] = ""
+            d["observed_app_version"] = str(d.get("app_version") or "").strip()
+            d["observed_app_version_source"] = ""
+            d["observed_at_utc"] = ""
+            d["android_release"] = ""
             d["retry_count"] = 0
             d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
             d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
@@ -2812,12 +2850,17 @@ def record_automated_action(
     mission_sha256: str = "",
     runtime_identity: dict[str, Any] | None = None,
     device_os_version: str = "",
+    device_os_version_source: str = "",
+    observed_app_version: str = "",
+    observed_app_version_source: str = "",
+    observed_at_utc: str = "",
+    android_release: str = "",
     retry_count: int | None = None,
     cancelled: bool | None = None,
     partial_completion: bool | None = None,
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
-    params = dict(parameters) if isinstance(parameters, dict) else {}
+    params = _scrub_ios_signing_params(dict(parameters) if isinstance(parameters, dict) else {})
     param_mission_sha = params.pop("mission_sha256", "") if "mission_sha256" in params else ""
     valid_mission_sha = _validate_sha256_hex(mission_sha256, "mission_sha256")
     valid_param_mission_sha = _validate_sha256_hex(param_mission_sha, "mission_sha256")
@@ -2829,9 +2872,30 @@ def record_automated_action(
     )
     if valid_retry is not None:
         params["retry_count"] = valid_retry
+    clean_plat = str(device_platform or "").strip().lower()
     clean_os_ver = str(device_os_version or "").strip()[:120]
     if clean_os_ver:
         params["device_os_version"] = clean_os_ver
+    clean_os_src = str(device_os_version_source or params.get("device_os_version_source") or "").strip()[:120]
+    if clean_os_src:
+        params["device_os_version_source"] = clean_os_src
+    clean_obs_app = str(observed_app_version or params.get("observed_app_version") or "").strip()[:120]
+    if clean_obs_app:
+        params["observed_app_version"] = clean_obs_app
+        if not app_version:
+            app_version = clean_obs_app
+    clean_obs_app_src = str(observed_app_version_source or params.get("observed_app_version_source") or "").strip()[:120]
+    if clean_obs_app_src:
+        params["observed_app_version_source"] = clean_obs_app_src
+    clean_obs_at = str(observed_at_utc or params.get("observed_at_utc") or "").strip()[:80]
+    if clean_obs_at:
+        params["observed_at_utc"] = clean_obs_at
+    if clean_plat == "ios":
+        params["android_release"] = ""
+    else:
+        clean_android = str(android_release or params.get("android_release") or "").strip()[:120]
+        if clean_android:
+            params["android_release"] = clean_android
     if cancelled is not None:
         params["cancelled"] = bool(cancelled)
     if partial_completion is not None:
@@ -3007,6 +3071,19 @@ def ingest_remote_observation(
     clean_os_ver = str(
         envelope.get("device_os_version") or raw_obs_in.get("device_os_version") or ""
     ).strip()[:120]
+    clean_os_src = str(
+        envelope.get("device_os_version_source") or raw_obs_in.get("device_os_version_source") or ""
+    ).strip()[:120]
+    clean_obs_app = str(
+        envelope.get("observed_app_version") or raw_obs_in.get("observed_app_version") or envelope.get("app_version") or ""
+    ).strip()[:120]
+    clean_obs_app_src = str(
+        envelope.get("observed_app_version_source") or raw_obs_in.get("observed_app_version_source") or ""
+    ).strip()[:120]
+    clean_obs_at = str(
+        envelope.get("observed_at_utc") or raw_obs_in.get("observed_at_utc") or ""
+    ).strip()[:80]
+    env_plat = str(envelope.get("device_platform") or envelope.get("platform") or "").strip().lower()
     raw_rt_in = (
         envelope.get("runtime_identity")
         if isinstance(envelope.get("runtime_identity"), dict)
@@ -3074,7 +3151,7 @@ def ingest_remote_observation(
                 "execution_host_id": exec_host,
             })
 
-    params = dict(raw_obs_in)
+    params = _scrub_ios_signing_params(dict(raw_obs_in))
     # Strip any forged practitioner review, truth-domain, or epistemic self-certification fields sent by a remote host.
     for forbidden in (
         "practitioner_outcome",
@@ -3095,6 +3172,16 @@ def ingest_remote_observation(
         params["retry_count"] = resolved_retry_count
     if clean_os_ver:
         params["device_os_version"] = clean_os_ver
+    if clean_os_src:
+        params["device_os_version_source"] = clean_os_src
+    if clean_obs_app:
+        params["observed_app_version"] = clean_obs_app
+    if clean_obs_app_src:
+        params["observed_app_version_source"] = clean_obs_app_src
+    if clean_obs_at:
+        params["observed_at_utc"] = clean_obs_at
+    if env_plat == "ios":
+        params["android_release"] = ""
     if "cancelled" in envelope and envelope.get("cancelled") is not None:
         params["cancelled"] = bool(envelope.get("cancelled"))
     if "partial_completion" in envelope and envelope.get("partial_completion") is not None:
@@ -3121,6 +3208,7 @@ def ingest_remote_observation(
             "attempt_index": int(envelope.get("attempt_index") or 1),
             "app_id": str(envelope.get("app_id") or "synthetic"),
             "app_name": str(envelope.get("app_name") or envelope.get("app_id") or "Synthetic Node"),
+            "app_version": clean_obs_app or str(envelope.get("app_version") or ""),
             "action_id": str(envelope.get("action_id") or ""),
             "action_label": str(envelope.get("action_label") or envelope.get("action_id") or "Remote action"),
             "intended_activity": str(envelope.get("intended_activity") or envelope.get("action_id") or "Remote action"),

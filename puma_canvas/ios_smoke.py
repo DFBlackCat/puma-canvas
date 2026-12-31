@@ -662,6 +662,166 @@ def _build_desired_capabilities(
     return caps
 
 
+def _rewrite_url_marker(url: str, old_marker: str, new_marker: str) -> str:
+    if old_marker and new_marker and old_marker in url:
+        return url.replace(old_marker, new_marker)
+    return url
+
+
+def _run_local_canvas_comparison(
+    *,
+    udid: str,
+    url: str,
+    native_marker: str,
+    canvas_marker: str,
+    appium_url: str,
+    output_dir: Path,
+    execution_scope: str,
+    desired_capabilities: dict[str, str],
+    host_platform: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Compile a single-step ios_safari visit_url_new_tab node and execute via action_runner.
+
+    Always labels scope as cli_canvas_runner_comparison (never browser_ui_acceptance).
+    """
+    canvas_url = _rewrite_url_marker(url, native_marker, canvas_marker)
+    base: dict[str, Any] = {
+        "execution_scope": execution_scope,
+        "comparison_mode": "cli_canvas_runner_comparison",
+        "browser_ui_acceptance": False,
+        "run_marker": canvas_marker,
+        "action_id": "ios_safari.visit_url_new_tab",
+        "target_url": _safe_url_for_log(canvas_url),
+    }
+    if dry_run or host_platform != "darwin":
+        return {
+            **base,
+            "status": "pending_physical_hardware",
+            "error": (
+                "Dry-run requested; local CLI Canvas comparison was not executed."
+                if dry_run
+                else f"iOS Canvas comparison requires macOS (current host platform: {host_platform})."
+            ),
+        }
+
+    try:
+        import action_catalog
+        import action_runner
+        from puma_canvas.engine import compiler
+        import workbench as wb
+    except Exception as exc:
+        return {
+            **base,
+            "status": "failed",
+            "error": f"Failed to import local Canvas runner modules: {type(exc).__name__}: {exc}",
+        }
+
+    defs = action_catalog.definitions(wb.RESEARCH)
+    if "ios_safari" not in defs:
+        return {
+            **base,
+            "status": "blocked_prerequisites",
+            "error": "PUMA action catalogue does not expose ios_safari; cannot compile local Canvas comparison node.",
+        }
+
+    device_id = "ios-smoke-compare-device"
+    device_map = {
+        device_id: {
+            "id": device_id,
+            "alias": "iOS Smoke Target",
+            "serial": udid,
+            "platform": "ios",
+            "state": "device",
+            "device_origin": "physical",
+            "origin_provenance": "ios_discovery",
+            "is_synthetic": False,
+            "packages": [],
+        }
+    }
+    node = {
+        "id": "ios_smoke_safari_compare",
+        "kind": "action",
+        "app_id": "ios_safari",
+        "action_id": "visit_url_new_tab",
+        "label": "iOS Safari Smoke Comparison",
+        "device_id": device_id,
+        "inputs": {"url_string": canvas_url},
+        "assertions": {"check": "manual", "target": "", "expected": "Open smoke marker URL in new Safari tab."},
+        "policies": {"require_app_version": False},
+    }
+    scenario = {
+        "id": f"scn-{canvas_marker}",
+        "name": "iOS Safari CLI Comparison",
+        "revision": 1,
+        "seed": 1,
+        "nodes": [node],
+        "edges": [],
+    }
+    canvas_out = Path(output_dir) / "canvas_comparison"
+    canvas_out.mkdir(parents=True, exist_ok=True)
+    orig_wb_data = wb.DATA
+    switched_wb_data = False
+    try:
+        if not (wb.DATA / "workbench.sqlite3").is_file():
+            wb.DATA = (canvas_out / ".canvas_wb").resolve()
+            wb.DATA.mkdir(parents=True, exist_ok=True)
+            wb.setup()
+            switched_wb_data = True
+        compiled = compiler.compile_node_config(node, scenario, device_map, 1, include_ios_signing_env=False)
+    except Exception as exc:
+        if switched_wb_data:
+            wb.DATA = orig_wb_data
+        return {
+            **base,
+            "status": "failed",
+            "error": f"Failed to compile ios_safari comparison node: {type(exc).__name__}: {exc}",
+        }
+
+    compiled["appium"] = appium_url
+    ns_defaults = dict(compiled.get("native_session_defaults") or {})
+    merged_caps = dict(ns_defaults.get("desired_capabilities") or {})
+    for cap_k, cap_v in (desired_capabilities or {}).items():
+        if cap_v:
+            merged_caps[cap_k] = cap_v
+    if merged_caps:
+        ns_defaults["desired_capabilities"] = merged_caps
+        compiled["native_session_defaults"] = ns_defaults
+
+    saved_argv = list(sys.argv)
+    try:
+        sys.argv = [
+            "action_runner",
+            "--device", udid,
+            "--output", str(canvas_out),
+            "--confirm-synthetic",
+            "--allow-ios-execution",
+        ]
+        rc = action_runner.main(compiled)
+    except SystemExit as exc:
+        code = exc.code
+        rc = int(code) if isinstance(code, int) else 1
+    except Exception as exc:
+        return {
+            **base,
+            "status": "failed",
+            "output_dir": str(canvas_out),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    finally:
+        sys.argv = saved_argv
+        if switched_wb_data:
+            wb.DATA = orig_wb_data
+
+    return {
+        **base,
+        "status": "passed" if rc == 0 else "failed",
+        "exit_code": int(rc),
+        "output_dir": str(canvas_out),
+        "error": "" if rc == 0 else f"action_runner exited with code {rc}",
+    }
+
+
 def _default_safari_factory(
     udid: str,
     *,
@@ -799,6 +959,12 @@ def _render_smoke_report_md(report: dict[str, Any], *, sanitised_sha256: str) ->
             f"- **Summary:** {comp.get('summary', '')}",
         ]
     )
+    canvas_obj = report.get("canvas") if isinstance(report.get("canvas"), dict) else {}
+    if canvas_obj.get("comparison_mode"):
+        lines.append(
+            f"- **Comparison mode:** `{canvas_obj['comparison_mode']}` "
+            f"(`browser_ui_acceptance = {str(bool(canvas_obj.get('browser_ui_acceptance', False))).lower()}`)"
+        )
     if comp.get("marker_warning"):
         lines.append(f"- **Marker warning:** {comp['marker_warning']}")
 
@@ -1083,6 +1249,21 @@ def run_safari_smoke(
             operator_steps = _operator_steps_for_non_darwin()
             safari_launched_stage = (None, "Deferred (pending physical macOS/iOS hardware).")
             nav_requested_stage = (None, "Deferred (pending physical macOS/iOS hardware).")
+            if compare_canvas:
+                canvas_scope = scope if scope in {"canvas_local", "canvas_remote"} else "canvas_local"
+                canvas_marker = _generate_run_marker("PUMA-CANVAS")
+                canvas_section = _run_local_canvas_comparison(
+                    udid=cleaned_udid,
+                    url=target_url,
+                    native_marker=marker,
+                    canvas_marker=canvas_marker,
+                    appium_url=cleaned_appium,
+                    output_dir=raw_dir,
+                    execution_scope=canvas_scope,
+                    desired_capabilities={},
+                    host_platform=active_platform,
+                    dry_run=dry_run,
+                )
             logger.info("Deferring execution with status=pending_physical_hardware: %s", blockers)
         else:
             if not cleaned_udid:
@@ -1231,12 +1412,18 @@ def run_safari_smoke(
                                 "error": f"{type(exc).__name__}: {exc}",
                             }
                     else:
-                        canvas_section = {
-                            "status": "pending_physical_hardware",
-                            "execution_scope": canvas_scope,
-                            "run_marker": canvas_marker,
-                            "error": "No Canvas comparison runner was configured in this invocation.",
-                        }
+                        canvas_section = _run_local_canvas_comparison(
+                            udid=cleaned_udid,
+                            url=target_url,
+                            native_marker=marker,
+                            canvas_marker=canvas_marker,
+                            appium_url=cleaned_appium,
+                            output_dir=raw_dir,
+                            execution_scope=canvas_scope,
+                            desired_capabilities=dict(caps),
+                            host_platform=active_platform,
+                            dry_run=dry_run,
+                        )
 
         if active_server is not None and hasattr(active_server, "get_receipts"):
             collected_receipts.extend(active_server.get_receipts())

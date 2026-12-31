@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -52,8 +53,18 @@ class RunnerUncertainOutcomeError(RuntimeError):
         self.outcome_status = outcome_status
 
 
-_SECRET_KEY_RE = re.compile(r"(?i)(password|passcode|cookie|secret|token|(^|_)pin($|_)|credential|api_key|private_key|auth)")
-_SECRET_VALUE_RE = re.compile(r"(?i)(bearer\s+[A-Za-z0-9._\-]{8,}|token=[A-Za-z0-9._\-]{6,}|password=\S+)")
+_SECRET_KEY_RE = re.compile(
+    r"(?i)(password|passcode|cookie|secret|token|(^|_)pin($|_)|credential|api_key|private_key|auth|"
+    r"xcode_?org_?id|xcode_?signing_?id|updated_?wda_?bundle_?id|development_?team|team_?id|signing_?identity)"
+)
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(bearer\s+[A-Za-z0-9._\-]{8,}|token=[A-Za-z0-9._\-]{6,}|password=\S+|"
+    r"(?:DEVELOPMENT_TEAM|team[_ -]?id|team|xcode[_ -]?org[_ -]?id|appium:xcodeOrgId|xcode[_ -]?signing[_ -]?id|appium:xcodeSigningId)\s*[:=]\s*['\"]?[^\s'\",;}\]]+)"
+)
+_SIGNING_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:Apple\s+(?:Development|Distribution)|iPhone\s+(?:Developer|Distribution))\s*:[^\r\n\"';]*(?:\([A-Z0-9]{10}\))?"
+)
+_IOS_MODERN_UDID_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}(?![0-9A-Fa-f])")
 
 _DEFAULT_INTERRUPTION_POLICY = {
     "default_app": "dismiss",
@@ -85,7 +96,15 @@ _INTERRUPTION_RULES = [
 
 
 def _redact_text(text: str) -> str:
-    return _SECRET_VALUE_RE.sub("[REDACTED]", str(text or ""))
+    out = str(text or "")
+    if not out:
+        return out
+    env_team = str(os.environ.get("PUMA_IOS_XCODE_ORG_ID") or "").strip()
+    if len(env_team) >= 6:
+        out = re.sub(re.escape(env_team), "[REDACTED_TEAM_ID]", out, flags=re.IGNORECASE)
+    out = _SIGNING_IDENTITY_RE.sub("[REDACTED_SIGNING_ID]", out)
+    out = _IOS_MODERN_UDID_RE.sub("<DEVICE_ID>", out)
+    return _SECRET_VALUE_RE.sub("[REDACTED]", out)
 
 
 def _redact_secrets(value):
@@ -144,8 +163,10 @@ def _write_preflight_rejection(config, output_root, message, version=""):
     run_id = "WB-" + uuid4().hex[:12]
     output = output_root / run_id
     output.mkdir(parents=True)
+    plat = str(config.get("platform") or "android").strip().lower()
     metadata = {
         "run_id": run_id, "app_package": config["package"], "app_id": config["id"],
+        "platform": plat, "android_release": "",
         "started_utc": _now(), "observed_app_version": version, "supported_version": config["version"],
         "commit": config["commit"], "version_mode": "preflight_blocked",
     }
@@ -353,19 +374,20 @@ class _InterruptionController:
         xml = remote.page_source or ""
         nodes = []
         root = ElementTree.fromstring(xml)
+        is_ios = self.context.get("platform", "android") == "ios"
         for el in root.iter():
-            t = (el.get("text") or "").strip()
-            d = (el.get("content-desc") or "").strip()
+            t = (el.get("text") or (el.get("label") if is_ios else "") or "").strip()
+            d = (el.get("content-desc") or (el.get("name") if is_ios else "") or "").strip()
             rid = (el.get("resource-id") or "").strip()
-            cls_name = (el.get("class") or "").strip()
-            clickable = el.get("clickable") == "true"
-            focused = el.get("focused") == "true"
+            cls_name = (el.get("class") or el.tag or "").strip()
+            clickable = el.get("clickable") == "true" or (is_ios and "Button" in el.tag)
+            focused = el.get("focused") == "true" or (is_ios and el.get("hasKeyboardFocus") == "true")
             if t or d or rid or focused:
                 nodes.append({"text": t, "desc": d, "rid": rid, "cls": cls_name, "clickable": clickable, "focused": focused})
         pkg = nodes[0]["rid"].split(":", 1)[0] if nodes and ":" in nodes[0].get("rid", "") else ""
         try:
-            cur_pkg = str(getattr(remote, "current_package", "") or pkg)
-            cur_act = str(getattr(remote, "current_activity", "") or "")
+            cur_pkg = str(getattr(remote, "current_package", "") or pkg) if not is_ios else str(self.context.get("app_package") or "")
+            cur_act = str(getattr(remote, "current_activity", "") or "") if not is_ios else ""
         except Exception:
             cur_pkg, cur_act = pkg, ""
         combined = "\n".join(filter(None, [n["text"] or n["desc"] for n in nodes]))
@@ -390,6 +412,8 @@ class _InterruptionController:
 
     def check_unexpected_keyboard(self, app, *, editor_open: bool = False) -> dict | None:
         """Close soft keyboard only if it cannot accidentally submit or interrupt an active input."""
+        if self.context.get("platform", "android") != "android":
+            return None
         drv = getattr(app, "driver", None)
         if drv is None or not hasattr(drv, "is_keyboard_shown"):
             return None
@@ -557,7 +581,7 @@ class _InterruptionController:
         if btn_xp:
             remote.find_element("xpath", btn_xp).click()
             action_taken = f"clicked:{btn_label}"
-        elif matched_info["allow_back"] and cat not in _SENSITIVE_CATEGORIES:
+        elif matched_info["allow_back"] and cat not in _SENSITIVE_CATEGORIES and self.context.get("platform", "android") == "android":
             app.driver.back()
             action_taken = "pressed_back"
         else:
@@ -662,6 +686,10 @@ def _coerce_enum_value(enum_cls, value):
     name = text.split(".")[-1]
     if name in enum_cls.__members__:
         return enum_cls[name]
+    name_cf = name.casefold()
+    for member_name, member in enum_cls.__members__.items():
+        if member_name.casefold() == name_cf:
+            return member
     try:
         return enum_cls(text)
     except ValueError:
@@ -669,8 +697,42 @@ def _coerce_enum_value(enum_cls, value):
         raise ValueError(f"Invalid value '{value}' for {enum_cls.__name__}. Choose one of: {allowed}.") from None
 
 
+def _is_datetime_annotation(annotation) -> bool:
+    """Return True if a type hint declares datetime (including Optional/Union or forward ref)."""
+    if annotation is datetime:
+        return True
+    for arg in getattr(annotation, "__args__", ()):
+        if _is_datetime_annotation(arg):
+            return True
+    if isinstance(annotation, str):
+        token = annotation.strip()
+        for wrapper in ("typing.Optional[", "Optional[", "typing.Union[", "Union["):
+            if token.startswith(wrapper) and token.endswith("]"):
+                token = token[len(wrapper):-1]
+        token = token.replace("None | ", "").replace(" | None", "")
+        parts = [part.strip().split(".")[-1] for part in token.split(",")]
+        return "datetime" in parts
+    return False
+
+
+def _parse_iso_datetime(value: str) -> datetime:
+    text = str(value).strip()
+    if not text:
+        raise ValueError("Invalid ISO-8601 date/time: value is empty.")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        text = f"{text}T00:00:00"
+    elif text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f"Invalid ISO-8601 date/time '{value}'. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS (optional Z or offset)."
+        ) from None
+
+
 def _coerce_enum_arguments(cls, step):
-    """Coerce string arguments into the Enum members declared by the target action signature."""
+    """Coerce string arguments into Enum members or datetimes declared by the target action signature."""
     if step.get("kind") == "manual_checkpoint" or step.get("action") == "manual_checkpoint":
         return step
     try:
@@ -694,7 +756,14 @@ def _coerce_enum_arguments(cls, step):
         param = sig.parameters.get(name)
         if param is None:
             continue
-        enum_cls = _enum_class_from_annotation(hints.get(name, param.annotation), target_fn)
+        annotation = hints.get(name, param.annotation)
+        if _is_datetime_annotation(annotation):
+            arguments[name] = _parse_iso_datetime(value)
+            changed = True
+            continue
+        enum_cls = _enum_class_from_annotation(annotation, target_fn)
+        if enum_cls is None and isinstance(param.default, enum.Enum):
+            enum_cls = type(param.default)
         if enum_cls is None:
             continue
         arguments[name] = _coerce_enum_value(enum_cls, value)
@@ -871,6 +940,68 @@ def _persistent_appium_options(config: dict, *, owned_dispatch: bool) -> dict:
     }
 
 
+def _read_ios_observed_versions(app, config: dict) -> dict:
+    """Query live observed iOS OS and app versions from app.driver without inferring pinned versions."""
+    drv = getattr(app, "driver", None)
+    remote = _remote(app) if app is not None else None
+    obs_os_ver = ""
+    obs_os_src = "unavailable"
+    obs_app_ver = ""
+    obs_app_src = "unavailable"
+    obs_at = _now()
+
+    if drv is not None:
+        ios_ver_fn = getattr(drv, "_ios_version", None)
+        if callable(ios_ver_fn):
+            try:
+                raw_os = ios_ver_fn()
+                if raw_os is not None and str(raw_os).strip():
+                    obs_os_ver = str(raw_os).strip()
+                    obs_os_src = "ios_driver._ios_version"
+            except Exception as exc:
+                obs_os_src = f"error:{type(exc).__name__}"
+        if not obs_os_ver:
+            caps = getattr(drv, "capabilities", None)
+            if not isinstance(caps, dict):
+                caps = getattr(remote, "capabilities", None) if remote is not None else None
+            if isinstance(caps, dict):
+                raw_cap_ver = caps.get("platformVersion") or caps.get("appium:platformVersion")
+                if raw_cap_ver is not None and str(raw_cap_ver).strip():
+                    obs_os_ver = str(raw_cap_ver).strip()
+                    obs_os_src = "appium_capabilities.platformVersion"
+
+        get_ver_fn = getattr(drv, "get_app_version", None)
+        if callable(get_ver_fn):
+            try:
+                sig = inspect.signature(get_ver_fn)
+                req_params = [
+                    p for p in sig.parameters.values()
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    and p.default is inspect.Parameter.empty
+                ]
+                if req_params and config.get("package"):
+                    raw_app_ver = get_ver_fn(config["package"])
+                else:
+                    raw_app_ver = get_ver_fn()
+                if raw_app_ver is not None and str(raw_app_ver).strip():
+                    obs_app_ver = str(raw_app_ver).strip()
+                    obs_app_src = "ios_driver.get_app_version"
+                else:
+                    obs_app_ver = ""
+                    obs_app_src = "unavailable"
+            except Exception as exc:
+                obs_app_ver = ""
+                obs_app_src = f"error:{type(exc).__name__}"
+
+    return {
+        "device_os_version": obs_os_ver,
+        "device_os_version_source": obs_os_src,
+        "observed_app_version": obs_app_ver,
+        "observed_app_version_source": obs_app_src,
+        "observed_at_utc": obs_at,
+    }
+
+
 def _execute(config, cls, session, device, output, version, android, *, direct_hw_sha=""):
     disposable_route = None
     if config.get("allow_disposable_emulator") is True:
@@ -878,15 +1009,25 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
     run_id = "WB-" + uuid4().hex[:12]
     output = output / run_id
     output.mkdir(parents=True)
+    platform_name = str(config.get("platform") or "android").strip().lower()
+    is_ios = platform_name == "ios"
+    if is_ios:
+        android = ""
     req_ver = bool((config.get("policies") or {}).get("require_app_version", True))
     ver_drifted = bool(version and config.get("version") and version != config["version"])
     reg_snap = config.get("interruption_registry_snapshot") if isinstance(config.get("interruption_registry_snapshot"), dict) else {}
     metadata = {
         "run_id": run_id, "app_package": config["package"], "app_id": config["id"], "started_utc": _now(),
-        "observed_app_version": version, "supported_version": config["version"], "android_release": android,
+        "platform": platform_name,
+        "device_os_version": ("" if is_ios else str(android or "")),
+        "device_os_version_source": ("" if is_ios else ("adb_getprop_release" if android else "")),
+        "observed_app_version": ("" if is_ios else version),
+        "observed_app_version_source": ("" if is_ios else ("adb_dumpsys_package" if version else "")),
+        "observed_at_utc": ("" if is_ios else (_now() if (version or android) else "")),
+        "supported_version": config["version"], "android_release": ("" if is_ios else android),
         "template_revision": config["revision"], "commit": config["commit"],
         "registry_version": int(reg_snap.get("registry_version") or 1),
-        "version_mode": ("exploratory_drifted" if (ver_drifted and not req_ver) else "pinned_match"),
+        "version_mode": ("exploratory_drifted" if (ver_drifted and not req_ver) else ("version_unavailable" if (is_ios and not version) else "pinned_match")),
         "interruption_policy": (config.get("policies") or {}).get("interruption_policy") or _DEFAULT_INTERRUPTION_POLICY,
         "predicted_entry_state": config.get("predicted_entry_state", ""),
         "predicted_end_state": config.get("predicted_end_state", ""),
@@ -1182,6 +1323,67 @@ def _execute(config, cls, session, device, output, version, android, *, direct_h
                 ledger.write_manifest()
             print(reason, flush=True)
             return 2
+        if is_ios:
+            ios_obs = _read_ios_observed_versions(app, config)
+            version = ios_obs["observed_app_version"]
+            ver_drifted = bool(version and config.get("version") and version != config["version"])
+            metadata.update({
+                "platform": "ios",
+                "device_os_version": ios_obs["device_os_version"],
+                "device_os_version_source": ios_obs["device_os_version_source"],
+                "observed_app_version": ios_obs["observed_app_version"],
+                "observed_app_version_source": ios_obs["observed_app_version_source"],
+                "observed_at_utc": ios_obs["observed_at_utc"],
+                "android_release": "",
+                "version_mode": (
+                    "exploratory_drifted" if (ver_drifted and not req_ver)
+                    else ("version_unavailable" if not version else ("pinned_mismatch" if ver_drifted else "pinned_match"))
+                ),
+            })
+            ctx["app_version"] = version
+            _write_report(output, metadata, scenarios)
+            if ledger:
+                ledger.append("ios_version_observed", {
+                    **ios_obs,
+                    "supported_version": config["version"],
+                    "version_mode": metadata["version_mode"],
+                })
+                ledger.write_manifest()
+            if ver_drifted and req_ver and config.get("steps"):
+                mismatch_msg = (
+                    f"Observed iOS app version '{version}' does not match pinned version '{config['version']}' "
+                    "(require_app_version=True)."
+                )
+                scenarios["version-check"] = {
+                    "action": "Observed iOS version check",
+                    "expected": f"Version {config['version']}",
+                    "status": "FAIL", "utc": _now(), "observed": {"observed_app_version": version},
+                    "attempt_id": metadata["attempt_id"],
+                    "platform": "ios",
+                    "device_os_version": ios_obs["device_os_version"],
+                    "device_os_version_source": ios_obs["device_os_version_source"],
+                    "observed_app_version": version,
+                    "observed_app_version_source": ios_obs["observed_app_version_source"],
+                    "observed_at_utc": ios_obs["observed_at_utc"],
+                    "app_version": version,
+                    "supported_version": config["version"],
+                    "execution_stage": "pre_activity_not_started",
+                    "outcome_status": "pre_activity_not_started",
+                    "observation_code": mismatch_msg,
+                    "retry_eligible": False,
+                    "reconciliation_reason": mismatch_msg,
+                    "diagnostics": {
+                        "exception_type": "VersionMismatchError",
+                        "exception_message": mismatch_msg,
+                        "execution_stage": "pre_activity_not_started",
+                        "outcome_status": "pre_activity_not_started",
+                        "reconciliation_reason": mismatch_msg,
+                        "retry_eligible": False,
+                    },
+                }
+                _write_report(output, metadata, scenarios)
+                print(mismatch_msg, flush=True)
+                return 2
         quarantined = _harden_puma_popups(app)
         hardened_actions = _harden_nested_actions(app, controller, output, ledger=ledger,
                                                check_owner=require_owned_transport if supervised else None)
@@ -1923,6 +2125,59 @@ def _native_parameter_bounds_error(config):
                 tname = tval.name if isinstance(tval, enum.Enum) else tval
                 if tname not in {"CAR", "BIKE"}:
                     return "Choose a Google Maps transport mode: CAR or BIKE."
+        if app_id == "ios_apple_maps" and action in {"get_directions", "start_navigation"} and "transport_type" in arguments:
+            tval = arguments.get("transport_type")
+            tname = tval.name if isinstance(tval, enum.Enum) else str(tval or "").strip().split(".")[-1].upper()
+            if tname and tname not in {"CAR", "WALK", "TRANSIT", "BIKE"}:
+                return "Choose an Apple Maps transport mode: CAR, WALK, TRANSIT or BIKE."
+        if app_id == "ios_app_store" and action in {"install_app", "update_app"} and "timeout" in arguments:
+            timeout = arguments.get("timeout")
+            if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
+                return "Enter a whole number of at least 1 for the App Store timeout."
+        if app_id == "ios_safari" and action in {"visit_url", "bookmark_page", "load_bookmark", "delete_bookmark"}:
+            if "tab_index" in arguments and arguments["tab_index"] is not None:
+                tab_index = arguments["tab_index"]
+                if isinstance(tab_index, bool) or not isinstance(tab_index, int) or tab_index < 1:
+                    return "Enter a whole number of at least 1 for the Safari tab index."
+        if app_id == "ios_messages":
+            if action == "send_media" and "index" in arguments and arguments["index"] is not None:
+                if type(arguments["index"]) is not int or arguments["index"] < 1:
+                    return "Enter a whole number of at least 1 for the Messages media index."
+            if action == "send_voice_message" and "duration" in arguments and arguments["duration"] is not None:
+                if type(arguments["duration"]) is not int or arguments["duration"] < 1:
+                    return "Enter a whole number of at least 1 for the Messages voice duration."
+            if action == "create_group" and "members" in arguments:
+                members = arguments["members"]
+                if type(members) is not list or len(members) < 2 or any(not isinstance(m, str) or not m.strip() for m in members):
+                    return "Provide at least 2 non-empty members for an iOS Messages group."
+        if app_id == "ios_whatsapp":
+            if action in {"send_media", "change_profile_picture"} and "index" in arguments and arguments["index"] is not None:
+                if type(arguments["index"]) is not int or arguments["index"] < 1:
+                    return "Enter a whole number of at least 1 for the WhatsApp media index."
+            if action == "send_voice_message" and "duration" in arguments and arguments["duration"] is not None:
+                if type(arguments["duration"]) is not int or arguments["duration"] < 1:
+                    return "Enter a whole number of at least 1 for the WhatsApp voice duration."
+            if action == "send_broadcast" and "receivers" in arguments:
+                receivers = arguments["receivers"]
+                if type(receivers) is not list or len(receivers) < 2 or any(not isinstance(r, str) or not r.strip() for r in receivers):
+                    return "Provide at least 2 non-empty receivers for a WhatsApp broadcast."
+            if action == "set_about" and "duration" in arguments and arguments["duration"] is not None:
+                if arguments["duration"] not in {"1 hour", "8 hours", "1 day", "2 days", "1 week"}:
+                    return "Choose a supported WhatsApp About duration: 1 hour, 8 hours, 1 day, 2 days or 1 week."
+            if action == "add_status":
+                caption = arguments.get("caption")
+                if not isinstance(caption, str) or not caption.strip():
+                    return "Enter a caption for the iOS WhatsApp text status."
+        if app_id == "ios_telegram" and action == "send_media_from_gallery" and "media_index" in arguments:
+            media_index = arguments["media_index"]
+            if type(media_index) is int:
+                if media_index < 1:
+                    return "Enter a whole number of at least 1 for the Telegram media index."
+            elif type(media_index) is list:
+                if not media_index or any(type(i) is not int or i < 1 for i in media_index):
+                    return "Provide a non-empty list of whole numbers of at least 1 for the Telegram media index."
+            else:
+                return "Enter a whole number of at least 1 or a list of indices for the Telegram media index."
     return ""
 
 
@@ -2017,6 +2272,17 @@ def main(config):
                 from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch, direct_hardware_sha256
                 check_owned_dispatch(config, args.device, 'child_start')
                 direct_hw_sha = direct_hardware_sha256(config.get("device_id") or "")
+                if not direct_hw_sha and str(config.get("platform") or "").strip().lower() == "ios":
+                    with workbench.transaction() as db:
+                        alias_row = db.execute(
+                            """SELECT alias_value FROM device_identifier_aliases
+                               WHERE device_id = ? AND alias_type IN ('hardware_serial', 'udid', 'ios_udid')
+                                 AND confirmed = 1 AND alias_value = ?
+                               ORDER BY last_seen DESC, rowid DESC LIMIT 1""",
+                            (config.get("device_id") or "", str(args.device or "").strip()),
+                        ).fetchone()
+                    if alias_row and alias_row["alias_value"]:
+                        direct_hw_sha = hashlib.sha256(str(alias_row["alias_value"]).strip().encode("utf-8")).hexdigest()
                 if not direct_hw_sha:
                     raise PermissionError("Hardware identity is not established for this phone.")
             else:

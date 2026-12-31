@@ -1,13 +1,16 @@
 """Physical adapter boundary; transport admission remains fail-closed."""
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
+import zlib
 
 import action_catalog
 from device_ownership import DeviceBusy, claim_devices, runner_activity_gate
@@ -180,6 +183,143 @@ def _retire_direct_marker_on_session_exit(data_dir: Path, keys, attempt_id: str,
         return True
 
 
+def _ios_wda_port(udid: str) -> int:
+    """Derive the per-UDID WebDriverAgent local port matching upstream IOSPumaDriver.wda_ports()."""
+    return 8200 + (zlib.crc32(str(udid or "").encode("utf-8")) % 800)
+
+
+def _ios_direct_hardware_sha256(device_id: str, serial: str, matched_target: dict | None) -> str:
+    """Resolve confirmed hardware identity SHA-256 for physical iOS devices reconciled via ios_discovery."""
+    from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+    hw_sha = direct_hardware_sha256(device_id)
+    if hw_sha:
+        return hw_sha
+    clean_serial = str(serial or "").strip()
+    if not device_id or not clean_serial or clean_serial.casefold() in wb.GENERIC_SERIALS:
+        return ""
+    if not isinstance(matched_target, dict):
+        return ""
+    if str(matched_target.get("origin_provenance") or "").strip().lower() != "ios_discovery":
+        return ""
+    try:
+        with wb.transaction() as db:
+            row = db.execute(
+                """SELECT alias_value FROM device_identifier_aliases
+                   WHERE device_id = ? AND alias_type IN ('hardware_serial', 'udid', 'ios_udid')
+                     AND confirmed = 1 AND alias_value = ?
+                   ORDER BY last_seen DESC, rowid DESC LIMIT 1""",
+                (device_id, clean_serial),
+            ).fetchone()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return ""
+    if row and row["alias_value"]:
+        return hashlib.sha256(str(row["alias_value"]).strip().encode("utf-8")).hexdigest()
+    return ""
+
+
+def _verify_ios_dispatch_authorization(
+    config: dict,
+    serial: str,
+    target_did: str,
+    matched_devs: list[dict],
+    *,
+    owned_dispatch_verified: bool,
+    pledge_verified: bool,
+) -> tuple[bool, dict]:
+    """Fail-closed backend authorization required before appending --allow-ios-execution.
+
+    Ignores any caller-supplied config['allow_ios_execution'] flag.
+    """
+    from scenario_engine import _derive_device_origin
+    if sys.platform != "darwin":
+        raise PermissionError(
+            f"Physical iOS dispatch blocked: requires macOS (Darwin), got '{sys.platform}'."
+        )
+    if not owned_dispatch_verified:
+        raise PermissionError(
+            "Physical iOS dispatch blocked: requires verified owned_dispatch "
+            "(direct_local_run or normal_bench_sha256)."
+        )
+    if not pledge_verified:
+        raise PermissionError(
+            "Physical iOS dispatch blocked: requires a current operator test-device pledge."
+        )
+    clean_serial = str(serial or "").strip()
+    if not clean_serial:
+        raise PermissionError("Physical iOS dispatch blocked: missing target device UDID/serial.")
+    matched_target = next(
+        (
+            d for d in matched_devs
+            if (not target_did or d.get("id") == target_did)
+            and str(d.get("serial") or "").strip() == clean_serial
+        ),
+        None,
+    )
+    if matched_target is None:
+        raise PermissionError(
+            "Physical iOS dispatch blocked: target device record missing or serial/UDID does not match."
+        )
+    if _derive_device_origin(matched_target) != "physical":
+        raise PermissionError(
+            f"Physical iOS dispatch blocked: target '{matched_target.get('alias', target_did)}' "
+            "does not have verified physical origin."
+        )
+    dev_plat = str(matched_target.get("platform") or "").strip().lower()
+    if dev_plat and dev_plat != "ios":
+        raise PermissionError(
+            f"Physical iOS dispatch blocked: target platform '{dev_plat}' is not 'ios'."
+        )
+    app_id = str(config.get("id") or "").strip()
+    steps = config.get("steps") or []
+    registry = action_catalog.definitions(wb.RESEARCH)
+    app_def = registry.get(app_id) if isinstance(registry, dict) else None
+    if isinstance(app_def, dict):
+        if app_def.get("executable_on_host") is False or app_def.get("unsupported") is True:
+            raise PermissionError(f"Physical iOS dispatch blocked: app '{app_id}' is marked unsupported.")
+        unresolved = {str(u) for u in (app_def.get("unresolved_actions") or ())}
+        actions_by_id = {
+            str(a.get("id") or ""): a
+            for a in (app_def.get("actions") or [])
+            if isinstance(a, dict)
+        }
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            act_id = str(step.get("action") or "").strip()
+            if (
+                step.get("supported") is False
+                or step.get("unsupported") is True
+                or act_id in unresolved
+            ):
+                raise PermissionError(
+                    f"Physical iOS dispatch blocked: action '{app_id}.{act_id}' is flagged unsupported."
+                )
+            act_def = actions_by_id.get(act_id)
+            if actions_by_id and act_def is None:
+                raise PermissionError(
+                    f"Physical iOS dispatch blocked: action '{app_id}.{act_id}' is not in the catalogue."
+                )
+            if isinstance(act_def, dict) and (
+                act_def.get("supported") is False
+                or act_def.get("unsupported") is True
+                or act_def.get("deprecated") is True
+                or act_def.get("executable_on_host") is False
+                or str(act_def.get("status") or "").strip().lower() == "unsupported"
+            ):
+                raise PermissionError(
+                    f"Physical iOS dispatch blocked: action '{app_id}.{act_id}' is flagged unsupported."
+                )
+    else:
+        for step in steps:
+            if isinstance(step, dict) and (
+                step.get("supported") is False or step.get("unsupported") is True
+            ):
+                raise PermissionError(
+                    f"Physical iOS dispatch blocked: action '{step.get('action')}' is flagged unsupported."
+                )
+    return True, matched_target
+
+
 def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_s: int,
                            cancel_event: threading.Event) -> _RunnerCompletion:
     """Execute one compiled node config via action_runner.py inside puma .venv."""
@@ -207,6 +347,8 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     bench = None
     outer_bench = None
     is_direct = config.get("direct_local_run") is True
+    owned_dispatch_verified = False
+    target_platform = str(config.get("platform") or snap.get("platform") or "").strip().lower()
     if is_direct and config.get("normal_bench_sha256"):
         raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
     if config.get("normal_bench_sha256"):
@@ -216,17 +358,21 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
         check_compiled(config, serial, bench)
         from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
         check_owned_dispatch(config, serial, 'executor')
+        owned_dispatch_verified = True
     elif is_direct:
         if wb.PREVIEW_ONLY:
             raise PermissionError("Direct local run is not available in Demo mode.")
         from puma_canvas.normal_owned_dispatch import check as check_owned_dispatch
         check_owned_dispatch(config, serial, 'executor')
+        owned_dispatch_verified = True
     else:
         wb.require_qualified_physical_transport()
     target_did = str(config.get("device_id") or snap.get("device_id") or "").strip()
     from puma_canvas.test_device_registry import require_current_pledge
+    pledge_verified = False
     with wb.transaction() as db:
         require_current_pledge(db, target_did, serial=serial)
+        pledge_verified = True
     live_devs = wb.devices()
     live_by_id = {d["id"]: d for d in live_devs}
     _verify_recipient_scope(config, live_by_id)
@@ -243,6 +389,20 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
             raise PermissionError(
                 f"Physical runner dispatch blocked for non-physical device '{matched.get('alias', matched['id'])}'."
             )
+    is_ios = target_platform == "ios" or any(
+        str(m.get("platform") or "").strip().lower() == "ios" for m in matched_devs
+    )
+    allow_ios_execution = False
+    matched_ios_target: dict | None = None
+    if is_ios:
+        allow_ios_execution, matched_ios_target = _verify_ios_dispatch_authorization(
+            config,
+            serial,
+            target_did,
+            matched_devs,
+            owned_dispatch_verified=owned_dispatch_verified,
+            pledge_verified=pledge_verified,
+        )
     if target_did in live_by_id and _pending_reconciliations_for_devices({target_did: live_by_id[target_did]}):
         raise PermissionError("Physical runner dispatch blocked: target device has unresolved identity ambiguity.")
     if serial:
@@ -263,8 +423,11 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     if bench and bench.get("hardware_serial_sha256"):
         serials.add("physical-asset:" + bench["hardware_serial_sha256"])
     elif is_direct:
-        from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
-        hw_sha = direct_hardware_sha256(target_did)
+        if is_ios:
+            hw_sha = _ios_direct_hardware_sha256(target_did, serial, matched_ios_target)
+        else:
+            from puma_canvas.normal_owned_dispatch import direct_hardware_sha256
+            hw_sha = direct_hardware_sha256(target_did)
         if not hw_sha:
             raise PermissionError("Direct local run requires confirmed hardware serial identity.")
         direct_hw_sha = hw_sha
@@ -300,11 +463,18 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     )
     cmd = [str(wb.PYTHON), "-X", "utf8", "-u", str(script), "--device", serial,
            "--output", str(output_dir), "--confirm-synthetic"]
+    if is_ios and allow_ios_execution:
+        cmd.append("--allow-ios-execution")
     log_path = output_dir / "console.log"
     termination_reason = ""
     process_env = {**os.environ, "PUMA_WORKBENCH_DATA": str(wb.DATA)}
     from contextlib import nullcontext
-    port_owner = claim_devices([f"PUMA-UIA2-PORT-{bench['system_port']}"]) if bench else nullcontext()
+    if is_ios:
+        port_owner = claim_devices([f"PUMA-IOS-WDA-PORT-{_ios_wda_port(serial)}"])
+    elif bench:
+        port_owner = claim_devices([f"PUMA-UIA2-PORT-{bench['system_port']}"])
+    else:
+        port_owner = nullcontext()
     with port_owner, log_path.open("wb") as log_file:
         if isinstance(cancel_event, ExecutionStop):
             with cancel_event.dispatch_lock:

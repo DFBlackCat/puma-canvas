@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 
@@ -11,6 +13,43 @@ import observations
 import workbench as wb
 from .diagnostics import _elapsed_ms
 from .provenance import _redact_provenance
+
+_IOS_TEAM_ID_KV_RE = re.compile(
+    r"""(?i)\b(DEVELOPMENT_TEAM|team[_ -]?id|team|xcode[_ -]?org[_ -]?id|appium:xcodeOrgId)\s*([:=]\s*|\s+)["']?(?=[A-Z0-9]{6,}\b)[A-Z0-9]{6,16}["']?"""
+)
+_IOS_SIGNING_ID_RE = re.compile(
+    r"(?i)\b(?:Apple\s+(?:Development|Distribution)|iPhone\s+(?:Developer|Distribution))\s*:[^\r\n\"';]*(?:\([A-Z0-9]{10}\))?"
+)
+_IOS_MODERN_UDID_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}(?![0-9A-Fa-f])")
+_IOS_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(xcode_?org_?id|xcode_?signing_?id|updated_?wda_?bundle_?id|development_?team|team_?id|signing_?identity)"
+)
+
+
+def _scrub_signing_text(value: object) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    env_team = str(os.environ.get("PUMA_IOS_XCODE_ORG_ID") or "").strip()
+    if len(env_team) >= 6:
+        text = re.sub(re.escape(env_team), "<TEAM_ID>", text, flags=re.IGNORECASE)
+    text = _IOS_SIGNING_ID_RE.sub("<SIGNING_IDENTITY>", text)
+    text = _IOS_TEAM_ID_KV_RE.sub(r"\1\2<TEAM_ID>", text)
+    text = _IOS_MODERN_UDID_RE.sub("<DEVICE_ID>", text)
+    return text
+
+
+def _scrub_signing_mapping(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if _IOS_SENSITIVE_KEY_RE.search(str(k)) else _scrub_signing_mapping(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_signing_mapping(item) for item in value]
+    if isinstance(value, str):
+        return _scrub_signing_text(value)
+    return value
 
 
 def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
@@ -45,7 +84,45 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         appium_err = "\n".join(lines[-5:])[:800]
     reported_parameters = raw_row.get("parameters")
     parameters = reported_parameters if isinstance(reported_parameters, dict) else prov.get("resolved_inputs", {})
-    redacted_params = _redact_provenance({"resolved_inputs": parameters}).get("resolved_inputs", {})
+    redacted_params = _scrub_signing_mapping(
+        _redact_provenance({"resolved_inputs": parameters}).get("resolved_inputs", {})
+    )
+    exc_msg = _scrub_signing_text(exc_msg)
+    appium_err = _scrub_signing_text(appium_err)
+    plat = str(
+        raw_row.get("platform")
+        or meta.get("platform")
+        or meta.get("device_platform")
+        or cfg.get("platform")
+        or ""
+    ).strip().lower()
+    device_os_version = str(
+        raw_row.get("device_os_version")
+        or meta.get("device_os_version")
+        or ("" if plat == "ios" else meta.get("android_release") or "")
+    ).strip()
+    device_os_version_source = str(
+        raw_row.get("device_os_version_source")
+        or meta.get("device_os_version_source")
+        or ""
+    ).strip()
+    observed_app_version = str(
+        raw_row.get("observed_app_version")
+        or meta.get("observed_app_version")
+        or raw_row.get("app_version")
+        or ""
+    ).strip()
+    observed_app_version_source = str(
+        raw_row.get("observed_app_version_source")
+        or meta.get("observed_app_version_source")
+        or ""
+    ).strip()
+    observed_at_utc = str(
+        raw_row.get("observed_at_utc")
+        or meta.get("observed_at_utc")
+        or ""
+    ).strip()
+    android_release = "" if plat == "ios" else str(meta.get("android_release") or "").strip()
     ledger_info = {}
     if report_path and report_path.parent.is_dir():
         try:
@@ -75,11 +152,18 @@ def _extract_step_diagnostics(report_path: Path | None, cfg: dict, prov: dict,
         "exception_type": exc_type,
         "exception_message": exc_msg,
         "appium_error": appium_err,
-        "traceback": str(diag.get("traceback") or ""),
+        "traceback": _scrub_signing_text(str(diag.get("traceback") or "")),
         "duration_ms": duration if type(duration) is int else elapsed_ms,
         "timing": timing,
         "parameters": redacted_params,
-        "app_version": str(raw_row.get("app_version") or meta.get("observed_app_version") or ""),
+        "platform": plat,
+        "device_os_version": device_os_version,
+        "device_os_version_source": device_os_version_source,
+        "observed_app_version": observed_app_version,
+        "observed_app_version_source": observed_app_version_source,
+        "observed_at_utc": observed_at_utc,
+        "android_release": android_release,
+        "app_version": observed_app_version,
         "supported_version": str(raw_row.get("supported_version") or meta.get("supported_version") or cfg.get("version") or ""),
         "commit": str(raw_row.get("commit") or meta.get("commit") or cfg.get("commit") or ""),
         "registry_version": registry_version if type(registry_version) is int else 1,
@@ -417,10 +501,31 @@ def _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, output, el
         }
     if norm is not None:
         try:
-            norm.setdefault("metadata", {})["variable_provenance"] = prov
+            nmeta = norm.setdefault("metadata", {})
+            nmeta["variable_provenance"] = prov
             exec_ch = str(cfg.get("execution_channel") or "physical")
-            norm["metadata"]["execution_channel"] = exec_ch
-            norm["metadata"]["is_synthetic_simulation"] = exec_ch == "synthetic"
+            nmeta["execution_channel"] = exec_ch
+            nmeta["is_synthetic_simulation"] = exec_ch == "synthetic"
+            if diag.get("platform"):
+                nmeta["platform"] = diag["platform"]
+                nmeta["device_platform"] = diag["platform"]
+                norm["platform"] = diag["platform"]
+            if diag.get("device_os_version"):
+                nmeta["device_os_version"] = diag["device_os_version"]
+                nmeta["os_version"] = diag["device_os_version"]
+                norm["os_version"] = diag["device_os_version"]
+            if diag.get("device_os_version_source"):
+                nmeta["device_os_version_source"] = diag["device_os_version_source"]
+            if diag.get("observed_app_version") is not None:
+                nmeta["observed_app_version"] = diag["observed_app_version"]
+                norm["app_version"] = diag["observed_app_version"]
+            if diag.get("observed_app_version_source"):
+                nmeta["observed_app_version_source"] = diag["observed_app_version_source"]
+            if diag.get("observed_at_utc"):
+                nmeta["observed_at_utc"] = diag["observed_at_utc"]
+            if diag.get("platform") == "ios":
+                nmeta["android_release"] = ""
+                norm["android"] = ""
             details = norm | {"case_rows": [dict(case) for case in cases]}
             evidence.populate_observations(details)
             execution_state = "completed" if verdict == "passed" else verdict
