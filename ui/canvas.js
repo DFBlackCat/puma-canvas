@@ -2581,7 +2581,7 @@ function renderDeviceControl() {
           ? `<span class="ic-dev-badge ic-dev-badge-warn">Newly discovered</span>`
           : isOnline
             ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(isVirtualOrEmulatorDevice(d) ? "Virtual (Emulator)" : d.transport || "Transport not recorded")}</span>`
-            : `<span class="ic-dev-badge ic-dev-badge-offline">Offline${d.last_seen ? ` · Last seen ${esc(formatShortTimestamp(d.last_seen))}` : ""} · unavailable for execution</span>`;
+            : `<span class="ic-dev-badge ic-dev-badge-offline">Offline · ${d.last_seen ? `Last seen ${esc(formatShortTimestamp(d.last_seen))}` : "Never connected"} · unavailable for execution</span>`;
     const persona = personaForDevice(d);
     const personaBadge = persona
       ? `<span class="ic-dev-badge ic-dev-badge-persona">Persona: ${esc(persona.name)}</span>`
@@ -3567,6 +3567,7 @@ async function ensureFarmWorkspace() {
           openWorkspaceMode("journal", { tab: "timeline", deviceId });
         },
         onDevicesChanged: refreshDevicesAndReconciliations,
+        onValidateScenario: () => void validateCurrentScenario(true),
         onOpenSyntheticStudio: () => openWorkspaceMode("library", { tab: "datasets", openGenerate: true }),
         onRoleAssigned: (deviceId, roleLabel) => {
           const cleanRole = String(roleLabel || "").trim();
@@ -5054,7 +5055,7 @@ function setupEvents() {
     playSound, redo, refreshDevicesAndReconciliations, refreshRunsSummaryBadge, rememberView, renderCanvas, renderDeviceControl,
     renderInventory, renderLoadChoices, renderPlanProjection, renderRunModeControl, resetToBlankScenario, resolveReconciliationFromUi,
     runScenario, saveCurrentScenario, scheduleValidation, setInventoryOpen, setPlanProjection,
-    snapshotHistory, syncDirtyIndicator, toast, undo, zoomAtCentre,
+    snapshotHistory, syncDirtyIndicator, toast, undo, validateCurrentScenario, zoomAtCentre,
   });
   const { showPortableImport } = toolbarActions;
   if (typeof toolbarActions.enterSelectGroupMode === "function") enterSelectGroupMode = toolbarActions.enterSelectGroupMode;

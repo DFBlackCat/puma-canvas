@@ -861,12 +861,68 @@ export function createRunControls({
       Array.isArray(r.quick_run_blocker_codes);
   }
 
-  function quickRunBlockerInfo(code, appiumUrl = "") {
+  function formatDeviceTransport(dev) {
+    const raw = String(dev?.transport || "").trim();
+    if (dev?.platform === "ios") {
+      const lower = raw.toLowerCase();
+      if (lower === "usb" || lower.includes("wired")) return "USB";
+      if (lower === "wireless" || lower === "wifi" || lower === "wi-fi" || lower.includes("network")) return "Wireless";
+      if (lower === "offline") return "Offline";
+      if (raw) return raw;
+      return dev?.state === "device" ? "Connected (transport unverified)" : "";
+    }
+    return raw;
+  }
+
+  function iosReadinessSummaryLines(val, planForPhones, fallbackAppiumUrl = "") {
+    const iosR = val?.layers?.operational?.ios_readiness;
+    if (!iosR || !iosR.applicable) return null;
+    const isMac = state.config?.host_platform === "darwin" || iosR.host_is_macos === true;
+    const hostLabel = isMac
+      ? "macOS (darwin)"
+      : (iosR.host_os || state.config?.host_platform || "non-macOS");
+    const iosPhones = collectQuickRunPhones(planForPhones, val)
+      .filter(p => p.device?.platform === "ios");
+    const phoneSummary = iosPhones.length
+      ? iosPhones.map(p => {
+          const st = p.device?.state === "device" ? "connected" : (p.device?.state || "offline");
+          const tr = formatDeviceTransport(p.device);
+          return `${p.label} (${st}${tr ? ` · ${tr}` : ""})`;
+        }).join(", ")
+      : "No iPhone assigned yet";
+    const nodeEvals = Object.values(iosR.nodes || {});
+    const firstHost = nodeEvals.find(n => n?.host_prerequisites)?.host_prerequisites || null;
+    const appiumUrl = firstHost?.appium_url || nodeEvals.find(n => n?.appium_url)?.appium_url || fallbackAppiumUrl || "http://127.0.0.1:4723";
+    const appiumState = firstHost?.appium_ready === true
+      ? "reachable & ready"
+      : (firstHost?.appium_reachable === true
+          ? "reachable (not ready)"
+          : (firstHost?.appium_reachable === false ? "unreachable" : "not checked"));
+    const codes = Array.isArray(iosR.blocking_codes) ? iosR.blocking_codes : [];
+    return { isMac, hostLabel, phoneSummary, appiumUrl, appiumState, codes };
+  }
+
+  function quickRunBlockerInfo(code, appiumUrl = "", contextInfo = {}) {
     const url = appiumUrl || "http://127.0.0.1:4723";
+    const isMac = Boolean(contextInfo.isMac ?? (
+      state.config?.host_platform === "darwin" ||
+      contextInfo.iosReadiness?.host_is_macos === true
+    ));
+    const iosHostEntry = isMac
+      ? {
+          title: "macOS iOS readiness check incomplete",
+          next: `Verify Xcode (xcrun, xcodebuild), Appium XCUITest at ${url}, and iPhone trust state, then check again.`,
+        }
+      : {
+          title: "iOS requires a macOS host",
+          next: "iOS actions can be planned and exported here; live iOS runs require a macOS host with Xcode and Appium XCUITest.",
+        };
     const map = {
       offline: {
         title: "Assigned phone is offline",
-        next: "Reconnect the phone via USB ADB, unlock it, and run discovery in Phones.",
+        next: isMac
+          ? "Reconnect the phone, unlock it (trust on iPhone if prompted), and run discovery in Phones."
+          : "Reconnect the phone via USB ADB, unlock it, and run discovery in Phones.",
       },
       appium_not_ready: {
         title: "Appium is not ready",
@@ -886,11 +942,61 @@ export function createRunControls({
       },
       hardware_identity_missing: {
         title: "Phone hardware serial is missing",
-        next: "Re-scan the connected phone in Phones to record its hardware serial.",
+        next: "Re-scan the connected phone in Phones to record its hardware serial or UDID.",
       },
-      ios_host: {
-        title: "iOS requires a macOS host",
-        next: "iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.",
+      ios_host: iosHostEntry,
+      ios_host_not_macos: iosHostEntry,
+      ios_xcrun_missing: {
+        title: "Xcode Command Line Tools missing (xcrun)",
+        next: "Install Xcode Command Line Tools on this macOS host (xcode-select --install) so xcrun is on PATH.",
+      },
+      ios_xcodebuild_missing: {
+        title: "Xcode build tool missing (xcodebuild)",
+        next: "Install Xcode and select it with xcode-select so xcodebuild is on PATH.",
+      },
+      ios_appium_unreachable: {
+        title: "Appium is not reachable",
+        next: `Start Appium on this Mac (for example: appium --port 4723) so it responds at ${url}. WebDriverAgent starts on demand when a session opens (ports 8200–8999 do not listen beforehand).`,
+      },
+      ios_appium_not_ready: {
+        title: "Appium is not ready",
+        next: `Inspect Appium server status and logs until ${url}/status reports ready=true. WebDriverAgent starts on demand when a session opens.`,
+      },
+      ios_xcuitest_missing: {
+        title: "Appium XCUITest driver missing",
+        next: "Install the XCUITest driver on this Mac (appium driver install xcuitest), restart Appium, and check again.",
+      },
+      ios_python_unhealthy: {
+        title: "Canvas Python environment needs repair",
+        next: "Launch Canvas with the managed .venv Python interpreter (for example: scripts/mac_launch_rc3.sh) and check again.",
+      },
+      ios_device_offline: {
+        title: "iPhone is offline or not trusted",
+        next: "Connect and unlock the iPhone, accept Trust This Computer directly on the phone if prompted (Canvas never dismisses consent dialogs automatically), then scan connected phones.",
+      },
+      ios_device_origin_unverified: {
+        title: "iPhone origin is not verified",
+        next: "Re-scan connected phones on this Mac via Xcode/CoreDevice so the physical iPhone origin is verified.",
+      },
+      ios_device_ambiguous: {
+        title: "iPhone identity needs confirmation",
+        next: "Resolve the ambiguous iOS device identity match in Phones before running.",
+      },
+      ios_action_unsupported: {
+        title: "iOS action unsupported on target",
+        next: "Choose a supported iOS app or action compatible with this target device.",
+      },
+      ios_consent_required: {
+        title: "Test-device confirmation required",
+        next: "Confirm the assigned iPhone is a dedicated test device before dispatch. Handle any on-phone trust prompts manually.",
+      },
+      ios_signing_unconfigured: {
+        title: "WebDriverAgent signing not configured",
+        next: "Configure Apple Development signing for WebDriverAgent on this Mac before starting a physical iPhone cold start.",
+      },
+      ios_run_state_not_idle: {
+        title: "iPhone run state is not idle",
+        next: "Wait for the device run state to return to idle or clear the hold before starting another run.",
       },
       missing_app: {
         title: "Required app is missing",
@@ -914,7 +1020,9 @@ export function createRunControls({
       },
       origin_invalid: {
         title: "Phone origin is not verified as physical",
-        next: "Re-scan the connected phone via USB ADB in Phones so its physical origin is verified.",
+        next: isMac
+          ? "Re-scan the connected phone in Phones so its physical origin is verified."
+          : "Re-scan the connected phone via USB ADB in Phones so its physical origin is verified.",
       },
       mixed_origins: {
         title: "Mixed Demo and physical targets",
@@ -953,7 +1061,11 @@ export function createRunControls({
     if (lower.includes("appium") && (lower.includes("not reachable") || lower.includes("unreachable"))) return map.appium_unreachable;
     if (lower.includes("appium") && lower.includes("not found")) return map.appium_not_found;
     if (lower.includes("cleanup review") || lower.includes("cleanup hold")) return map.cleanup_required;
-    if (lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return map.ios_host;
+    if (lower.includes("ios") && lower.includes("xcrun")) return map.ios_xcrun_missing;
+    if (lower.includes("ios") && lower.includes("xcodebuild")) return map.ios_xcodebuild_missing;
+    if (lower.includes("xcuitest")) return map.ios_xcuitest_missing;
+    if (lower.includes("signing") && lower.includes("web") || lower.includes("signing_unconfigured")) return map.ios_signing_unconfigured;
+    if (!isMac && lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return map.ios_host_not_macos;
     if (lower.includes("required app") && (lower.includes("not found") || lower.includes("missing"))) return map.missing_app;
     if (lower.includes("not been scanned") || lower.includes("unscanned")) return map.unscanned;
     if (lower.includes("identity conflict") || lower.includes("identity ambiguity") || lower.includes("reconciliation")) return map.reconciliation_pending;
@@ -966,20 +1078,26 @@ export function createRunControls({
     return { title: label, next: "Check your connected phone, Appium, and plan inputs, then try again." };
   }
 
-  function normalizeQuickRunBlockerCode(code) {
+  function normalizeQuickRunBlockerCode(code, isMac = false) {
     const key = String(code || "").trim();
     const lower = key.toLowerCase();
     const exact = new Set([
       "offline", "appium_not_ready", "appium_unreachable", "appium_not_found",
-      "cleanup_required", "hardware_identity_missing", "ios_host", "missing_app",
-      "unscanned", "reconciliation_pending", "identity_unresolved", "pending_reconciliation",
-      "origin_invalid", "mixed_origins", "mixed_targets", "discovery_only",
-      "validation_error", "pledge_required", "recording_active", "manual_activity",
+      "cleanup_required", "hardware_identity_missing", "ios_host",
+      "ios_host_not_macos", "ios_xcrun_missing", "ios_xcodebuild_missing",
+      "ios_appium_unreachable", "ios_appium_not_ready", "ios_xcuitest_missing",
+      "ios_python_unhealthy", "ios_device_offline", "ios_device_origin_unverified",
+      "ios_device_ambiguous", "ios_action_unsupported", "ios_consent_required",
+      "ios_signing_unconfigured", "ios_run_state_not_idle",
+      "missing_app", "unscanned", "reconciliation_pending", "identity_unresolved",
+      "pending_reconciliation", "origin_invalid", "mixed_origins", "mixed_targets",
+      "discovery_only", "validation_error", "pledge_required", "recording_active",
+      "manual_activity",
     ]);
     if (exact.has(key)) return key;
     if (lower.includes("hardware serial") || lower.includes("hardware identity")) return "hardware_identity_missing";
     if (lower.includes("cleanup review") || lower.includes("cleanup hold")) return "cleanup_required";
-    if (lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return "ios_host";
+    if (!isMac && lower.includes("ios") && (lower.includes("unavailable") || lower.includes("macos") || lower.includes("windows host"))) return "ios_host_not_macos";
     if (lower.includes("not been scanned") || lower.includes("unscanned")) return "unscanned";
     if (lower.includes("offline") || lower.includes("not connected")) return "offline";
     return key;
@@ -1066,12 +1184,34 @@ export function createRunControls({
     const body = $("#aux-dialog-body");
     dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
     const readiness = val?.normal_run_readiness || {};
+    const iosReadiness = val?.layers?.operational?.ios_readiness || null;
+    const isMac = state.config?.host_platform === "darwin" || iosReadiness?.host_is_macos === true;
     const appiumUrl = readiness.appium_url || "";
     const blockerCodes = Array.isArray(readiness.quick_run_blocker_codes) ? readiness.quick_run_blocker_codes : [];
     const blockers = Array.isArray(readiness.quick_run_blockers) ? readiness.quick_run_blockers : [];
-    const rawList = blockerCodes.length ? blockerCodes : blockers;
-    const codeSet = new Set(rawList.map(normalizeQuickRunBlockerCode));
-    const items = rawList.map(code => quickRunBlockerInfo(code, appiumUrl));
+    const iosBlockingCodes = (iosReadiness?.applicable && Array.isArray(iosReadiness.blocking_codes))
+      ? iosReadiness.blocking_codes
+      : [];
+    const seedList = blockerCodes.length ? [...blockerCodes] : [...blockers];
+    const seenNorm = new Set(seedList.map(c => normalizeQuickRunBlockerCode(c, isMac)));
+    for (const ic of iosBlockingCodes) {
+      const normIc = normalizeQuickRunBlockerCode(ic, isMac);
+      if (!seenNorm.has(normIc)) {
+        seenNorm.add(normIc);
+        seedList.push(ic);
+      }
+    }
+    const rawList = isMac && seedList.some(c => {
+      const n = normalizeQuickRunBlockerCode(c, isMac);
+      return n.startsWith("ios_") && n !== "ios_host" && n !== "ios_host_not_macos";
+    })
+      ? seedList.filter(c => {
+          const n = normalizeQuickRunBlockerCode(c, isMac);
+          return n !== "ios_host" && n !== "ios_host_not_macos";
+        })
+      : seedList;
+    const codeSet = new Set(rawList.map(c => normalizeQuickRunBlockerCode(c, isMac)));
+    const items = rawList.map(code => quickRunBlockerInfo(code, appiumUrl, { isMac, iosReadiness }));
     const draftFixes = (val?.errors || []).map(err => ({ err, repair: exactDraftRepair(err) })).filter(x => x.repair);
     if (!items.length && draftFixes.length) {
       for (const { repair } of draftFixes) {
@@ -1089,10 +1229,13 @@ export function createRunControls({
     if (!items.length) {
       items.push({
         title: "Not ready to run yet",
-        next: "Verify a phone is connected via USB ADB and Appium is running.",
+        next: isMac
+          ? "Verify a phone is connected and trusted and Appium is running."
+          : "Verify a phone is connected via USB ADB and Appium is running.",
       });
     }
     const planForPhones = planContext?.plan || state.scenario;
+    const iosCtx = iosReadinessSummaryLines(val, planForPhones, appiumUrl);
     const heldPhones = (codeSet.has("cleanup_required") && !hasStrictBenchProfile(val))
       ? (() => {
           const opDevices = val?.layers?.operational?.devices || [];
@@ -1109,8 +1252,16 @@ export function createRunControls({
           });
         })()
       : [];
-    const showScanBtn = codeSet.has("offline") || codeSet.has("unscanned") || codeSet.has("hardware_identity_missing");
-    const showIosExportBtn = codeSet.has("ios_host");
+    const showScanBtn = codeSet.has("offline") || codeSet.has("unscanned") || codeSet.has("hardware_identity_missing")
+      || codeSet.has("ios_device_offline") || codeSet.has("ios_device_origin_unverified") || codeSet.has("ios_device_ambiguous");
+    const showIosExportBtn = !isMac && (codeSet.has("ios_host") || codeSet.has("ios_host_not_macos"));
+    const iosContextHtml = iosCtx
+      ? `<div class="ic-quick-run-ios-context ic-muted" style="margin:0 0 10px;padding:8px 10px;border:1px solid var(--ic-border, rgba(0,0,0,0.12));border-radius:8px;font-size:12px;">
+          <div><strong>Host:</strong> ${esc(iosCtx.hostLabel)} · <strong>iPhone:</strong> ${esc(iosCtx.phoneSummary)}</div>
+          <div><strong>Appium:</strong> <code>${esc(iosCtx.appiumUrl)}</code> (${esc(iosCtx.appiumState)})${iosCtx.codes.length ? ` · <strong>Codes:</strong> ${iosCtx.codes.map(c => `<code>${esc(c)}</code>`).join(" ")}` : ""}</div>
+          <div>WebDriverAgent starts on demand on a per-UDID port (8200–8999) when a session opens; it does not listen beforehand.</div>
+        </div>`
+      : "";
     const quickActionButtons = [
       ...heldPhones.map(p =>
         `<button type="button" class="ic-btn-xs" data-qr-clear-hold="${esc(p.id)}">Phone looks idle — continue${heldPhones.length > 1 ? ` (${esc(p.label)})` : ""}</button>`
@@ -1124,6 +1275,7 @@ export function createRunControls({
         <strong>Fix ${items.length === 1 ? "this item" : `${items.length} items`} before running</strong>
         ${appiumUrl ? `<span class="ic-muted">Appium URL: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
+      ${iosContextHtml}
       ${renderTeardownWarningsHtml(readiness)}
       <ul class="ic-quick-run-checklist">
         ${items.map(item => `<li><strong>${esc(item.title)}</strong><div class="ic-muted">${esc(item.next)}</div></li>`).join("")}
@@ -1170,6 +1322,18 @@ export function createRunControls({
           else {
             const refreshed = await api("devices");
             if (Array.isArray(refreshed)) state.devices = refreshed;
+          }
+          const discStatus = await api("discovery-status").catch(() => null);
+          if (discStatus && typeof discStatus === "object") {
+            state.lastDiscoveryStatus = discStatus;
+            const warns = [];
+            if (discStatus.ios?.status === "error" || discStatus.ios?.status === "unavailable") {
+              warns.push(`iOS discovery ${discStatus.ios.status}${discStatus.ios.error ? `: ${discStatus.ios.error}` : ""}`);
+            }
+            if (discStatus.adb?.status === "error" || discStatus.adb?.status === "unavailable") {
+              warns.push(`ADB discovery ${discStatus.adb.status}${discStatus.adb.error ? `: ${discStatus.adb.error}` : ""}`);
+            }
+            if (warns.length) toast(warns.join(" · "), false);
           }
           const recs = await api("reconciliations?status=pending").catch(() => null);
           if (Array.isArray(recs)) state.pendingReconciliations = recs;
@@ -1233,6 +1397,7 @@ export function createRunControls({
       ? `${selectedIds.length} selected ${selectedIds.length === 1 ? "step" : "steps"}`
       : (mode === "repeat" ? `Full plan × ${iterations}` : "Full plan");
     const appiumUrl = readiness.appium_url || "";
+    const hasIosInRun = Boolean(val?.layers?.operational?.ios_readiness?.applicable) || phones.some(p => p.device?.platform === "ios");
     const driftRows = quickRunDrift
       ? (val.layers?.operational?.saved_app_versions || []).filter(r => r.comparison === "differs_from_pin")
       : [];
@@ -1244,9 +1409,13 @@ export function createRunControls({
           <h3>Phones in this run</h3>
           <ul class="ic-driver-checks">${phones.map(p => {
             const dev = p.device;
+            const isIos = dev?.platform === "ios";
             const needsConfirm = missingSet.has(p.device_id);
             const needsSerialInput = needsConfirm && !dev?.serial;
-            const meta = [p.roles.join(" · "), dev?.serial || "", dev?.transport || ""].filter(Boolean).join(" · ");
+            const transportLabel = formatDeviceTransport(dev);
+            const meta = [p.roles.join(" · "), dev?.serial || "", transportLabel].filter(Boolean).join(" · ");
+            const serialLabel = isIos ? `iOS UDID for ${esc(p.label)}` : `ADB serial number for ${esc(p.label)}`;
+            const serialPlaceholder = isIos ? "Enter exact iOS UDID" : "Enter exact device serial";
             const badge = needsConfirm
               ? `<span class="ic-badge-pill ic-st-stale">Confirm below</span>`
               : `<span class="ic-badge-pill ic-st-tested">Confirmed</span>`;
@@ -1255,7 +1424,7 @@ export function createRunControls({
                 <span><strong>${esc(p.label)}</strong>${meta ? ` <span class="ic-muted">${esc(meta)}</span>` : ""}</span>
                 ${badge}
               </div>
-              ${needsSerialInput ? `<div class="ic-field"><label>ADB serial number for ${esc(p.label)}</label><input type="text" data-qr-pledge-serial="${esc(p.device_id)}" autocomplete="off" placeholder="Enter exact device serial"></div>` : ""}
+              ${needsSerialInput ? `<div class="ic-field"><label>${serialLabel}</label><input type="text" data-qr-pledge-serial="${esc(p.device_id)}" autocomplete="off" placeholder="${serialPlaceholder}"></div>` : ""}
             </li>`;
           }).join("")}</ul>
           ${missingPledges.length ? `<label class="ic-quick-run-inline-check">
@@ -1288,7 +1457,7 @@ export function createRunControls({
         ${appiumUrl ? `<span class="ic-muted">Appium: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
       ${renderTeardownWarningsHtml(readiness)}
-      <p class="ic-muted" style="margin:6px 0 10px;">Normal runs never wipe or reset phones.</p>
+      <p class="ic-muted" style="margin:6px 0 10px;">Normal runs never wipe or reset phones.${hasIosInRun ? " WebDriverAgent starts on demand on a per-UDID port (8200–8999) when an iOS session opens; it does not listen beforehand." : ""}</p>
       ${phonesHtml}
       ${driftCheckHtml}
       ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
@@ -1343,7 +1512,10 @@ export function createRunControls({
           const dev = state.devices.find(d => d.id === devId);
           const serialInput = body.querySelector(`[data-qr-pledge-serial="${CSS.escape(devId)}"]`);
           if (!dev?.serial && !String(serialInput?.value || "").trim()) {
-            statusEl.textContent = "Enter the ADB serial number for each phone being confirmed.";
+            const isIos = dev?.platform === "ios";
+            statusEl.textContent = isIos
+              ? "Enter the iOS UDID for each iPhone being confirmed."
+              : "Enter the ADB serial number for each phone being confirmed.";
             serialInput?.focus();
             return;
           }

@@ -722,12 +722,41 @@ class FarmHTTPServer(ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
 
 
+def _discovery_status_header_value(status: dict | None) -> str:
+    """Serialize a bounded, ASCII-safe JSON summary for X-PUMA-Discovery-Status."""
+    src = status if isinstance(status, dict) else {}
+
+    def _clean(val: object, limit: int = 240) -> str:
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(val or "")).strip()
+        return text[:limit]
+
+    compact: dict[str, dict[str, object]] = {}
+    adb = src.get("adb")
+    if isinstance(adb, dict):
+        compact["adb"] = {
+            "status": _clean(adb.get("status"), 32),
+            "error": _clean(adb.get("error"), 240),
+            "checked_utc": _clean(adb.get("checked_utc"), 40),
+        }
+    ios = src.get("ios")
+    if isinstance(ios, dict):
+        compact["ios"] = {
+            "status": _clean(ios.get("status"), 32),
+            "source": _clean(ios.get("source"), 32),
+            "error": _clean(ios.get("error"), 240),
+            "excluded_count": int(ios.get("excluded_count") or 0),
+            "checked_utc": _clean(ios.get("checked_utc"), 40),
+        }
+    return json.dumps(compact, ensure_ascii=True, separators=(",", ":"))
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def _send(self, body: bytes, media: str, status: int = 200, filename: str = "", cache: str = "no-store",
               *, receipt: dict | None = None, csp: str = CSP, etag: str | None = None,
-              gzip_body: bytes | None = None, vary_encoding: bool | None = None) -> None:
+              gzip_body: bytes | None = None, vary_encoding: bool | None = None,
+              headers: dict[str, str] | None = None) -> None:
         compressible = _is_compressible(media)
         payload = body
         encoding: str | None = None
@@ -759,6 +788,12 @@ class Handler(BaseHTTPRequestHandler):
         if receipt:
             fields = ("status", "package_sha256", "listed_files", "linked_artefacts", "chains_checked")
             self.send_header("X-Canvas-Receipt", json.dumps({k: receipt[k] for k in fields}))
+        if headers:
+            for hdr_name, hdr_val in headers.items():
+                clean_name = re.sub(r"[\x00-\x1f\x7f:]+", "", str(hdr_name or "")).strip()
+                clean_val = re.sub(r"[\x00-\x1f\x7f]+", " ", str(hdr_val or "")).strip()
+                if clean_name:
+                    self.send_header(clean_name, clean_val)
         if filename:
             safe_filename = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", str(filename)).strip(" .") or "download"
             self.send_header("Content-Disposition", f'attachment; filename="{safe_filename}"')
@@ -786,9 +821,9 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionError:
             self.close_connection = True
 
-    def _json(self, payload: object, status: int = 200) -> None:
+    def _json(self, payload: object, status: int = 200, *, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self._send(body, "application/json; charset=utf-8", status)
+        self._send(body, "application/json; charset=utf-8", status, headers=headers)
 
     def _catalog_payload(self) -> dict:
         return {
@@ -805,6 +840,7 @@ class Handler(BaseHTTPRequestHandler):
                                          for key, (name, expected) in wb.CASES.items()],
             "pin": native.get("version", wb.PIN),
             "app_version": wb.CANVAS_BUILD,
+            "host_platform": sys.platform,
             "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
             "release_stage": wb.CANVAS_RELEASE_STAGE,
             "rehearsal_available": bool(self.server.preview and native),
@@ -1395,6 +1431,7 @@ class Handler(BaseHTTPRequestHandler):
         getters = {
             "/api/runs": wb.runs,
             "/api/devices": _list_api_devices,
+            "/api/discovery-status": wb.last_discovery_status,
             "/api/personas": farm_domain.list_personas,
             "/api/apps": wb.catalog,
             "/api/catalogue": lambda: action_catalog.full_registry(wb.RESEARCH),
@@ -2223,13 +2260,15 @@ class Handler(BaseHTTPRequestHandler):
             from puma_canvas import device_provider
             provider = device_provider.get_device_provider()
             if type(provider) is not device_provider.LocalAdbDeviceProvider:
-                self._json(provider.discover_devices())
+                found = provider.discover_devices()
             else:
                 self._require_live("ADB discovery")
                 reviewed = [os.environ[key] for key in ("PUMA_NORMAL_PROBE_USB", "PUMA_NORMAL_PROBE_WIFI") if os.environ.get(key)]
                 for endpoint in reviewed:
                     wb.discover_reviewed_usb(endpoint)
-                self._json(wb.devices() if reviewed else wb.discover_devices())
+                found = wb.devices() if reviewed else wb.discover_devices()
+            disc_hdr = _discovery_status_header_value(wb.last_discovery_status())
+            self._json(found, headers={"X-PUMA-Discovery-Status": disc_hdr})
         elif route == "/api/devices":
             self._json(farm_domain.register_device(body), 201)
         elif re.fullmatch(r"/api/devices/[0-9a-f]{64}/clear-direct-hold", route):

@@ -1051,6 +1051,7 @@ function mapSurfaceRoute(raw) {
 export function createFarmWorkspace({
   $, state, api, esc = defaultEsc, toast,
   onUseInCanvas, onViewInJournal, onDevicesChanged, onRoleAssigned, onOpenSyntheticStudio = null,
+  onValidateScenario = null,
   getActiveRun, onOpenCanvas, onJumpToCanvasRun,
 }) {
   const fState = {
@@ -1546,29 +1547,46 @@ export function createFarmWorkspace({
         probe_adb: !state.config?.preview,
         create_snapshots: false,
       });
+      const discStatus = await api("discovery-status").catch(() => null);
+      if (discStatus && typeof discStatus === "object") state.lastDiscoveryStatus = discStatus;
+      const hostIsMac = state.config?.host_platform === "darwin";
       const allDevices = Array.isArray(resp?.devices) ? resp.devices : [];
       const connected = allDevices.filter((d) => {
         if (!d || d.archived) return false;
         const plat = String(d.profile?.platform || "android").toLowerCase();
-        if (plat === "ios") return false;
         const lastState = String(d.details?.last_state || "").toLowerCase();
         const avail = String(d.availability || "").toLowerCase();
-        return lastState === "device" || avail === "ready" || avail === "needs_prep" || avail === "busy";
+        const isConn = lastState === "device" || avail === "ready" || avail === "needs_prep" || avail === "busy";
+        if (plat === "ios" && !hostIsMac) return false;
+        return isConn;
       });
       const warnings = Array.isArray(resp?.warnings)
         ? resp.warnings.map((w) => String(w || "").trim()).filter(Boolean)
         : [];
+      const pushDiscWarn = (key, label) => {
+        const entry = discStatus?.[key];
+        if (!entry || typeof entry !== "object") return;
+        if (entry.status !== "error" && entry.status !== "unavailable") return;
+        const msg = `${label} discovery ${entry.status}${entry.error ? `: ${entry.error}` : ""}`;
+        if (!warnings.some((w) => w.toLowerCase().includes(msg.toLowerCase().slice(0, 24)))) {
+          warnings.push(msg);
+        }
+      };
+      pushDiscWarn("ios", "iOS");
+      pushDiscWarn("adb", "ADB");
       const stillPresent = prevSelectedId && connected.some((d) => String(d.id || d.serial || "") === prevSelectedId);
       fState.registerDiscovery = {
         devices: connected,
         warnings,
         adbProbed: Boolean(resp?.adb_probed),
+        iosProbed: Boolean(resp?.ios_probed || (discStatus?.ios?.status && discStatus.ios.status !== "not_applicable")),
         previewMode: Boolean(state.config?.preview),
         refreshedAt: String(resp?.refreshed_at || ""),
         selectedId: stillPresent ? prevSelectedId : "",
       };
       fState.warnings = warnings;
       await onDevicesChanged?.();
+      onValidateScenario?.();
       await loadCore({ force: true });
     } catch (err) {
       fState.registerDiscovery = null;
@@ -2031,11 +2049,12 @@ export function createFarmWorkspace({
       ? discoveredDevices.find((d) => String(d.id || d.serial || "") === selectedId) || null
       : null;
 
+    const hostIsMac = state.config?.host_platform === "darwin";
     let discoveryStatusHtml = "";
     if (fState.registerDiscovering) {
       discoveryStatusHtml = `
         <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
-          <span class="fm-muted">Checking connected Android phones via ADB…</span>
+          <span class="fm-muted">${hostIsMac ? "Checking connected Android phones via ADB and iPhones via Xcode…" : "Checking connected Android phones via ADB…"}</span>
         </div>`;
     } else if (fState.registerDiscoveryError) {
       discoveryStatusHtml = `
@@ -2049,8 +2068,10 @@ export function createFarmWorkspace({
         </div>`).join("");
       if (!discoveredDevices.length) {
         const emptyText = discovery.previewMode
-          ? "ADB scanning is unavailable in demonstration mode. Use manual offline registration below."
-          : "No connected Android phones were found. Check USB or wireless debugging and scan again, or register a phone manually below.";
+          ? "Device scanning is unavailable in demonstration mode. Use manual offline registration below."
+          : (hostIsMac
+              ? "No connected phones were found. Check USB or wireless connections (and Trust This Computer on iPhone) and scan again, or register a phone manually below."
+              : "No connected Android phones were found. Check USB or wireless debugging and scan again, or register a phone manually below.");
         discoveryStatusHtml = `${warningBanners}
           <div class="fm-banner fm-banner-inline" role="status" aria-live="polite">
             <span class="fm-muted">${esc(emptyText)}</span>
@@ -2059,12 +2080,13 @@ export function createFarmWorkspace({
         const rowsHtml = discoveredDevices.map((d) => {
           const key = String(d.id || d.serial || "");
           const isSelected = Boolean(selectedPhone && key === selectedId);
-          const title = d.friendly_name || [d.manufacturer, d.model].filter(Boolean).join(" ") || d.serial || "Android phone";
-          const osText = d.android_version || d.profile?.os_version || "";
+          const isIos = String(d.profile?.platform || "android").toLowerCase() === "ios";
+          const title = d.friendly_name || [d.manufacturer, d.model].filter(Boolean).join(" ") || d.serial || (isIos ? "iPhone" : "Android phone");
+          const osText = isIos ? (d.profile?.os_version || d.os_version || "") : (d.android_version || d.profile?.os_version || "");
           const metaParts = [
-            d.serial ? `Serial ${d.serial}` : "",
+            d.serial ? `${isIos ? "UDID" : "Serial"} ${d.serial}` : "",
             [d.manufacturer, d.model].filter(Boolean).join(" "),
-            osText ? `Android ${osText}` : "",
+            osText ? `${isIos ? "iOS" : "Android"} ${osText}` : (isIos ? "iOS" : ""),
             d.environment_kind === "virtual" ? "Virtual" : "Physical",
           ].filter(Boolean);
           return `
@@ -2118,7 +2140,7 @@ export function createFarmWorkspace({
               <div class="fm-inline-between">
                 <div>
                   <strong>Step 1: Find connected phones</strong>
-                  <div class="fm-muted" style="font-size:12px;">Scan connected Android phones over ADB to prefill serial, make, model, OS version, timezone, and locale.</div>
+                  <div class="fm-muted" style="font-size:12px;">${hostIsMac ? "Scan connected phones (ADB on Android; Xcode on macOS for iPhone) to prefill identifiers, make, model, and OS version." : "Scan connected Android phones over ADB to prefill serial, make, model, OS version, timezone, and locale."}</div>
                 </div>
                 <button type="button" class="fm-btn fm-btn-primary" data-fm-discover-phones${fState.registerDiscovering ? " disabled" : ""}>${fState.registerDiscovering ? "Scanning connected phones…" : "Find connected phones"}</button>
               </div>

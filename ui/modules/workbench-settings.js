@@ -706,7 +706,7 @@ export function createWorkbenchSettings({
       : native.revision
         ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
-    const versionLabel = cfg.app_version || "0.9.0-rc.2";
+    const versionLabel = cfg.app_version || "0.9.0-rc.3";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
       ? " · Beta"
       : cfg.release_stage === "preliminary_v1_candidate"
@@ -1299,14 +1299,26 @@ export function createWorkbenchSettings({
     } else if (fix.kind === "register_device") {
       openRegisterDeviceModal(fix.node_id || "");
     } else if (fix.kind === "ios_host_guidance") {
+      const isMac = state.config?.host_platform === "darwin";
       const dlg = $("#aux-dialog");
-      $("#aux-dialog-title").textContent = "iOS requires a macOS host";
-      $("#aux-dialog-body").innerHTML = `
-        <p>iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
-        <div class="ic-dialog-actions">
-          <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
-          <button type="button" id="ios-guide-export" class="ic-pill ic-pill-run">Export portable plan (.json)</button>
-        </div>`;
+      if (isMac) {
+        $("#aux-dialog-title").textContent = "macOS iOS execution setup";
+        $("#aux-dialog-body").innerHTML = `
+          <p>This macOS host can run live iOS plans once Xcode (<code>xcrun</code>, <code>xcodebuild</code>), Appium with the XCUITest driver (<code>appium driver install xcuitest</code>), and WebDriverAgent signing are configured.</p>
+          <p class="ic-muted">Connect and unlock the iPhone, accept <strong>Trust This Computer</strong> on the phone screen if prompted (Canvas never dismisses consent dialogs automatically), and note that WebDriverAgent starts on demand on ports 8200–8999 when a session opens.</p>
+          <div class="ic-dialog-actions">
+            <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
+            <button type="button" id="ios-guide-export" class="ic-pill">Export portable plan (.json)</button>
+          </div>`;
+      } else {
+        $("#aux-dialog-title").textContent = "iOS requires a macOS host";
+        $("#aux-dialog-body").innerHTML = `
+          <p>iOS actions can be planned and exported on Windows/Linux; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
+          <div class="ic-dialog-actions">
+            <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
+            <button type="button" id="ios-guide-export" class="ic-pill ic-pill-run">Export portable plan (.json)</button>
+          </div>`;
+      }
       $("#ios-guide-close").onclick = () => dlg.close();
       $("#ios-guide-export").onclick = () => {
         dlg.close();

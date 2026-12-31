@@ -1108,7 +1108,7 @@ export function createNodeEditor({
     const appPackageDatalist = renderAppPackageDatalistHtml();
 
     const selDev = state.devices.find((d) => d.id === node.device_id);
-    const devTitle = selDev ? `${phoneDisplayName(selDev, state.devices)} · ${selDev.state === "device" ? "online" : "offline"} · Serial: ${selDev.serial || "—"}` : "Select executing phone";
+    const devTitle = selDev ? `${phoneDisplayName(selDev, state.devices)} · ${selDev.state === "device" ? "online" : "offline"} · ${selDev.platform === "ios" ? "UDID" : "Serial"}: ${selDev.serial || "—"}` : "Select executing phone";
     const phoneDot = `<span class="ic-node-dot ${selDev?.state === "device" ? "ic-dot-ok" : "ic-dot-off"}" title="${esc(devTitle)}"></span>`;
     const phoneTokenHtml = `<span class="ic-sc-phone-pill" data-field-wrap="device_id" title="${esc(devTitle)}">${phoneDot}<select name="device_id" aria-label="Executing phone">${devOpts}</select></span>`;
 
@@ -1780,7 +1780,7 @@ export function createNodeEditor({
         const devObj = state.devices.find((d) => d.id === choice.deviceId);
         const dot = $(`.ic-sc-phone-pill .ic-node-dot`, form);
         const pill = $(`.ic-sc-phone-pill`, form);
-        const tip = devObj ? `${phoneDisplayName(devObj, state.devices)} · ${devObj.state === "device" ? "online" : "offline"} · Serial: ${devObj.serial || "—"}` : "Select executing phone";
+        const tip = devObj ? `${phoneDisplayName(devObj, state.devices)} · ${devObj.state === "device" ? "online" : "offline"} · ${devObj.platform === "ios" ? "UDID" : "Serial"}: ${devObj.serial || "—"}` : "Select executing phone";
         if (dot) {
           dot.className = `ic-node-dot ${devObj?.state === "device" ? "ic-dot-ok" : "ic-dot-off"}`;
           dot.title = tip;

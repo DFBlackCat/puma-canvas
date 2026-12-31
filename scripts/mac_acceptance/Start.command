@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# PUMA Canvas macOS Acceptance Kit orchestrator (0.9.0-rc.2).
+# PUMA Canvas macOS Acceptance Kit orchestrator (0.9.0-rc.3).
 # Runs stages 01 -> 02 -> 03 -> 04 -> 05 in order.
 # On any stage failure, stops dependent stages immediately, runs
 # 05-Export-Evidence.command automatically, and prints the failed stage,
@@ -183,7 +183,7 @@ record_run_state() {
 
 export KIT_STATE_DIR="${STATE_DIR}"
 
-printf 'PUMA Canvas macOS Acceptance Kit (0.9.0-rc.2)\n'
+printf 'PUMA Canvas macOS Acceptance Kit (0.9.0-rc.3)\n'
 printf 'State directory: %s\n' "${STATE_DIR}"
 printf 'Starting at stage: %s\n' "$(stage_name_for_num "${FROM_STAGE}")"
 if [[ -n "${SKIP_STAGES}" ]]; then

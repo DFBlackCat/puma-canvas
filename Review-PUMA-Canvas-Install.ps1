@@ -147,6 +147,7 @@ if ([IO.File]::ReadAllText((Read-LocalFile $launcher)) -match 'puma_canvas\.cli'
         'canvas/puma_canvas/remote_node.py','canvas/puma_canvas/remote_client.py',
         'canvas/puma_canvas/ios_smoke.py','canvas/puma_canvas/capability_model.py',
         'canvas/puma_canvas/macos_diag.py','canvas/puma_canvas/local_test_page.py',
+        'canvas/puma_canvas/ios_discovery.py','canvas/puma_canvas/ios_readiness.py',
         'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 if ($evidence.canvas_source_receipt_scope -ceq 'source_manifest_all_canvas_files') {

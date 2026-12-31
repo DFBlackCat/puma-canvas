@@ -73,12 +73,21 @@ export function createDeviceWorkspace({
     const defSources = ws.defaults?.sources || {};
     const isOnline = dev.state === "device";
     const platName = dev.platform === "ios" ? "ios" : "android";
+    const isSyntheticDev = Boolean(dev.is_synthetic || obs.is_synthetic || String(obs.transport || dev.transport || "") === "Simulated fixture");
     const platLabel = dev.platform === "ios"
       ? `iOS ${obs.os_version || ""}`.trim()
       : (obs.os_version ? `Android ${obs.os_version}` : "Android");
     const mfgLine = [obs.manufacturer || dev.manufacturer || "Handset", platLabel].filter(Boolean).join(" · ");
+    const observedBadgeLabel = isSyntheticDev
+      ? "Read-only · Synthetic fixture"
+      : (platName === "ios" ? "Read-only · Xcode/CoreDevice observed" : "Read-only · ADB observed");
+    const serialFieldLabel = platName === "ios" ? "iOS UDID" : "Hardware / ADB serial";
+    const coreDeviceId = String(obs.coredevice_id || dev.coredevice_id || "").trim();
+    const clockObservedLabel = isSyntheticDev
+      ? "Auto · Synthetic fixture"
+      : (platName === "ios" ? "Auto · Observed" : "Auto · ADB observed");
     const connPill = isOnline
-      ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(obs.transport || dev.transport || "ADB")}</span>`
+      ? `<span class="ic-dev-badge ic-dev-badge-online">Connected · ${esc(obs.transport || dev.transport || (platName === "ios" ? "Connected (transport unverified)" : "ADB"))}</span>`
       : `<span class="ic-dev-badge ic-dev-badge-offline">Offline · unavailable for execution</span>`;
 
     const discardAlert = devModal.confirmDiscard
@@ -181,7 +190,7 @@ export function createDeviceWorkspace({
         <div class="ic-dev-section-card ic-dev-readonly-card">
           <div class="ic-dev-section-head">
             <h3>Discovered hardware information</h3>
-            <span class="ic-dev-badge">Read-only · ADB observed</span>
+            <span class="ic-dev-badge">${esc(observedBadgeLabel)}</span>
           </div>
           <div class="ic-dev-kv-grid">
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Manufacturer</span><span class="ic-dev-kv-val">${esc(obs.manufacturer || "—")}</span></div>
@@ -189,7 +198,8 @@ export function createDeviceWorkspace({
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">OS version</span><span class="ic-dev-kv-val" style="display:inline-flex;align-items:center;gap:5px;">${platformLogo(platName, 13)}<span>${esc(platLabel || "—")}</span></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Build</span><span class="ic-dev-kv-val"><code>${esc(obs.os_build || "—")}</code></span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Connection</span><span class="ic-dev-kv-val">${esc(obs.connection_state || "Not observed")}${obs.transport ? ` · ${esc(obs.transport)}` : ""}</span></div>
-            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Hardware / ADB serial</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
+            <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">${esc(serialFieldLabel)}</span><span class="ic-dev-kv-val"><code>${esc(obs.serial || obs.hardware_id || "—")}</code></span></div>
+            ${platName === "ios" && coreDeviceId ? `<div class="ic-dev-kv"><span class="ic-dev-kv-lbl">CoreDevice ID</span><span class="ic-dev-kv-val"><code>${esc(coreDeviceId)}</code></span></div>` : ""}
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Last observed</span><span class="ic-dev-kv-val">${esc(obs.last_seen ? formatPractitionerTimestamp(obs.last_seen) : "Never observed")}</span></div>
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Profile identity</span><span class="ic-dev-kv-val"><code>${esc(dev.id)}</code> · period <code>${esc(ws.selected_epoch_id || ws.active_epoch_id || "—")}</code></span></div>
           </div>
@@ -198,7 +208,7 @@ export function createDeviceWorkspace({
         <form id="dev-clock-form" class="ic-dev-section-card">
           <div class="ic-dev-section-head">
             <h3>Phone clock &amp; timezone</h3>
-            <span class="ic-dev-badge">${isManualClock ? "Manual override" : "Auto · ADB observed"}</span>
+            <span class="ic-dev-badge">${isManualClock ? "Manual override" : esc(clockObservedLabel)}</span>
           </div>
           <div class="ic-dev-kv-grid" style="margin-bottom:8px;">
             <div class="ic-dev-kv"><span class="ic-dev-kv-lbl">Observed phone time</span><span class="ic-dev-kv-val">${esc(clockInfo.observedTime ? formatPractitionerTimestamp(clockInfo.observedTime, clockInfo.observedTimezone || undefined) : "Not observed")}</span></div>
@@ -222,7 +232,7 @@ export function createDeviceWorkspace({
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
             <span class="ic-muted" style="font-size:11.5px;">Saves immediately. Useful for iOS phones or intentionally backdated test devices.</span>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="ic-btn-xs" data-dev-clock-clear>Use auto (ADB)</button>
+              <button type="button" class="ic-btn-xs" data-dev-clock-clear>${platName === "ios" ? "Use auto" : "Use auto (ADB)"}</button>
               <button type="submit" class="ic-pill ic-pill-run" data-dev-clock-save>Save clock</button>
             </div>
           </div>

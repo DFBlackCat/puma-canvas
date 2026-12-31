@@ -16,6 +16,24 @@ function describeDiscoveryResult(records) {
   return `Scan complete: ${connectedCount} connected phone${connectedCount === 1 ? "" : "s"}`;
 }
 
+function discoveryStatusWarnings(statusObj) {
+  if (!statusObj || typeof statusObj !== "object") return [];
+  const warnings = [];
+  const ios = statusObj.ios;
+  if (ios && typeof ios === "object" && (ios.status === "error" || ios.status === "unavailable")) {
+    const label = ios.status === "unavailable" ? "iOS discovery unavailable" : "iOS discovery error";
+    const detail = String(ios.error || "").trim();
+    warnings.push(detail ? `${label}: ${detail}` : label);
+  }
+  const adb = statusObj.adb;
+  if (adb && typeof adb === "object" && (adb.status === "error" || adb.status === "unavailable")) {
+    const label = adb.status === "unavailable" ? "ADB discovery unavailable" : "ADB discovery error";
+    const detail = String(adb.error || "").trim();
+    warnings.push(detail ? `${label}: ${detail}` : label);
+  }
+  return warnings;
+}
+
 export const toolbarPopupSelector = ".ic-workbench-header .ic-popover, .ic-board-tools .ic-popover";
 
 export function bindToolbarPopup({ trigger, panel, closePopovers, focusTarget, beforeOpen, afterOpen, bindClick = true }) {
@@ -152,7 +170,7 @@ export function bindToolbarInteractions({
   playSound, redo, refreshDevicesAndReconciliations, refreshRunsSummaryBadge, rememberView, renderCanvas, renderDeviceControl,
   renderInventory, renderLoadChoices, renderPlanProjection, renderRunModeControl, resetToBlankScenario, resolveReconciliationFromUi,
   runScenario, saveCurrentScenario, scheduleValidation, setInventoryOpen, setPlanProjection,
-  snapshotHistory, syncDirtyIndicator, toast, undo, zoomAtCentre
+  snapshotHistory, syncDirtyIndicator, toast, undo, validateCurrentScenario = null, zoomAtCentre
 }) {
   function bindCommandMenu(trigger, menu, beforeOpen) {
     // Browsers can add a tab stop to a scrollable menu when all its commands
@@ -266,7 +284,12 @@ export function bindToolbarInteractions({
       const records = await api("discover", {});
       if (!Array.isArray(records)) throw new Error("The workstation did not return a device list.");
       state.devices = records;
+      const discStatus = await api("discovery-status").catch(() => null);
+      if (discStatus && typeof discStatus === "object") state.lastDiscoveryStatus = discStatus;
       await refreshDevicesAndReconciliations();
+      if (typeof validateCurrentScenario === "function") {
+        void validateCurrentScenario(true);
+      }
       const onlinePhysical = (state.devices || []).filter((d) =>
         d.state === "device" && !d.is_synthetic && d.recorded_device_kind !== "synthetic" && d.recorded_device_kind !== "emulator"
       );
@@ -276,9 +299,15 @@ export function bindToolbarInteractions({
         renderCanvas();
       }
       if (onlinePhysical.length > 0) playSound("devices", "connected");
-      showScanResult(describeDiscoveryResult(state.devices));
+      const baseMsg = describeDiscoveryResult(state.devices);
+      const discWarnings = discoveryStatusWarnings(discStatus);
+      const combinedMsg = discWarnings.length ? `${baseMsg} · ${discWarnings.join(" · ")}` : baseMsg;
+      showScanResult(combinedMsg, false);
     } catch (err) {
-      const reason = err?.message?.trim() || "Check the workstation’s ADB setup.";
+      const fallbackSetup = state.config?.host_platform === "darwin"
+        ? "Check the workstation’s ADB or Xcode setup."
+        : "Check the workstation’s ADB setup.";
+      const reason = err?.message?.trim() || fallbackSetup;
       const stop = /[.!?]$/.test(reason) ? "" : ".";
       showScanResult("Scan failed. " + reason + stop + " Choose Find connected phones to retry.", true);
     } finally {
