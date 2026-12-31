@@ -1,5 +1,6 @@
 """Physical adapter boundary; transport admission remains fail-closed."""
 
+import copy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -456,9 +457,22 @@ def _default_node_executor(config: dict, serial: str, output_dir: Path, timeout_
     output_dir.mkdir(parents=True, exist_ok=True)
     script = output_dir / "node_runner.py"
     runner_src = (wb.PROJECT / "action_runner.py").read_text(encoding="utf-8")
+    # Never persist iOS signing capabilities/Team IDs inside node_runner.py on disk;
+    # action_runner reads PUMA_IOS_* env vars directly in memory inside the child process.
+    config_for_disk = copy.deepcopy(config)
+    _signing_cap_keys = {
+        "appium:xcodeOrgId", "xcodeOrgId",
+        "appium:xcodeSigningId", "xcodeSigningId",
+        "appium:updatedWDABundleId", "updatedWDABundleId",
+    }
+    _ns_defaults = config_for_disk.get("native_session_defaults")
+    if isinstance(_ns_defaults, dict) and isinstance(_ns_defaults.get("desired_capabilities"), dict):
+        for _sk in list(_ns_defaults["desired_capabilities"].keys()):
+            if _sk in _signing_cap_keys:
+                _ns_defaults["desired_capabilities"].pop(_sk, None)
     script.write_text(
         runner_src + "\n\nif __name__ == '__main__':\n    raise SystemExit(main(json.loads(" +
-        repr(json.dumps(config, ensure_ascii=False)) + ")))\n",
+        repr(json.dumps(config_for_disk, ensure_ascii=False)) + ")))\n",
         encoding="utf-8",
     )
     cmd = [str(wb.PYTHON), "-X", "utf8", "-u", str(script), "--device", serial,

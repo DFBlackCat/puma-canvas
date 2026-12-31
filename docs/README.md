@@ -55,6 +55,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.3` by topic t
 | [Mac on-site run card](bridge/MAC_ONSITE_RUN_CARD.md) | Task | Phone-readable physical Apple Silicon Mac acceptance procedure using `Start-Canvas-Mac.command` |
 | [Bridge gate decision](bridge/BRIDGE_GATE_DECISION.md) | Governance | FOUNDATION Gates A to J crosswalk with reassessed Gate C and four separate readiness decisions |
 | [Bridge test evidence index](bridge/BRIDGE_TEST_EVIDENCE_INDEX.md) | Evidence | Baseline results, unmodified RC2 failing trace, operator observations, and automated suite outputs |
+| [Bridge independent review](bridge/BRIDGE_INDEPENDENT_REVIEW.md) | Assurance | Wave 4 independent review, negative-control verdicts, findings, and four separate readiness decisions |
 
 ## Preserved research notes and upstream artefacts
 

@@ -73,8 +73,11 @@ All suites below run offline with synthetic identifiers and inert or controlled 
 
 ## Wave 4 independent review
 
-- **Status:** `Pending Wave 4`.
-- Record independent reviewer findings, closure status, and final transfer-archive SHA-256 digests before initiating [MAC_ONSITE_RUN_CARD.md](MAC_ONSITE_RUN_CARD.md).
+- **Status:** `APPROVED WITH MINOR NOTES` (fresh independent reviewer with zero prior authoring; full report in [BRIDGE_INDEPENDENT_REVIEW.md](BRIDGE_INDEPENDENT_REVIEW.md)).
+- **Initial review (`df579e74197c`):** `82` ran, `82` passed, `0` failed, `0` errors (`74.058s`). Verdict: `CHANGES REQUIRED` (`Critical: 0`, `High: 1`, `Medium: 5`, `Low: 4`).
+- **Remediations (`F-01` through `F-06`):** All six findings remediated and independently verified `CLOSED`: private paths removed from committed tests (`F-01`), run card archive extraction split clarified (`F-02`), POSIX `create_system=3` and `0o755`/`0o644` modes stamped into source archive ZIPs (`F-03`), unmocked `ios_smoke --compare-canvas` pledge guard added (`F-04`), `scripts/mac_launch_rc3.sh` `RESEARCH_ROOT` overwrite removed and `pumapy == 7.1.0` enforced (`F-05`), and iOS signing environment capabilities moved out of serialized config and `node_runner.py` into in-memory `action_runner.py` session setup (`F-06`).
+- **Post-remediation verification:** `34` ran, `34` passed, `0` failed, `0` errors (`18.215s`), including independent temp-dir source archive check confirming `10/10` scripts at `create_system=3` / `0o755` / zero CR and `379/379` regular files at `0o644`.
+- **Remaining findings:** `Critical: 0`, `High: 0`, `Medium: 0`, `Low: 4` (`F-07` through `F-10`). Final local commit and canonical archive rebuild follow immediately before initiating [MAC_ONSITE_RUN_CARD.md](MAC_ONSITE_RUN_CARD.md).
 
 ## Related documentation
 

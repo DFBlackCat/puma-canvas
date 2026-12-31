@@ -287,6 +287,39 @@ try {
         $fileStream.Dispose()
     }
 
+    # Stamp POSIX create_system=3 and file mode bits (0755 on .sh/.command, 0644 on regular files)
+    # in the ZIP central directory so macOS ditto/unzip preserve executable permissions.
+    $zipBytes = [IO.File]::ReadAllBytes($pendingArchive)
+    $eocdPos = -1
+    $searchStart = [Math]::Max(0, $zipBytes.Length - 65557)
+    for ($i = $zipBytes.Length - 22; $i -ge $searchStart; $i--) {
+        if ($zipBytes[$i] -eq 0x50 -and $zipBytes[$i + 1] -eq 0x4B -and $zipBytes[$i + 2] -eq 0x05 -and $zipBytes[$i + 3] -eq 0x06) {
+            $eocdPos = $i
+            break
+        }
+    }
+    if ($eocdPos -lt 0) {
+        throw 'Archive missing ZIP End of Central Directory record.'
+    }
+    $totalEntries = [BitConverter]::ToUInt16($zipBytes, $eocdPos + 10)
+    $cdOffset = [BitConverter]::ToUInt32($zipBytes, $eocdPos + 16)
+    $pos = [int]$cdOffset
+    for ($n = 0; $n -lt $totalEntries; $n++) {
+        if ($zipBytes[$pos] -ne 0x50 -or $zipBytes[$pos + 1] -ne 0x4B -or $zipBytes[$pos + 2] -ne 0x01 -or $zipBytes[$pos + 3] -ne 0x02) {
+            throw "Invalid ZIP central directory signature at offset $pos."
+        }
+        $fnLen = [BitConverter]::ToUInt16($zipBytes, $pos + 28)
+        $exLen = [BitConverter]::ToUInt16($zipBytes, $pos + 30)
+        $cmLen = [BitConverter]::ToUInt16($zipBytes, $pos + 32)
+        $entryName = [Text.Encoding]::UTF8.GetString($zipBytes, $pos + 46, $fnLen)
+        $zipBytes[$pos + 5] = 3
+        $isExec = $entryName.EndsWith('.sh', [StringComparison]::OrdinalIgnoreCase) -or $entryName.EndsWith('.command', [StringComparison]::OrdinalIgnoreCase)
+        $attrBytes = if ($isExec) { [byte[]]@(0x00, 0x00, 0xED, 0x81) } else { [byte[]]@(0x00, 0x00, 0xA4, 0x81) }
+        [Array]::Copy($attrBytes, 0, $zipBytes, $pos + 38, 4)
+        $pos += 46 + $fnLen + $exLen + $cmLen
+    }
+    [IO.File]::WriteAllBytes($pendingArchive, $zipBytes)
+
     $archiveBytes = [int64](Get-Item -LiteralPath $pendingArchive).Length
     $archiveSha256 = Get-FileSha256Hex -LiteralPath $pendingArchive
 

@@ -790,6 +790,36 @@ def _run_local_canvas_comparison(
 
     saved_argv = list(sys.argv)
     try:
+        # Honest fail-closed guard: unmocked local comparison requires an existing
+        # registered, pledged physical iOS device in Canvas's workbench database
+        # (never pass bogus flags that bypass require_qualified_physical_transport).
+        from puma_canvas.test_device_registry import require_current_pledge
+
+        has_qualified_profile = False
+        if not switched_wb_data:
+            with wb.transaction() as db:
+                row = db.execute(
+                    "SELECT id FROM devices WHERE serial = ? LIMIT 1",
+                    (udid,),
+                ).fetchone()
+                if row:
+                    try:
+                        require_current_pledge(db, row["id"], serial=udid)
+                        has_qualified_profile = True
+                    except (PermissionError, LookupError):
+                        has_qualified_profile = False
+        if action_runner.main.__module__ == "action_runner" and not has_qualified_profile:
+            return {
+                **base,
+                "status": "pending_qualified_canvas_profile",
+                "exit_code": None,
+                "output_dir": str(canvas_out),
+                "error": (
+                    "Local CLI comparison skipped because this UDID has no current "
+                    "pledged Canvas profile in the active workbench database. "
+                    "Run Safari via the Canvas UI (BR-05) instead."
+                ),
+            }
         sys.argv = [
             "action_runner",
             "--device", udid,

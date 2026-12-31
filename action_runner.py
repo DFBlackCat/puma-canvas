@@ -2324,6 +2324,21 @@ def main(config):
         cls = getattr(importlib.import_module(config["module"]), config["class_name"])
         session = _read_only_discord_session(config, dict(config.get("session", {})))
         session.update(config.get("native_session_defaults") or {})
+        if str(config.get("platform") or "").strip().lower() == "ios":
+            _ios_env_caps = {}
+            for _ek, _ck in (
+                ("PUMA_IOS_XCODE_ORG_ID", "appium:xcodeOrgId"),
+                ("PUMA_IOS_XCODE_SIGNING_ID", "appium:xcodeSigningId"),
+                ("PUMA_IOS_UPDATED_WDA_BUNDLE_ID", "appium:updatedWDABundleId"),
+            ):
+                _ev = str(os.environ.get(_ek) or "").strip()
+                if _ev:
+                    _ios_env_caps[_ck] = _ev
+            if _ios_env_caps:
+                _dc = dict(session.get("desired_capabilities") or {})
+                for _ck, _ev in _ios_env_caps.items():
+                    _dc.setdefault(_ck, _ev)
+                session["desired_capabilities"] = _dc
         if reviewed_bench:
             session["desired_capabilities"] = {"appium:systemPort": reviewed_bench["system_port"]}
         if config.get("needs_journal"):

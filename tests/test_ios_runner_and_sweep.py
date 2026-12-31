@@ -50,7 +50,18 @@ from puma_canvas.engine import compiler, executor, result_recording
 
 SYNTH_UDID = "00008110-0011223344556677"
 SYNTH_TEAM_ID = "SYNTHTEAM9"
-STAGING_RESEARCH = Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6")
+
+
+def _configured_research_root() -> Path | None:
+    raw = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
+    if raw:
+        cand = Path(raw)
+        if (cand / "puma").is_dir():
+            return cand
+    parent = REPO_ROOT.parent
+    if (parent / "puma").is_dir():
+        return parent
+    return None
 
 
 def _isolated_wb(tc: unittest.TestCase) -> Path:
@@ -231,8 +242,9 @@ class TestCompilerAndActionRunnerIos(unittest.TestCase):
         _seed_device("dev-synth-ios-1", SYNTH_UDID, "Synthetic iPhone", platform="ios", os_version="26.6.1")
 
     def _ios_catalog_defs(self) -> dict:
-        if (STAGING_RESEARCH / "puma").is_dir():
-            return action_catalog.definitions(STAGING_RESEARCH)
+        research = _configured_research_root()
+        if research is not None:
+            return action_catalog.definitions(research)
         return {
             "ios_safari": {
                 "id": "ios_safari",
@@ -321,11 +333,10 @@ class TestCompilerAndActionRunnerIos(unittest.TestCase):
         self.assertEqual(cfg_live["appium"], wb.APPIUM)
         self.assertEqual(cfg_live["policies"]["timeout_s"], 360.0)
         self.assertEqual(cfg_large["policies"]["timeout_s"], 600.0)
-        caps = cfg_live["native_session_defaults"]["desired_capabilities"]
-        self.assertEqual(caps["appium:xcodeOrgId"], SYNTH_TEAM_ID)
-        self.assertEqual(caps["appium:xcodeSigningId"], "Apple Development")
-        self.assertEqual(caps["appium:updatedWDABundleId"], "com.example.synth.wda")
-        # Team ID never leaks into provenance or export-mode compilation.
+        # Signing env vars (Team ID, signing ID, WDA bundle ID) are never serialized into compiled config.
+        self.assertNotIn(SYNTH_TEAM_ID, json.dumps(cfg_live))
+        self.assertNotIn("Apple Development", json.dumps(cfg_live))
+        self.assertNotIn("com.example.synth.wda", json.dumps(cfg_live))
         self.assertNotIn(SYNTH_TEAM_ID, json.dumps(cfg_live["provenance"]))
         self.assertNotIn(SYNTH_TEAM_ID, json.dumps(cfg_export))
 
@@ -446,7 +457,7 @@ class TestCompilerAndActionRunnerIos(unittest.TestCase):
                         sub_pin = out_root / f"{node['id']}_pin_blocked"
                         sub_pin.mkdir()
                         action_runner._bind_action_signature(app_cls, cfg["steps"][0])
-                        rc_pin = action_runner._execute(cfg, app_cls, cfg["native_session_defaults"], SYNTH_UDID, sub_pin, "", "")
+                        rc_pin = action_runner._execute(cfg, app_cls, cfg.get("native_session_defaults") or {}, SYNTH_UDID, sub_pin, "", "")
                         self.assertEqual(rc_pin, 2)
                         rep_pin = json.loads(next(sub_pin.rglob("results.json")).read_text(encoding="utf-8"))
                         self.assertEqual(rep_pin["metadata"]["version_mode"], "pinned_mismatch")
@@ -459,7 +470,7 @@ class TestCompilerAndActionRunnerIos(unittest.TestCase):
                     sub = out_root / node["id"]
                     sub.mkdir()
                     action_runner._bind_action_signature(app_cls, cfg["steps"][0])
-                    rc = action_runner._execute(cfg, app_cls, cfg["native_session_defaults"], SYNTH_UDID, sub, "", "")
+                    rc = action_runner._execute(cfg, app_cls, cfg.get("native_session_defaults") or {}, SYNTH_UDID, sub, "", "")
                     self.assertEqual(rc, 0, msg=node["id"])
                     rep_file = next(sub.rglob("results.json"))
                     rep_raw = rep_file.read_text(encoding="utf-8")

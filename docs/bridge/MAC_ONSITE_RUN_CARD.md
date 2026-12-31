@@ -19,27 +19,34 @@ Use this short run card on the physical Apple Silicon Mac session to close `BR-0
 
 Copy the release artefacts via AirDrop, USB drive, or local file copy into a clean workspace folder (for example, `~/puma-rc3`):
 
-- `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip` and `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip.sha256`
-- Optional source archive (if deploying full Canvas UI checkout): `PUMA-Canvas-0.9.0-rc.3-Source-<commit>.zip` and its `.manifest.json`
+- **To launch the full Canvas UI checkout (`Start-Canvas-Mac.command`):** copy `PUMA-Canvas-0.9.0-rc.3-Source-<commit>.zip` and its `.manifest.json`.
+- **To run the standalone five-stage acceptance kit (`Start.command`):** copy `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip` and `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip.sha256` (this kit unpacks to `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3/` and intentionally omits `server.py`, `ui/`, and `docs/puma_app_capabilities.json`).
 
 Verify checksums and extract while preserving POSIX executable bits:
 
 ```sh
 cd ~/puma-rc3
+# Full Canvas UI checkout (contains Start-Canvas-Mac.command, server.py, ui/)
+shasum -a 256 PUMA-Canvas-0.9.0-rc.3-Source-<commit>.zip
+ditto -x -k PUMA-Canvas-0.9.0-rc.3-Source-<commit>.zip ./canvas-rc3
+
+# Optional standalone five-stage acceptance kit (unpacks to PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3/)
 shasum -a 256 -c PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip.sha256
-ditto -x -k PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip ./canvas-rc3-kit
+ditto -x -k PUMA-Canvas-Mac-Acceptance-0.9.0-rc.3.zip .
 ```
 
-If deploying the full RC3 source archive, verify the archive SHA-256 against its manifest and extract with `ditto -x -k` into a **new sibling folder** (do not overwrite the RC2 checkout or `puma/`).
+Confirm the source archive SHA-256 matches `archive_sha256` inside `.manifest.json`. Do not overwrite the RC2 checkout or `puma/`.
 
 ## 3. Preflight check (read-only)
 
-Run the single launcher helper in check-only mode first:
+Run the single launcher helper from the extracted full Canvas UI checkout (`~/puma-rc3/canvas-rc3`) in check-only mode first:
 
 ```sh
 cd ~/puma-rc3/canvas-rc3
-bash scripts/mac_launch_rc3.sh --check-only
+bash scripts/mac_launch_rc3.sh --check-only --research-root ~/canvas-rc2
 ```
+
+(Replace `~/canvas-rc2` with the folder containing your existing pinned `puma/` checkout if stored elsewhere.)
 
 Confirm:
 

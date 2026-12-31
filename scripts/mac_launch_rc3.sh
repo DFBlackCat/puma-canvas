@@ -165,6 +165,10 @@ probe_python_candidate() {
     [[ -n "${cand}" && -x "${cand}" ]] || return 1
     local out=""
     if out="$("${cand}" -c 'import importlib.metadata, plistlib, puma; print(importlib.metadata.version("pumapy"))' 2>/dev/null)"; then
+        if [[ "${out}" != "7.1.0" ]]; then
+            printf '[WARN]  Skipping Python (%s): %s has pumapy %s (expected 7.1.0).\n' "${label}" "${cand}" "${out}"
+            return 1
+        fi
         PYTHON_BIN="${cand}"
         PYTHON_DESC="${label}"
         PYTHON_PUMA_VER="${out}"
@@ -257,7 +261,6 @@ if [[ -f "${RESEARCH_ROOT}/docs/puma_app_capabilities.json" ]]; then
     CAP_JSON="${RESEARCH_ROOT}/docs/puma_app_capabilities.json"
 elif [[ -f "${REPO_ROOT}/docs/puma_app_capabilities.json" ]]; then
     CAP_JSON="${REPO_ROOT}/docs/puma_app_capabilities.json"
-    RESEARCH_ROOT="${REPO_ROOT}"
 fi
 
 if [[ -n "${CAP_JSON}" ]]; then

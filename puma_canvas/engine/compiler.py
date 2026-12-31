@@ -398,23 +398,10 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
     runner_meta = {k: copy.deepcopy(v) for k, v in app_def.items() if k not in {"actions", "session_fields"}}
     if effective_platform:
         runner_meta["platform"] = effective_platform
-    if effective_platform == "ios" and include_ios_signing_env:
-        ios_caps: dict[str, str] = {}
-        for env_key, cap_key in (
-            ("PUMA_IOS_XCODE_ORG_ID", "appium:xcodeOrgId"),
-            ("PUMA_IOS_XCODE_SIGNING_ID", "appium:xcodeSigningId"),
-            ("PUMA_IOS_UPDATED_WDA_BUNDLE_ID", "appium:updatedWDABundleId"),
-        ):
-            env_val = str(os.environ.get(env_key) or "").strip()
-            if env_val:
-                ios_caps[cap_key] = env_val
-        if ios_caps:
-            ns_defaults = dict(runner_meta.get("native_session_defaults") or {})
-            existing_caps = dict(ns_defaults.get("desired_capabilities") or {})
-            for cap_k, cap_v in ios_caps.items():
-                existing_caps.setdefault(cap_k, cap_v)
-            ns_defaults["desired_capabilities"] = existing_caps
-            runner_meta["native_session_defaults"] = ns_defaults
+    # iOS signing environment variables (PUMA_IOS_XCODE_ORG_ID, PUMA_IOS_XCODE_SIGNING_ID,
+    # PUMA_IOS_UPDATED_WDA_BUNDLE_ID) are intentionally NOT written into compiled config or
+    # node_runner.py on disk; action_runner reads them in memory at session creation time.
+    _ = include_ios_signing_env
     sim_entry = sim_states.get(node["id"]) or {}
     prof = rconf.get("profile") or {}
     auth_ref = str((prof.get("session_defaults") or {}).get("authorisation_ref") or prof.get("authorisation_ref") or "")

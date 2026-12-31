@@ -30,12 +30,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SYNTH_UDID = "00008110-0000000000000006"
 SYNTH_COREDEVICE_UUID = "00000000-0000-4000-8000-000000000006"
 DEFAULT_CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
-DEFAULT_STAGED_RESEARCH = Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6")
 DEFAULT_SCREENSHOT_DIR = (
     Path(__file__).resolve().parents[1] / "local-data" / "bridge_screenshots"
-)
-ASSIGNED_SCREENSHOT_DIR = Path(
-    r"C:\Users\jaker\.gemini\antigravity\brain\b2a03180-0762-40f2-add1-a2ebbc6b2ee2\bridge_screenshots"
 )
 
 _WRAPPER_SOURCE = r'''"""CONTROLLED_TEST_DOUBLE launcher wrapper for BR-04 headless Chrome E2E."""
@@ -356,8 +352,9 @@ def _find_staged_research() -> Path | None:
     env = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
     if env and (Path(env) / "docs" / "puma_app_capabilities.json").is_file():
         return Path(env)
-    if (DEFAULT_STAGED_RESEARCH / "docs" / "puma_app_capabilities.json").is_file():
-        return DEFAULT_STAGED_RESEARCH
+    parent = REPO_ROOT.parent
+    if (parent / "puma" / ".git").exists() and (parent / "docs" / "puma_app_capabilities.json").is_file():
+        return parent
     return None
 
 
@@ -574,11 +571,15 @@ class TestBridgeBrowserE2E(unittest.TestCase):
         if research_root is None:
             self.skipTest("Staged pinned puma checkout absent; cannot start full Canvas server.")
 
-        shot_dir = Path(
-            os.environ.get("PUMA_BRIDGE_SCREENSHOT_DIR")
-            or (ASSIGNED_SCREENSHOT_DIR if ASSIGNED_SCREENSHOT_DIR.parent.is_dir() else DEFAULT_SCREENSHOT_DIR)
-        )
-        shot_dir.mkdir(parents=True, exist_ok=True)
+        shot_env = os.environ.get("PUMA_BRIDGE_SCREENSHOT_DIR", "").strip()
+        shot_tmp: tempfile.TemporaryDirectory[str] | None = None
+        if shot_env:
+            shot_dir = Path(shot_env)
+            shot_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            shot_tmp = tempfile.TemporaryDirectory(prefix="puma-br04-shots-")
+            shot_dir = Path(shot_tmp.name)
+            self.addCleanup(shot_tmp.cleanup)
 
         tmp_root = tempfile.TemporaryDirectory(prefix="puma-br04-e2e-")
         server_proc: subprocess.Popen | None = None

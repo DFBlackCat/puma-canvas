@@ -66,7 +66,6 @@ def _candidate_staged_roots() -> list[Path]:
     env_root = os.environ.get("PUMA_RESEARCH_ROOT", "").strip()
     if env_root:
         roots.append(Path(env_root))
-    roots.append(Path(r"C:\Dev\Canvas-v1-Candidate-Staging\Clean-Recipient-Beta080-b6"))
     roots.append(REPO_ROOT.parent)
     return roots
 
