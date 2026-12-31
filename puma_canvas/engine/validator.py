@@ -9,7 +9,7 @@ from typing import Any
 import action_catalog
 import farm_domain
 import workbench as wb
-from puma_canvas import ios_readiness
+from puma_canvas import ios_readiness, version_policy
 from .blueprint_compiler import expand_scenario_blueprints
 from .models import normalize_scenario
 from .manual_checkpoint import RUN_BLOCKED as MANUAL_RUN_BLOCKED, is_manual
@@ -131,6 +131,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                     "errors": [],
                     "warnings": [],
                     "devices": [],
+                    "version_decisions": [],
                     "ios_readiness": {
                         "applicable": False,
                         "host_os": sys.platform,
@@ -142,6 +143,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                     },
                 },
             },
+            "version_decisions": [],
             "execution_plan": [],
             "node_issues": node_issues,
             "node_fixes": node_fixes,
@@ -556,7 +558,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     node_op_status: dict[str, str] = {}
     node_op_issues: dict[str, list[str]] = {}
     node_op_fixes: dict[str, dict[str, Any]] = {}
-    _op_rank = {"ios_host": 6, "offline": 5, "missing_app": 4, "version_drift": 3, "appium_down": 2, "unscanned": 1, "ready": 0}
+    _op_rank = {"ios_host": 6, "offline": 5, "missing_app": 4, "appium_down": 3, "version_drift": 2, "unscanned": 1, "ready": 0}
 
     def _mark_node_op(target_nid: str, status: str, msg: str, fix_obj: dict | None = None) -> None:
         cur = node_op_status.get(target_nid, "ready")
@@ -674,16 +676,6 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             })
             for u_nid in info["node_ids"]:
                 _mark_node_op(u_nid, "missing_app", msg, fix_obj)
-        elif inst.get("app_version") and inst["app_version"] != app_def["version"] and (require_live_devices or allow_version_drift or info["require_app_version"]):
-            msg = f"Version drift on '{dev['alias']}' for {app_def['name']}: installed {inst['app_version']}, PUMA pins {app_def['version']}."
-            detail = f"{app_def['name']}: installed {inst['app_version']}, PUMA pins {app_def['version']}."
-            fix_obj = {"kind": "repair_commission", "device_id": did, "app_id": aid, "label": "Check version drift"}
-            target = op_warnings if allow_version_drift else (op_errors if require_live_devices else op_warnings)
-            target.append({
-                "node_id": "", "device_id": did, "app_id": aid, "message": msg, "display_message": detail, "fix": fix_obj, "code": "version_drift",
-            })
-            for u_nid in info["node_ids"]:
-                _mark_node_op(u_nid, "version_drift", msg, fix_obj)
 
     ios_nodes = [
         n for n in eval_scn["nodes"]
@@ -913,6 +905,195 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                          or host_is_macos)):
                 _mark_node_op(n["id"], "appium_down", msg_ap, fix_ap)
 
+    # Canonical cross-platform version decisions (Android + bundled/third-party iOS).
+    strict_profile = bool(profile_configured or supervised_bench)
+    discovery_scope = bool(os.environ.get("PUMA_NORMAL_PROBE_USB") or os.environ.get("PUMA_NORMAL_PROBE_WIFI"))
+    part_origins_all = {_derive_device_origin(devs[d]) for d in participants if d in devs}
+    has_mixed_origins = "synthetic" in part_origins_all and any(o != "synthetic" for o in part_origins_all)
+    unrelated_blockers_by_node: dict[str, list[str]] = {}
+    all_pending_for_ver = pending_ids or (
+        _pending_reconciliations_for_devices({did: devs[did] for did in participants if did in devs})
+        if participants else set()
+    )
+    for n in eval_scn["nodes"]:
+        if n.get("kind") != "action":
+            continue
+        nid = n["id"]
+        did = str(n.get("device_id") or "")
+        dev = devs.get(did) or {}
+        vis_nid = _surface_nid(n)
+        blks: list[str] = []
+        if sem_errors or cfg_errors:
+            if node_issues.get(vis_nid) or node_issues.get(nid):
+                blks.append("logical_error")
+            elif any(not (e.get("node_id") or "") for e in sem_errors + cfg_errors):
+                blks.append("logical_error")
+        if did and did in devs:
+            if dev.get("state") != "device":
+                blks.append("offline")
+            if did in all_pending_for_ver:
+                blks.append("reconciliation_pending")
+            if _derive_device_origin(dev) == "unknown":
+                blks.append("origin_invalid")
+            if has_mixed_origins:
+                blks.append("mixed_origins")
+            c_ent = cleanup_by_device.get(did) or {}
+            if c_ent.get("state") == "hardware_identity_missing":
+                blks.append("hardware_identity_missing")
+            elif c_ent.get("quarantine_pending"):
+                blks.append("cleanup_required")
+            if discovery_scope and not profile_configured:
+                blks.append("discovery_only")
+            if appium_ok is False and (
+                (defs.get(n.get("app_id") or "") or {}).get("platform") != "ios" or host_is_macos
+            ):
+                blks.append("appium_not_ready")
+            if node_op_status.get(nid) == "missing_app":
+                blks.append("missing_app")
+            ios_ev = (ios_readiness_summary.get("nodes") or {}).get(nid)
+            if isinstance(ios_ev, dict):
+                for _bc in ios_ev.get("blocking_codes") or ():
+                    if _bc not in blks:
+                        blks.append(_bc)
+        if blks:
+            unrelated_blockers_by_node[nid] = blks
+
+    with wb.transaction() as _vp_db:
+        version_decisions = version_policy.evaluate_plan_versions(
+            eval_scn,
+            devs,
+            defs,
+            host_os=sys.platform,
+            db=_vp_db,
+            strict_profile=strict_profile,
+            profile_scope=str(wb.DATA),
+            unrelated_blockers_by_node=unrelated_blockers_by_node,
+        )
+
+    grouped_version_decisions = version_policy.group_version_decisions(version_decisions)
+    for grp in grouped_version_decisions:
+        did = str(grp.get("device_id") or "")
+        aid = str(grp.get("app_id") or "")
+        dev = devs.get(did)
+        app_def = defs.get(aid)
+        if not dev or not app_def:
+            continue
+        status = str(grp.get("status") or version_policy.STATUS_UNKNOWN)
+        obs_ver = str(grp.get("observed_version") or "")
+        pin_ver = str(grp.get("pinned_version") or "")
+        obs_src = str(grp.get("observation_source") or "")
+        obs_lbl = str(grp.get("observation_label") or "")
+        is_os_der = bool(grp.get("is_os_derived"))
+        rem_active = bool(grp.get("remembered_exception_active") and not strict_profile)
+        rem_id = str(grp.get("remembered_exception_id") or "") if rem_active else ""
+        exc_elig = bool(grp.get("exception_eligible") and not strict_profile)
+        rem_elig = bool(grp.get("remember_eligible") and not strict_profile)
+        grp_nids = list(grp.get("node_ids") or ())
+
+        if (did, aid) in version_findings:
+            version_findings[(did, aid)].update({
+                "version_status": status,
+                "observation_source": obs_src,
+                "observation_label": obs_lbl,
+                "is_os_derived": is_os_der,
+                "remembered_exception_active": rem_active,
+                "remembered_exception_id": rem_id,
+                "exception_eligible": exc_elig,
+                "remember_eligible": rem_elig,
+            })
+        elif _derive_device_origin(dev) == "physical":
+            pin_status = (
+                "version_mismatch" if status == version_policy.STATUS_KNOWN_MISMATCH else
+                "matches_pin_only" if status == version_policy.STATUS_EXACT_MATCH else
+                "not_recorded"
+            )
+            version_findings[(did, aid)] = {
+                "device_id": did, "app_id": aid, "app": app_def["name"], "package": app_def["package"],
+                "installed": obs_ver, "required": pin_ver,
+                "provider_commit": str(app_def.get("commit") or ""),
+                "version_status": status,
+                "observation_source": obs_src,
+                "observation_label": obs_lbl,
+                "is_os_derived": is_os_der,
+                "remembered_exception_active": rem_active,
+                "remembered_exception_id": rem_id,
+                "exception_eligible": exc_elig,
+                "remember_eligible": rem_elig,
+            }
+            recorded_app_pins.append({
+                "device_id": did, "phone": dev["alias"], "app": app_def["name"], "package": app_def["package"],
+                "installed": obs_ver, "required": pin_ver,
+                "provider_commit": str(app_def.get("commit") or ""), "status": pin_status,
+                "provider_scope": "",
+                "observed_at": str(grp.get("observed_at") or ""),
+                "observation_source": obs_src,
+                "observation_label": obs_lbl,
+                "is_os_derived": is_os_der,
+                "remembered_exception_active": rem_active,
+                "remembered_exception_id": rem_id,
+            })
+
+        fix_obj = {"kind": "repair_commission", "device_id": did, "app_id": aid, "label": "Check version drift"}
+        base_fields = {
+            "node_id": "",
+            "device_id": did,
+            "app_id": aid,
+            "code": "version_drift",
+            "version_status": status,
+            "observation_source": obs_src,
+            "observation_label": obs_lbl,
+            "is_os_derived": is_os_der,
+            "exception_eligible": exc_elig,
+            "remember_eligible": rem_elig,
+            "pinned_version": pin_ver,
+            "observed_version": obs_ver,
+            "remembered_exception_active": rem_active,
+            "remembered_exception_id": rem_id,
+            "fix": fix_obj,
+        }
+        if status == version_policy.STATUS_KNOWN_MISMATCH:
+            if rem_active:
+                msg = (
+                    f"Remembered version exception active on '{dev['alias']}' for {app_def['name']}: "
+                    f"observed {obs_ver}, PUMA pins {pin_ver}."
+                )
+                detail = f"{obs_lbl or app_def['name']}: observed {obs_ver}, PUMA pins {pin_ver} (remembered exception {rem_id})."
+                op_warnings.append({**base_fields, "message": msg, "display_message": detail})
+                for u_nid in grp_nids:
+                    _mark_node_op(u_nid, "version_drift", msg, fix_obj)
+            else:
+                msg = f"Version drift on '{dev['alias']}' for {app_def['name']}: installed {obs_ver}, PUMA pins {pin_ver}."
+                detail = f"{obs_lbl or app_def['name']}: installed {obs_ver}, PUMA pins {pin_ver}."
+                target = op_warnings if allow_version_drift else (op_errors if require_live_devices else op_warnings)
+                target.append({**base_fields, "message": msg, "display_message": detail})
+                for u_nid in grp_nids:
+                    _mark_node_op(u_nid, "version_drift", msg, fix_obj)
+        elif status == version_policy.STATUS_CONFLICTING:
+            msg = f"Conflicting version readings on '{dev['alias']}' for {app_def['name']} (PUMA pins {pin_ver})."
+            detail = f"Conflicting version readings for {app_def['name']}. Resolve before execution."
+            (op_errors if require_live_devices else op_warnings).append({
+                **base_fields, "exception_eligible": False, "remember_eligible": False,
+                "message": msg, "display_message": detail,
+            })
+            for u_nid in grp_nids:
+                _mark_node_op(u_nid, "version_drift", msg, fix_obj)
+        elif status == version_policy.STATUS_STALE:
+            msg = f"Stale version reading on '{dev['alias']}' for {app_def['name']}: last observed {obs_ver}, PUMA pins {pin_ver}."
+            detail = f"Last recorded version for {app_def['name']} ({obs_ver}) is stale. Refresh before execution."
+            (op_errors if require_live_devices else op_warnings).append({
+                **base_fields, "exception_eligible": False, "remember_eligible": False,
+                "message": msg, "display_message": detail,
+            })
+            for u_nid in grp_nids:
+                _mark_node_op(u_nid, "version_drift", msg, fix_obj)
+        elif status == version_policy.STATUS_UNKNOWN and app_def.get("platform") == "ios":
+            msg = f"No trusted version reading on '{dev['alias']}' for {app_def['name']} (PUMA pins {pin_ver or 'unknown'})."
+            detail = str(grp.get("consequence") or msg)
+            op_warnings.append({
+                **base_fields, "exception_eligible": False, "remember_eligible": False,
+                "message": msg, "display_message": detail,
+            })
+
     # Re-project expanded node state, step-level issues, and per-node operational readiness onto canvas nodes & blueprints
     node_states: dict[str, Any] = {}
     for k, v in exp_node_states.items():
@@ -1131,7 +1312,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
         normal_run = describe(
             logical_valid=logical_valid, errors=all_errors, physical_targets=physical_targets,
             reviewed=supervised_bench, rejected=supervised_refusal,
-            discovery_scope=bool(os.environ.get("PUMA_NORMAL_PROBE_USB") or os.environ.get("PUMA_NORMAL_PROBE_WIFI")),
+            discovery_scope=discovery_scope,
             profile_configured=profile_configured, health=appium_status,
             appium_command=bool(appium_status and not appium_status["reachable"] and (shutil.which("appium.cmd") or shutil.which("appium"))),
             pledges=pledge_status, pins=recorded_app_pins, cleanup=cleanup_by_device,
@@ -1139,6 +1320,8 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
             exploratory_chrome=bool(supervised_bench and bench.get("exploratory_chrome") is True),
             extra_blockers=quick_extra_blockers,
             appium_url=effective_appium_url,
+            version_decisions=version_decisions,
+            strict_profile=strict_profile,
         )
         if (not profile_configured and physical_targets
                 and normal_run.get("quick_run_available_with_pledge")
@@ -1185,10 +1368,12 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
                 "devices": op_device_summaries,
                 "recorded_app_pins": recorded_app_pins,
                 "saved_app_versions": list(version_findings.values()),
+                "version_decisions": version_decisions,
                 "compatibility_readiness": compatibility_readiness,
                 "ios_readiness": ios_readiness_summary,
             },
         },
+        "version_decisions": version_decisions,
         "compatibility_readiness": compatibility_readiness,
         "execution_plan": waves,
         "run_review": _project_run_review(eval_scn, complete=not bp_expand_failed and not cycle_nodes),

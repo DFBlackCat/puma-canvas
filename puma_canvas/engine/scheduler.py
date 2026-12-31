@@ -91,7 +91,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                owns_worker_tickets=False, normal_plan_digest="", direct_local_run: bool = False,
                                device_snapshots: dict[str, dict] | None = None,
                                device_epochs: dict[str, str] | None = None,
-                               synthetic_provenance: dict | None = None) -> None:
+                               synthetic_provenance: dict | None = None,
+                               parent_scenario_run_id: str = "") -> None:
     from scenario_engine import (
         DispatchPrevented, _ACTIVE_SCENARIO_RUNS, _REAL_PHYSICAL_NODE_EXECUTOR, _SCENARIO_LOCK,
         _admit_dispatch, _apply_exploratory_policy, _assert_admitted_recipient, _capture_recording,
@@ -321,6 +322,15 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             app_meta = app_meta if isinstance(app_meta, dict) else {}
             act_label = n.get("label") or n.get("action_id") or "Action"
             rec_details = f"[Synthetic simulation] {reason}".strip() if execution_channel == "synthetic" else reason
+            nb = (exploratory_bindings or {}).get(nid) if isinstance(exploratory_bindings, dict) else None
+            nb = nb if isinstance(nb, dict) else {}
+            nb_mode = str(nb.get("version_decision_mode") or "").strip()
+            nb_rem = str(nb.get("remembered_exception_id") or "").strip()
+            nb_scope = str(nb.get("exploratory_exception_scope") or "").strip()
+            nb_pin = str(nb.get("pinned_version") or app_meta.get("version") or "").strip()
+            _unatt_params = dict(n.get("inputs")) if isinstance(n.get("inputs"), dict) else {}
+            if nb_pin:
+                _unatt_params.setdefault("pinned_version", nb_pin)
             journal_store.record_automated_action(
                 scenario_run_id=srun_id,
                 run_id="",
@@ -344,7 +354,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 action_id=n.get("action_id", ""),
                 action_label=act_label,
                 intended_activity=act_label,
-                parameters=n.get("inputs") if isinstance(n.get("inputs"), dict) else {},
+                parameters=_unatt_params,
                 started_at=now_ts,
                 finished_at=now_ts,
                 state=state,
@@ -352,6 +362,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 exit_code=None,
                 evidence_refs=[],
                 error=rec_details,
+                version_decision_mode=nb_mode,
+                observation_label=str(nb.get("observation_label") or ""),
+                is_os_derived=bool(nb["is_os_derived"]) if "is_os_derived" in nb else None,
+                remembered_exception_id=nb_rem,
+                parent_scenario_run_id=str(parent_scenario_run_id or ""),
+                exploratory_exception_scope=nb_scope,
             )
         except Exception:
             pass
@@ -483,6 +499,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     exit_code=None,
                     evidence_refs=[],
                     error=skip_msg,
+                    parent_scenario_run_id=str(parent_scenario_run_id or ""),
                 )
             except Exception:
                 pass
@@ -601,6 +618,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             planned_markers=planned_markers, marker_iteration=it_idx, marker_repetition=action_iter,
                         )
                         cfg.setdefault("provenance", {})["scenario_run_id"] = srun_id
+                        if parent_scenario_run_id:
+                            cfg["parent_scenario_run_id"] = str(parent_scenario_run_id)
+                            cfg["provenance"]["parent_scenario_run_id"] = str(parent_scenario_run_id)
                         if eff_device_epochs.get(did):
                             cfg["epoch_id"] = eff_device_epochs[did]
                         elif not cfg.get("epoch_id") and dev.get("active_epoch_id"):
@@ -630,7 +650,10 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         cfg["action_iteration_total"] = repeat_count
                         cfg["action_iteration_id"] = action_iter_id
                         cfg["attempt"] = attempt
-                        _apply_exploratory_policy(cfg, nid, exploratory_bindings or {}, enforce_pin=node_executor is None)
+                        _apply_exploratory_policy(
+                            cfg, nid, exploratory_bindings or {}, enforce_pin=node_executor is None,
+                            parent_scenario_run_id=str(parent_scenario_run_id or ""),
+                        )
                         prov = cfg.get("provenance") or {}
                         with state_lock:
                             provenance_map[nid] = prov
@@ -808,7 +831,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         if not will_retry:
                             if out_st in {"uncertain_outcome", "partial_completion"}:
                                 _mark_device_halted(did, out_st)
-                            elif final_state == "failed" and pol["on_failure"] == "stop":
+                            elif final_state == "failed" and (
+                                pol["on_failure"] == "stop"
+                                or out_st == "approval_version_changed"
+                                or diag.get("exception_type") == "VersionMismatchError"
+                            ):
                                 _mark_device_halted(did, "node_failed")
                         ended_at = wb.now()
                         _update_node_db(srun_id, nid, did, attempt, final_state, started_at, ended_at,
@@ -925,6 +952,24 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             # Keep started_at & finished_at on the same clock (node clock when both exist).
                             _j_start = str(_rm.get("source_occurred_at") or started_at)
                             _j_finish = str(_rm.get("source_finished_at") or ended_at) if _rm.get("source_occurred_at") else ended_at
+                            _nb = (exploratory_bindings or {}).get(nid) if isinstance(exploratory_bindings, dict) else None
+                            _nb = _nb if isinstance(_nb, dict) else {}
+                            _vd_mode = str(diag.get("version_decision_mode") or _nb.get("version_decision_mode") or "").strip()
+                            _pin_ver = str(supported_version or cfg.get("version") or _nb.get("pinned_version") or "").strip()
+                            if _pin_ver:
+                                _j_params.setdefault("pinned_version", _pin_ver)
+                            _obs_lbl = str(diag.get("observation_label") or _nb.get("observation_label") or "").strip()
+                            _is_os_der = (
+                                bool(diag["is_os_derived"])
+                                if "is_os_derived" in diag
+                                else (bool(_nb["is_os_derived"]) if "is_os_derived" in _nb else None)
+                            )
+                            _rem_id = str(diag.get("remembered_exception_id") or _nb.get("remembered_exception_id") or "").strip()
+                            _par_srun = str(diag.get("parent_scenario_run_id") or parent_scenario_run_id or "").strip()
+                            _exp_scope = str(
+                                _nb.get("exploratory_exception_scope")
+                                or ("remembered" if _rem_id else ("once" if _vd_mode == "exploratory_once" else ""))
+                            ).strip()
                             journal_store.record_automated_action(
                                 scenario_run_id=srun_id,
                                 run_id=run_id,
@@ -965,6 +1010,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 clock_offset_ms=_rm.get("clock_offset_ms"),
                                 clock_uncertainty_ms=_rm.get("clock_uncertainty_ms"),
                                 payload_sha256=str(_rm.get("payload_sha256") or ""),
+                                version_decision_mode=_vd_mode,
+                                observation_label=_obs_lbl,
+                                is_os_derived=_is_os_der,
+                                remembered_exception_id=_rem_id,
+                                parent_scenario_run_id=_par_srun,
+                                exploratory_exception_scope=_exp_scope,
                             )
                         except Exception:
                             pass
@@ -1097,11 +1148,18 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 if isinstance(_ia, dict)
                                 else str(_ia or "")
                             ) or _act_label
-                            _params = (
+                            _params = dict(
                                 partial_diag.get("parameters")
                                 if isinstance(partial_diag.get("parameters"), dict)
                                 else (node.get("inputs") if isinstance(node.get("inputs"), dict) else {})
                             )
+                            _nb_err = (exploratory_bindings or {}).get(nid) if isinstance(exploratory_bindings, dict) else None
+                            _nb_err = _nb_err if isinstance(_nb_err, dict) else {}
+                            _pin_ver_err = str(supported_version or (cfg or {}).get("version") or _nb_err.get("pinned_version") or "").strip()
+                            if _pin_ver_err:
+                                _params.setdefault("pinned_version", _pin_ver_err)
+                            _vd_mode_err = str(partial_diag.get("version_decision_mode") or _nb_err.get("version_decision_mode") or "").strip()
+                            _rem_id_err = str(partial_diag.get("remembered_exception_id") or _nb_err.get("remembered_exception_id") or "").strip()
                             journal_store.record_automated_action(
                                 scenario_run_id=srun_id,
                                 run_id=partial_run_id,
@@ -1133,6 +1191,19 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 exit_code=None,
                                 evidence_refs=evidence_refs,
                                 error=err_msg,
+                                version_decision_mode=_vd_mode_err,
+                                observation_label=str(partial_diag.get("observation_label") or _nb_err.get("observation_label") or ""),
+                                is_os_derived=(
+                                    bool(partial_diag["is_os_derived"])
+                                    if "is_os_derived" in partial_diag
+                                    else (bool(_nb_err["is_os_derived"]) if "is_os_derived" in _nb_err else None)
+                                ),
+                                remembered_exception_id=_rem_id_err,
+                                parent_scenario_run_id=str(partial_diag.get("parent_scenario_run_id") or parent_scenario_run_id or ""),
+                                exploratory_exception_scope=str(
+                                    _nb_err.get("exploratory_exception_scope")
+                                    or ("remembered" if _rem_id_err else ("once" if _vd_mode_err == "exploratory_once" else ""))
+                                ),
                             )
                         except Exception:
                             pass
@@ -1388,6 +1459,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 "exploratory_version_drift": bool(exploratory_scope),
                 "authorised_fingerprint": fingerprint if exploratory_scope else "",
                 "exploratory_scope": exploratory_scope,
+                **({"parent_scenario_run_id": str(parent_scenario_run_id)} if parent_scenario_run_id else {}),
                 "verification_status": verif_status,
                 "unconditional_pass": False,
                 "blueprint_nodes": {

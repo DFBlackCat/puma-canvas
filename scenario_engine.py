@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import random
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -74,7 +75,7 @@ from puma_canvas.engine.planning import (
     _is_safe_navigation_prerequisite, _simulate_scenario_states, _verification_plan_gate,
     classify_blueprints_next, classify_next_actions, classify_placed_blueprint_link,
 )
-from puma_canvas import device_provider
+from puma_canvas import device_provider, version_policy
 from puma_canvas.engine.provenance import _SENSITIVE_BINDING_KEYS, _is_sensitive_param, _redact_mapping, _redact_provenance, normalize_synthetic_provenance
 from puma_canvas.engine.result_recording import (
     _ExecutionResult, _extract_step_diagnostics, _persist_partial_evidence_on_exception,
@@ -1971,39 +1972,150 @@ def _update_node_db(srun_id: str, nid: str, device_id: str, attempt: int, state:
                                (json.dumps([*links, run_id]), srun_id))
 
 
+def _is_strict_bench_active() -> bool:
+    if os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256"):
+        return True
+    if wb.PREVIEW_ONLY:
+        return False
+    try:
+        from puma_canvas.normal_bench import load_profile as _load_bench
+        _load_bench(wb.DATA, project=wb.PROJECT)
+        return True
+    except PermissionError:
+        return False
+
+
+def _sha256_text_or_empty(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _resolve_runtime_lock_path() -> Path:
+    candidates = (
+        (
+            wb.PROJECT / "requirements-canvas-native-darwin-arm64-py312.lock",
+            wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock",
+        )
+        if sys.platform == "darwin"
+        else (wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock",)
+    )
+    return next((p for p in candidates if p.is_file()), candidates[0])
+
+
 def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=None,
-                   direct_local_run=False):
+                   direct_local_run=False, require_known_mismatch=False):
     expanded = expand_scenario_blueprints(scn)
     selected = set(_expand_selected_node_ids(expanded, selected_node_ids)) if mode == "selected" else None
     devices = {d["id"]: d for d in wb.devices()}
     definitions = action_catalog.definitions(wb.RESEARCH)
+    strict_profile = _is_strict_bench_active()
+    profile_scope = str(wb.DATA)
+    with wb.transaction() as db:
+        decisions = version_policy.evaluate_plan_versions(
+            expanded,
+            devices,
+            definitions,
+            host_os=sys.platform,
+            db=db,
+            strict_profile=strict_profile,
+            profile_scope=profile_scope,
+            selected_node_ids=selected,
+        )
+    dec_by_nid = {str(d.get("node_id") or ""): d for d in decisions}
     bindings = {}
+    hashed_bindings = {}
     for node in expanded["nodes"]:
         nid = node["id"]
         if node["kind"] != "action" or (selected is not None and nid not in selected):
             continue
-        app = definitions[node["app_id"]]
+        app_id = node["app_id"]
+        if app_id == "synthetic":
+            continue
+        app = definitions[app_id]
         device = devices.get(node["device_id"], {})
-        target = devices.get(node["target_device_id"], {})
-        installed = next((p for p in device.get("packages") or [] if p["package"] == app["package"]), {})
-        target_installed = next((p for p in target.get("packages") or [] if p["package"] == app["package"]), {})
-        version = installed.get("app_version", "")
-        drift = bool(version and version != app["version"])
+        target_did = str(node.get("target_device_id") or "")
+        target = devices.get(target_did, {}) if target_did else {}
+        dec = dec_by_nid.get(nid) or version_policy.evaluate_node_version_decision(
+            app_def=app,
+            device=device,
+            action_id=str(node.get("action_id") or ""),
+            host_os=sys.platform,
+            strict_profile=strict_profile,
+            profile_scope=profile_scope,
+        )
+        status = str(dec.get("status") or version_policy.STATUS_UNKNOWN)
+        if require_known_mismatch and status not in {
+            version_policy.STATUS_EXACT_MATCH,
+            version_policy.STATUS_KNOWN_MISMATCH,
+        }:
+            raise PermissionError(
+                f"Exploratory authorisation refuses non-confirmed version status '{status}' "
+                f"for {app.get('name') or app_id}."
+            )
+        drift = bool(status == version_policy.STATUS_KNOWN_MISMATCH)
         if drift and (app.get("bundle_path") or not re.fullmatch(r"[a-f0-9]{40}", app.get("commit", ""))):
             raise PermissionError("Exploratory execution needs an immutable Git-backed integration revision.")
-        bindings[nid] = {
-            "commit": app["commit"], "package": app["package"], "pinned": app["version"],
-            "version": version, "build": installed.get("app_build", ""),
-            "device": [device.get("serial"), device.get("active_epoch_id")],
-            "target": [target.get("serial"), target.get("active_epoch_id"),
-                       target_installed.get("app_version"), target_installed.get("app_build")],
+        target_installed = (
+            next((p for p in target.get("packages") or [] if p.get("package") == app["package"]), {})
+            if target else {}
+        )
+        src_serial_sha = _sha256_text_or_empty(device.get("hardware_serial") or device.get("serial") or "")
+        tgt_serial_sha = _sha256_text_or_empty(target.get("hardware_serial") or target.get("serial") or "")
+        src_os = str(device.get("os_version") or device.get("android") or "")
+        tgt_os = str(target.get("os_version") or target.get("android") or "")
+        inputs_sha = hashlib.sha256(
+            json.dumps(node.get("inputs") or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        obs_ver = str(dec.get("observed_version") or "")
+        obs_build = str(dec.get("observed_build") or "")
+        entry = {
+            "action_id": str(node.get("action_id") or ""),
+            "inputs_sha256": inputs_sha,
+            "commit": str(app.get("commit") or ""),
+            "package": str(app.get("package") or ""),
+            "pinned": str(app.get("version") or ""),
+            "pinned_version": str(app.get("version") or ""),
+            "version": obs_ver,
+            "observed_version": obs_ver,
+            "build": obs_build,
+            "observed_build": obs_build,
+            "observation_source": str(dec.get("observation_source") or ""),
+            "observation_label": str(dec.get("observation_label") or ""),
+            "is_os_derived": bool(dec.get("is_os_derived")),
+            "status": status,
+            "device_id": str(node.get("device_id") or ""),
+            "device": [src_serial_sha, str(device.get("active_epoch_id") or ""), src_os],
+            "target_device_id": target_did,
+            "target": [
+                tgt_serial_sha,
+                str(target.get("active_epoch_id") or ""),
+                tgt_os,
+                str(target_installed.get("app_version") or ""),
+                str(target_installed.get("app_build") or ""),
+            ],
             "drift": drift,
+            "exception_eligible": bool(dec.get("exception_eligible") and not strict_profile),
+            "remember_eligible": bool(dec.get("remember_eligible") and not strict_profile),
+            "remembered_exception_active": bool(dec.get("remembered_exception_active") and not strict_profile),
+            "remembered_exception_id": str(dec.get("remembered_exception_id") or "") if (dec.get("remembered_exception_active") and not strict_profile) else "",
         }
+        bindings[nid] = entry
+        hashed_bindings[nid] = entry
     runtime = {}
-    for path in (wb.PYTHON, wb.PYTHON.parent.parent / "pyvenv.cfg",
-                 wb.PROJECT / "requirements-canvas-native-win-amd64-py312.lock"):
+    for path in (wb.PYTHON, wb.PYTHON.parent.parent / "pyvenv.cfg", _resolve_runtime_lock_path()):
         runtime[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
-    payload_list = [str(wb.DATA), fingerprint, mode, iterations, bindings, runtime]
+    payload_list = [
+        profile_scope,
+        sys.platform,
+        fingerprint,
+        mode,
+        iterations,
+        sorted(str(x) for x in (selected_node_ids or ())),
+        hashed_bindings,
+        runtime,
+    ]
     if direct_local_run:
         payload_list.append({"direct_local_run": True})
     digest = hashlib.sha256(json.dumps(
@@ -2014,8 +2126,21 @@ def _grant_binding(scn, fingerprint, *, mode, iterations=1, selected_node_ids=No
 
 def _drift_validation(scn, skip_live_check, *, direct_local_run=False):
     val = validate_scenario(scn, require_live_devices=not skip_live_check)
-    drift = [item for item in val["errors"] + val["warnings"] if item.get("code") == "version_drift"]
-    if not drift:
+    decisions = val.get("version_decisions") or []
+    unapproved = [
+        d for d in decisions
+        if d.get("status") == version_policy.STATUS_KNOWN_MISMATCH
+        and not d.get("remembered_exception_active")
+    ]
+    bad_status = [
+        d for d in decisions
+        if d.get("status") in {version_policy.STATUS_STALE, version_policy.STATUS_CONFLICTING}
+    ]
+    if bad_status:
+        statuses = ", ".join(sorted({str(d.get("status")) for d in bad_status}))
+        raise PermissionError(f"Version status ({statuses}) cannot be authorised for exploratory execution. Resolve or refresh readings first.")
+    drift_msgs = [item for item in val["errors"] + val["warnings"] if item.get("code") == "version_drift"]
+    if not unapproved and not drift_msgs:
         raise PermissionError("Exploratory authorisation requires a current version-drift blocker.")
     from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
     other = [
@@ -2037,10 +2162,12 @@ def _drift_validation(scn, skip_live_check, *, direct_local_run=False):
 
 def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterations=1,
                                     selected_node_ids=None, skip_live_check=False,
-                                    direct_local_run: bool = False):
+                                    direct_local_run: bool = False, exception_scope: str = "once"):
+    if exception_scope != "once":
+        raise ValueError("One-time exploratory authorisation requires exception_scope='once'. Use create_version_exception for remembered exceptions.")
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("Exploratory drift authorisation is not available in Demo mode.")
     if direct_local_run:
-        if wb.PREVIEW_ONLY:
-            raise PermissionError("Direct local run is not available in Demo mode.")
         if (os.environ.get("PUMA_NORMAL_BENCH_PROFILE_SHA256")
                 or os.environ.get("PUMA_NORMAL_PROBE_USB")
                 or os.environ.get("PUMA_NORMAL_PROBE_WIFI")):
@@ -2062,7 +2189,7 @@ def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterat
         raise ValueError("Select a valid action subset before authorising drift.")
     binding, nodes = _grant_binding(
         scn, fingerprint, mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
-        direct_local_run=direct_local_run,
+        direct_local_run=direct_local_run, require_known_mismatch=True,
     )
     if not any(node["drift"] for node in nodes.values()):
         raise PermissionError("There are no drifted actions in the approved scope.")
@@ -2079,40 +2206,481 @@ def authorise_exploratory_execution(raw, fingerprint, *, mode="complete", iterat
 
 
 def _validation_for_execution(scn, grant, skip_live_check, *, mode, iterations=1, selected_node_ids=None,
-                              direct_local_run: bool = False):
-    if not grant:
-        return validate_scenario(scn, require_live_devices=not skip_live_check), "", {}
-    with _GRANT_LOCK:
-        issued = _EXPLORATORY_GRANTS.pop(grant, None)
-    if not issued or issued[0] <= time.monotonic():
-        raise PermissionError("Exploratory authorisation is expired, unknown, or already used.")
-    val = _drift_validation(scn, skip_live_check, direct_local_run=direct_local_run)
-    binding, nodes = _grant_binding(
-        scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
-        direct_local_run=direct_local_run,
-    )
-    if binding != issued[1]:
-        raise PermissionError("The approved execution scope, app, device, or environment changed.")
-    authorised = validate_scenario(scn, require_live_devices=not skip_live_check, allow_version_drift=True)
-    if authorised["fingerprint"] != val["fingerprint"]:
-        raise PermissionError("The approved execution changed during validation.")
-    return authorised, binding, nodes
+                              direct_local_run: bool = False, remembered_exception_ids=None,
+                              parent_scenario_run_id: str = ""):
+    supplied_rem_ids = sorted({str(x).strip() for x in (remembered_exception_ids or ()) if str(x).strip()})
+    strict_profile = _is_strict_bench_active()
+    if grant:
+        with _GRANT_LOCK:
+            issued = _EXPLORATORY_GRANTS.pop(grant, None)
+        if not issued or issued[0] <= time.monotonic():
+            raise PermissionError("Exploratory authorisation is expired, unknown, or already used.")
+        val = _drift_validation(scn, skip_live_check, direct_local_run=direct_local_run)
+        binding, nodes = _grant_binding(
+            scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+            direct_local_run=direct_local_run, require_known_mismatch=True,
+        )
+        if binding != issued[1]:
+            raise PermissionError("The approved execution scope, app, device, or environment changed.")
+        matched_ids = {
+            str(n.get("remembered_exception_id") or "")
+            for n in nodes.values()
+            if n.get("remembered_exception_active") and n.get("remembered_exception_id")
+        }
+        if supplied_rem_ids and not set(supplied_rem_ids) <= matched_ids:
+            raise PermissionError("Supplied remembered version exception is no longer valid for this scope.")
+        for n in nodes.values():
+            if n.get("drift"):
+                if n.get("remembered_exception_active") and n.get("remembered_exception_id") and not strict_profile:
+                    n["version_decision_mode"] = "exploratory_remembered"
+                    n["exploratory_exception_scope"] = "remembered"
+                else:
+                    n["version_decision_mode"] = "exploratory_once"
+                    n["exploratory_exception_scope"] = "once"
+            else:
+                n["version_decision_mode"] = "strict_match"
+                n["exploratory_exception_scope"] = ""
+        authorised = validate_scenario(scn, require_live_devices=not skip_live_check, allow_version_drift=True)
+        if authorised["fingerprint"] != val["fingerprint"]:
+            raise PermissionError("The approved execution changed during validation.")
+        return authorised, binding, nodes
+
+    val = validate_scenario(scn, require_live_devices=not skip_live_check)
+    expanded = expand_scenario_blueprints(scn)
+    selected = set(_expand_selected_node_ids(expanded, selected_node_ids)) if mode == "selected" else None
+    active_decs = [
+        d for d in (val.get("version_decisions") or [])
+        if selected is None or str(d.get("node_id") or "") in selected
+    ]
+    if strict_profile:
+        if supplied_rem_ids:
+            raise PermissionError("Strict bench profiles do not allow remembered version exceptions.")
+        return val, "", {}
+
+    # Re-verify remembered exceptions directly against SQLite right before dispatch.
+    devices = {d["id"]: d for d in wb.devices()}
+    definitions = action_catalog.definitions(wb.RESEARCH)
+    profile_scope = str(wb.DATA)
+    now_iso = wb.now()
+    matched_exc_ids: set[str] = set()
+    rem_nodes: list[dict] = []
+    unapproved_drift_present = False
+    with wb.transaction() as db:
+        fresh_decs = version_policy.evaluate_plan_versions(
+            expanded,
+            devices,
+            definitions,
+            host_os=sys.platform,
+            db=db,
+            strict_profile=False,
+            profile_scope=profile_scope,
+            selected_node_ids=selected,
+        )
+        for dec in fresh_decs:
+            st = str(dec.get("status") or "")
+            if st == version_policy.STATUS_KNOWN_MISMATCH:
+                if dec.get("remembered_exception_active") and dec.get("remembered_exception_id"):
+                    verified_exc = version_policy.find_matching_exception(db, dec, profile_scope=profile_scope)
+                    if verified_exc and verified_exc.get("id") == dec.get("remembered_exception_id"):
+                        matched_exc_ids.add(str(verified_exc["id"]))
+                        rem_nodes.append(dec)
+                    else:
+                        unapproved_drift_present = True
+                else:
+                    unapproved_drift_present = True
+            elif st in {version_policy.STATUS_STALE, version_policy.STATUS_CONFLICTING}:
+                unapproved_drift_present = True
+        if supplied_rem_ids and not set(supplied_rem_ids) <= matched_exc_ids:
+            raise PermissionError(
+                "One or more remembered version exceptions are expired, revoked, or no longer match this device/app/action scope."
+            )
+        if rem_nodes and not unapproved_drift_present and active_decs is not None:
+            for eid in sorted(matched_exc_ids):
+                db.execute(
+                    "UPDATE local_version_exceptions SET last_used_at = ? WHERE id = ? AND revoked_at = ''",
+                    (now_iso, eid),
+                )
+    if rem_nodes and not unapproved_drift_present:
+        binding, nodes = _grant_binding(
+            scn, val["fingerprint"], mode=mode, iterations=iterations, selected_node_ids=selected_node_ids,
+            direct_local_run=direct_local_run, require_known_mismatch=False,
+        )
+        for n in nodes.values():
+            if n.get("drift") and n.get("remembered_exception_active") and n.get("remembered_exception_id"):
+                n["version_decision_mode"] = "exploratory_remembered"
+                n["exploratory_exception_scope"] = "remembered"
+            else:
+                n["version_decision_mode"] = "strict_match"
+                n["exploratory_exception_scope"] = ""
+        return val, binding, nodes
+    return val, "", {}
 
 
-def _apply_exploratory_policy(cfg, node_id, bindings, *, enforce_pin):
+def _apply_exploratory_policy(cfg, node_id, bindings, *, enforce_pin, parent_scenario_run_id: str = ""):
     expected = bindings.get(node_id, {})
+    if parent_scenario_run_id:
+        cfg["parent_scenario_run_id"] = str(parent_scenario_run_id)
+        cfg.setdefault("provenance", {})["parent_scenario_run_id"] = str(parent_scenario_run_id)
     if enforce_pin or bindings:
         cfg["policies"]["require_app_version"] = True
+        if bindings and "version_decision_mode" not in cfg:
+            cfg["version_decision_mode"] = str(expected.get("version_decision_mode") or "strict_match")
     if expected.get("drift"):
         if (cfg["commit"], cfg["package"], cfg["version"]) != (expected["commit"], expected["package"], expected["pinned"]):
             raise PermissionError("The authorised integration changed before dispatch.")
+        vd_mode = str(expected.get("version_decision_mode") or "").strip()
+        if not vd_mode:
+            vd_mode = "exploratory_remembered" if expected.get("remembered_exception_id") else "exploratory_once"
         cfg["policies"]["require_app_version"] = False
-        cfg["exploratory_installation"] = {"version": expected["version"], "build": expected["build"]}
-        serial, _, version, build = expected["target"]
-        if serial:
-            if not version:
+        cfg["version_decision_mode"] = vd_mode
+        cfg["remembered_exception_id"] = str(expected.get("remembered_exception_id") or "")
+        if expected.get("observation_source"):
+            cfg["observation_source"] = str(expected["observation_source"])
+        if expected.get("observation_label"):
+            cfg["observation_label"] = str(expected["observation_label"])
+        if "is_os_derived" in expected:
+            cfg["is_os_derived"] = bool(expected["is_os_derived"])
+        cfg["exploratory_installation"] = {
+            "version": expected["version"],
+            "build": expected["build"],
+            "observation_source": str(expected.get("observation_source") or ""),
+        }
+        tgt_raw = expected.get("target") or ()
+        tgt_did = str(expected.get("target_device_id") or "")
+        if tgt_did:
+            tgt_dev = next((d for d in wb.devices() if d.get("id") == tgt_did), None)
+            if not tgt_dev:
+                raise PermissionError("Target device is no longer registered for exploratory execution.")
+            expected_sha = str(tgt_raw[0]) if tgt_raw else ""
+            actual_sha = _sha256_text_or_empty(tgt_dev.get("hardware_serial") or tgt_dev.get("serial") or "")
+            if expected_sha and actual_sha != expected_sha:
+                raise PermissionError("Target device identity changed before exploratory execution.")
+            tgt_ver = str(tgt_raw[3]) if len(tgt_raw) >= 5 else str(tgt_raw[2] if len(tgt_raw) >= 3 else "")
+            tgt_bld = str(tgt_raw[4]) if len(tgt_raw) >= 5 else str(tgt_raw[3] if len(tgt_raw) >= 4 else "")
+            if not tgt_ver:
                 raise PermissionError("Observe the target device installation before exploratory execution.")
-            cfg["exploratory_target_installation"] = {"serial": serial, "version": version, "build": build}
+            cfg["exploratory_target_installation"] = {
+                "serial": str(tgt_dev.get("serial") or ""),
+                "version": tgt_ver,
+                "build": tgt_bld,
+            }
+        elif len(tgt_raw) >= 4 and tgt_raw[0]:
+            serial, _, version, build = tgt_raw[:4]
+            if serial:
+                if not version:
+                    raise PermissionError("Observe the target device installation before exploratory execution.")
+                cfg["exploratory_target_installation"] = {"serial": serial, "version": version, "build": build}
+
+
+def create_version_exception(
+    raw_scn: dict,
+    *,
+    node_ids: list[str] | None = None,
+    device_id: str = "",
+    app_id: str = "",
+    action_ids: list[str] | None = None,
+    ttl_days: int = 30,
+    direct_local_run: bool = False,
+) -> dict:
+    """Persist device-scoped remembered version exceptions when strictly eligible."""
+    if wb.PREVIEW_ONLY:
+        raise PermissionError("Remembered version exceptions are not available in Demo mode.")
+    if _is_strict_bench_active():
+        raise PermissionError("Strict bench profiles do not allow remembered version exceptions.")
+    if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or not 1 <= ttl_days <= 365:
+        raise ValueError("ttl_days must be an integer between 1 and 365.")
+    scn = normalize_scenario(raw_scn)
+    val = validate_scenario(scn, require_live_devices=True)
+    decisions = list(val.get("version_decisions") or [])
+    nid_filter = {str(x).strip() for x in (node_ids or ()) if str(x).strip()}
+    act_filter = {str(x).strip() for x in (action_ids or ()) if str(x).strip()}
+    did_filter = str(device_id or "").strip()
+    aid_filter = str(app_id or "").strip()
+
+    matched = [
+        d for d in decisions
+        if (not nid_filter or str(d.get("node_id") or "") in nid_filter)
+        and (not did_filter or str(d.get("device_id") or "") == did_filter)
+        and (not aid_filter or str(d.get("app_id") or "") == aid_filter)
+        and (not act_filter or str(d.get("action_id") or "") in act_filter)
+    ]
+    if not matched:
+        raise ValueError("No matching scenario actions found for the requested version exception scope.")
+    grouped = version_policy.group_version_decisions(matched)
+    for grp in grouped:
+        if grp.get("status") != version_policy.STATUS_KNOWN_MISMATCH:
+            raise PermissionError(
+                f"Cannot remember version exception for status '{grp.get('status')}' on {grp.get('app_name') or grp.get('app_id')}."
+            )
+        if not grp.get("remember_eligible"):
+            raise PermissionError(
+                str(grp.get("remember_ineligible_reason") or "Version mismatch is not eligible to be remembered.")
+            )
+    created: list[dict] = []
+    profile_scope = str(wb.DATA)
+    with wb.transaction() as db:
+        for grp in grouped:
+            grp_actions = list(grp.get("action_ids") or ())
+            if act_filter:
+                grp_actions = sorted(set(grp_actions) & act_filter)
+            exc = version_policy.create_local_version_exception(
+                db,
+                grp,
+                profile_scope=profile_scope,
+                action_ids=grp_actions,
+                ttl_days=ttl_days,
+            )
+            created.append(exc)
+    return {
+        "ok": True,
+        "exception": created[0],
+        "exceptions": created,
+        "direct_local_run": bool(direct_local_run),
+    }
+
+
+def list_version_exceptions(*, include_inactive: bool = False) -> list[dict]:
+    """Return local remembered version exceptions without raw device serials."""
+    with wb.transaction() as db:
+        return version_policy.list_local_version_exceptions(
+            db,
+            profile_scope=str(wb.DATA),
+            include_inactive=bool(include_inactive),
+        )
+
+
+def forget_version_exception(exception_id: str, *, reason: str = "operator_forgot") -> dict:
+    """Revoke a local remembered version exception immediately."""
+    eid = str(exception_id or "").strip()
+    if not eid:
+        raise ValueError("exception_id is required.")
+    with wb.transaction() as db:
+        revoked = version_policy.forget_local_version_exception(db, eid, reason=reason)
+    return {"ok": True, "id": eid, "revoked": bool(revoked)}
+
+
+def prepare_mismatch_recovery(*, scenario_run_id: str = "", journal_entry_id: str = "") -> dict:
+    """Read-only recovery plan for a mismatch-halted run without modifying historical rows."""
+    srun_id = str(scenario_run_id or "").strip()
+    je_id = str(journal_entry_id or "").strip()
+    if not srun_id and not je_id:
+        raise ValueError("Provide scenario_run_id or journal_entry_id.")
+    with wb.transaction() as db:
+        if not srun_id and je_id:
+            jrow = db.execute(
+                "SELECT scenario_run_id FROM journal_entries WHERE id = ?",
+                (je_id,),
+            ).fetchone()
+            if not jrow or not str(jrow["scenario_run_id"] or "").strip():
+                raise LookupError(f"Journal entry '{je_id}' has no associated scenario run.")
+            srun_id = str(jrow["scenario_run_id"]).strip()
+        run_row = db.execute(
+            """SELECT id, scenario_id, scenario_revision, state, fitness_json, validation_json
+               FROM scenario_runs WHERE id = ?""",
+            (srun_id,),
+        ).fetchone()
+        if not run_row:
+            raise LookupError(f"Scenario run '{srun_id}' not found.")
+        scenario_id = str(run_row["scenario_id"] or "")
+        scenario_revision = int(run_row["scenario_revision"] or 0)
+        rev_row = db.execute(
+            "SELECT body FROM scenario_revisions WHERE scenario_id = ? AND revision = ?",
+            (scenario_id, scenario_revision),
+        ).fetchone()
+        if rev_row and rev_row["body"]:
+            saved_scn = normalize_scenario(json.loads(rev_row["body"]))
+        else:
+            scn_row = db.execute("SELECT body FROM scenarios WHERE id = ?", (scenario_id,)).fetchone()
+            if not scn_row or not scn_row["body"]:
+                raise LookupError(f"Saved scenario '{scenario_id}' revision {scenario_revision} was not found.")
+            saved_scn = normalize_scenario(json.loads(scn_row["body"]))
+        node_rows = [
+            dict(r)
+            for r in db.execute(
+                "SELECT node_id, device_id, attempt, state, outcome, error, run_id FROM scenario_node_runs WHERE scenario_run_id = ?",
+                (srun_id,),
+            ).fetchall()
+        ]
+    fit = json.loads(run_row["fitness_json"] or "{}") if run_row["fitness_json"] else {}
+    if not isinstance(fit, dict):
+        fit = {}
+    expanded = expand_scenario_blueprints(saved_scn)
+    waves, _ = _topological_waves(expanded["nodes"], expanded["edges"])
+    action_ids_set = {n["id"] for n in expanded["nodes"] if n.get("kind") == "action"}
+    ordered_nodes = [nid for wave in waves for nid in wave if nid in action_ids_set]
+    for nid in action_ids_set:
+        if nid not in ordered_nodes:
+            ordered_nodes.append(nid)
+
+    node_row_map = {str(r["node_id"]): r for r in node_rows}
+    attempt_by_node: dict[str, list[dict]] = defaultdict(list)
+    for att in (fit.get("attempt_history") or ()):
+        if isinstance(att, dict) and att.get("node_id"):
+            attempt_by_node[str(att["node_id"])].append(att)
+    rep_by_node = fit.get("node_repetition_outcomes") if isinstance(fit.get("node_repetition_outcomes"), dict) else {}
+    diag_by_node = fit.get("node_diagnostics") if isinstance(fit.get("node_diagnostics"), dict) else {}
+
+    _safe_pre_activity = {"pre_activity_not_started", "approval_version_changed"}
+    _uncertain_statuses = {"uncertain_outcome", "partial_completion", "transport_unavailable"}
+
+    completed_node_ids: list[str] = []
+    failed_node_ids: list[str] = []
+    uncertain_node_ids: list[str] = []
+    skipped_node_ids: list[str] = []
+    safe_recommended_node_ids: list[str] = []
+    has_partial_repeats = False
+
+    for nid in ordered_nodes:
+        nrow = node_row_map.get(nid) or {}
+        st = str(nrow.get("state") or "").strip().lower()
+        atts = attempt_by_node.get(nid) or []
+        reps = rep_by_node.get(nid) if isinstance(rep_by_node.get(nid), list) else []
+        diag = diag_by_node.get(nid) if isinstance(diag_by_node.get(nid), dict) else {}
+        diag_out_st = str(diag.get("outcome_status") or "").strip().lower()
+        att_statuses = {str(a.get("outcome_status") or "").strip().lower() for a in atts if isinstance(a, dict)}
+        rep_passed = any(isinstance(r, dict) and str(r.get("state") or "").lower() == "passed" for r in reps)
+        att_passed = any(isinstance(a, dict) and str(a.get("state") or "").lower() == "passed" for a in atts)
+        is_uncertain = (
+            st == "inconclusive"
+            or diag_out_st in _uncertain_statuses
+            or bool(att_statuses & _uncertain_statuses)
+        )
+        if is_uncertain:
+            uncertain_node_ids.append(nid)
+            continue
+        if st == "passed":
+            completed_node_ids.append(nid)
+            continue
+        if st == "failed":
+            failed_node_ids.append(nid)
+            if rep_passed or att_passed:
+                has_partial_repeats = True
+                continue
+            # Only recommend re-running a failed node when every recorded attempt stopped before activity.
+            if atts:
+                all_pre_activity = all(
+                    str(a.get("outcome_status") or "").strip().lower() in _safe_pre_activity
+                    for a in atts
+                    if isinstance(a, dict)
+                )
+            elif diag_out_st:
+                all_pre_activity = diag_out_st in _safe_pre_activity
+            else:
+                all_pre_activity = False
+            if all_pre_activity:
+                safe_recommended_node_ids.append(nid)
+            else:
+                uncertain_node_ids.append(nid)
+                failed_node_ids.remove(nid)
+            continue
+        if st in {"skipped", "cancelled", "pending", ""}:
+            if rep_passed or att_passed:
+                has_partial_repeats = True
+                completed_node_ids.append(nid)
+            else:
+                skipped_node_ids.append(nid)
+                safe_recommended_node_ids.append(nid)
+
+    val = validate_scenario(saved_scn, require_live_devices=True)
+    fresh_decisions = list(val.get("version_decisions") or [])
+    grouped = version_policy.group_version_decisions(fresh_decisions)
+    readiness = val.get("normal_run_readiness") or {}
+    drift_summary = readiness.get("version_drift_summary") or {
+        "status": "none",
+        "has_drift": False,
+        "has_unapproved_drift": False,
+        "has_unknown_or_conflicting": False,
+        "has_stale": False,
+        "decisions": fresh_decisions,
+        "grouped_items": grouped,
+        "exception_eligible": False,
+        "remember_eligible": False,
+        "remember_ineligible_reason": "",
+        "active_remembered_exceptions": [],
+        "blocking_other_reasons": [],
+    }
+    has_uncertain = bool(uncertain_node_ids)
+    can_resume_safely = bool(safe_recommended_node_ids and not has_uncertain and not has_partial_repeats)
+    if has_uncertain:
+        message = (
+            "One or more steps have an uncertain or already-attempted outcome. "
+            "Review device evidence before starting any new run; automatic replay is disabled."
+        )
+    elif has_partial_repeats:
+        message = (
+            "Earlier iterations of a repeated step already completed. "
+            "Review completed iterations before choosing what to run next."
+        )
+    elif completed_node_ids and safe_recommended_node_ids:
+        message = (
+            f"{len(completed_node_ids)} completed step(s) will not be replayed. "
+            f"Recommended unstarted subset: {', '.join(safe_recommended_node_ids)}."
+        )
+    elif safe_recommended_node_ids:
+        message = f"No activity started on: {', '.join(safe_recommended_node_ids)}. Review version drift before starting a new linked run."
+    else:
+        message = "No unstarted steps remain for linked recovery."
+    node_meta_by_id = {
+        str(n.get("id") or ""): n
+        for n in (saved_scn.get("nodes") or [])
+        if isinstance(n, dict) and n.get("id")
+    }
+
+    def _step_summary_rows(ids: list[str], fallback_status: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for sid in ids:
+            meta = node_meta_by_id.get(sid) or {}
+            nrow = node_row_map.get(sid) or {}
+            rows.append({
+                "node_id": sid,
+                "label": str(meta.get("label") or meta.get("action_id") or sid),
+                "app_id": str(meta.get("app_id") or ""),
+                "action_id": str(meta.get("action_id") or ""),
+                "status": str(nrow.get("state") or fallback_status),
+                "outcome": str(nrow.get("outcome") or ""),
+                "error": str(nrow.get("error") or ""),
+            })
+        return rows
+
+    completed_steps = _step_summary_rows(completed_node_ids, "passed")
+    failed_steps = _step_summary_rows(failed_node_ids, "failed")
+    uncertain_steps = _step_summary_rows(uncertain_node_ids, "inconclusive")
+    skipped_steps = _step_summary_rows(skipped_node_ids, "skipped")
+    blocking_other = list(drift_summary.get("blocking_other_reasons") or [])
+
+    return {
+        "ok": True,
+        "scenario_run_id": srun_id,
+        "parent_scenario_run_id": srun_id,
+        "scenario_id": scenario_id,
+        "scenario_revision": scenario_revision,
+        "completed_node_ids": completed_node_ids,
+        "failed_node_ids": failed_node_ids,
+        "uncertain_node_ids": uncertain_node_ids,
+        "skipped_node_ids": skipped_node_ids,
+        "safe_recommended_node_ids": safe_recommended_node_ids,
+        "completed_steps": completed_steps,
+        "failed_steps": failed_steps,
+        "uncertain_steps": uncertain_steps,
+        "skipped_steps": skipped_steps,
+        "safe_node_ids": list(safe_recommended_node_ids),
+        "counts": {
+            "completed": len(completed_steps),
+            "failed": len(failed_steps),
+            "uncertain": len(uncertain_steps),
+            "skipped": len(skipped_steps),
+        },
+        "has_uncertain": has_uncertain,
+        "has_partial_repeats": has_partial_repeats,
+        "can_resume_safely": can_resume_safely,
+        "version_decisions": fresh_decisions,
+        "grouped_version_drift": grouped,
+        "grouped_items": grouped,
+        "blocking_other_reasons": blocking_other,
+        "version_drift_summary": drift_summary,
+        "fingerprint": str(val.get("fingerprint") or ""),
+        "message": message,
+    }
 
 
 def _catalogue_admission(fn):
@@ -2203,7 +2771,9 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
                              disposable_avd_name: str = "",
                              persistent_appium_session: Any = None,
                              environment_transition: Any = None,
-                             provisioning_manifest: dict | None = None) -> dict:
+                             provisioning_manifest: dict | None = None,
+                             parent_scenario_run_id: str = "",
+                             remembered_exception_ids: list[str] | None = None) -> dict:
     """Native physical execution and bounded, opt-in demonstration rehearsal."""
     if normal_bench_sha256 and direct_local_run:
         raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
@@ -2242,7 +2812,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
     if exec_mode == "step":
         if direct_local_run:
             raise PermissionError("Direct local Quick Run supports complete, selected, and repeat modes.")
-        return _start_scenario_test(
+        return _start_scenario_test_with_lineage(
             raw_or_id,
             confirmed_physical_artifacts=confirmed_physical_artifacts,
             node_executor=node_executor,
@@ -2250,6 +2820,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             recording_session_id=recording_session_id,
             exploratory_grant=exploratory_grant,
             checked_fingerprint=checked_fingerprint, marker_replay=marker_replay,
+            parent_scenario_run_id=parent_scenario_run_id,
+            remembered_exception_ids=remembered_exception_ids,
         )
 
     scn = _ensure_scenario_saved_for_execution(raw_or_id)
@@ -2273,6 +2845,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
     val, binding, bindings = _validation_for_execution(
         scn, exploratory_grant, skip_live_check, mode=exec_mode, iterations=iterations,
         selected_node_ids=selected_node_ids, direct_local_run=direct_local_run,
+        remembered_exception_ids=remembered_exception_ids,
+        parent_scenario_run_id=parent_scenario_run_id,
     )
     if direct_local_run:
         from puma_canvas.normal_readiness import QUALIFICATION_PLACEHOLDER_ERROR
@@ -2358,6 +2932,14 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
         "exploratory_version_drift": bool(binding),
         "authorised_fingerprint": val["fingerprint"] if binding else "",
         "exploratory_scope": binding,
+        **({"parent_scenario_run_id": str(parent_scenario_run_id)} if parent_scenario_run_id else {}),
+        **({
+            "remembered_exception_ids": sorted({
+                str(b.get("remembered_exception_id") or "")
+                for b in bindings.values()
+                if b.get("remembered_exception_id")
+            })
+        } if any(b.get("remembered_exception_id") for b in bindings.values()) else {}),
         **({"direct_local_run": True} if direct_local_run else {}),
     }
     with ExitStack() as owner:
@@ -2423,6 +3005,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "persistent_appium_session": persistent_appium_session,
             "environment_transition": environment_transition,
             "provisioning_manifest": provisioning_manifest,
+            "parent_scenario_run_id": str(parent_scenario_run_id or ""),
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -2733,7 +3316,49 @@ def cancel_scenario_run(srun_id: str) -> dict:
 
 # --- Controlled Physical Device Test (Single-Step / Observed State & Staleness) ---
 
-start_scenario_test = _catalogue_admission(_start_scenario_test)
+def _start_scenario_test_with_lineage(
+    raw_or_id: dict | str,
+    *,
+    parent_scenario_run_id: str = "",
+    remembered_exception_ids: list[str] | None = None,
+    **kwargs,
+) -> dict:
+    """Internal helper adding backward-compatible parent_scenario_run_id and remembered_exception_ids."""
+    if remembered_exception_ids and not kwargs.get("exploratory_grant"):
+        scn_check = _ensure_scenario_saved_for_execution(raw_or_id) if isinstance(raw_or_id, dict) else get_scenario(raw_or_id)
+        _validation_for_execution(
+            scn_check,
+            "",
+            bool(kwargs.get("skip_live_check", False)),
+            mode="step",
+            remembered_exception_ids=remembered_exception_ids,
+            parent_scenario_run_id=parent_scenario_run_id,
+        )
+    elif remembered_exception_ids and _is_strict_bench_active():
+        raise PermissionError("Strict bench profiles do not allow remembered version exceptions.")
+    res = _start_scenario_test(raw_or_id, **kwargs)
+    if parent_scenario_run_id and isinstance(res, dict) and res.get("id"):
+        srun_id = f"srun-{res['id']}"
+        with wb.transaction() as db:
+            row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+            if row:
+                fit = json.loads(row["fitness_json"] or "{}") if row["fitness_json"] else {}
+                if isinstance(fit, dict):
+                    fit["parent_scenario_run_id"] = str(parent_scenario_run_id)
+                    db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+    return res
+
+
+@_catalogue_admission
+def start_scenario_test(raw_or_id: dict | str, *, parent_scenario_run_id: str = "",
+                        remembered_exception_ids: list[str] | None = None, **kwargs) -> dict:
+    """Wrapper adding backward-compatible parent_scenario_run_id and remembered_exception_ids."""
+    return _start_scenario_test_with_lineage(
+        raw_or_id,
+        parent_scenario_run_id=parent_scenario_run_id,
+        remembered_exception_ids=remembered_exception_ids,
+        **kwargs,
+    )
 
 @_catalogue_admission
 def step_scenario_test(test_id: str, *, node_executor=None, skip_live_check: bool = False) -> dict:

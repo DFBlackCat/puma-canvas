@@ -1720,6 +1720,13 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["observed_at_utc"] = ""
         d["android_release"] = ""
         d["retry_count"] = 0
+        d["version_decision_mode"] = ""
+        d["observation_label"] = ""
+        d["is_os_derived"] = False
+        d["remembered_exception_id"] = ""
+        d["parent_scenario_run_id"] = ""
+        d["exploratory_exception_scope"] = ""
+        d["pinned_version"] = ""
         d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
         d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
         d["parameters"] = {}
@@ -1758,6 +1765,19 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
                 else str(raw_params.get("android_release") or "").strip()
             )
             d["retry_count"] = _safe_nonneg_int(raw_params.get("retry_count"), default=0)
+            d["version_decision_mode"] = str(raw_params.get("version_decision_mode") or "").strip()
+            d["observation_label"] = str(raw_params.get("observation_label") or "").strip()
+            d["is_os_derived"] = bool(raw_params.get("is_os_derived", False))
+            d["remembered_exception_id"] = str(raw_params.get("remembered_exception_id") or "").strip()
+            d["parent_scenario_run_id"] = str(raw_params.get("parent_scenario_run_id") or "").strip()
+            d["exploratory_exception_scope"] = str(raw_params.get("exploratory_exception_scope") or "").strip()
+            _vd_raw = raw_params.get("version_decision") if isinstance(raw_params.get("version_decision"), dict) else {}
+            d["pinned_version"] = str(
+                raw_params.get("pinned_version")
+                or raw_params.get("supported_version")
+                or _vd_raw.get("pinned_version")
+                or ""
+            ).strip()
             if "cancelled" in raw_params and raw_params["cancelled"] is not None:
                 d["cancelled"] = bool(raw_params["cancelled"])
             else:
@@ -1780,6 +1800,12 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["observed_at_utc"] = ""
             d["android_release"] = ""
             d["retry_count"] = 0
+            d["version_decision_mode"] = ""
+            d["observation_label"] = ""
+            d["is_os_derived"] = False
+            d["remembered_exception_id"] = ""
+            d["parent_scenario_run_id"] = ""
+            d["exploratory_exception_scope"] = ""
             d["cancelled"] = str(d.get("run_outcome") or "").strip().lower() in {"cancelled", "canceled"}
             d["partial_completion"] = str(d.get("run_outcome") or "").strip().lower() in {"partial", "partial_completion"}
             d["parameters"] = {}
@@ -2858,6 +2884,12 @@ def record_automated_action(
     retry_count: int | None = None,
     cancelled: bool | None = None,
     partial_completion: bool | None = None,
+    version_decision_mode: str = "",
+    observation_label: str = "",
+    is_os_derived: bool | None = None,
+    remembered_exception_id: str = "",
+    parent_scenario_run_id: str = "",
+    exploratory_exception_scope: str = "",
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = _scrub_ios_signing_params(dict(parameters) if isinstance(parameters, dict) else {})
@@ -2900,6 +2932,23 @@ def record_automated_action(
         params["cancelled"] = bool(cancelled)
     if partial_completion is not None:
         params["partial_completion"] = bool(partial_completion)
+    clean_vd_mode = str(version_decision_mode or params.get("version_decision_mode") or "").strip()[:80]
+    if clean_vd_mode:
+        params["version_decision_mode"] = clean_vd_mode
+    clean_obs_label = str(observation_label or params.get("observation_label") or "").strip()[:240]
+    if clean_obs_label:
+        params["observation_label"] = clean_obs_label
+    if is_os_derived is not None:
+        params["is_os_derived"] = bool(is_os_derived)
+    clean_rem_exc_id = str(remembered_exception_id or params.get("remembered_exception_id") or "").strip()[:120]
+    if clean_rem_exc_id:
+        params["remembered_exception_id"] = clean_rem_exc_id
+    clean_parent_srun = str(parent_scenario_run_id or params.get("parent_scenario_run_id") or "").strip()[:120]
+    if clean_parent_srun:
+        params["parent_scenario_run_id"] = clean_parent_srun
+    clean_exp_scope = str(exploratory_exception_scope or params.get("exploratory_exception_scope") or "").strip()[:60]
+    if clean_exp_scope:
+        params["exploratory_exception_scope"] = clean_exp_scope
     rt_in = runtime_identity if isinstance(runtime_identity, dict) else params.pop("runtime_identity", None)
     params.pop("runtime_identity", None)
     resolved_runtime_identity = _normalise_runtime_identity(

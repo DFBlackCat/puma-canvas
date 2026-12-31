@@ -214,12 +214,25 @@ def describe_request(payload):
                 record = {"pledge_id": pledge, "expires_utc": (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()}
                 check_permission(record)
                 permissions[_sha(device_id)] = record
+    rem_exc_raw = payload.get("remembered_exception_ids")
+    if rem_exc_raw is not None:
+        if not isinstance(rem_exc_raw, list) or any(not isinstance(x, str) for x in rem_exc_raw):
+            raise ValueError("remembered_exception_ids must be a list of string exception IDs.")
+        rem_exc_ids = sorted({x.strip() for x in rem_exc_raw if x.strip()})
+    else:
+        rem_exc_ids = []
+    parent_srun_raw = payload.get("parent_scenario_run_id")
+    if parent_srun_raw is not None and not isinstance(parent_srun_raw, str):
+        raise ValueError("parent_scenario_run_id must be a string.")
+    parent_srun_id = str(parent_srun_raw or "").strip()
     binding, _ = engine._grant_binding(
         saved, check, mode=mode, iterations=iterations, selected_node_ids=selected,
         direct_local_run=direct_local_run,
     )
     material = [engine.normalize_scenario(saved), binding, lock_digest, pledges, sorted(selected),
                 recording, payload.get("exploratory_grant") or ""]
+    if rem_exc_ids or parent_srun_id:
+        material.append({"remembered_exception_ids": rem_exc_ids, "parent_scenario_run_id": parent_srun_id})
     bench_sha = bench["profile_sha256"] if bench else ""
     binding = hashlib.sha256(json.dumps([material, bench_sha, owned, direct_local_run], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return binding, bench_sha, owned, permissions, direct_local_run

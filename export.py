@@ -3999,6 +3999,8 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Device OS Version", "Device OS Version Source",
         "Observed App Version", "Observed App Version Source",
         "Observed At (UTC)", "Android Release",
+        "Version Decision Mode", "Observation Label",
+        "Remembered Exception ID", "Parent Scenario Run ID",
         "Correlation ID",
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
@@ -4050,6 +4052,10 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(entry.get("observed_app_version_source") or ""),
             _clean_csv_text(entry.get("observed_at_utc") or ""),
             _clean_csv_text("" if str(entry.get("device_platform") or "").strip().lower() == "ios" else (entry.get("android_release") or "")),
+            _clean_csv_text(entry.get("version_decision_mode") or ""),
+            _clean_csv_text(_scrub_text(entry.get("observation_label") or "")),
+            _clean_csv_text(entry.get("remembered_exception_id") or ""),
+            _clean_csv_text(entry.get("parent_scenario_run_id") or ""),
             _clean_csv_text(entry.get("correlation_id") or ""),
             _clean_csv_text(entry.get("source_occurred_at") or ""),
             _clean_csv_text(entry.get("controller_received_at") or ""),
@@ -4226,6 +4232,10 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             str(entry.get("observed_app_version_source") or ""),
             str(entry.get("observed_at_utc") or ""),
             "" if str(entry.get("device_platform") or "").strip().lower() == "ios" else str(entry.get("android_release") or ""),
+            str(entry.get("version_decision_mode") or ""),
+            _scrub_text(entry.get("observation_label") or ""),
+            str(entry.get("remembered_exception_id") or ""),
+            str(entry.get("parent_scenario_run_id") or ""),
             str(entry.get("correlation_id") or ""),
             str(entry.get("source_occurred_at") or ""),
             str(entry.get("controller_received_at") or ""),
@@ -4257,6 +4267,8 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Device OS Version", "Device OS Version Source",
         "Observed App Version", "Observed App Version Source",
         "Observed At (UTC)", "Android Release",
+        "Version Decision Mode", "Observation Label",
+        "Remembered Exception ID", "Parent Scenario Run ID",
         "Correlation ID",
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
@@ -4282,7 +4294,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         elif c_idx == 4:
             ja_widths.append(26.0)
         else:
-            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 33, 34, 39, 40, 41} else 44
+            cap = 52 if c_idx in {11, 14, 18, 19, 23, 24, 34, 37, 38, 43, 44, 45} else 44
             ja_widths.append(float(min(max(ja_max_lens[c_idx] + 4, 12), cap)))
 
     # Pre-count cells exceeding Excel's 32,767-char limit across long text columns so Overview can disclose accurately.
@@ -6379,6 +6391,26 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             node["puma:observedAtUtc"] = obs_at
         if str(e.get("device_platform") or "").strip().lower() == "ios":
             node["puma:androidRelease"] = ""
+        vd_mode = _scrub_text(str(e.get("version_decision_mode") or ""))
+        if vd_mode:
+            node["puma:versionDecisionMode"] = vd_mode
+        obs_lbl = _scrub_text(str(e.get("observation_label") or ""))
+        if obs_lbl:
+            node["puma:observationLabel"] = obs_lbl
+        if e.get("is_os_derived") is True:
+            node["puma:isOsDerived"] = True
+        rem_exc_id = _scrub_text(str(e.get("remembered_exception_id") or ""))
+        if rem_exc_id:
+            node["puma:rememberedExceptionId"] = rem_exc_id
+        parent_srun = _scrub_text(str(e.get("parent_scenario_run_id") or ""))
+        if parent_srun:
+            node["puma:parentScenarioRunId"] = parent_srun
+        exp_scope = _scrub_text(str(e.get("exploratory_exception_scope") or ""))
+        if exp_scope:
+            node["puma:exploratoryExceptionScope"] = exp_scope
+        if vd_mode in {"exploratory_once", "exploratory_remembered"}:
+            node["puma:exploratoryVersionDrift"] = True
+            node["puma:artefactVerificationClaim"] = "none_exploratory_only"
         pl_sha = _scrub_text(str(e.get("payload_sha256") or ""))
         if pl_sha:
             node["puma:payloadSha256"] = pl_sha

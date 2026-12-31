@@ -2,6 +2,8 @@
 
 import sys
 
+from puma_canvas import version_policy
+
 QUALIFICATION_PLACEHOLDER_ERROR = "No locked bench profile is attached (Quick Run is available when Appium is ready)."
 
 _QUICK_RUN_BLOCKER_LABELS = {
@@ -68,13 +70,179 @@ def collect_teardown_warnings(physical_targets, *, data_dir=None):
     return warnings
 
 
+def _empty_version_drift_summary(decisions=None, *, blocking_other_reasons=None, strict_profile=False):
+    decs = [dict(d) for d in (decisions or ()) if isinstance(d, dict)]
+    return {
+        "status": "none",
+        "has_drift": False,
+        "has_unapproved_drift": False,
+        "has_unknown_or_conflicting": False,
+        "has_stale": False,
+        "decisions": decs,
+        "grouped_items": version_policy.group_version_decisions(decs) if decs else [],
+        "exception_eligible": False,
+        "remember_eligible": False,
+        "remember_ineligible_reason": (
+            "Strict bench profiles do not allow remembered version exceptions."
+            if strict_profile else ""
+        ),
+        "active_remembered_exceptions": [],
+        "blocking_other_reasons": list(blocking_other_reasons or ()),
+    }
+
+
+def _build_version_drift_summary(
+    *,
+    version_decisions,
+    versions,
+    errors,
+    logical_valid,
+    quick_blockers,
+    strict_effective,
+):
+    decs = [dict(d) for d in (version_decisions or ()) if isinstance(d, dict)]
+    if not decs:
+        legacy_drift = bool(versions) or any(item.get("code") == "version_drift" for item in (errors or ()))
+        return {
+            "status": "known_mismatch" if legacy_drift else "none",
+            "has_drift": legacy_drift,
+            "has_unapproved_drift": legacy_drift,
+            "has_unknown_or_conflicting": False,
+            "has_stale": False,
+            "decisions": [],
+            "grouped_items": [],
+            "exception_eligible": False,
+            "remember_eligible": False,
+            "remember_ineligible_reason": (
+                "Strict bench profiles do not allow remembered version exceptions."
+                if (strict_effective and legacy_drift) else ""
+            ),
+            "active_remembered_exceptions": [],
+            "blocking_other_reasons": list(quick_blockers),
+        }
+
+    grouped = version_policy.group_version_decisions(decs)
+    has_conflicting = any(d.get("status") == version_policy.STATUS_CONFLICTING for d in decs)
+    has_stale = any(d.get("status") == version_policy.STATUS_STALE for d in decs)
+    has_unknown = any(d.get("status") == version_policy.STATUS_UNKNOWN for d in decs)
+    unapproved_mismatches = [
+        d for d in decs
+        if d.get("status") == version_policy.STATUS_KNOWN_MISMATCH
+        and not (d.get("remembered_exception_active") and not strict_effective)
+    ]
+    remembered_mismatches = [
+        d for d in decs
+        if d.get("status") == version_policy.STATUS_KNOWN_MISMATCH
+        and d.get("remembered_exception_active")
+        and not strict_effective
+    ]
+    has_unapproved_drift = bool(unapproved_mismatches)
+    has_unknown_or_conflicting = bool(has_unknown or has_conflicting)
+    has_drift = bool(unapproved_mismatches or remembered_mismatches or has_stale or has_conflicting)
+
+    if has_conflicting:
+        status = version_policy.STATUS_CONFLICTING
+    elif has_stale:
+        status = version_policy.STATUS_STALE
+    elif unapproved_mismatches:
+        status = version_policy.STATUS_KNOWN_MISMATCH
+    elif has_unknown:
+        status = version_policy.STATUS_UNKNOWN
+    elif remembered_mismatches:
+        status = "remembered"
+    elif all(d.get("status") == version_policy.STATUS_EXACT_MATCH for d in decs):
+        status = version_policy.STATUS_EXACT_MATCH
+    else:
+        status = "none"
+
+    active_exc_map = {}
+    for dec in remembered_mismatches:
+        eid = str(dec.get("remembered_exception_id") or "").strip()
+        if not eid:
+            continue
+        bucket = active_exc_map.setdefault(eid, {
+            "id": eid,
+            "device_id": str(dec.get("device_id") or ""),
+            "device_alias": str(dec.get("device_alias") or ""),
+            "app_id": str(dec.get("app_id") or ""),
+            "app_name": str(dec.get("app_name") or ""),
+            "package_name": str(dec.get("package_name") or ""),
+            "pinned_version": str(dec.get("pinned_version") or ""),
+            "observed_version": str(dec.get("observed_version") or ""),
+            "observation_label": str(dec.get("observation_label") or ""),
+            "is_os_derived": bool(dec.get("is_os_derived")),
+            "action_ids": [],
+        })
+        aid = str(dec.get("action_id") or "").strip()
+        if aid and aid not in bucket["action_ids"]:
+            bucket["action_ids"].append(aid)
+    active_remembered_exceptions = list(active_exc_map.values())
+    for item in active_remembered_exceptions:
+        item["action_ids"].sort()
+
+    exc_eligible = bool(
+        not strict_effective
+        and logical_valid
+        and not quick_blockers
+        and not has_conflicting
+        and not has_stale
+        and has_unapproved_drift
+        and all(bool(d.get("exception_eligible")) for d in unapproved_mismatches)
+    )
+    rem_eligible = bool(
+        exc_eligible
+        and all(bool(d.get("remember_eligible")) for d in unapproved_mismatches)
+    )
+    rem_reason = ""
+    if not rem_eligible:
+        if strict_effective:
+            rem_reason = "Strict bench profiles do not allow remembered version exceptions."
+        elif quick_blockers:
+            rem_reason = "Resolve unrelated blockers before remembering a version exception."
+        elif has_conflicting:
+            rem_reason = "Trusted version sources disagree. Resolve the conflict before remembering an exception."
+        elif has_stale:
+            rem_reason = "The recorded version reading is stale. Refresh it before remembering an exception."
+        elif not unapproved_mismatches:
+            if remembered_mismatches:
+                rem_reason = "A remembered version exception is already active."
+            elif has_unknown:
+                rem_reason = "No trusted version reading is available yet."
+        else:
+            rem_reason = next(
+                (
+                    str(d.get("remember_ineligible_reason") or "").strip()
+                    for d in unapproved_mismatches
+                    if not d.get("remember_eligible") and str(d.get("remember_ineligible_reason") or "").strip()
+                ),
+                "Current version mismatch is not eligible to be remembered.",
+            )
+
+    return {
+        "status": status,
+        "has_drift": has_drift,
+        "has_unapproved_drift": has_unapproved_drift,
+        "has_unknown_or_conflicting": has_unknown_or_conflicting,
+        "has_stale": has_stale,
+        "decisions": decs,
+        "grouped_items": grouped,
+        "exception_eligible": exc_eligible,
+        "remember_eligible": rem_eligible,
+        "remember_ineligible_reason": rem_reason,
+        "active_remembered_exceptions": active_remembered_exceptions,
+        "blocking_other_reasons": list(quick_blockers),
+    }
+
+
 def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, discovery_scope,
              profile_configured, health, appium_command, pledges, pins, cleanup, online,
-             exploratory_chrome=False, extra_blockers=None, appium_url="", teardown_warnings=None):
+             exploratory_chrome=False, extra_blockers=None, appium_url="", teardown_warnings=None,
+             version_decisions=None, strict_profile=False):
     by_code = []
     def add(code, title, text, action):
         by_code.append({"code":code,"title":title,"detail":text,"action":action})
     url_str = str(appium_url or "")
+    strict_effective = bool(profile_configured or strict_profile)
     if not physical_targets:
         return {
             "issues": by_code,
@@ -89,6 +257,9 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             "appium_url": url_str,
             "strict_bench_configured": bool(profile_configured),
             "teardown_warnings": [],
+            "version_drift_summary": _empty_version_drift_summary(
+                version_decisions, strict_profile=strict_effective,
+            ),
         }
     if health is not None and not health["ready"]:
         if health["reachable"]:
@@ -152,6 +323,11 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
     for err in (errors or ()):
         err_code = err.get("code")
         if err_code == "version_drift":
+            v_status = str(err.get("version_status") or "").strip().lower()
+            if v_status == version_policy.STATUS_CONFLICTING:
+                add_blocker("Trusted version sources disagree. Resolve the conflict before running.")
+            elif v_status == version_policy.STATUS_STALE:
+                add_blocker("Recorded app version is stale. Refresh the version reading before running.")
             continue
         msg = str(err.get("message") or "")
         msg_low = msg.lower()
@@ -181,7 +357,30 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             add_blocker(msg)
     if not logical_valid and not quick_blockers:
         add_blocker("Plan has validation errors that must be fixed first.")
-    quick_drift = bool(versions) or any(item.get("code") == "version_drift" for item in (errors or ()))
+    drift_summary = _build_version_drift_summary(
+        version_decisions=version_decisions,
+        versions=versions,
+        errors=errors,
+        logical_valid=logical_valid,
+        quick_blockers=quick_blockers,
+        strict_effective=strict_effective,
+    )
+    if drift_summary["status"] == version_policy.STATUS_CONFLICTING:
+        add_blocker("Trusted version sources disagree. Resolve the conflict before running.")
+    elif drift_summary["status"] == version_policy.STATUS_STALE:
+        add_blocker("Recorded app version is stale. Refresh the version reading before running.")
+    drift_summary["blocking_other_reasons"] = list(quick_blockers)
+    if quick_blockers and drift_summary["decisions"]:
+        drift_summary["exception_eligible"] = False
+        drift_summary["remember_eligible"] = False
+        if not drift_summary["remember_ineligible_reason"]:
+            drift_summary["remember_ineligible_reason"] = "Resolve unrelated blockers before remembering a version exception."
+
+    quick_drift = bool(
+        drift_summary["has_drift"]
+        or versions
+        or any(item.get("code") == "version_drift" for item in (errors or ()))
+    )
     quick_available = bool(
         not profile_configured
         and not discovery_scope
@@ -200,8 +399,36 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
             by_code.insert(0, {"code":"unreviewed","title":"Quick Run mode","detail":"No locked bench profile is attached. You can run directly on confirmed test phones when Appium is ready.","action":"review_setup"})
     elif not reviewed:
         by_code.insert(0, {"code":"scope_refused","title":"Reviewed scope does not match","detail":rejected or "The exact plan or reviewed launch evidence could not be verified.","action":"review_setup"})
-    allowed = (logical_valid and drift_only and reviewed and exploratory_chrome and not by_code and bool(versions)
-               and health is not None and health["ready"])
+    if profile_configured:
+        allowed = (
+            logical_valid
+            and drift_only
+            and reviewed
+            and exploratory_chrome
+            and not by_code
+            and bool(versions)
+            and not drift_summary["has_stale"]
+            and drift_summary["status"] != version_policy.STATUS_CONFLICTING
+            and health is not None
+            and health["ready"]
+        )
+    else:
+        has_struct_unapproved = bool(drift_summary["decisions"] and drift_summary["has_unapproved_drift"])
+        legacy_unapproved = bool(not drift_summary["decisions"] and drift_only and bool(versions))
+        allowed = (
+            logical_valid
+            and not discovery_scope
+            and not missing_pledges
+            and not quick_blockers
+            and not drift_summary["has_stale"]
+            and drift_summary["status"] != version_policy.STATUS_CONFLICTING
+            and (
+                (has_struct_unapproved and drift_summary["exception_eligible"])
+                or legacy_unapproved
+            )
+            and health is not None
+            and health["ready"]
+        )
     return {
         "issues": by_code,
         "can_request_one_drift_run": bool(allowed),
@@ -216,4 +443,5 @@ def describe(*, logical_valid, errors, physical_targets, reviewed, rejected, dis
         "appium_url": url_str,
         "strict_bench_configured": bool(profile_configured),
         "teardown_warnings": resolved_teardown_warnings,
+        "version_drift_summary": drift_summary,
     }
