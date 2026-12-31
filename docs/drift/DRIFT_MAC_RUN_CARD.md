@@ -12,7 +12,7 @@ Use this short run card on the physical Apple Silicon Mac to execute `DR-10` (Sa
 - Dedicated test iPhone (`DFU Phone 6` or authorised replacement), unlocked, trusted on this Mac, connected over a direct Universal Serial Bus (USB) data cable.
 - Developer Mode and UI Automation turned on; no personal accounts or case data on the handset.
 - Appium with the `xcuitest` driver available at `http://127.0.0.1:4723` (start with `appium --port 4723` in a separate Terminal tab when ready).
-- Valid Apple Development WebDriverAgent (WDA) signing configured if starting cold. WDA starts on demand on a per-Universal Device Identifier (UDID) port (`8200–8999`).
+- Valid Apple Development WebDriverAgent (WDA) signing configured if starting cold. WDA starts on demand on a per-Unique Device Identifier (UDID) port (`8200–8999`).
 - Do not disable Gatekeeper, System Integrity Protection, Developer Mode, or Transport Layer Security (TLS). Do not set `SYSTEM_VERSION_COMPAT`.
 
 ## 2. Transfer and verify archive (no `git pull`)
@@ -61,7 +61,7 @@ cd ~/canvas-rc4
 bash scripts/mac_launch_rc4.sh --research-root ~/canvas-rc2 --data-dir ~/canvas-rc4-data
 ```
 
-Do **not** point `--data-dir` at `~/canvas-rc2-data` or `~/canvas-rc3-data`. If you explicitly copy an older profile into an empty `~/canvas-rc4-data` with `--import-rc3-data` or `--import-rc2-data`, the helper leaves the source intact and purges saved `local_version_exceptions`.
+Do **not** point `--data-dir` at `~/canvas-rc2-data` or `~/canvas-rc3-data`. Stop any running RC2 or RC3 server before copying an older profile into an empty `~/canvas-rc4-data` with `--import-rc3-data` or `--import-rc2-data`; the helper leaves the source intact and purges saved `local_version_exceptions`.
 
 ## 5. Safari test (`https://example.com` or unique reachable URL)
 

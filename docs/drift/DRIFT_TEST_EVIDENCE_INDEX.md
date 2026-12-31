@@ -71,7 +71,7 @@ These field observations are kept distinct from automated test suites and do not
 
 - **Command:** `tests.test_drift_browser_e2e` with `PUMA_MAP_OFFLINE=1`, `PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, staged read-only `PUMA_RESEARCH_ROOT`, and `PUMA_DRIFT_SCREENSHOT_DIR` pointing outside the repository tree.
 - **Outcome:** `Ran 1 test in 22.353s`, `OK` (exit code `0`).
-- **Mode:** `controlled_macos_ios_test_doubles` (`hardware_tested: false`; synthetic alias `DFU Phone 6`, synthetic Universal Device Identifier (UDID) `00008110-0000000000000006`, synthetic CoreDevice UUID `00000000-0000-4000-8000-000000000006`).
+- **Mode:** `controlled_macos_ios_test_doubles` (`hardware_tested: false`; synthetic alias `DFU Phone 6`, synthetic Unique Device Identifier (UDID) `00008110-0000000000000006`, synthetic CoreDevice UUID `00000000-0000-4000-8000-000000000006`).
 - **Execution checks:** four `ios_discovery` calls, six runner dispatches (three `exploratory_once` linked to `srun-dr03-prior`, three `exploratory_remembered`), all containing `--allow-ios-execution` and `require_app_version=False`, original three historical rows unchanged, server restart survival confirmed, Settings **Forget** returned `"No saved local version exceptions."`, next Run re-prompted, and exports (`csv`, `jsonld`, `xlsx`) passed exploratory column and privacy assertions (`puma:artefactVerificationClaim: "none_exploratory_only"`, zero `local_version_exceptions` leaks, zero private paths or Team IDs).
 - **Android Debug Bridge (ADB) isolation:** zero operational ADB subprocess invocations (`adb_subprocess_invocations: 0`). Four discovery probes (`wb._adb`) and six import-time `adb --version` probes from third-party `adb_pywrapper` were intercepted and blocked.
 - **Viewport and console checks:** zero header overflow, top-bar overflow, dialog horizontal overflow, or button clipping at both `1366x768` and `1280x720`; `console_errors: []`, `ignored_favicon_404: []`, `page_exceptions: []`.
@@ -106,7 +106,26 @@ These field observations are kept distinct from automated test suites and do not
 
 ## Wave 6 independent review
 
-`Pending Wave 6` (fresh independent assurance review under Gate I covering code diffs, security boundaries, exports, documentation, and extracted archive verification).
+Fresh independent assurance review (`docs/drift/DRIFT_INDEPENDENT_REVIEW.md`, Gate I) ran `49/49` targeted checks (`0` skipped, `0` failed, `0` errors), verified all `DR-06` negative controls, export rows, archive integrity (`395/395` manifest parity, `11/11` scripts `create_system=3`, `0o755`, zero CR), and prose/privacy compliance. Gate I verdict: **`PASS-WITH-MINOR-FINDINGS`** (`0` Critical, `0` High, `1` Medium `F-01`, `7` Low `F-02` through `F-08`).
+
+Remediation applied before final Wave 6 archive rebuild:
+
+- **`F-01` (Medium):** Added `is_non_hardware_serial()` in `puma_canvas/version_policy.py` and wired it into `puma_canvas/engine/result_recording.py` and `scenario_engine.py` so network ADB endpoints (`host:port`), `emulator-*`, and `_adb-tls-connect` serials never populate `hardware_serial_sha256` or qualify for **Remember for this configuration**. Added regression coverage in `tests/test_version_policy.py`.
+- **`F-02` (Low):** Passed `unrelated_blockers_by_node` into `evaluate_plan_versions()` inside `scenario_engine.py` and blocked `last_used_at` updates when any unrelated blocker is present.
+- **`F-03` (Low):** Disabled `#mismatch-rec-continue` in `ui/modules/run-controls.js` when zero unstarted steps remain selectable.
+- **`F-04` (Low):** Rejected boolean `ttl_days` values explicitly in `server.py` before `int()` conversion.
+- **`F-05` (Low):** Set `d["pinned_version"] = ""` in the malformed-JSON fallback branch of `journal_store.py`.
+- **`F-07` and `F-08` (Low):** Corrected UDID expansion to `Unique Device Identifier`, corrected `Foundation` casing in `docs/README.md`, linked `DRIFT_INDEPENDENT_REVIEW.md`, and updated Gate I sign-off text in `DRIFT_GATE_DECISION.md`.
+- **`F-06` (Low, documented):** Retained `scripts/mac_launch_rc4.sh` unchanged to avoid late churn; operators must stop RC2 or RC3 before copying a profile with `--import-rc2-data` or `--import-rc3-data` (documented in [DRIFT_MAC_RUN_CARD.md](DRIFT_MAC_RUN_CARD.md)).
+
+Final post-remediation verification passed on the working tree prior to the Wave 6 commit:
+
+| Check | Scope | Exact outcome | Notes |
+| --- | --- | --- | --- |
+| Staged-upstream, docs, DRIFT, and launcher suites | 8 modules (`test_docs_integrity`, `test_ios_action_matrix`, `test_bridge_browser_e2e`, `test_drift_browser_e2e`, `test_drift_rc3_repro`, `test_drift_authorisation_and_exceptions`, `test_version_policy`, `test_mac_launch_rc4`) | `47/47` passed (`0` skipped, `0` failed, `0` errors) | Includes new `test_wifi_adb_endpoint_serial_not_treated_as_hardware_serial` (`F-01`) |
+| Standalone UX-22 suite | `tests.test_wave1_exports_markers_ux22` | `7/7` passed (`1.530s`, exit `0`) | Run standalone; earlier multi-module run hit module-level `_TMP_ROOT` collision after `test_drift_authorisation_and_exceptions` |
+| Full offline unit discovery | `python -m unittest discover -s tests -p "test_*.py"` (`PUMA_MAP_OFFLINE=1`, `PUMA_RUN_PHYSICAL_ACCEPTANCE=0`, empty `PUMA_RESEARCH_ROOT`) | `778` ran, `771` passed, `7` skipped, `0` failed, `0` errors (`268.937s` runner / `269.79s` wall, exit `0`) | Three symlink OS permission skips and four staged-upstream-absent skips; `convergence_adversarial_report.json` restored to `af51210` |
+| Independent delta re-verification | Same Wave 6 reviewer (`DRIFT_INDEPENDENT_REVIEW.md` addendum) | `29/29` OK (`12.283s`), `node --check` exit `0`, post-append `test_docs_integrity` `10/10` OK (`0.206s`) | `F-01` through `F-05`, `F-07`, and `F-08` closed (`0` Critical, `0` High, `0` Medium); `F-06` deferred documented; residual Low note on direct `record_version_observation()` callers (`version_policy.py:294`) |
 
 ## Related documentation
 

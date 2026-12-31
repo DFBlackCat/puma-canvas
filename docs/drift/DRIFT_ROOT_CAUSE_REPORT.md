@@ -12,7 +12,7 @@ The incident photograph establishes only those visible outcomes:
 - It **does not** prove whether Appium completed session creation, whether Safari launched, or whether URL navigation began before failure.
 - It **does not** distinguish whether the two skipped rows represented two distinct downstream steps or two remaining repeat iterations of a single node.
 
-Both workflow shapes (three distinct Safari steps and one Safari node repeated three times) are therefore reproduced in automated testing under synthetic identifiers (`DFU Phone 6`, synthetic Universal Device Identifier (UDID) `00008110-0000000000000006`).
+Both workflow shapes (three distinct Safari steps and one Safari node repeated three times) are therefore reproduced in automated testing under synthetic identifiers (`DFU Phone 6`, synthetic Unique Device Identifier (UDID) `00008110-0000000000000006`).
 
 ## Exact five-link RC3 causal chain
 

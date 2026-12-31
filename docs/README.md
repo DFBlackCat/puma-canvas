@@ -52,7 +52,8 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.4` by topic t
 | [Drift root-cause report](drift/DRIFT_ROOT_CAUSE_REPORT.md) | Analysis | Five-link RC3 causal chain, unmodified-RC3 reproduction, and `canvas.version-decision/1` remediation summary |
 | [Drift Mac run card](drift/DRIFT_MAC_RUN_CARD.md) | Task | Short physical Apple Silicon Mac acceptance procedure using `Start-Canvas-Mac.command` and `scripts/mac_launch_rc4.sh` |
 | [Drift test evidence index](drift/DRIFT_TEST_EVIDENCE_INDEX.md) | Evidence | Controlled reproduction, unit, browser end-to-end, screenshot, and packaging verification records |
-| [Drift gate decision](drift/DRIFT_GATE_DECISION.md) | Governance | Preserved FOUNDATION Gates A to J crosswalk and readiness decision for controlled physical testing |
+| [Drift gate decision](drift/DRIFT_GATE_DECISION.md) | Governance | Preserved Foundation Gates A to J crosswalk and readiness decision for controlled physical testing |
+| [Drift independent review](drift/DRIFT_INDEPENDENT_REVIEW.md) | Assurance | Wave 6 independent assurance review (Gate I), negative-control verdicts, findings, and remediation verification |
 
 ## macOS and iOS bridge sweep (`0.9.0-rc.3`)
 
