@@ -109,7 +109,26 @@ VERIFICATION_PREDICATES = {
     "in_connected_call",
     "group_exists",
     "is_page_title",
+    "is_route_finished",
 }
+DRIVER_LOCATION_ROUTE_METHODS = (
+    "set_location",
+    "reset_location",
+    "start_route_with_points",
+    "start_route_with_gpx",
+    "start_route_with_queries",
+    "update_route_speed",
+    "is_route_finished",
+    "wait_until_route_finished",
+    "stop_route",
+)
+DRIVER_TRANSPORT_MODE_CHOICES = [
+    {"value": "car", "label": "Driving"},
+    {"value": "bike", "label": "Cycling"},
+    {"value": "foot", "label": "Walking"},
+]
+_MAPS_SESSION_STATEFUL_ACTIONS = frozenset({"start_navigation", "end_navigation", "start_route", "stop_route"})
+_MAPS_SIMULATED_LOCATION_ACTIONS = frozenset({"start_route", "stop_route"})
 
 _DEF_CACHE: dict[tuple[str, float], dict[str, dict]] = {}
 _REG_CACHE: dict[tuple[str, float], list[dict]] = {}
@@ -337,7 +356,13 @@ APPLE_MAPS_TRANSPORT_CHOICES = [
     {"value": "TRANSIT", "label": "Transit"},
     {"value": "BIKE", "label": "Cycling"},
 ]
+APPLE_MAPS_ROUTE_TRANSPORT_CHOICES = [
+    {"value": "CAR", "label": "Driving"},
+    {"value": "WALK", "label": "Walking"},
+    {"value": "BIKE", "label": "Cycling"},
+]
 APPLE_MAPS_TRANSPORT_ACTIONS = {"get_directions", "start_navigation"}
+APPLE_MAPS_ROUTE_TRANSPORT_ACTIONS = {"start_route"}
 MESSAGES_REACTION_CHOICES = [
     {"value": "HEART", "label": "Heart"},
     {"value": "THUMBS_UP", "label": "Thumbs up"},
@@ -394,10 +419,68 @@ def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> l
                 default="CAR",
                 enum_class="TransportType",
             )
+    if app_id == "ios_apple_maps" and action in APPLE_MAPS_ROUTE_TRANSPORT_ACTIONS:
+        transport = by_name.get("transport_type")
+        if transport is not None:
+            transport.update(
+                kind="choice",
+                choices=[dict(choice) for choice in APPLE_MAPS_ROUTE_TRANSPORT_CHOICES],
+                default="CAR",
+                enum_class="TransportType",
+                provider_constraint="AppleMaps.ROUTE_TRANSPORT_MODES (apple_maps.py:185; TRANSIT cannot be simulated) · NFI PUMA 7.1.0",
+            )
+        if "speed" in by_name:
+            by_name["speed"].update(kind="integer", minimum=0)
     if app_id == "google_maps" and action == "start_route" and "speed" in by_name:
         by_name["speed"]["minimum"] = 0.0
     if app_id == "google_maps" and action == "start_navigation" and "time_to_wait" in by_name:
         by_name["time_to_wait"]["minimum"] = 1
+    if app_id == "google_camera" and action in {"take_picture", "record_video"} and "front_camera" in by_name:
+        by_name["front_camera"].update(nullable=True, default="None")
+    if app_id == "google_camera" and action == "record_video" and "duration" in by_name:
+        by_name["duration"].update(kind="integer", minimum=1, required=True)
+    if app_id in {"telegram", "telegram_web"}:
+        if action == "create_group" and "auto_delete" in by_name:
+            by_name["auto_delete"].update(
+                kind="integer",
+                choices=[
+                    {"value": "1", "label": "Option 1 (24 hours)"},
+                    {"value": "2", "label": "Option 2 (1 week)"},
+                    {"value": "3", "label": "Option 3 (1 month)"},
+                ],
+                minimum=1,
+                maximum=3,
+                provider_constraint="Telegram.create_group auto_delete in {1, 2, 3} · NFI PUMA 7.1.0",
+            )
+        if action == "send_live_location" and "duration_option" in by_name:
+            by_name["duration_option"].update(union_accepts="pos_int_or_str", minimum=1)
+        if action == "send_media_from_gallery":
+            if "media_index" in by_name:
+                by_name["media_index"].update(union_accepts="pos_int_or_pos_int_list", minimum=1)
+            if "folder" in by_name:
+                by_name["folder"].update(union_accepts="str_or_pos_int", minimum=1)
+        if action in {"send_voice_message", "send_video_message"} and "duration" in by_name:
+            by_name["duration"]["minimum"] = 1
+        if action == "add_members" and "new_members" in by_name:
+            by_name["new_members"]["min_items"] = 1
+    if app_id == "whatsapp":
+        if action in {"create_group", "group_exists"} and "members" in by_name:
+            by_name["members"]["union_accepts"] = "str_or_str_list"
+        if action == "send_voice_message" and "duration" in by_name:
+            by_name["duration"]["minimum"] = 1
+        if action in {"send_media", "change_profile_picture"} and "index" in by_name:
+            by_name["index"]["minimum"] = 1
+        if action == "send_broadcast" and "receivers" in by_name:
+            by_name["receivers"]["min_items"] = 2
+        if action in {"is_message_marked_sent", "is_message_marked_delivered", "is_message_marked_read", "in_connected_call"} and "implicit_wait" in by_name:
+            by_name["implicit_wait"]["minimum"] = 0
+    if app_id == "teleguard":
+        if action == "send_picture" and "picture_id" in by_name:
+            by_name["picture_id"]["minimum"] = 1
+        if action == "invite_received" and "max_swipes" in by_name:
+            by_name["max_swipes"]["minimum"] = 1
+    if app_id == "google_play_store" and action in {"install_app", "update_app"} and "timeout" in by_name:
+        by_name["timeout"]["minimum"] = 1
     if app_id == "ios_app_store" and action in {"install_app", "update_app"}:
         timeout = by_name.get("timeout")
         if timeout is not None:
@@ -427,6 +510,10 @@ def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> l
         by_name["duration"]["minimum"] = 1
     if app_id == "ios_messages" and action == "create_group" and "members" in by_name:
         by_name["members"]["min_items"] = 2
+    if app_id == "ios_messages" and action == "add_members" and "new_members" in by_name:
+        by_name["new_members"]["min_items"] = 1
+    if app_id == "ios_messages" and action in {"is_message_marked_delivered", "is_message_marked_read"} and "implicit_wait" in by_name:
+        by_name["implicit_wait"]["minimum"] = 0
     if app_id == "ios_reminders" and "list_name" in by_name and by_name["list_name"].get("default") == "DEFAULT_LIST":
         by_name["list_name"]["default"] = "'Reminders'"
     if app_id == "ios_safari" and action in {"visit_url", "bookmark_page", "load_bookmark", "delete_bookmark"} and "tab_index" in by_name:
@@ -447,8 +534,12 @@ def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> l
         by_name["duration"]["minimum"] = 1
     if app_id == "ios_whatsapp" and action == "send_broadcast" and "receivers" in by_name:
         by_name["receivers"]["min_items"] = 2
-    if app_id == "ios_whatsapp" and action == "create_group" and "members" in by_name:
+    if app_id == "ios_whatsapp" and action in {"create_group", "group_exists"} and "members" in by_name:
         by_name["members"]["union_accepts"] = "str_or_str_list"
+    if app_id == "ios_whatsapp" and action in {"is_message_marked_sent", "is_message_marked_delivered", "is_message_marked_read", "in_connected_call"} and "implicit_wait" in by_name:
+        by_name["implicit_wait"]["minimum"] = 0
+    if app_id == "ios_whatsapp" and action in {"answer_call", "decline_call"} and "timeout" in by_name:
+        by_name["timeout"]["minimum"] = 0
     # NFI PUMA 7.1.0 puma/apps/android/settings/settings.py:set_brightness
     # rejects percentage outside this closed interval before doing any work.
     if app_id == "settings" and action == "set_brightness" and "percentage" in by_name:
@@ -471,10 +562,51 @@ def _apply_parameter_contract(app_id: str, action: str, fields: list[dict]) -> l
     if app_id == "open_camera" and action in {"take_picture", "take_video"}:
         zoom = by_name.get("zoom_amount")
         if zoom is not None:
-            zoom["minimum"] = 0.0
-            zoom["maximum"] = 1.0
+            zoom.update(
+                label="Zoom",
+                minimum=0.0,
+                maximum=1.0,
+                widget="range_slider",
+                step=0.05,
+                range_labels={
+                    "min": "0.0 (Min)",
+                    "mid": "0.5 (Mid-range)",
+                    "max": "1.0 (Max)",
+                },
+            )
     if app_id == "open_camera" and action == "take_video" and "duration" in by_name:
         by_name["duration"]["minimum"] = 1
+    if app_id in {"device_location", "ios_device_location"}:
+        if action == "set_location":
+            if "latitude" in by_name:
+                by_name["latitude"].update(kind="number", minimum=-90.0, maximum=90.0)
+            if "longitude" in by_name:
+                by_name["longitude"].update(kind="number", minimum=-180.0, maximum=180.0)
+            if "altitude" in by_name:
+                by_name["altitude"].update(kind="number", nullable=True, default="None")
+            if "speed" in by_name:
+                by_name["speed"].update(kind="number", nullable=True, default="None", minimum=0.0)
+        if action in {"start_route_with_points", "start_route_with_gpx", "start_route_with_queries", "update_route_speed"}:
+            if "speed" in by_name:
+                by_name["speed"].update(kind="number", minimum=0.0)
+            if "variance_absolute" in by_name:
+                by_name["variance_absolute"].update(kind="number", default="0", minimum=0.0)
+            if "variance_relative" in by_name:
+                by_name["variance_relative"].update(kind="number", default="0.0", minimum=0.0, maximum=1.0)
+        if action == "start_route_with_points" and "points" in by_name:
+            by_name["points"].update(kind="json", json_schema_kind="waypoints")
+        if action == "start_route_with_gpx" and "gpx_file" in by_name:
+            by_name["gpx_file"].update(kind="text", format="gpx_file")
+        if action == "start_route_with_queries" and "transport_mode" in by_name:
+            by_name["transport_mode"].update(
+                kind="choice",
+                choices=[dict(choice) for choice in DRIVER_TRANSPORT_MODE_CHOICES],
+                provider_constraint="route_simulator.TRANSPORT_MODES ('car', 'bike', 'foot') · NFI PUMA 7.1.0",
+            )
+        if action == "wait_until_route_finished" and "timeout" in by_name:
+            by_name["timeout"].update(kind="number", nullable=True, default="None", exclusive_minimum=0.0)
+        if action == "stop_route" and "reset_location" in by_name:
+            by_name["reset_location"].update(kind="boolean", default="True")
     return fields
 
 
@@ -524,10 +656,12 @@ def _extract_class_actions(repo: Path, commit: str, path: str, class_name: str,
             doc_meta = presentation_catalog.parse_python_docstring(source["docstring"])
             desc_text = str(item.get("description") or doc_meta["summary"] or "")[:300]
             action_kind = "verification_predicate" if name in VERIFICATION_PREDICATES else "action"
+            declaration = str(item.get("declaration") or ("state_graph_action" if source["stategraph_action"] else "public_method"))
             act_entry = {
                 "id": name,
                 "label": label,
                 "kind": action_kind,
+                "declaration": declaration,
                 "description": desc_text,
                 "fields": fields,
                 "return_type": ret,
@@ -535,6 +669,11 @@ def _extract_class_actions(repo: Path, commit: str, path: str, class_name: str,
                 "requires_recipient": any(f["name"] in TARGETS and f["required"] for f in fields),
                 "requires_fixture": any(f["name"] in FIXTURE_PARAMS for f in fields),
             }
+            if app_id in {"google_maps", "ios_apple_maps"}:
+                if name in _MAPS_SESSION_STATEFUL_ACTIONS:
+                    act_entry["session_stateful"] = True
+                if name in _MAPS_SIMULATED_LOCATION_ACTIONS:
+                    act_entry["simulated_location"] = True
             act_entry["output"] = action_output_spec(act_entry)
             presentation_catalog.enrich_action_presentation(
                 app_id,
@@ -638,6 +777,14 @@ def definitions(research: Path) -> dict[str, dict]:
         if native:
             idef.update(ref=native["revision"], integration_class="Native")
         apps[app_id] = idef
+    if (repo / ".git").exists():
+        driver_defs = _shared_driver_location_definitions(
+            repo,
+            files,
+            ref=native["revision"] if native else "HEAD",
+            version=str(native.get("version") or "7.1.0") if native else "7.1.0",
+        )
+        apps.update(driver_defs)
     if native:
         with _CACHE_LOCK:
             _DEF_CACHE[cache_key] = apps
@@ -727,8 +874,15 @@ def _class_title(name: str) -> str:
     return _IOS_TITLES.get(name, name)
 
 
+def _is_property_decorator(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Name):
+        return target.id == "property"
+    return isinstance(target, ast.Attribute) and target.attr == "property"
+
+
 def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dict], list[str]]:
-    """Read @action methods from the local puma checkout's iOS StateGraph apps."""
+    """Read @action and undecorated public methods from the local puma checkout's iOS StateGraph apps."""
     gaps: list[str] = []
     try:
         commit = _git(repo, "rev-parse", "HEAD")
@@ -754,11 +908,21 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
         if owner is None:
             continue
         version = _supported_version(owner)
-        action_names = [
-            fn.name for fn in owner.body
-            if isinstance(fn, ast.FunctionDef) and not fn.name.startswith("_") and any(_is_action_decorator(dec) for dec in fn.decorator_list)
-        ]
-        meta = [{"name": name, "file": path, "owner": owner.name} for name in action_names]
+        meta = []
+        action_names = []
+        for fn in owner.body:
+            if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_") or fn.name in INTERNAL_HELPERS:
+                continue
+            if any(_is_property_decorator(dec) for dec in fn.decorator_list):
+                continue
+            is_act = any(_is_action_decorator(dec) for dec in fn.decorator_list)
+            action_names.append(fn.name)
+            meta.append({
+                "name": fn.name,
+                "file": path,
+                "owner": owner.name,
+                "declaration": "state_graph_action" if is_act else "public_method",
+            })
         app_id = "ios_" + stem
         module, actions, session_fields, needs_journal = _extract_class_actions(
             repo, commit, path, owner.name, meta, files_cache, app_id=app_id,
@@ -766,9 +930,9 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
         found = {act["id"] for act in actions}
         missing = [name for name in action_names if name not in found]
         if missing:
-            gaps.append(f"{app_id}: unresolved @action methods {', '.join(missing)}")
+            gaps.append(f"{app_id}: unresolved methods {', '.join(missing)}")
         if not module or not version or not actions:
-            gaps.append(f"{app_id}: no @action methods with a resolvable contract")
+            gaps.append(f"{app_id}: no public methods with a resolvable contract")
             continue
         is_macos = sys.platform == "darwin"
         apps[app_id] = {
@@ -793,6 +957,176 @@ def _local_ios_definitions(repo: Path, files_cache: dict) -> tuple[dict[str, dic
     return apps, gaps
 
 
+def _shared_driver_location_definitions(
+    repo: Path,
+    files_cache: dict,
+    *,
+    ref: str,
+    version: str,
+) -> dict[str, dict]:
+    """Read shared PumaDriver location and route simulation methods for Android and iOS."""
+    try:
+        commit = _git(repo, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    driver_path = "puma/state_graph/puma_driver.py"
+    key = (commit, driver_path)
+    if key not in files_cache:
+        try:
+            files_cache[key] = ast.parse(_git(repo, "show", f"{commit}:{driver_path}"))
+        except (OSError, subprocess.SubprocessError, SyntaxError):
+            return {}
+    owner = next(
+        (cls for cls in files_cache[key].body if isinstance(cls, ast.ClassDef) and cls.name == "PumaDriver"),
+        None,
+    )
+    if owner is None:
+        return {}
+    is_macos = sys.platform == "darwin"
+    specs = (
+        (
+            "device_location",
+            "Location & Route (Android)",
+            "android",
+            "puma.state_graph.android_driver",
+            "AndroidPumaDriver",
+            True,
+            "Requires Appium Settings (io.appium.settings) configured as the mock location app. Emulators retain the last spoofed coordinates after reset_location().",
+            "Simulated location is not physical travel.",
+        ),
+        (
+            "ios_device_location",
+            "Location & Route (iOS)",
+            "ios",
+            "puma.state_graph.ios_driver",
+            "IOSPumaDriver",
+            is_macos,
+            "iOS physical vs simulator location spoofing is unverified on Windows; confirm on macOS/Xcode before relying on device behaviour.",
+            IOS_MACOS_NOTE if is_macos else IOS_HOST_MESSAGE,
+        ),
+    )
+    out: dict[str, dict] = {}
+    for app_id, name, platform, module, class_name, exec_on_host, dev_note, exec_note in specs:
+        actions: list[dict] = []
+        for method_name in DRIVER_LOCATION_ROUTE_METHODS:
+            function = find_method(owner, method_name)
+            if function is None:
+                continue
+            fields = _fields(function, method_name, class_name=class_name, app_id=app_id)
+            if fields is None:
+                continue
+            fields = _apply_parameter_contract(app_id, method_name, fields)
+            source = describe_method(function)
+            ret = source["return_type"]
+            doc_meta = presentation_catalog.parse_python_docstring(source["docstring"])
+            desc_text = str(doc_meta["summary"] or "")[:300]
+            action_kind = "verification_predicate" if method_name in VERIFICATION_PREDICATES else "action"
+            act_entry = {
+                "id": method_name,
+                "label": method_name.replace("_", " ").capitalize(),
+                "kind": action_kind,
+                "declaration": "driver_method",
+                "integration_class": "Native",
+                "session_stateful": True,
+                "simulated_location": True,
+                "description": desc_text,
+                "fields": fields,
+                "return_type": ret,
+                "verification_capable": action_kind == "verification_predicate" or ret not in {"None", "unknown"},
+                "requires_recipient": False,
+                "requires_fixture": any(f["name"] in FIXTURE_PARAMS for f in fields),
+            }
+            act_entry["output"] = action_output_spec(act_entry)
+            presentation_catalog.enrich_action_presentation(
+                app_id,
+                act_entry,
+                param_docs=doc_meta["params"],
+                return_doc=doc_meta["return_doc"],
+            )
+            actions.append(act_entry)
+        if not actions:
+            continue
+        out[app_id] = {
+            "id": app_id,
+            "name": name,
+            "platform": platform,
+            "driver_capability": True,
+            "package": "",
+            "version": version,
+            "module": module,
+            "class_name": class_name,
+            "ref": ref,
+            "commit": commit,
+            "integration_class": "Native",
+            "executable_on_host": exec_on_host,
+            "session_fields": [],
+            "needs_journal": True,
+            "requires_account": False,
+            "execution_note": exec_note,
+            "device_note": dev_note,
+            "actions": actions,
+        }
+    return out
+
+
+def _driver_registry_rows(driver_defs) -> list[dict]:
+    """Registry rows for shared PumaDriver location & route simulation capabilities."""
+    rows: list[dict] = []
+    for d in driver_defs:
+        exec_here = bool(d.get("executable_on_host"))
+        is_ios = d.get("platform") == "ios"
+        limits = [
+            "Simulated location is never physical travel.",
+            "start_route_with_queries depends on online OpenStreetMap Nominatim and FOSSGIS OSRM.",
+        ]
+        if d.get("device_note"):
+            limits.append(d["device_note"])
+        if is_ios and not exec_here:
+            limits.insert(0, IOS_HOST_MESSAGE)
+        callable_ids = [a["id"] for a in (d.get("actions") or [])] if exec_here else []
+        rows.append({
+            "id": d["id"],
+            "name": d["name"],
+            "platform": d["platform"],
+            "driver_capability": True,
+            "package": "",
+            "branch": d.get("ref") or "",
+            "source_kind": "upstream",
+            "availability": "implemented" if exec_here else "upstream_ios_requires_macos",
+            "executable_on_host": exec_here,
+            "status": ["UPSTREAM_SUPPORTED", "DRIVER_CAPABILITY"] + (["IOS_REQUIRES_MACOS"] if (is_ios and not exec_here) else []),
+            "pins": [d["version"]] if d.get("version") else [],
+            "builder_version": d.get("version") or "",
+            "upstream_version": d.get("version") or "",
+            "local_version": "",
+            "audited_version": "",
+            "tested_version": "",
+            "tested_build": "",
+            "scope": "Shared PumaDriver location and route simulation capability pinned to pumapy.",
+            "limits": limits,
+            "commit": d.get("commit", ""),
+            "ref": d.get("ref", ""),
+            "module": d.get("module", ""),
+            "class_name": d.get("class_name", ""),
+            "actions": d.get("actions") or [],
+            "action_count": len(d.get("actions") or []),
+            "session_fields": [],
+            "needs_journal": True,
+            "requires_account": False,
+            "verification_category": "upstream_only",
+            "native_capability": {
+                "declared": True,
+                "discoverable": True,
+                "driver_capability": True,
+                "executable_on_host": exec_here,
+                "callable": exec_here,
+                "physically_verified": False,
+                "callable_actions": callable_ids,
+            },
+        })
+    return rows
+
+
 def _ios_registry_rows(ios_defs) -> list[dict]:
     """Registry rows for local iOS apps, using the same action contracts as definitions()."""
     is_macos = sys.platform == "darwin"
@@ -807,7 +1141,7 @@ def _ios_registry_rows(ios_defs) -> list[dict]:
         if d.get("device_note"):
             limits.append(d["device_note"])
         if d.get("unresolved_actions"):
-            limits.append("Unresolved @action methods: " + ", ".join(d["unresolved_actions"]))
+            limits.append("Unresolved methods: " + ", ".join(d["unresolved_actions"]))
         rows.append({
             "id": d["id"],
             "name": d["name"],
@@ -825,7 +1159,7 @@ def _ios_registry_rows(ios_defs) -> list[dict]:
             "audited_version": "",
             "tested_version": "",
             "tested_build": "",
-            "scope": "Local iOS integration. Actions are the @action methods in this puma checkout.",
+            "scope": "Local iOS integration. Includes @action and undecorated public methods in this puma checkout.",
             "limits": limits,
             "commit": d.get("commit", ""),
             "module": d.get("module", ""),
@@ -959,13 +1293,19 @@ def full_registry(research: Path) -> list[dict]:
                              verification_category="upstream_only", upstream_version=entry["pins"][0] if entry["pins"] else "",
                              scope="Declared by official PUMA. Windows Canvas does not expose this entrypoint for execution.")
         ios_rows = {row["id"]: row for row in raw.get("ios_applications", [])}
-        for entry in _ios_registry_rows(definition for definition in defs.values() if definition.get("platform") == "ios"):
+        for entry in _ios_registry_rows(
+            definition for definition in defs.values()
+            if definition.get("platform") == "ios" and not definition.get("driver_capability")
+        ):
             row = ios_rows.get(entry["id"], {})
             entry.update(source_kind="upstream", branch=native["revision"], local_version="",
                          native_capability={**row.get("native_capability", {}), "declared": True,
                                             "discoverable": bool(entry["package"]), "callable": False,
                                             "physically_verified": False, "callable_actions": []})
             entries.append(entry)
+        entries.extend(_driver_registry_rows(
+            definition for definition in defs.values() if definition.get("driver_capability")
+        ))
         with _CACHE_LOCK:
             _REG_CACHE[cache_key] = entries
         return entries
@@ -1011,7 +1351,10 @@ def full_registry(research: Path) -> list[dict]:
             "verification_category": "physically_verified_bounded" if latest_v.get("status") == "verified" else "offline_or_implemented",
         })
 
-    entries.extend(_ios_registry_rows(d for d in defs.values() if d.get("platform") == "ios"))
+    entries.extend(_ios_registry_rows(
+        d for d in defs.values() if d.get("platform") == "ios" and not d.get("driver_capability")
+    ))
+    entries.extend(_driver_registry_rows(d for d in defs.values() if d.get("driver_capability")))
     entries.sort(key=lambda item: (item["platform"] != "android", item["availability"] == "not_implemented", item["name"].casefold()))
     with _CACHE_LOCK:
         _REG_CACHE[cache_key] = entries
@@ -1294,13 +1637,51 @@ def _finite_json_float(raw):
     return value
 
 
+def _validate_waypoints(value: object) -> list:
+    if type(value) is not list or len(value) < 2:
+        raise ValueError("Enter a JSON array of at least 2 waypoints.")
+    for idx, pt in enumerate(value, 1):
+        if type(pt) is dict:
+            extra = set(pt) - {"latitude", "longitude", "altitude"}
+            if extra or "latitude" not in pt or "longitude" not in pt:
+                raise ValueError(
+                    f"Waypoint {idx} must have 'latitude' and 'longitude' (and optional 'altitude')."
+                )
+            lat, lon = pt["latitude"], pt["longitude"]
+            alt = pt.get("altitude")
+            if alt is not None and (type(alt) not in (int, float) or not math.isfinite(alt)):
+                raise ValueError(f"Waypoint {idx} altitude must be a finite number.")
+        elif type(pt) is list and len(pt) in {2, 3}:
+            lat, lon = pt[0], pt[1]
+            if len(pt) == 3:
+                alt = pt[2]
+                if alt is not None and (type(alt) not in (int, float) or not math.isfinite(alt)):
+                    raise ValueError(f"Waypoint {idx} altitude must be a finite number.")
+        else:
+            raise ValueError(
+                f'Waypoint {idx} must be {{"latitude": lat, "longitude": lon}} or [lat, lon] / [lat, lon, alt].'
+            )
+        if type(lat) not in (int, float) or not math.isfinite(lat) or not (-90.0 <= lat <= 90.0):
+            raise ValueError(f"Waypoint {idx} latitude must be a finite number between -90 and 90.")
+        if type(lon) not in (int, float) or not math.isfinite(lon) or not (-180.0 <= lon <= 180.0):
+            raise ValueError(f"Waypoint {idx} longitude must be a finite number between -180 and 180.")
+    return value
+
+
 def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
     if allow_vars and contains_template_var(raw):
         return raw
+    if field.get("nullable") and raw.strip().lower() in {"null", "none"}:
+        return None
     kind = field["kind"]
     if field.get("format") == "datetime":
         text = raw.strip()
         _parse_iso_datetime(text)
+        return text
+    if field.get("format") == "gpx_file":
+        text = raw.strip()
+        if not text or not text.lower().endswith(".gpx") or len(text) <= 4 or text.endswith(("/.gpx", "\\.gpx")):
+            raise ValueError("Enter a non-empty path ending in .gpx.")
         return text
     choices = field.get("choices") or []
     if kind == "choice" or choices:
@@ -1364,6 +1745,31 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
                     if not isinstance(parsed, str) or not parsed.strip():
                         raise ValueError('Enter a contact name or a JSON list of contact names (e.g. ["Alice", "Bob"]).')
                     value = parsed
+        elif kind == "json" and field.get("union_accepts") in {"pos_int_or_str", "str_or_pos_int"}:
+            min_idx = int(field.get("minimum") or 1)
+            msg = f"Enter a whole number of at least {min_idx} or a non-empty text label."
+            if not numeric:
+                raise ValueError(msg)
+            if re.fullmatch(r"-?[0-9]+", numeric):
+                value = int(numeric)
+                if value < min_idx:
+                    raise ValueError(msg)
+            else:
+                try:
+                    parsed = json.loads(numeric, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
+                except json.JSONDecodeError:
+                    if numeric.startswith(("[", "{")):
+                        raise ValueError(msg) from None
+                    value = numeric
+                else:
+                    if type(parsed) is int:
+                        if parsed < min_idx:
+                            raise ValueError(msg)
+                        value = parsed
+                    elif isinstance(parsed, str) and parsed.strip():
+                        value = parsed
+                    else:
+                        raise ValueError(msg)
         else:
             try:
                 value = json.loads(raw, parse_float=_finite_json_float, parse_constant=lambda _: _invalid_number())
@@ -1373,6 +1779,8 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
                  "number": type(value) in {int, float}, "json": True}
         if not valid[kind]:
             raise ValueError(f"Enter a valid {kind}.")
+        if kind == "json" and field.get("json_schema_kind") == "waypoints":
+            return _validate_waypoints(value)
         if kind == "json" and field.get("union_accepts") == "pos_int_or_pos_int_list":
             min_idx = int(field.get("minimum") or 1)
             if type(value) is int:
@@ -1389,6 +1797,9 @@ def _value(field: dict, raw: str, *, allow_vars: bool = False) -> object:
                 raise ValueError(f"Enter a JSON list of at least {min_items} non-empty items.")
         if kind in {"integer", "number"}:
             wording = "whole number" if kind == "integer" else "number"
+            exclusive_min = field.get("exclusive_minimum")
+            if exclusive_min is not None and value <= exclusive_min:
+                raise ValueError(f"Enter a {wording} greater than {exclusive_min:g}.")
             minimum = field.get("minimum")
             maximum = field.get("maximum")
             if minimum is not None and maximum is not None:
@@ -1506,6 +1917,22 @@ def validate_steps(definition: dict, steps: object, *, allow_vars: bool = True) 
             except (ValueError, OverflowError) as err:
                 raise ValueError(f"{prefix} {field['label']}: {err}") from err
             strings[name] = str(values[name]) if field["kind"] == "url" and isinstance(values[name], str) else value
+        if definition.get("id") == "snapchat" and action["id"] == "send_snap":
+            my_story = values.get("my_story") is True
+            public_story = values.get("public_story") is True
+            has_story_var = allow_vars and any(
+                isinstance(values.get(k), str) and contains_template_var(values[k])
+                for k in ("my_story", "public_story")
+            )
+            recipients = values.get("recipients")
+            has_recipients = (
+                (allow_vars and isinstance(recipients, str) and contains_template_var(recipients))
+                or (isinstance(recipients, list) and any(isinstance(r, str) and r.strip() for r in recipients))
+            )
+            if my_story and public_story:
+                raise ValueError(f"{prefix} Snapchat cannot post a snap to both My Story and Public Story.")
+            if not my_story and not public_story and not has_story_var and not has_recipients:
+                raise ValueError(f"{prefix} Snapchat Send snap requires at least one recipient, My Story, or Public Story.")
         check = step.get("check", "manual")
         target = step.get("target", "")
         expected = step.get("expected", "")
@@ -1723,7 +2150,7 @@ def _app_state_models_locked(research: Path) -> dict[str, dict]:
     has_git_repo = (repo / ".git").exists()
     by_commit: dict[str, list[tuple[str, dict]]] = {}
     for app_id, d in defs.items():
-        if d.get("bundle_path") or str(d.get("commit", "")).startswith("bundle-") or not has_git_repo:
+        if d.get("driver_capability") or d.get("bundle_path") or str(d.get("commit", "")).startswith("bundle-") or not has_git_repo:
             continue
         by_commit.setdefault(d["commit"], []).append((app_id, d))
 

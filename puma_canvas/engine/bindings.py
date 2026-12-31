@@ -641,7 +641,7 @@ def _check_recipient_warning(node: dict, act_def: dict | None, dev: dict | None,
     dev_label = str(dev.get("alias") or "the active device") if dev else "the active device"
     field_names = [f["name"] for f in (act_def or {}).get("fields", []) if f["name"] in RECIPIENT_WARNING_FIELDS]
     for fn in field_names:
-        explicit = str(raw_inputs.get(fn) or "")
+        explicit = action_catalog.blueprint_parameter_text(raw_inputs.get(fn)) if fn in raw_inputs else ""
         trimmed = explicit.strip()
         if not trimmed or action_catalog.contains_template_var(trimmed):
             continue
@@ -947,7 +947,8 @@ def resolve_node_configuration(
     sess_srcs = pinfo.get("session_sources") or {}
     for sf in action_catalog.session_fields_for_action(app_def or {}, node["action_id"]):
         fn = sf["name"]
-        explicit = str((node.get("session_inputs") or {}).get(fn) or "")
+        raw_sess_map = node.get("session_inputs") or {}
+        explicit = action_catalog.blueprint_parameter_text(raw_sess_map.get(fn)) if fn in raw_sess_map else ""
         inherited = str(pinfo["session_defaults"].get(fn) or "")
         if fn == "writes_authorized" and not inherited and scn_def.get("writes_authorized"):
             inherited = "true"
@@ -995,9 +996,10 @@ def resolve_node_configuration(
     is_in_blueprint = bool(node.get("blueprint_provenance"))
     target_names = set(action_catalog.TARGETS)
 
+    raw_node_inputs = node.get("inputs") or {}
     for fld in (act_def or {}).get("fields", []):
         fn = fld["name"]
-        explicit = str((node.get("inputs") or {}).get(fn) or "")
+        explicit = action_catalog.blueprint_parameter_text(raw_node_inputs.get(fn)) if fn in raw_node_inputs else ""
 
         # Compute inherited candidate & provenance even when overridden, for available_sources preview
         inherited = ""
@@ -1063,9 +1065,10 @@ def resolve_node_configuration(
             sources[f"in:{fn}"] = {"source": "schema_default", "label": "PUMA default"}
 
     # Preserve unrecognized explicit keys so validation still catches bad input cleanly
-    for k, v in (node.get("inputs") or {}).items():
-        if k not in eff_inputs and str(v) != "":
-            eff_inputs[k] = str(v)
+    for k, v in raw_node_inputs.items():
+        text_v = action_catalog.blueprint_parameter_text(v)
+        if k not in eff_inputs and text_v != "":
+            eff_inputs[k] = text_v
 
     eff_policies, pol_sources = _resolve_policies(node, scenario, dev, pinfo, is_blueprint=False)
     sources.update(pol_sources)

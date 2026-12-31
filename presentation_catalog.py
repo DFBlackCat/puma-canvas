@@ -97,6 +97,21 @@ PARAM_DISPLAY_NAMES = {
     "destination_detail": "Destination suggestion detail",
     "suggestion": "Picker suggestion label",
     "suggestion_detail": "Picker suggestion detail",
+    "from_query": "From location",
+    "to_query": "To location",
+    "transport_type": "Transport mode",
+    "transport_mode": "Transport mode",
+    "speed": "Speed",
+    "altitude": "Altitude",
+    "variance_absolute": "Speed variance (± km/h)",
+    "variance_relative": "Speed variance (ratio)",
+    "gpx_file": "GPX route file",
+    "points": "Waypoints",
+    "reset_location": "Reset location after stopping",
+    "auto_delete": "Auto-delete timer",
+    "duration_option": "Duration option",
+    "due_time": "Include due time",
+    "bundle_id": "App bundle ID",
 }
 
 PARAM_PLACEHOLDERS = {
@@ -170,6 +185,16 @@ PARAM_PLACEHOLDERS = {
     "duration": "Enter duration",
     "percentage": "Enter brightness %",
     "seconds": "Enter timeout seconds",
+    "from_query": "Enter starting place",
+    "to_query": "Enter destination place",
+    "gpx_file": "Path to .gpx route file",
+    "points": '[{"latitude": 52.37, "longitude": 4.90}, {"latitude": 52.38, "longitude": 4.91}]',
+    "altitude": "Enter altitude in metres (optional)",
+    "speed": "Enter speed in km/h (0 pauses)",
+    "variance_absolute": "Enter ± km/h variance (default 0)",
+    "variance_relative": "Enter ratio 0.0 to 1.0 (default 0.0)",
+    "bundle_id": "Enter bundle ID (e.g. com.example.app)",
+    "duration_option": 'Enter option index (e.g. 1) or UI text (e.g. "15 min")',
 }
 
 MISSING_PARAM_PLACEHOLDERS: dict[str, str] = {
@@ -217,6 +242,24 @@ CURATED_MISSING_PLACEHOLDERS: dict[tuple[str, str, str], str] = {
     ("google_maps", "start_route", "to_query"): "Choose destination",
     ("open_camera", "take_picture", "zoom_amount"): "Choose zoom",
     ("open_camera", "take_video", "zoom_amount"): "Choose zoom",
+    ("ios_apple_maps", "search_place", "search_string"): "Choose place",
+    ("ios_apple_maps", "get_directions", "search_string"): "Choose place",
+    ("ios_apple_maps", "start_navigation", "search_string"): "Choose place",
+    ("ios_apple_maps", "start_route", "from_query"): "Choose start",
+    ("ios_apple_maps", "start_route", "to_query"): "Choose destination",
+    ("device_location", "start_route_with_queries", "from_query"): "Choose start",
+    ("device_location", "start_route_with_queries", "to_query"): "Choose destination",
+    ("ios_device_location", "start_route_with_queries", "from_query"): "Choose start",
+    ("ios_device_location", "start_route_with_queries", "to_query"): "Choose destination",
+    ("device_location", "start_route_with_gpx", "gpx_file"): "Choose GPX file",
+    ("ios_device_location", "start_route_with_gpx", "gpx_file"): "Choose GPX file",
+    ("device_location", "start_route_with_points", "points"): "Add waypoints",
+    ("ios_device_location", "start_route_with_points", "points"): "Add waypoints",
+    ("device_location", "set_location", "latitude"): "Enter latitude",
+    ("device_location", "set_location", "longitude"): "Enter longitude",
+    ("ios_device_location", "set_location", "latitude"): "Enter latitude",
+    ("ios_device_location", "set_location", "longitude"): "Enter longitude",
+    ("ios_app_store", "uninstall_app", "bundle_id"): "Enter bundle ID",
 }
 
 CURATED_PARAM_PLACEHOLDERS: dict[tuple[str, str, str], str] = {
@@ -231,7 +274,20 @@ CURATED_PARAM_PLACEHOLDERS: dict[tuple[str, str, str], str] = {
     ("open_camera", "take_picture", "zoom_amount"): "0.0 to 1.0",
     ("open_camera", "take_video", "zoom_amount"): "0.0 to 1.0",
     ("ios_telegram", "send_media_from_gallery", "media_index"): "Enter 1 or a list like [1, 2]",
+    ("telegram", "send_media_from_gallery", "media_index"): "Enter 1 or a list like [1, 2]",
+    ("telegram", "send_media_from_gallery", "folder"): "Folder index (e.g. 2) or name (e.g. Camera)",
+    ("telegram", "send_live_location", "duration_option"): 'Option index (e.g. 1) or label (e.g. "15 min")',
     ("ios_whatsapp", "create_group", "members"): 'Enter contact name or ["Alice", "Bob"]',
+    ("whatsapp", "create_group", "members"): 'Enter contact name or ["Alice", "Bob"]',
+    ("whatsapp", "group_exists", "members"): 'Enter contact name or ["Alice", "Bob"]',
+    ("ios_whatsapp", "group_exists", "members"): 'Enter contact name or ["Alice", "Bob"]',
+    ("ios_apple_maps", "search_place", "search_string"): "Enter place to search",
+    ("ios_apple_maps", "get_directions", "search_string"): "Enter place to search",
+    ("ios_apple_maps", "start_navigation", "search_string"): "Enter place to search",
+    ("ios_apple_maps", "start_route", "from_query"): "Enter starting place",
+    ("ios_apple_maps", "start_route", "to_query"): "Enter destination place",
+    ("ios_apple_maps", "start_route", "speed"): "Whole-number speed in km/h (0 pauses)",
+    ("google_maps", "start_route", "speed"): "Enter speed in km/h (0 pauses)",
 }
 
 CURATED_PARAM_UNITS = {
@@ -259,6 +315,41 @@ CURATED_PARAM_UNITS = {
     ("tiktok", "get_storage_usage", "timeout"): "seconds",
     ("google_maps", "start_navigation", "time_to_wait"): "seconds",
     ("google_maps", "start_route", "speed"): "km/h",
+    ("open_camera", "take_picture", "zoom_amount"): "control fraction",
+    ("open_camera", "take_video", "zoom_amount"): "control fraction",
+    ("ios_apple_maps", "start_route", "speed"): "km/h",
+    ("ios_messages", "is_message_marked_delivered", "implicit_wait"): "seconds",
+    ("ios_messages", "is_message_marked_read", "implicit_wait"): "seconds",
+    ("ios_messages", "send_voice_message", "duration"): "seconds",
+    ("ios_whatsapp", "is_message_marked_sent", "implicit_wait"): "seconds",
+    ("ios_whatsapp", "is_message_marked_delivered", "implicit_wait"): "seconds",
+    ("ios_whatsapp", "is_message_marked_read", "implicit_wait"): "seconds",
+    ("ios_whatsapp", "in_connected_call", "implicit_wait"): "seconds",
+    ("ios_whatsapp", "answer_call", "timeout"): "seconds",
+    ("ios_whatsapp", "decline_call", "timeout"): "seconds",
+    ("ios_whatsapp", "send_voice_message", "duration"): "seconds",
+    ("ios_app_store", "install_app", "timeout"): "seconds",
+    ("ios_app_store", "update_app", "timeout"): "seconds",
+    ("ios_settings", "set_auto_lock", "seconds"): "seconds",
+    **{
+        (dev_id, act_id, pname): unit
+        for dev_id in ("device_location", "ios_device_location")
+        for act_id, pname, unit in (
+            ("set_location", "latitude", "degrees"),
+            ("set_location", "longitude", "degrees"),
+            ("set_location", "altitude", "m"),
+            ("set_location", "speed", "km/h"),
+            ("start_route_with_points", "speed", "km/h"),
+            ("start_route_with_points", "variance_absolute", "km/h"),
+            ("start_route_with_gpx", "speed", "km/h"),
+            ("start_route_with_gpx", "variance_absolute", "km/h"),
+            ("start_route_with_queries", "speed", "km/h"),
+            ("start_route_with_queries", "variance_absolute", "km/h"),
+            ("update_route_speed", "speed", "km/h"),
+            ("update_route_speed", "variance_absolute", "km/h"),
+            ("wait_until_route_finished", "timeout", "seconds"),
+        )
+    },
 }
 
 CURATED_PARAM_PICKERS: dict[tuple[str, str, str], dict[str, Any]] = {
@@ -331,6 +422,38 @@ CURATED_PARAM_PICKERS: dict[tuple[str, str, str], dict[str, Any]] = {
         "supports_search": True,
         "sync_if_empty": {"destination_suggestion": "title", "expected_destination": "title"},
     },
+    **{
+        (app_id, aid, fname): {
+            "type": "location",
+            "mode": "query",
+            "label": "Choose location on map",
+            "accepted_formats": ["place_name", "address", "coordinates_text"],
+            "supports_coordinates": True,
+            "supports_pin": True,
+            "supports_search": True,
+        }
+        for app_id, aid, fname in (
+            ("google_maps", "start_route", "from_query"),
+            ("google_maps", "start_route", "to_query"),
+            ("ios_apple_maps", "search_place", "search_string"),
+            ("ios_apple_maps", "get_directions", "search_string"),
+            ("ios_apple_maps", "start_navigation", "search_string"),
+            ("ios_apple_maps", "start_route", "from_query"),
+            ("ios_apple_maps", "start_route", "to_query"),
+            ("device_location", "start_route_with_queries", "from_query"),
+            ("device_location", "start_route_with_queries", "to_query"),
+            ("ios_device_location", "start_route_with_queries", "from_query"),
+            ("ios_device_location", "start_route_with_queries", "to_query"),
+        )
+    },
+    **{
+        (dev_id, "start_route_with_gpx", "gpx_file"): {
+            "type": "gpx_file",
+            "label": "Choose GPX route file",
+            "accept": [".gpx"],
+        }
+        for dev_id in ("device_location", "ios_device_location")
+    },
 }
 
 ROUTE_MATCHING_PARAMS = {
@@ -361,6 +484,24 @@ CURATED_PARAM_CHOICES: dict[tuple[str, str, str], list[dict[str, str]]] = {
         ]
         for action_id in ("get_directions", "start_navigation")
     },
+    ("ios_apple_maps", "start_route", "transport_type"): [
+        {"value": "CAR", "label": "Driving"},
+        {"value": "WALK", "label": "Walking"},
+        {"value": "BIKE", "label": "Cycling"},
+    ],
+    **{
+        (dev_id, "start_route_with_queries", "transport_mode"): [
+            {"value": "car", "label": "Driving"},
+            {"value": "bike", "label": "Cycling"},
+            {"value": "foot", "label": "Walking"},
+        ]
+        for dev_id in ("device_location", "ios_device_location")
+    },
+    ("telegram", "create_group", "auto_delete"): [
+        {"value": "1", "label": "Option 1 (24 hours)"},
+        {"value": "2", "label": "Option 2 (1 week)"},
+        {"value": "3", "label": "Option 3 (1 month)"},
+    ],
     ("ios_messages", "send_live_location", "duration"): [
         {"value": "ONE_HOUR", "label": "1 hour"},
         {"value": "END_OF_DAY", "label": "Until end of day"},
@@ -390,7 +531,10 @@ CURATED_PARAM_DEFAULT_DISPLAY: dict[tuple[str, str, str], str] = {
     ("google_maps", "start_route", "transport_type"): "Driving",
     ("ios_apple_maps", "get_directions", "transport_type"): "Driving",
     ("ios_apple_maps", "start_navigation", "transport_type"): "Driving",
+    ("ios_apple_maps", "start_route", "transport_type"): "Driving",
     ("ios_messages", "send_live_location", "duration"): "1 hour",
+    ("google_camera", "take_picture", "front_camera"): "Keep current camera",
+    ("google_camera", "record_video", "front_camera"): "Keep current camera",
 }
 
 # Display names that the generic field label gets wrong for a specific contract.
@@ -429,8 +573,17 @@ CURATED_PARAM_DISPLAY: dict[tuple[str, str, str], str] = {
     ("google_maps", "start_route", "to_query"): "To location",
     ("google_maps", "start_route", "speed"): "Speed",
     ("google_maps", "start_route", "transport_type"): "Transport mode",
-    ("open_camera", "take_picture", "zoom_amount"): "Zoom fraction (0–1)",
-    ("open_camera", "take_video", "zoom_amount"): "Zoom fraction (0–1)",
+    ("open_camera", "take_picture", "zoom_amount"): "Zoom",
+    ("open_camera", "take_video", "zoom_amount"): "Zoom",
+    ("ios_apple_maps", "search_place", "search_string"): "Place to search",
+    ("ios_apple_maps", "get_directions", "search_string"): "Destination",
+    ("ios_apple_maps", "get_directions", "transport_type"): "Transport mode",
+    ("ios_apple_maps", "start_navigation", "search_string"): "Destination",
+    ("ios_apple_maps", "start_navigation", "transport_type"): "Transport mode",
+    ("ios_apple_maps", "start_route", "from_query"): "From location",
+    ("ios_apple_maps", "start_route", "to_query"): "To location",
+    ("ios_apple_maps", "start_route", "speed"): "Speed",
+    ("ios_apple_maps", "start_route", "transport_type"): "Transport mode",
 }
 
 CURATED_PARAM_HELP: dict[tuple[str, str, str], str] = {
@@ -460,10 +613,68 @@ CURATED_PARAM_HELP: dict[tuple[str, str, str], str] = {
     ("google_maps", "start_navigation", "time_to_wait"): "Optional wait in seconds. The source default is 10 seconds.",
     ("google_maps", "start_route", "from_query"): "Starting place of the route, given as a place name, address, or other place text.",
     ("google_maps", "start_route", "to_query"): "Destination place of the route, given as a place name, address, or other place text.",
-    ("google_maps", "start_route", "speed"): "Travel speed in km/h for the route. A speed of 0 means stopped.",
+    ("google_maps", "start_route", "speed"): "Travel speed in km/h for the simulated route. 0 km/h pauses at the starting location.",
     ("google_maps", "start_route", "transport_type"): "How the route is travelled. Driving is the source default; Cycling asks for a bicycle route.",
-    ("open_camera", "take_picture", "zoom_amount"): "Normalised zoom slider fraction from 0.0 (zoomed out) to 1.0 (maximum zoom). Not a lens multiplier.",
-    ("open_camera", "take_video", "zoom_amount"): "Normalised zoom slider fraction from 0.0 (zoomed out) to 1.0 (maximum zoom). Not a lens multiplier.",
+    ("open_camera", "take_picture", "zoom_amount"): "Normalised fraction (0.0 to 1.0) along Open Camera's zoom control bar; 0.5 is halfway through the bar, not 2x optical magnification.",
+    ("open_camera", "take_video", "zoom_amount"): "Normalised fraction (0.0 to 1.0) along Open Camera's zoom control bar; 0.5 is halfway through the bar, not 2x optical magnification.",
+    ("google_camera", "take_picture", "front_camera"): "Leave unset (or null) to keep the currently selected camera; set true for the front camera or false for the rear camera.",
+    ("google_camera", "record_video", "front_camera"): "Leave unset (or null) to keep the currently selected camera; set true for the front camera or false for the rear camera.",
+    ("ios_apple_maps", "start_route", "speed"): "Whole-number travel speed in km/h for the simulated route. 0 km/h pauses at the starting location.",
+    ("ios_apple_maps", "start_route", "transport_type"): "CAR, WALK, or BIKE only. Public transit (TRANSIT) cannot be simulated (apple_maps.py:185 ROUTE_TRANSPORT_MODES).",
+    ("ios_reminders", "add_reminder", "due_time"): "Only applies when a due date is set. Off creates a date-only reminder.",
+    ("telegram", "create_group", "auto_delete"): "1-based auto-delete timer option: 1 (24 hours), 2 (1 week), or 3 (1 month). Values outside {1, 2, 3} are rejected.",
+    ("telegram", "send_live_location", "duration_option"): 'Choose a 1-based UI option index (e.g. 1) or a visible UI label string (e.g. "15 min", "1 hour").',
+    ("telegram", "send_media_from_gallery", "media_index"): "1-based gallery thumbnail index (e.g. 1) or a non-empty JSON list of indices (e.g. [1, 2]).",
+    ("telegram", "send_media_from_gallery", "folder"): "Optional folder index (integer >= 1, preferred) or folder name string (falls back to unreliable OCR upstream).",
+    **{
+        (dev_id, act_id, pname): help_txt
+        for dev_id in ("device_location", "ios_device_location")
+        for act_id, pname, help_txt in (
+            ("set_location", "latitude", "Simulated latitude in decimal degrees (-90 to 90)."),
+            ("set_location", "longitude", "Simulated longitude in decimal degrees (-180 to 180)."),
+            ("set_location", "altitude", "Optional simulated altitude in metres. Leave unset or null to omit."),
+            ("set_location", "speed", "Optional simulated speed in km/h (>= 0). Leave unset or null to omit."),
+            ("start_route_with_points", "points", 'JSON array of at least 2 waypoints: {"latitude": lat, "longitude": lon, "altitude"?: m} or [lat, lon] / [lat, lon, alt].'),
+            ("start_route_with_points", "speed", "Average travel speed in km/h. 0 km/h pauses at the starting location."),
+            ("start_route_with_points", "variance_absolute", "Optional speed variation in ± km/h around speed (>= 0). Overrides variance_relative when non-zero."),
+            ("start_route_with_points", "variance_relative", "Optional proportional speed variation ratio from 0.0 to 1.0 (e.g. 0.05 = ±5%)."),
+            ("start_route_with_gpx", "gpx_file", "Path to a local .gpx track file defining the simulated route."),
+            ("start_route_with_gpx", "speed", "Average travel speed in km/h. 0 km/h pauses at the starting location."),
+            ("start_route_with_gpx", "variance_absolute", "Optional speed variation in ± km/h around speed (>= 0)."),
+            ("start_route_with_gpx", "variance_relative", "Optional proportional speed variation ratio from 0.0 to 1.0 (e.g. 0.05 = ±5%)."),
+            ("start_route_with_queries", "from_query", "Starting place text geocoded online via OpenStreetMap Nominatim."),
+            ("start_route_with_queries", "to_query", "Destination place text geocoded online via OpenStreetMap Nominatim."),
+            ("start_route_with_queries", "transport_mode", "OSRM routing profile: car, bike, or foot."),
+            ("start_route_with_queries", "speed", "Average travel speed in km/h. 0 km/h pauses at the starting location."),
+            ("start_route_with_queries", "variance_absolute", "Optional speed variation in ± km/h around speed (>= 0)."),
+            ("start_route_with_queries", "variance_relative", "Optional proportional speed variation ratio from 0.0 to 1.0 (e.g. 0.05 = ±5%)."),
+            ("update_route_speed", "speed", "New average speed in km/h. 0 km/h pauses at the current simulated position."),
+            ("update_route_speed", "variance_absolute", "Optional speed variation in ± km/h around speed (>= 0)."),
+            ("update_route_speed", "variance_relative", "Optional proportional speed variation ratio from 0.0 to 1.0 (e.g. 0.05 = ±5%)."),
+            ("wait_until_route_finished", "timeout", "Optional maximum wait time in seconds (must be > 0). Leave unset to wait until the route finishes."),
+            ("stop_route", "reset_location", "When true (default), calls reset_location() after stopping the route. When false, holds the last simulated location."),
+        )
+    },
+}
+
+CURATED_PARAM_PLACEMENT: dict[tuple[str, str, str], str] = {
+    ("ios_reminders", "add_reminder", "due_time"): "advanced",
+    **{
+        (dev_id, act_id, pname): "advanced"
+        for dev_id in ("device_location", "ios_device_location")
+        for act_id, pname in (
+            ("set_location", "altitude"),
+            ("set_location", "speed"),
+            ("start_route_with_points", "variance_absolute"),
+            ("start_route_with_points", "variance_relative"),
+            ("start_route_with_gpx", "variance_absolute"),
+            ("start_route_with_gpx", "variance_relative"),
+            ("start_route_with_queries", "variance_absolute"),
+            ("start_route_with_queries", "variance_relative"),
+            ("update_route_speed", "variance_absolute"),
+            ("update_route_speed", "variance_relative"),
+        )
+    },
 }
 
 CURATED_ACTION_LABELS = {
@@ -500,7 +711,208 @@ CURATED_ACTION_SUMMARIES = {
     ("google_maps", "search_place"): "Looks up a place in Google Maps and shows the matching result. It does not plan a route or start navigation.",
     ("google_maps", "get_directions"): "Looks up a place in Google Maps and shows the directions to it for the chosen transport mode. It does not start turn-by-turn navigation.",
     ("google_maps", "start_navigation"): "Looks up a place in Google Maps and starts turn-by-turn navigation to it for the chosen transport mode. It waits the given number of seconds before returning.",
-    ("google_maps", "start_route"): "Starts a route in Google Maps from the starting place to the destination and moves along it at the given speed in km/h. A speed of 0 means stopped.",
+    ("google_maps", "start_route"): "Starts a simulated route in Google Maps from the starting place to the destination and moves along it at the given speed in km/h. 0 km/h pauses at the starting location.",
+    ("ios_apple_maps", "start_route"): "Starts a simulated route in Apple Maps from the starting place to the destination and moves along it at a whole-number speed in km/h. 0 km/h pauses at the starting location. TRANSIT is not supported.",
+    ("ios_apple_maps", "stop_route"): "Stops the active simulated route, ends Apple Maps navigation if active, and resets the simulated device location.",
+    ("ios_apple_maps", "end_navigation"): "Ends turn-by-turn navigation in Apple Maps if it is currently active.",
+    ("ios_app_store", "uninstall_app"): "Removes the app with the given bundle ID via Appium without opening its App Store page.",
+    ("ios_whatsapp", "group_exists"): "Checks whether the named WhatsApp group exists and includes all expected members.",
+    ("ios_whatsapp", "in_connected_call"): "Checks whether an active voice or video call is currently connected.",
+    ("ios_whatsapp", "answer_call"): "Accepts an incoming WhatsApp call from the iOS incoming-call screen.",
+    ("ios_whatsapp", "decline_call"): "Declines an incoming WhatsApp call from the iOS incoming-call screen.",
+    **{
+        (dev_id, act_id): summary
+        for dev_id in ("device_location", "ios_device_location")
+        for act_id, summary in (
+            ("set_location", "Spoofs the device GPS coordinates (and optional altitude and speed). Simulated location is never physical travel."),
+            ("reset_location", "Stops spoofing location so the device reports its real GPS position again (Android emulators retain the last spoofed position)."),
+            ("start_route_with_points", "Starts a background simulated route moving through explicit latitude/longitude waypoints at the given speed in km/h. 0 km/h pauses at the starting location."),
+            ("start_route_with_gpx", "Starts a background simulated route following track points from a local .gpx file at the given speed in km/h. 0 km/h pauses at the starting location."),
+            ("start_route_with_queries", "Plans a route online via OpenStreetMap Nominatim and OSRM and simulates movement along it at the given speed in km/h. 0 km/h pauses at the starting location."),
+            ("update_route_speed", "Changes the speed (and optional variance) of the currently running simulated route. 0 km/h pauses in place."),
+            ("is_route_finished", "Returns true when no simulated route is currently running (finished, stopped, or never started)."),
+            ("wait_until_route_finished", "Waits until the active simulated route finishes or the optional timeout expires."),
+            ("stop_route", "Stops the active simulated route and optionally resets the device location."),
+        )
+    },
+}
+
+_ANDROID_LOC_LIMITS = [
+    "Simulated location is not physical travel and is intended strictly for controlled forensic testing.",
+    "Requires Appium Settings (io.appium.settings) configured as the mock location app on Android.",
+]
+_IOS_LOC_LIMITS = [
+    "Simulated location is not physical travel and is intended strictly for controlled forensic testing.",
+    "iOS physical vs simulator location spoofing requires macOS/Xcode verification before relying on device behaviour.",
+]
+_OSM_ROUTE_LIMIT = "Plans routes online via OpenStreetMap Nominatim and FOSSGIS OSRM (routing.openstreetmap.de); paths may differ from native map apps."
+
+CURATED_ACTION_LIMITATIONS: dict[tuple[str, str], list[str]] = {
+    ("google_maps", "get_directions"): ["Uses the device's current GPS position (real or simulated) as the origin.", "Requires English device language."],
+    ("google_maps", "start_navigation"): ["Uses the device's current GPS position (real or simulated) as the origin.", "Requires English device language."],
+    ("google_maps", "start_route"): [
+        _OSM_ROUTE_LIMIT,
+        "0 km/h pauses at the starting location; TransportType supports CAR and BIKE only (no TRANSIT).",
+        *_ANDROID_LOC_LIMITS,
+    ],
+    ("google_maps", "stop_route"): ["On Android emulators, reset_location() leaves the last spoofed coordinates active.", *_ANDROID_LOC_LIMITS],
+    ("ios_apple_maps", "search_place"): [
+        "Category searches select the first SearchCell result (apple_maps/locators.py).",
+        "Requires English device language.",
+    ],
+    ("ios_apple_maps", "get_directions"): [
+        "Uses the device's current GPS position (real or simulated) as the origin.",
+        "Category searches select the first SearchCell result (apple_maps/locators.py).",
+        "Requires English device language.",
+    ],
+    ("ios_apple_maps", "start_navigation"): [
+        "Uses the device's current GPS position (real or simulated) as the origin.",
+        "Turn-by-turn navigation requires a physical iOS device (unavailable on iOS simulators).",
+        "Requires English device language.",
+    ],
+    ("ios_apple_maps", "start_route"): [
+        _OSM_ROUTE_LIMIT,
+        "TRANSIT cannot be simulated (apple_maps.py:185 ROUTE_TRANSPORT_MODES); speed must be a whole number (int), and 0 km/h pauses at the starting location.",
+        "On iOS simulators, turn-by-turn navigation is unavailable and Apple Maps shows directions only.",
+        "Requires English device language.",
+        *_IOS_LOC_LIMITS,
+    ],
+    ("ios_apple_maps", "stop_route"): ["Calls mobile: resetSimulatedLocation and ends navigation if active.", *_IOS_LOC_LIMITS],
+    ("ios_apple_maps", "end_navigation"): ["Turn-by-turn navigation requires a physical iOS device."],
+    ("ios_app_store", "uninstall_app"): ["Simulators have no App Store; removes the app via Appium mobile: removeApp."],
+    ("ios_whatsapp", "group_exists"): ["WhatsApp requires a physical iPhone with English device language (cannot run on simulators)."],
+    ("ios_whatsapp", "in_connected_call"): ["WhatsApp requires a physical iPhone with English device language (cannot run on simulators)."],
+    ("ios_whatsapp", "answer_call"): ["WhatsApp requires a physical iPhone; answers via the iOS system incoming-call screen."],
+    ("ios_whatsapp", "decline_call"): ["WhatsApp requires a physical iPhone; declines via the iOS system incoming-call screen."],
+    ("telegram", "send_media_from_gallery"): ["Passing a string folder name falls back to OCR, which upstream warns is unreliable; prefer a 1-based integer folder index."],
+    ("telegram", "create_group"): ["auto_delete only accepts 1-based options 1 (24 hours), 2 (1 week), or 3 (1 month)."],
+    ("settings", "set_brightness"): ["Targets Google Pixel Android 16 Settings layout; English device language required."],
+    ("settings", "set_screen_timeout"): ["Targets Google Pixel Android 16 Settings layout; English device language required."],
+    ("device_location", "set_location"): list(_ANDROID_LOC_LIMITS),
+    ("device_location", "reset_location"): ["Stops io.appium.settings/.LocationService; Android emulators retain the last spoofed coordinates.", *_ANDROID_LOC_LIMITS],
+    ("device_location", "start_route_with_points"): ["0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_ANDROID_LOC_LIMITS],
+    ("device_location", "start_route_with_gpx"): ["0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_ANDROID_LOC_LIMITS],
+    ("device_location", "start_route_with_queries"): [_OSM_ROUTE_LIMIT, "0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_ANDROID_LOC_LIMITS],
+    ("device_location", "update_route_speed"): ["0 km/h pauses at the current simulated position. Raises RuntimeError if no route is running.", *_ANDROID_LOC_LIMITS],
+    ("device_location", "is_route_finished"): list(_ANDROID_LOC_LIMITS),
+    ("device_location", "wait_until_route_finished"): list(_ANDROID_LOC_LIMITS),
+    ("device_location", "stop_route"): ["On Android emulators, reset_location=True leaves the last spoofed coordinates active.", *_ANDROID_LOC_LIMITS],
+    ("ios_device_location", "set_location"): list(_IOS_LOC_LIMITS),
+    ("ios_device_location", "reset_location"): ["Calls mobile: resetSimulatedLocation.", *_IOS_LOC_LIMITS],
+    ("ios_device_location", "start_route_with_points"): ["0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_IOS_LOC_LIMITS],
+    ("ios_device_location", "start_route_with_gpx"): ["0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_IOS_LOC_LIMITS],
+    ("ios_device_location", "start_route_with_queries"): [_OSM_ROUTE_LIMIT, "0 km/h pauses at the starting location. Only one simulated route may run per device at a time.", *_IOS_LOC_LIMITS],
+    ("ios_device_location", "update_route_speed"): ["0 km/h pauses at the current simulated position. Raises RuntimeError if no route is running.", *_IOS_LOC_LIMITS],
+    ("ios_device_location", "is_route_finished"): list(_IOS_LOC_LIMITS),
+    ("ios_device_location", "wait_until_route_finished"): list(_IOS_LOC_LIMITS),
+    ("ios_device_location", "stop_route"): ["Calls mobile: resetSimulatedLocation when reset_location is true.", *_IOS_LOC_LIMITS],
+}
+
+CURATED_SEARCH_ALIASES: dict[tuple[str, str], list[str]] = {
+    ("open_camera", "take_picture"): ["zoom", "photo", "camera", "shutter", "front camera", "rear camera", "take_picture"],
+    ("open_camera", "take_video"): ["zoom", "video", "record", "camera", "take_video"],
+    ("google_camera", "take_picture"): ["photo", "camera", "shutter", "front camera", "rear camera", "current camera", "take_picture"],
+    ("google_camera", "record_video"): ["video", "record", "camera", "duration", "front camera", "record_video"],
+    ("google_maps", "start_route"): ["drive", "route", "simulate", "GPS", "spoof", "mock location", "OSRM", "start_route"],
+    ("google_maps", "stop_route"): ["stop route", "reset GPS", "stop simulation", "stop_route"],
+    ("google_maps", "start_navigation"): ["navigate", "turn by turn", "directions", "start_navigation"],
+    ("google_maps", "end_navigation"): ["stop navigation", "exit navigation", "end_navigation"],
+    ("ios_apple_maps", "start_route"): ["drive", "walk", "bike", "route", "simulate", "GPS", "spoof", "OSRM", "start_route"],
+    ("ios_apple_maps", "stop_route"): ["stop route", "reset GPS", "stop simulation", "stop_route"],
+    ("ios_apple_maps", "end_navigation"): ["stop navigation", "exit navigation", "end_navigation"],
+    ("ios_app_store", "uninstall_app"): ["uninstall", "remove app", "delete app", "bundle_id", "uninstall_app"],
+    ("ios_whatsapp", "group_exists"): ["verify group", "check group", "members", "group_exists"],
+    ("ios_whatsapp", "in_connected_call"): ["call connected", "verify call", "active call", "in_connected_call"],
+    ("ios_whatsapp", "answer_call"): ["accept call", "pick up call", "incoming call", "answer_call"],
+    ("ios_whatsapp", "decline_call"): ["reject call", "hang up incoming", "incoming call", "decline_call"],
+    ("telegram", "create_group"): ["group", "auto_delete", "disappearing messages", "create_group"],
+    ("telegram", "send_live_location"): ["live location", "GPS", "share location", "send_live_location"],
+    ("telegram", "send_media_from_gallery"): ["gallery", "photo", "video", "media_index", "folder", "send_media_from_gallery"],
+    ("snapchat", "send_snap"): ["snap", "my story", "public story", "recipients", "send_snap"],
+    **{
+        (dev_id, act_id): aliases
+        for dev_id in ("device_location", "ios_device_location")
+        for act_id, aliases in (
+            ("set_location", ["GPS", "spoof", "mock location", "simulate", "coordinates", "latitude", "longitude", "set_location"]),
+            ("reset_location", ["GPS", "reset location", "stop spoof", "real location", "reset_location"]),
+            ("start_route_with_points", ["route", "waypoints", "simulate", "drive", "GPS", "coordinates", "start_route_with_points"]),
+            ("start_route_with_gpx", ["GPX", "track", "route", "simulate", "drive", "GPS", "start_route_with_gpx"]),
+            ("start_route_with_queries", ["route", "simulate", "drive", "walk", "bike", "GPS", "OSRM", "Nominatim", "start_route_with_queries"]),
+            ("update_route_speed", ["speed", "pause", "resume", "route", "km/h", "variance", "update_route_speed"]),
+            ("is_route_finished", ["route done", "verify route", "finished", "check route", "is_route_finished"]),
+            ("wait_until_route_finished", ["wait route", "block until arrival", "timeout", "wait_until_route_finished"]),
+            ("stop_route", ["stop route", "reset GPS", "cancel route", "stop_route"]),
+        )
+    },
+}
+
+def _follow_on(app_id: str, action_id: str, label: str, reason: str) -> dict[str, str]:
+    return {"app_id": app_id, "action_id": action_id, "label": label, "reason": reason}
+
+CURATED_FOLLOW_ON_ACTIONS: dict[tuple[str, str], list[dict[str, str]]] = {
+    ("google_maps", "start_route"): [
+        _follow_on("device_location", "update_route_speed", "Update route speed", "Adjust speed or pause (0 km/h) along the active route."),
+        _follow_on("device_location", "is_route_finished", "Is route finished", "Check whether the simulated route has reached its destination."),
+        _follow_on("device_location", "wait_until_route_finished", "Wait until route finished", "Wait until the simulated route completes."),
+        _follow_on("google_maps", "stop_route", "Stop route", "Stop the simulated route, exit navigation, and reset GPS."),
+    ],
+    ("ios_apple_maps", "start_route"): [
+        _follow_on("ios_device_location", "update_route_speed", "Update route speed", "Adjust speed or pause (0 km/h) along the active route."),
+        _follow_on("ios_device_location", "is_route_finished", "Is route finished", "Check whether the simulated route has reached its destination."),
+        _follow_on("ios_device_location", "wait_until_route_finished", "Wait until route finished", "Wait until the simulated route completes."),
+        _follow_on("ios_apple_maps", "stop_route", "Stop route", "Stop the simulated route, end Apple Maps navigation, and reset GPS."),
+    ],
+    **{
+        (dev_id, start_act): [
+            _follow_on(dev_id, "update_route_speed", "Update route speed", "Adjust speed or pause (0 km/h) while travelling the route."),
+            _follow_on(dev_id, "is_route_finished", "Is route finished", "Check whether the simulated route has finished."),
+            _follow_on(dev_id, "wait_until_route_finished", "Wait until route finished", "Wait until the route reaches its final waypoint."),
+            _follow_on(dev_id, "stop_route", "Stop route", "Stop the route and optionally reset simulated location."),
+        ]
+        for dev_id in ("device_location", "ios_device_location")
+        for start_act in ("start_route_with_points", "start_route_with_gpx", "start_route_with_queries")
+    },
+    ("device_location", "set_location"): [
+        _follow_on("device_location", "reset_location", "Reset location", "Stop spoofing GPS coordinates after the test steps complete."),
+    ],
+    ("ios_device_location", "set_location"): [
+        _follow_on("ios_device_location", "reset_location", "Reset location", "Stop spoofing simulated GPS coordinates."),
+    ],
+    ("google_maps", "start_navigation"): [
+        _follow_on("google_maps", "end_navigation", "End navigation", "Exit turn-by-turn navigation when finished."),
+    ],
+    ("ios_apple_maps", "start_navigation"): [
+        _follow_on("ios_apple_maps", "end_navigation", "End navigation", "Exit turn-by-turn navigation when finished."),
+    ],
+    ("whatsapp", "start_voice_call"): [
+        _follow_on("whatsapp", "in_connected_call", "In connected call", "Verify the voice call connected."),
+        _follow_on("whatsapp", "end_voice_call", "End voice call", "Hang up the voice call."),
+    ],
+    ("whatsapp", "start_video_call"): [
+        _follow_on("whatsapp", "in_connected_call", "In connected call", "Verify the video call connected."),
+        _follow_on("whatsapp", "end_video_call", "End video call", "Hang up the video call."),
+    ],
+    ("ios_whatsapp", "start_voice_call"): [
+        _follow_on("ios_whatsapp", "in_connected_call", "In connected call", "Verify the voice call connected."),
+        _follow_on("ios_whatsapp", "end_voice_call", "End voice call", "Hang up the voice call."),
+    ],
+    ("ios_whatsapp", "start_video_call"): [
+        _follow_on("ios_whatsapp", "in_connected_call", "In connected call", "Verify the video call connected."),
+        _follow_on("ios_whatsapp", "end_video_call", "End video call", "Hang up the video call."),
+    ],
+    ("telegram", "start_call"): [
+        _follow_on("telegram", "mute_mic", "Mute mic", "Mute or unmute the microphone during the call."),
+        _follow_on("telegram", "end_call", "End call", "End the active Telegram call."),
+    ],
+    ("whatsapp", "send_live_location"): [
+        _follow_on("whatsapp", "stop_live_location", "Stop live location", "Stop live location sharing in the chat."),
+    ],
+    ("telegram", "send_live_location"): [
+        _follow_on("telegram", "stop_live_location_sharing", "Stop live location sharing", "Stop live location sharing in the chat."),
+    ],
+    ("ios_messages", "send_live_location"): [
+        _follow_on("ios_messages", "stop_live_location", "Stop live location", "Stop sharing live location in the conversation."),
+    ],
 }
 
 _RECIPIENT_WORDS = {
@@ -574,6 +986,12 @@ CURATED_OUTPUT_LABELS = {
     ("ios_messages", "is_message_marked_read"): "Message read status",
     ("ios_messages", "stop_live_location"): "Live location stopped",
     ("ios_safari", "delete_bookmark"): "Bookmark deleted",
+    ("ios_whatsapp", "group_exists"): "Group existence status",
+    ("ios_whatsapp", "in_connected_call"): "Connected call status",
+    ("device_location", "is_route_finished"): "Route finished status",
+    ("device_location", "wait_until_route_finished"): "Route completion status",
+    ("ios_device_location", "is_route_finished"): "Route finished status",
+    ("ios_device_location", "wait_until_route_finished"): "Route completion status",
 }
 
 KNOWN_DICT_KEYS = {
@@ -635,12 +1053,13 @@ def clean_default_display(raw_default: Any) -> str:
 def classify_parameter(app_id: str, action_id: str, field: dict, override: dict | None = None) -> dict[str, Any]:
     """Produce complete declarative presentation metadata for one action parameter."""
     ov = override or {}
+    lookup_app = "telegram" if app_id == "telegram_web" else app_id
     fname = field["name"]
     fkind = field.get("kind", "text")
     required = bool(field.get("required"))
     def_disp = ov.get("default_display")
     if def_disp is None:
-        def_disp = CURATED_PARAM_DEFAULT_DISPLAY.get((app_id, action_id, fname))
+        def_disp = CURATED_PARAM_DEFAULT_DISPLAY.get((lookup_app, action_id, fname))
     if def_disp is None:
         def_disp = clean_default_display(field.get("default"))
 
@@ -659,6 +1078,8 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
         placement = "primary"
     elif ov.get("placement") in PLACEMENTS:
         placement = ov["placement"]
+    elif (lookup_app, action_id, fname) in CURATED_PARAM_PLACEMENT:
+        placement = CURATED_PARAM_PLACEMENT[(lookup_app, action_id, fname)]
     elif category in {"execution", "evidence"}:
         placement = "advanced"
     elif fname in CONTEXTUAL_OPTIONAL_ADVANCED_PARAMS and not required:
@@ -669,26 +1090,26 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
     else:
         placement = "primary"
 
-    unit = str(ov.get("unit") or CURATED_PARAM_UNITS.get((app_id, action_id, fname), ""))
+    unit = str(ov.get("unit") or CURATED_PARAM_UNITS.get((lookup_app, action_id, fname), ""))
     if not unit and fname in {"watch_seconds", "duration_seconds", "seconds"}:
         unit = "seconds"
 
     display_name = str(
         ov.get("display_name")
-        or CURATED_PARAM_DISPLAY.get((app_id, action_id, fname))
+        or CURATED_PARAM_DISPLAY.get((lookup_app, action_id, fname))
         or (field.get("label") if fname == "tab_index" and field.get("minimum") == 1 else None)
         or PARAM_DISPLAY_NAMES.get(fname)
         or field.get("label")
         or fname.replace("_", " ").capitalize()
     )
-    help_text = str(ov.get("help") or CURATED_PARAM_HELP.get((app_id, action_id, fname)) or field.get("help") or "").strip()
+    help_text = str(ov.get("help") or CURATED_PARAM_HELP.get((lookup_app, action_id, fname)) or field.get("help") or "").strip()
     if fname == "tab_index" and field.get("minimum") == 1:
         placeholder = "Tab number"
         help_text = "Enter a whole number from 1 to the number of tabs in Chrome’s tab overview."
     elif ov.get("placeholder"):
         placeholder = str(ov["placeholder"])
-    elif (app_id, action_id, fname) in CURATED_PARAM_PLACEHOLDERS:
-        placeholder = CURATED_PARAM_PLACEHOLDERS[(app_id, action_id, fname)]
+    elif (lookup_app, action_id, fname) in CURATED_PARAM_PLACEHOLDERS:
+        placeholder = CURATED_PARAM_PLACEHOLDERS[(lookup_app, action_id, fname)]
     elif field.get("format") == "datetime":
         placeholder = "Enter ISO-8601 date/time (e.g. 2026-12-31T10:00:00)"
     elif fname == "name" and action_id in {"create_folder", "rename_folder"}:
@@ -717,8 +1138,8 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
 
     if ov.get("missing_placeholder"):
         missing_placeholder = str(ov["missing_placeholder"])
-    elif (app_id, action_id, fname) in CURATED_MISSING_PLACEHOLDERS:
-        missing_placeholder = CURATED_MISSING_PLACEHOLDERS[(app_id, action_id, fname)]
+    elif (lookup_app, action_id, fname) in CURATED_MISSING_PLACEHOLDERS:
+        missing_placeholder = CURATED_MISSING_PLACEHOLDERS[(lookup_app, action_id, fname)]
     elif field.get("format") == "datetime":
         missing_placeholder = "Enter date/time"
     elif fname in MISSING_PARAM_PLACEHOLDERS:
@@ -735,22 +1156,24 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
     visible_when = ov.get("visible_when")
     if not visible_when and app_id == "snapchat" and action_id == "send_snap" and fname == "recipients":
         visible_when = {"all": [{"field": "my_story", "not_equals": "true"}, {"field": "public_story", "not_equals": "true"}]}
+    if not visible_when and app_id == "ios_reminders" and action_id == "add_reminder" and fname == "due_time":
+        visible_when = {"all": [{"field": "due", "not_equals": ""}]}
 
     picker = ov.get("picker")
     if not isinstance(picker, dict):
-        picker = CURATED_PARAM_PICKERS.get((app_id, action_id, fname))
+        picker = CURATED_PARAM_PICKERS.get((lookup_app, action_id, fname))
     group = str(ov.get("group") or ("route_matching" if app_id == "google_maps" and action_id == "calculate_route" and fname in ROUTE_MATCHING_PARAMS else ""))
 
     raw_choices = ov.get("choices")
     if not isinstance(raw_choices, list) or not raw_choices:
-        raw_choices = CURATED_PARAM_CHOICES.get((app_id, action_id, fname))
+        raw_choices = CURATED_PARAM_CHOICES.get((lookup_app, action_id, fname))
     choices = [
         {"value": str(choice["value"]), "label": str(choice["label"])}
         for choice in (raw_choices or [])
         if isinstance(choice, dict) and choice.get("value") and choice.get("label")
     ]
 
-    return {
+    result = {
         "name": fname,
         "display_name": display_name,
         "placeholder": placeholder,
@@ -767,6 +1190,15 @@ def classify_parameter(app_id: str, action_id: str, field: dict, override: dict 
         "choices": choices,
         "group": group,
     }
+    if field.get("widget"):
+        result["widget"] = str(field["widget"])
+    if field.get("step") is not None:
+        result["step"] = field["step"]
+    if isinstance(field.get("range_labels"), dict):
+        result["range_labels"] = dict(field["range_labels"])
+    if field.get("nullable"):
+        result["nullable"] = True
+    return result
 
 
 def output_presentation(app_id: str, action_id: str, out_spec: dict, return_doc: str = "", override: dict | None = None) -> dict[str, Any]:
@@ -1024,6 +1456,70 @@ def build_sentence_rows(
             row2.extend([_row_text("at"), _row_field("speed", unit=param_meta["speed"]["unit"] or "km/h")])
         row2.extend([_row_text("on"), _row_phone(), _row_text(".")])
         rows = [row1, row2]
+    elif app_id == "ios_apple_maps" and aid == "search_place" and "search_string" in fmap:
+        rows = [[_row_text("Search Apple Maps for"), _row_field("search_string"), _row_text("on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_apple_maps" and aid == "get_directions" and "search_string" in fmap:
+        row2 = [_row_text("by"), _row_field("transport_type")] if "transport_type" in fmap else []
+        rows = [
+            [_row_text("Get directions to"), _row_field("search_string")],
+            row2 + [_row_text("on"), _row_phone(), _row_text(".")],
+        ]
+    elif app_id == "ios_apple_maps" and aid == "start_navigation" and "search_string" in fmap:
+        row2 = [_row_text("by"), _row_field("transport_type")] if "transport_type" in fmap else []
+        rows = [
+            [_row_text("Start navigation to"), _row_field("search_string")],
+            row2 + [_row_text("on"), _row_phone(), _row_text(".")],
+        ]
+    elif app_id == "ios_apple_maps" and aid == "end_navigation":
+        rows = [[_row_text("End Apple Maps navigation on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_apple_maps" and aid == "start_route" and {"from_query", "to_query"} <= set(fmap):
+        row1 = [_row_text("Simulate route from"), _row_field("from_query"), _row_text("to"), _row_field("to_query")]
+        row2 = []
+        if "transport_type" in fmap:
+            row2.extend([_row_text("by"), _row_field("transport_type")])
+        if "speed" in fmap:
+            row2.extend([_row_text("at"), _row_field("speed", unit=param_meta["speed"]["unit"] or "km/h")])
+        row2.extend([_row_text("on"), _row_phone(), _row_text(".")])
+        rows = [row1, row2]
+    elif app_id == "ios_apple_maps" and aid == "stop_route":
+        rows = [[_row_text("Stop Apple Maps route and reset location on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_app_store" and aid == "uninstall_app" and "bundle_id" in fmap:
+        rows = [[_row_text("Uninstall app"), _row_field("bundle_id"), _row_text("on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_whatsapp" and aid == "group_exists" and {"conversation", "members"} <= set(fmap):
+        rows = [[_row_text("Check group"), _row_field("conversation"), _row_text("has members"), _row_field("members"), _row_text("on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_whatsapp" and aid == "in_connected_call":
+        rows = [[_row_text("Check if a WhatsApp call is connected on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_whatsapp" and aid == "answer_call":
+        rows = [[_row_text("Answer incoming WhatsApp call on"), _row_phone(), _row_text(".")]]
+    elif app_id == "ios_whatsapp" and aid == "decline_call":
+        rows = [[_row_text("Decline incoming WhatsApp call on"), _row_phone(), _row_text(".")]]
+    elif app_id in {"device_location", "ios_device_location"}:
+        if aid == "set_location" and {"latitude", "longitude"} <= set(fmap):
+            rows = [[_row_text("Set simulated location to"), _row_field("latitude"), _row_text(","), _row_field("longitude"), _row_text("on"), _row_phone(), _row_text(".")]]
+        elif aid == "reset_location":
+            rows = [[_row_text("Reset simulated location on"), _row_phone(), _row_text(".")]]
+        elif aid == "start_route_with_points" and {"points", "speed"} <= set(fmap):
+            rows = [
+                [_row_text("Simulate route along"), _row_field("points")],
+                [_row_text("at"), _row_field("speed", unit="km/h"), _row_text("on"), _row_phone(), _row_text(".")],
+            ]
+        elif aid == "start_route_with_gpx" and {"gpx_file", "speed"} <= set(fmap):
+            rows = [
+                [_row_text("Simulate route from GPX"), _row_field("gpx_file")],
+                [_row_text("at"), _row_field("speed", unit="km/h"), _row_text("on"), _row_phone(), _row_text(".")],
+            ]
+        elif aid == "start_route_with_queries" and {"from_query", "to_query", "speed"} <= set(fmap):
+            row2 = [_row_text("by"), _row_field("transport_mode")] if "transport_mode" in fmap else []
+            row2.extend([_row_text("at"), _row_field("speed", unit="km/h"), _row_text("on"), _row_phone(), _row_text(".")])
+            rows = [[_row_text("Simulate route from"), _row_field("from_query"), _row_text("to"), _row_field("to_query")], row2]
+        elif aid == "update_route_speed" and "speed" in fmap:
+            rows = [[_row_text("Change route speed to"), _row_field("speed", unit="km/h"), _row_text("on"), _row_phone(), _row_text(".")]]
+        elif aid == "is_route_finished":
+            rows = [[_row_text("Check whether simulated route is finished on"), _row_phone(), _row_text(".")]]
+        elif aid == "wait_until_route_finished":
+            rows = [[_row_text("Wait until simulated route finishes on"), _row_phone(), _row_text(".")]]
+        elif aid == "stop_route":
+            rows = [[_row_text("Stop simulated route on"), _row_phone(), _row_text(".")]]
     elif aid in {"search", "search_people", "search_place"} and "query" in fmap:
         verb = "Search people for" if aid == "search_people" else "Search for"
         rows = [[_row_text(verb), _row_field("query"), _row_text("on"), _row_phone(), _row_text(".")]]
@@ -1448,31 +1944,70 @@ def build_node_instruction_summary(
 
     elif app_id in {"open_camera", "google_camera"} and aid == "take_picture":
         present_fc, fc_val, fc_src = _lookup_input("front_camera", r_inputs, s_inputs)
-        is_var, bval = _parse_bool_input(fc_val) if present_fc else (False, False)
+        is_null_fc = present_fc and (fc_val is None or (isinstance(fc_val, str) and fc_val.strip().lower() in {"null", "none"}))
+        is_var, bval = _parse_bool_input(fc_val) if (present_fc and not is_null_fc) else (False, None if app_id == "google_camera" else False)
         if is_var:
             cam_seg = _seg_var(_truncate_display(str(fc_val), 28), "front_camera")
             segments = [_seg_text("Take a photo using camera"), cam_seg]
             compact_segments = [_seg_text("Take photo")]
+        elif bval is None:
+            src = fc_src if present_fc else "default"
+            cam_seg = _seg_value("current camera", "front_camera" if "front_camera" in all_fields else "", src)
+            segments = [_seg_text("Take a photo using the"), cam_seg]
+            compact_segments = [_seg_text("Take photo (current)")]
         else:
             side = "front camera" if bval else "rear camera"
             src = fc_src if present_fc else "default"
             cam_seg = _seg_value(side, "front_camera" if "front_camera" in all_fields else "", src)
             segments = [_seg_text("Take a photo using the"), cam_seg]
             compact_segments = [_seg_text(f"Take photo ({'front' if bval else 'rear'})")]
+        if app_id == "open_camera":
+            present_z, z_val, z_src = _lookup_input("zoom_amount", r_inputs, s_inputs)
+            if present_z:
+                is_zvar = isinstance(z_val, str) and bool(_TEMPLATE_VAR_RE.search(z_val))
+                z_nonzero = is_zvar
+                if not z_nonzero:
+                    try:
+                        z_nonzero = float(z_val) != 0.0
+                    except (TypeError, ValueError):
+                        z_nonzero = False
+                if z_nonzero:
+                    z_seg = _seg_var(_truncate_display(str(z_val), 28), "zoom_amount") if is_zvar else _seg_value(_truncate_display(str(z_val), 28), "zoom_amount", z_src)
+                    segments.extend([_seg_text("at zoom"), z_seg])
+                    compact_pills.append({"kind": z_seg["kind"], "text": f"Zoom {z_seg['text']}", "field": "zoom_amount", "source": z_seg["source"], "origin": z_seg.get("origin", "fixed"), "missing": False})
 
     elif app_id in {"open_camera", "google_camera"} and aid in {"take_video", "record_video"}:
         dur_field = next((n for n in ("duration", "duration_seconds") if n in fmap), "duration")
         dur_seg = _fseg(dur_field, suffix="s", force_missing_if_empty=True, default_placeholder="Enter duration")
         present_fc, fc_val, fc_src = _lookup_input("front_camera", r_inputs, s_inputs)
-        is_var, bval = _parse_bool_input(fc_val) if present_fc else (False, False)
+        is_null_fc = present_fc and (fc_val is None or (isinstance(fc_val, str) and fc_val.strip().lower() in {"null", "none"}))
+        is_var, bval = _parse_bool_input(fc_val) if (present_fc and not is_null_fc) else (False, None if app_id == "google_camera" else False)
         if is_var:
             cam_seg = _seg_var(_truncate_display(str(fc_val), 28), "front_camera")
             segments = [_seg_text("Record"), dur_seg, _seg_text("video using camera"), cam_seg]
+        elif bval is None:
+            src = fc_src if present_fc else "default"
+            cam_seg = _seg_value("current camera", "front_camera" if "front_camera" in all_fields else "", src)
+            segments = [_seg_text("Record"), dur_seg, _seg_text("video using the"), cam_seg]
         else:
             side = "front camera" if bval else "rear camera"
             src = fc_src if present_fc else "default"
             cam_seg = _seg_value(side, "front_camera" if "front_camera" in all_fields else "", src)
             segments = [_seg_text("Record"), dur_seg, _seg_text("video using the"), cam_seg]
+        if app_id == "open_camera":
+            present_z, z_val, z_src = _lookup_input("zoom_amount", r_inputs, s_inputs)
+            if present_z:
+                is_zvar = isinstance(z_val, str) and bool(_TEMPLATE_VAR_RE.search(z_val))
+                z_nonzero = is_zvar
+                if not z_nonzero:
+                    try:
+                        z_nonzero = float(z_val) != 0.0
+                    except (TypeError, ValueError):
+                        z_nonzero = False
+                if z_nonzero:
+                    z_seg = _seg_var(_truncate_display(str(z_val), 28), "zoom_amount") if is_zvar else _seg_value(_truncate_display(str(z_val), 28), "zoom_amount", z_src)
+                    segments.extend([_seg_text("at zoom"), z_seg])
+                    compact_pills.append({"kind": z_seg["kind"], "text": f"Zoom {z_seg['text']}", "field": "zoom_amount", "source": z_seg["source"], "origin": z_seg.get("origin", "fixed"), "missing": False})
         compact_segments = [_seg_text(compact_label)] if dur_seg["missing"] else [_seg_text("Record"), dur_seg, _seg_text("video")]
 
     elif app_id == "settings" and aid == "get_brightness":
@@ -1624,12 +2159,26 @@ def enrich_action_presentation(
         "secondary_fields": secondary,
     }
     node_summary = build_node_instruction_summary({"id": app_id}, act_def, {})
+    lookup_app = "telegram" if app_id == "telegram_web" else app_id
+    aid = str(act_def.get("id") or "")
+    limitations = list(bp.get("limitations") or act_def.get("limitations") or CURATED_ACTION_LIMITATIONS.get((lookup_app, aid), []))
+    search_aliases = list(bp.get("search_aliases") or act_def.get("search_aliases") or CURATED_SEARCH_ALIASES.get((lookup_app, aid), []))
+    follow_ons = [dict(item) for item in (bp.get("follow_on_actions") or act_def.get("follow_on_actions") or CURATED_FOLLOW_ON_ACTIONS.get((lookup_app, aid), []))]
+    if limitations:
+        act_def["limitations"] = limitations
+    if search_aliases:
+        act_def["search_aliases"] = search_aliases
+    if follow_ons:
+        act_def["follow_on_actions"] = follow_ons
     act_def["presentation"] = {
         "schema_version": PRESENTATION_SCHEMA_VERSION,
         "summary": str(bp.get("summary") or act_def.get("description") or "").strip(),
         "sentence": sentence,
         "parameters": param_meta,
         "output": out_meta,
+        "limitations": limitations,
+        "search_aliases": search_aliases,
+        "follow_on_actions": follow_ons,
         "node_summary_template": {
             "compact_label": node_summary["compact_label"],
             "compact_instruction": node_summary["compact_instruction"],

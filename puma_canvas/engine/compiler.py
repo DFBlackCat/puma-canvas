@@ -286,11 +286,15 @@ def compile_node_config(node: dict, scenario: dict, device_map: dict[str, dict],
 
     trace_bindings: dict[str, dict] = {}
     resolved_inputs = {
-        k: str(_resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings))
+        k: action_catalog.blueprint_parameter_text(
+            _resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings)
+        )
         for k, v in raw_inputs.items()
     }
     resolved_session = {
-        k: str(_resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings))
+        k: action_catalog.blueprint_parameter_text(
+            _resolve_seeded_value(v, rng, bindings, seq, strict=strict_runtime, trace=trace_bindings)
+        )
         for k, v in rconf["session_inputs"].items()
     }
     recip_scope = _recipient_check(node, app_def, act_def, resolved_inputs)
