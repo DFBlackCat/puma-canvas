@@ -754,6 +754,36 @@ function defaultFormatDur(ms) {
   return `${(n / 1000).toFixed(2)} s`;
 }
 
+function resolveExploratoryMode(entry) {
+  const raw = String(entry?.version_decision_mode || "").trim().toLowerCase();
+  if (raw === "exploratory_once" || raw === "exploratory_remembered") return raw;
+  return "";
+}
+
+function isVersionMismatchEntry(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const ro = String(entry.run_outcome || entry.execution_outcome || "").trim().toLowerCase();
+  const isFailed = ro === "failed" || ro === "error" || Boolean(entry.error_message);
+  if (!isFailed) return false;
+  const parts = [
+    entry.error_message,
+    entry.exception_type,
+    entry.reconciliation_reason,
+    entry.outcome_status,
+    entry.status_reason,
+    entry.diagnostics?.exception_type,
+    entry.diagnostics?.exception_message,
+    entry.diagnostics?.reconciliation_reason,
+    entry.parameters?.exception_type,
+    entry.parameters?.reconciliation_reason,
+  ];
+  const blob = parts.filter(Boolean).join(" ").toLowerCase();
+  return blob.includes("versionmismatcherror")
+    || blob.includes("approval_version_changed")
+    || blob.includes("version_mismatch")
+    || (blob.includes("version drift") && ro === "failed");
+}
+
 function executionOutcomeBadge(entry, retracted, outcome = "") {
   if (retracted) return { label: "Removed", tone: "bad", epistemic: "retracted" };
   const ro = String(entry?.run_outcome || entry?.execution_outcome || "").trim().toLowerCase();
@@ -1336,6 +1366,13 @@ export function renderInspector(opts = {}) {
     const showDirection = Boolean(counterpartyAlias || (dirKey && dirKey !== "local"));
     const shortLedgerHead = metaLedgerHead.length > 20 ? `${metaLedgerHead.slice(0, 20)}…` : metaLedgerHead;
     const isFailedEntry = execBadge.tone === "bad" || Boolean(errorText) || e.outcome === "failed";
+    const exploratoryMode = resolveExploratoryMode(entry);
+    const mismatchEntry = isVersionMismatchEntry(entry);
+    const obsLabelText = String(entry.observation_label || "").trim();
+    const pinnedVerText = String(entry.pinned_version || entry.supported_version || "").trim();
+    const observedVerText = String(entry.observed_version || entry.app_version || "").trim();
+    const parentRunId = String(entry.parent_scenario_run_id || "").trim();
+    const remExcId = String(entry.remembered_exception_id || "").trim();
     const failBannerText = errorText
       || (retracted && e.retractionReason ? `Marked invalid: ${e.retractionReason}` : "")
       || `${attemptedText || intendedText || "Check"} failed${startFormatted ? ` at ${startFormatted}` : ""}`;
@@ -1367,17 +1404,21 @@ export function renderInspector(opts = {}) {
 
     bodyHtml = `
       ${isFailedEntry ? `
-        <div class="ov-insp-fail-banner" role="alert">
-          <span class="ov-insp-fail-icon" aria-hidden="true">✕</span>
-          <span class="ov-insp-fail-text">${esc(failBannerText)}</span>
+        <div class="ov-insp-fail-banner" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 180px;">
+            <span class="ov-insp-fail-icon" aria-hidden="true">✕</span>
+            <span class="ov-insp-fail-text">${esc(failBannerText)}</span>
+          </span>
+          ${mismatchEntry ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-review-mismatch="${esc(entry.scenario_run_id || "")}" data-ov-review-mismatch-entry="${esc(entry.id)}" style="background:var(--puma-bg-surface);border-color:var(--puma-bad-border);color:var(--puma-bad);font-weight:600;white-space:nowrap;">Review mismatch</button>` : ""}
         </div>
       ` : ""}
       <section class="ov-kv-section">
         <div class="ov-kv-row">
           <span class="ov-kv-key">Outcome</span>
           <span class="ov-kv-val">
-            <span class="ov-kv-inline">
+            <span class="ov-kv-inline" style="flex-wrap:wrap;">
               <span class="ov-pill puma-ep-badge is-${esc(execBadge.tone)}" data-epistemic="${esc(execBadge.epistemic)}" data-ov-exec-outcome>${esc(execBadge.label)}</span>
+              ${exploratoryMode ? `<span class="ov-pill is-warn" data-ov-exploratory-badge="${esc(exploratoryMode)}" title="Executed under an explicit exploratory version approval">Exploratory${exploratoryMode === "exploratory_remembered" ? " · remembered" : " · once"}</span>` : ""}
               ${entry.exit_code !== null && entry.exit_code !== undefined ? `<span class="ov-kv-muted puma-num">exit ${esc(entry.exit_code)}</span>` : ""}
             </span>
             ${retracted && e.retractionReason ? `<div class="ov-insp-error-text">Reason: ${esc(e.retractionReason)}</div>` : ""}
@@ -1412,6 +1453,18 @@ export function renderInspector(opts = {}) {
             </span>
           </span>
         </div>
+        ${(exploratoryMode || obsLabelText || (pinnedVerText && observedVerText && pinnedVerText !== observedVerText)) ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Version decision</span>
+          <span class="ov-kv-val" style="display:flex;flex-direction:column;gap:3px;">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${(pinnedVerText || observedVerText) ? `<span>Pinned <code>${esc(pinnedVerText || "—")}</code> vs observed <code>${esc(observedVerText || "—")}</code></span>` : ""}
+              ${entry.is_os_derived ? `<span class="ov-pill is-slate">OS-derived</span>` : ""}
+            </span>
+            ${obsLabelText ? `<span class="ov-kv-muted" style="font-size:11.5px;">${esc(obsLabelText)}</span>` : ""}
+            ${remExcId ? `<span class="ov-kv-muted ov-hash-mono" style="font-size:11px;" title="${esc(remExcId)}">Exception: ${esc(remExcId.slice(0, 16))}${remExcId.length > 16 ? "…" : ""}</span>` : ""}
+          </span>
+        </div>` : ""}
         ${showDirection ? `
         <div class="ov-kv-row">
           <span class="ov-kv-key">Direction</span>
@@ -1497,10 +1550,18 @@ export function renderInspector(opts = {}) {
               <button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>
             </span>
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px;">
+              ${mismatchEntry ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);border-color:var(--puma-warn-border);color:var(--puma-warn);" data-ov-review-mismatch="${esc(entry.scenario_run_id)}" data-ov-review-mismatch-entry="${esc(entry.id)}" title="Review version mismatch and choose safe retry scope">Review mismatch</button>` : ""}
               <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-dup-run="${esc(entry.scenario_run_id)}" title="Duplicate this run into Build">Duplicate to Build</button>
               <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-run-logs="${esc(entry.scenario_run_id)}" title="Open runner logs for this run">Runner logs</button>
               <button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-copy-summary="${esc(entry.id)}" title="Copy entry summary to clipboard">Copy summary</button>
             </div>
+          </span>
+        </div>` : ""}
+        ${parentRunId ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Linked prior run</span>
+          <span class="ov-kv-val">
+            <button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(parentRunId)}" title="Filter Journal to prior attempt">${esc(parentRunId)}</button>
           </span>
         </div>` : ""}
         ${metaRunId ? `
@@ -1653,6 +1714,12 @@ export function renderInspector(opts = {}) {
       device_id: entry.device_id,
       app_id: entry.app_id,
       app_version: entry.app_version,
+      version_decision_mode: entry.version_decision_mode || "",
+      observation_label: entry.observation_label || "",
+      is_os_derived: Boolean(entry.is_os_derived),
+      remembered_exception_id: entry.remembered_exception_id || "",
+      parent_scenario_run_id: entry.parent_scenario_run_id || "",
+      exploratory_exception_scope: entry.exploratory_exception_scope || "",
       data_direction: entry.data_direction,
       parameters: params,
     }, null, 2);
@@ -1735,6 +1802,16 @@ export function renderInspector(opts = {}) {
           <span class="ov-kv-key">Run</span>
           <span class="ov-kv-val">${entry.scenario_run_id ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>` : `<span class="ov-kv-muted">Standalone</span>`}</span>
         </div>
+        ${entry.parent_scenario_run_id ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Prior run</span>
+          <span class="ov-kv-val"><button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.parent_scenario_run_id)}">${esc(entry.parent_scenario_run_id)}</button></span>
+        </div>` : ""}
+        ${entry.version_decision_mode ? `
+        <div class="ov-kv-row">
+          <span class="ov-kv-key">Decision mode</span>
+          <span class="ov-kv-val">${esc(entry.version_decision_mode)}${entry.exploratory_exception_scope ? ` (${esc(entry.exploratory_exception_scope)})` : ""}</span>
+        </div>` : ""}
       </section>
 
       <section class="ov-kv-section">

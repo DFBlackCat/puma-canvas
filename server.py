@@ -23,6 +23,12 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+_PROJECT_ROOT = str(Path(__file__).resolve().parent)
+if not sys.path or sys.path[0] != _PROJECT_ROOT:
+    while _PROJECT_ROOT in sys.path:
+        sys.path.remove(_PROJECT_ROOT)
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import action_catalog
 import compatibility_execution
 import check_package
@@ -34,6 +40,7 @@ import journal_query
 import journal_store
 import location_provider
 import presentation_catalog
+import puma_canvas
 from puma_canvas.app_artwork import read_asset as read_app_artwork
 from puma_canvas import farm_routes
 from puma_canvas import farm_service
@@ -841,6 +848,8 @@ class Handler(BaseHTTPRequestHandler):
             "pin": native.get("version", wb.PIN),
             "app_version": wb.CANVAS_BUILD,
             "host_platform": sys.platform,
+            "runtime_module_path": str(Path(puma_canvas.__file__).resolve()),
+            "server_path": str(Path(__file__).resolve()),
             "canvas_source_commit": wb.CANVAS_SOURCE_COMMIT,
             "release_stage": wb.CANVAS_RELEASE_STAGE,
             "rehearsal_available": bool(self.server.preview and native),
@@ -965,6 +974,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/runtime-preflight":
             self._json(runtime_preflight(wb.RESEARCH))
+            return
+        if route == "/api/version-exceptions":
+            if not self._check_token():
+                return
+            include_inactive = str(query.get("include_inactive") or "").strip().lower() in {"1", "true", "yes"}
+            self._json({"exceptions": scenario_engine.list_version_exceptions(include_inactive=include_inactive)})
             return
         if route == "/api/upstream-updates":
             self._json(self._upstream_checker().status())
@@ -1787,9 +1802,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._handle(self._delete)
 
-    def _delete(self, route: str, query: dict) -> None:
+    def _check_token(self) -> bool:
         if not hmac.compare_digest(self.headers.get("X-PUMA-Token", "").encode(), TOKEN.encode()):
             self._json({"error": "Refresh PUMA Canvas and try again."}, 403)
+            return False
+        return True
+
+    def _delete(self, route: str, query: dict) -> None:
+        if not self._check_token():
+            return
+        m_ver_exc = re.fullmatch(r"/api/version-exceptions/([^/]+)", route)
+        if m_ver_exc:
+            self._require_live("Forget saved version exception")
+            exc_id = unquote(m_ver_exc.group(1)).strip()
+            revoked = scenario_engine.forget_version_exception(exc_id, reason="operator_forgot")
+            revoked_flag = bool(revoked.get("revoked", False)) if isinstance(revoked, dict) else bool(revoked)
+            self._json({"ok": True, "id": exc_id, "revoked": revoked_flag}, 200)
             return
         if re.fullmatch(r"/api/journal/saved-filters/([^/]+)", route):
             filter_id = route.split("/")[4]
@@ -2512,10 +2540,41 @@ class Handler(BaseHTTPRequestHandler):
             scn = scenario_engine.normalize_scenario(body.get("scenario") or body)
             nid = str(body.get("node_id") or "")
             self._json(scenario_engine.available_node_variables(scn, nid))
+        elif route == "/api/version-exceptions":
+            self._require_live("Remember version exception")
+            raw_ttl = body.get("ttl_days")
+            ttl_days = 30 if raw_ttl is None or raw_ttl == "" else int(raw_ttl)
+            exc = scenario_engine.create_version_exception(
+                body.get("scenario") or {},
+                node_ids=list(body.get("node_ids") or []) or None,
+                device_id=str(body.get("device_id") or ""),
+                app_id=str(body.get("app_id") or ""),
+                action_ids=list(body.get("action_ids") or []) or None,
+                ttl_days=ttl_days,
+                direct_local_run=(body.get("direct_local_run") is True),
+            )
+            self._json({"exception": exc}, 201)
+        elif re.fullmatch(r"/api/version-exceptions/([^/]+)/forget", route):
+            self._require_live("Forget saved version exception")
+            exc_id = unquote(route.split("/")[3]).strip()
+            reason = str(body.get("reason") or "operator_forgot")
+            revoked = scenario_engine.forget_version_exception(exc_id, reason=reason)
+            revoked_flag = bool(revoked.get("revoked", False)) if isinstance(revoked, dict) else bool(revoked)
+            self._json({"ok": True, "id": exc_id, "revoked": revoked_flag}, 200)
+        elif route == "/api/scenarios/prepare-mismatch-recovery":
+            self._json(scenario_engine.prepare_mismatch_recovery(
+                scenario_run_id=str(body.get("scenario_run_id") or ""),
+                journal_entry_id=str(body.get("journal_entry_id") or ""),
+            ), 200)
         elif route == "/api/scenarios/normal-approval":
             self._require_live("Confirm an exact physical scenario")
             from puma_canvas.normal_admission import issue
-            self._json({"approval": issue(body)}, 201)
+            approval_req = {**body}
+            if body.get("parent_scenario_run_id"):
+                approval_req["parent_scenario_run_id"] = str(body.get("parent_scenario_run_id") or "")
+            if body.get("remembered_exception_ids") is not None:
+                approval_req["remembered_exception_ids"] = list(body.get("remembered_exception_ids") or []) or None
+            self._json({"approval": issue(approval_req)}, 201)
         elif route == "/api/scenarios/exploratory-authorisation":
             self._require_live("Authorise exploratory execution")
             if body.get("confirmed_physical_artifacts") is not True:
@@ -2525,6 +2584,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "complete"), iterations=int(body.get("iterations") or 1),
                 selected_node_ids=list(body.get("selected_node_ids") or []) or None,
                 direct_local_run=(body.get("direct_local_run") is True),
+                exception_scope=str(body.get("exception_scope") or "once"),
             )}, 201)
         elif route == "/api/scenarios/test/start":
             self._require_live("Physical device test")
@@ -2537,6 +2597,8 @@ class Handler(BaseHTTPRequestHandler):
                 recording_session_id=str(body.get("recording_session_id") or ""),
                 exploratory_grant=str(body.get("exploratory_grant") or ""),
                 marker_replay=body.get("marker_replay"),
+                parent_scenario_run_id=str(body.get("parent_scenario_run_id") or ""),
+                remembered_exception_ids=list(body.get("remembered_exception_ids") or []) or None,
             ), 201)
         elif route.startswith("/api/scenario-tests/") and route.endswith("/step"):
             self._require_live("Step physical test")
@@ -2563,6 +2625,8 @@ class Handler(BaseHTTPRequestHandler):
                 normal_device_permissions=scoped_permissions,
                 direct_local_run=direct_local_run,
                 marker_replay=body.get("marker_replay"),
+                parent_scenario_run_id=str(body.get("parent_scenario_run_id") or ""),
+                remembered_exception_ids=list(body.get("remembered_exception_ids") or []) or None,
             )
             self._json(res, 202)
         elif route == "/api/scenarios/validate-subset":

@@ -1042,7 +1042,8 @@ export function renderEntryRow(entry, ctx = {}) {
         const stTitle = st?.title ? ` title="${esc(st.title)}"` : "";
         const epState = st?.epistemic || resolveEpistemicState(entry, retracted, po, st);
         const m = cellMetaAttrs(col.id, plainLabel(st.label), colIndex);
-        return `<td role="gridcell" class="${stateCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-pill puma-ep-badge is-${esc(st.tone)}" data-epistemic="${esc(epState)}"${stTitle}>${esc(plainLabel(st.label))}</span></td>`;
+        const expTagHtml = st?.expLabel ? ` <span class="ov-pill is-warn" data-ov-exploratory-pill="${esc(st.expMode || "exploratory")}" title="${esc(st.title || st.expLabel)}">${esc(st.expLabel)}</span>` : "";
+        return `<td role="gridcell" class="${stateCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><span class="ov-pill puma-ep-badge is-${esc(st.tone)}" data-epistemic="${esc(epState)}"${stTitle}>${esc(plainLabel(st.label))}</span>${expTagHtml}</td>`;
       }
 
       case "relations": {
@@ -1079,7 +1080,10 @@ export function renderEntryRow(entry, ctx = {}) {
           const cleanEp = cleanExecPill?.epistemic || resolveEpistemicState(entry, retracted, po, cleanExecPill);
           const execTitle = cleanExecPill?.title ? ` title="${esc(cleanExecPill.title)}"` : "";
           const execChipHtml = `<span class="ov-pill puma-ep-badge ov-clean-exec-pill is-${esc(cleanExecPill.tone)}" data-epistemic="${esc(cleanEp)}"${execTitle}>${esc(plainLabel(cleanExecPill.label))}</span>`;
-          return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}</div></td>`;
+          const expSubHtml = cleanExecPill?.expLabel
+            ? `<span class="ov-pill is-warn ov-clean-exec-pill" data-ov-exploratory-pill="${esc(cleanExecPill.expMode || "exploratory")}"${execTitle}>${esc(cleanExecPill.expLabel)}</span>`
+            : "";
+          return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}><div class="ov-verdict-stack">${wrapHtml}${execChipHtml}${expSubHtml}</div></td>`;
         }
         return `<td role="gridcell" class="${reviewCls}${resizedCls}${m.pinnedCls}" ${m.dataAttrs}${m.styleAttr}>${wrapHtml}</td>`;
       }

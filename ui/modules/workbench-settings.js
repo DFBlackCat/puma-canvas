@@ -696,7 +696,8 @@ export function createWorkbenchSettings({
     const tabAliases = {
       general: "general", canvas: "general", appearance: "general", timezone: "general",
       sound: "sound", audio: "sound",
-      runtime: "runtime", versions: "runtime", setup: "runtime", cleanup: "runtime", compatibility: "runtime", about: "runtime", help: "runtime",
+      runtime: "runtime", versions: "runtime", setup: "runtime", cleanup: "runtime", compatibility: "runtime",
+      "version-exceptions": "runtime", exceptions: "runtime", about: "runtime", help: "runtime",
     };
     const activeTab = tabAliases[String(initialTab || "general").toLowerCase()] || "general";
     const cfg = state.config || {};
@@ -706,7 +707,7 @@ export function createWorkbenchSettings({
       : native.revision
         ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
-    const versionLabel = cfg.app_version || "0.9.0-rc.3";
+    const versionLabel = cfg.app_version || "0.9.0-rc.4";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
       ? " · Beta"
       : cfg.release_stage === "preliminary_v1_candidate"
@@ -876,6 +877,13 @@ export function createWorkbenchSettings({
               <p class="ic-muted">See the <a href="/help.html" target="_blank" rel="noopener">help guide</a> for strict bench cleanup details.</p>
             </div>
           </section>`}
+          <section class="ic-layer-card" data-settings-card="version-exceptions" aria-labelledby="settings-section-version-exceptions">
+            <h3 id="settings-section-version-exceptions" tabindex="-1">Saved version exceptions</h3>
+            <p class="ic-muted">Local exploratory approvals tied to an exact device, app, and version pair. Saved exceptions never relax strict bench profiles or unrelated blockers.</p>
+            <div id="settings-version-exceptions-list" role="status" aria-live="polite">
+              <p class="ic-muted">Loading saved local version exceptions…</p>
+            </div>
+          </section>
           <section class="ic-layer-card" data-settings-card="compatibility" aria-labelledby="settings-section-compatibility">
             <h3 id="settings-section-compatibility" tabindex="-1">Known limitations</h3>
             <ul class="ic-settings-limitations">
@@ -1186,6 +1194,70 @@ export function createWorkbenchSettings({
       };
       bindCleanupEvidence();
     }
+    const loadSavedVersionExceptions = async () => {
+      const host = $("#settings-version-exceptions-list");
+      if (!host || !host.isConnected) return;
+      try {
+        const res = await api("version-exceptions");
+        if (!host.isConnected || !dlg.open) return;
+        const rows = Array.isArray(res?.exceptions) ? res.exceptions.filter((ex) => ex && ex.active !== false && !ex.is_revoked && !ex.is_expired) : [];
+        if (!rows.length) {
+          host.innerHTML = `<p class="ic-muted">No saved local version exceptions.</p>`;
+          return;
+        }
+        host.innerHTML = `<div class="ic-version-exceptions-items" style="display:flex;flex-direction:column;gap:8px;">${rows.map((exc) => {
+          const matchedDev = state.devices.find((d) => d.id === exc.device_id);
+          const devLabel = exc.device_alias || (matchedDev ? phoneDisplayName(matchedDev, state.devices) : (exc.device_id ? `Phone · ID …${String(exc.device_id).slice(-6)}` : "Unknown phone"));
+          const appName = exc.app_name || state.apps?.[exc.app_id]?.name || exc.app_id || exc.package_name || "Unknown app";
+          const obsBuild = exc.observed_build ? ` (${esc(exc.observed_build)})` : "";
+          const obsSourceLabels = {
+            ios_os_derived_bundled_app: "iOS OS version (bundled app)",
+            ios_driver_probe: "iOS driver version probe",
+            installed_package_inventory: "Installed app inventory",
+            adb_dumpsys_package: "Android package inventory",
+            device_os_version: "Device OS version",
+          };
+          const rawSource = String(exc.observation_source || "").trim();
+          const sourceText = exc.observation_label || obsSourceLabels[rawSource] || rawSource || "Source not recorded";
+          const expiryText = exc.expires_at ? formatPractitionerTimestamp(exc.expires_at, getDisplayTimezone()) : "No expiry recorded";
+          const scopeText = exc.scope_summary || (Array.isArray(exc.action_ids) && exc.action_ids.length ? `${exc.action_ids.length} scoped action${exc.action_ids.length === 1 ? "" : "s"}` : "Exact device and app configuration");
+          return `<div class="ic-version-exc-row" data-version-exc-row="${esc(exc.id)}" style="border:1px solid var(--puma-border);border-radius:8px;padding:10px 12px;background:var(--puma-bg-elevated);display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1 1 280px;display:flex;flex-direction:column;gap:3px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${esc(appName)}</strong>
+                <span class="ic-muted">· ${esc(devLabel)}</span>
+                <span class="ic-badge-pill" style="background:var(--puma-warn-soft);border-color:var(--puma-warn-border);color:var(--puma-warn);">Exploratory</span>
+              </div>
+              <div style="font-size:12px;">Pinned <code>${esc(exc.pinned_version || "unknown")}</code> vs observed <code>${esc(exc.observed_version || "unknown")}</code>${obsBuild}</div>
+              <div class="ic-muted" style="font-size:12px;">Source: ${esc(sourceText)} · Expires: ${esc(expiryText)}</div>
+              <div class="ic-muted" style="font-size:12px;">Scope: ${esc(scopeText)}</div>
+            </div>
+            <button type="button" class="ic-btn-xs" data-forget-version-exception="${esc(exc.id)}">Forget</button>
+          </div>`;
+        }).join("")}</div>`;
+        for (const btn of host.querySelectorAll("[data-forget-version-exception]")) {
+          btn.onclick = async () => {
+            const excId = btn.dataset.forgetVersionException || "";
+            if (!excId) return;
+            btn.disabled = true;
+            try {
+              await api(`version-exceptions/${encodeURIComponent(excId)}/forget`, { reason: "operator_forgot" });
+              toast("Saved version exception forgotten.");
+              state.lastValidation = null;
+              void validateCurrentScenario(true);
+              await loadSavedVersionExceptions();
+            } catch (err) {
+              toast(err?.message || "Could not forget version exception.", true);
+              if (btn.isConnected) btn.disabled = false;
+            }
+          };
+        }
+      } catch (err) {
+        if (!host.isConnected || !dlg.open) return;
+        host.innerHTML = `<p class="ic-muted">${err?.status === 404 || err?.status === 501 ? "No saved local version exceptions." : esc(err?.message || "Could not load saved local version exceptions.")}</p>`;
+      }
+    };
+    void loadSavedVersionExceptions();
     if (cfg.runtime_preflight) showVersionComparison(cfg.runtime_preflight);
     settingsDock = mountSettingsDock(dlg);
     showAuxModal(dlg);

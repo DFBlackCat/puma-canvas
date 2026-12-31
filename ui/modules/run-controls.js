@@ -9,6 +9,7 @@ export function createRunControls({
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
   refreshRunsSummaryBadge, renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
   scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
+  applyLoadedScenario = null,
   syncAuthoringCheck = null,
 }) {
   let lastQuickRunDiscoverAt = 0;
@@ -32,24 +33,296 @@ export function createRunControls({
     if (!dlg.open) dlg.showModal();
   }
 
-  function openStepRunConfirmDialog(exploratoryFingerprint = "", checkedFingerprint = "", phones = [], planReview = "", effectsHtml = "") {
+  function getVersionDriftInfo(val) {
+    const summary = val?.normal_run_readiness?.version_drift_summary;
+    const rawDecisions = Array.isArray(val?.version_decisions)
+      ? val.version_decisions
+      : (Array.isArray(val?.layers?.operational?.version_decisions)
+          ? val.layers.operational.version_decisions
+          : (Array.isArray(summary?.decisions) ? summary.decisions : []));
+    if (summary && typeof summary === "object") {
+      const groupedSource = Array.isArray(summary.grouped_items) && summary.grouped_items.length
+        ? summary.grouped_items
+        : rawDecisions;
+      const groupedItems = groupedSource.filter((it) => it && it.status && it.status !== "exact_match");
+      const activeRemembered = Array.isArray(summary.active_remembered_exceptions)
+        ? summary.active_remembered_exceptions.filter(Boolean)
+        : [];
+      const blockingOther = Array.isArray(summary.blocking_other_reasons)
+        ? summary.blocking_other_reasons.filter(Boolean)
+        : [];
+      return {
+        fromSummary: true,
+        status: String(summary.status || ""),
+        hasDrift: Boolean(summary.has_drift),
+        hasUnapprovedDrift: Boolean(summary.has_unapproved_drift),
+        hasUnknownOrConflicting: Boolean(summary.has_unknown_or_conflicting),
+        hasStale: Boolean(summary.has_stale),
+        decisions: rawDecisions,
+        groupedItems,
+        exceptionEligible: Boolean(summary.exception_eligible),
+        rememberEligible: Boolean(summary.remember_eligible),
+        rememberIneligibleReason: String(summary.remember_ineligible_reason || ""),
+        activeRemembered,
+        blockingOther,
+      };
+    }
+    // Fallback only for older mocks without version_drift_summary.
+    const legacyDrift = (val?.errors || []).filter((item) =>
+      item?.code === "version_drift" ||
+      (String(item?.message || "").startsWith("Version drift on ") && item?.fix?.kind === "repair_commission")
+    );
+    const legacyRows = (val?.layers?.operational?.saved_app_versions || [])
+      .filter((r) => r.comparison === "differs_from_pin")
+      .map((r) => ({
+        status: "known_mismatch",
+        device_id: r.device_id || "",
+        device_alias: r.device_alias || "",
+        app_id: r.app_id || "",
+        app_name: r.app || r.app_id || "",
+        pinned_version: r.pinned_version || "",
+        observed_version: r.recorded_version || "",
+        observed_build: r.observed_build || "",
+        observation_source: r.observation_source || "",
+        observation_label: r.observation_label || "",
+        is_os_derived: Boolean(r.is_os_derived),
+        exception_eligible: true,
+        remember_eligible: false,
+        remember_ineligible_reason: "This check response does not provide persistent exception scope.",
+        consequence: "Runs without promoting compatibility verification.",
+        node_ids: [],
+        action_ids: [],
+        step_labels: [],
+        count: 1,
+      }));
+    const hasLegacy = legacyDrift.length > 0 || legacyRows.length > 0 || val?.normal_run_readiness?.quick_run_drift === true;
+    return {
+      fromSummary: false,
+      status: hasLegacy ? "known_mismatch" : "exact_match",
+      hasDrift: hasLegacy,
+      hasUnapprovedDrift: hasLegacy,
+      hasUnknownOrConflicting: false,
+      hasStale: false,
+      decisions: rawDecisions,
+      groupedItems: legacyRows,
+      exceptionEligible: hasLegacy && val?.normal_run_readiness?.can_request_one_drift_run === true,
+      rememberEligible: false,
+      rememberIneligibleReason: "This check response does not provide persistent exception scope.",
+      activeRemembered: [],
+      blockingOther: [],
+    };
+  }
+
+  function versionDecisionBadgeMeta(item) {
+    if (item?.remembered_exception_active) {
+      return { label: "Saved exception active", bg: "var(--puma-warn-soft)", border: "var(--puma-warn-border)", ink: "var(--puma-warn)" };
+    }
+    const status = String(item?.status || "").toLowerCase();
+    if (status === "unknown") return { label: "Unknown — not approvable", bg: "var(--puma-bad-soft)", border: "var(--puma-bad-border)", ink: "var(--puma-bad)" };
+    if (status === "stale") return { label: "Stale reading — not approvable", bg: "var(--puma-bad-soft)", border: "var(--puma-bad-border)", ink: "var(--puma-bad)" };
+    if (status === "conflicting") return { label: "Conflicting readings — not approvable", bg: "var(--puma-bad-soft)", border: "var(--puma-bad-border)", ink: "var(--puma-bad)" };
+    return { label: "Version mismatch", bg: "var(--puma-warn-soft)", border: "var(--puma-warn-border)", ink: "var(--puma-warn)" };
+  }
+
+  function renderVersionMismatchItemsHtml(info, opts = {}) {
+    const rows = Array.isArray(info?.groupedItems) ? info.groupedItems : [];
+    const maxHeight = opts.maxHeight || "200px";
+    if (!rows.length) {
+      return `<p class="ic-muted" style="margin:6px 0;">App version differs from the saved pin. Both versions are kept in run evidence.</p>`;
+    }
+    return `<div class="ic-version-mismatch-list" style="display:flex;flex-direction:column;gap:8px;max-height:${esc(maxHeight)};overflow:auto;padding-right:2px;">${rows.map((item) => {
+      const badge = versionDecisionBadgeMeta(item);
+      const phoneName = item.device_alias || pinPhoneLabel(item);
+      const appName = item.app_name || state.apps?.[item.app_id]?.name || item.app_id || item.package_name || "App";
+      const stepCount = Number(item.count || (Array.isArray(item.node_ids) ? item.node_ids.length : 1) || 1);
+      const stepLabels = Array.isArray(item.step_labels) ? item.step_labels.filter(Boolean) : [];
+      const stepsSummary = stepLabels.length
+        ? `${stepCount} ${stepCount === 1 ? "step" : "steps"}: ${stepLabels.slice(0, 4).join(", ")}${stepLabels.length > 4 ? ` (+${stepLabels.length - 4} more)` : ""}`
+        : `${stepCount} ${stepCount === 1 ? "step" : "steps"}`;
+      const obsBuild = item.observed_build ? ` (${esc(item.observed_build)})` : "";
+      const obsLabel = String(item.observation_label || "").trim();
+      const consequence = String(item.consequence || "").trim();
+      const nonApprovable = ["unknown", "stale", "conflicting"].includes(String(item.status || "").toLowerCase());
+      return `<div class="ic-version-mismatch-card" style="border:1px solid ${nonApprovable ? "var(--puma-bad-border)" : "var(--puma-border)"};border-radius:8px;padding:9px 11px;background:${nonApprovable ? "var(--puma-bad-soft)" : "var(--puma-bg-elevated)"};display:flex;flex-direction:column;gap:4px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${esc(appName)}</strong>
+            <span class="ic-muted">· ${esc(phoneName)}</span>
+            ${item.is_os_derived ? `<span class="ic-badge-pill" style="font-size:11px;">OS-derived</span>` : ""}
+          </span>
+          <span class="ic-badge-pill" style="background:${badge.bg};border-color:${badge.border};color:${badge.ink};font-size:11px;">${esc(badge.label)}</span>
+        </div>
+        <div style="font-size:12px;">Pinned <code>${esc(item.pinned_version || "unknown")}</code> vs observed <code>${esc(item.observed_version || "unknown")}</code>${obsBuild} · <span class="ic-muted">${esc(stepsSummary)}</span></div>
+        ${obsLabel ? `<div class="ic-muted" style="font-size:12px;">${esc(obsLabel)}</div>` : ""}
+        ${consequence ? `<div style="font-size:12px;color:${nonApprovable ? "var(--puma-bad)" : "var(--puma-text-secondary)"};">${esc(consequence)}</div>` : ""}
+        ${(!nonApprovable && !item.remember_eligible && item.remember_ineligible_reason) ? `<div class="ic-muted" style="font-size:11.5px;">Cannot remember: ${esc(item.remember_ineligible_reason)}</div>` : ""}
+      </div>`;
+    }).join("")}</div>`;
+  }
+
+  function renderActiveRememberedExceptionsBannerHtml(info) {
+    const active = Array.isArray(info?.activeRemembered) ? info.activeRemembered : [];
+    if (!active.length) return "";
+    return `<section class="ic-active-version-exc-banner" role="status" aria-label="Active exploratory version exception" style="border:1px solid var(--puma-warn-border);background:var(--puma-warn-soft);color:var(--puma-warn);border-radius:8px;padding:9px 11px;margin:8px 0;display:flex;flex-direction:column;gap:6px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="ic-badge-pill" style="background:var(--puma-bg-surface);border-color:var(--puma-warn-border);color:var(--puma-warn);font-weight:700;">Exploratory version exception active</span>
+          <span style="font-size:12px;">${active.length} saved local ${active.length === 1 ? "approval applies" : "approvals apply"} to this run.</span>
+        </span>
+      </div>
+      <details style="font-size:12px;">
+        <summary style="cursor:pointer;font-weight:600;">Review active exception details</summary>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">${active.map((exc) => {
+          const dev = state.devices.find((d) => d.id === exc.device_id);
+          const devLabel = exc.device_alias || (dev ? runPhoneLabel(dev) : (exc.device_id ? `Phone · ID …${String(exc.device_id).slice(-6)}` : "Phone"));
+          const appName = exc.app_name || state.apps?.[exc.app_id]?.name || exc.app_id || exc.package_name || "App";
+          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;background:var(--puma-bg-surface);color:var(--puma-text-primary);border:1px solid var(--puma-border);">
+            <span><strong>${esc(appName)}</strong> · ${esc(devLabel)} · pinned <code>${esc(exc.pinned_version || "—")}</code> vs observed <code>${esc(exc.observed_version || "—")}</code>${exc.expires_at ? ` · expires ${esc(String(exc.expires_at).slice(0, 10))}` : ""}</span>
+            <button type="button" class="ic-btn-xs" data-forget-active-exc="${esc(exc.id)}">Forget</button>
+          </div>`;
+        }).join("")}</div>
+      </details>
+    </section>`;
+  }
+
+  function bindForgetActiveExceptions(container, onForgotten) {
+    if (!container || typeof container.querySelectorAll !== "function") return;
+    const buttons = container.querySelectorAll("[data-forget-active-exc]");
+    if (!buttons || typeof buttons[Symbol.iterator] !== "function") return;
+    for (const btn of buttons) {
+      btn.onclick = async () => {
+        const excId = btn.dataset.forgetActiveExc || "";
+        if (!excId) return;
+        btn.disabled = true;
+        try {
+          await api(`version-exceptions/${encodeURIComponent(excId)}/forget`, { reason: "operator_forgot" });
+          toast("Saved version exception forgotten.");
+          state.lastValidation = null;
+          if (typeof onForgotten === "function") await onForgotten();
+        } catch (err) {
+          toast(err?.message || "Could not forget version exception.", true);
+          if (btn.isConnected) btn.disabled = false;
+        }
+      };
+    }
+  }
+
+  function renderBlockingOtherReasonsHtml(info) {
+    const others = Array.isArray(info?.blockingOther) ? info.blockingOther : [];
+    if (!others.length) return "";
+    return `<section class="ic-other-blockers-note" role="alert" style="border:1px solid var(--puma-bad-border);background:var(--puma-bad-soft);color:var(--puma-bad);border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12px;">
+      <strong>Unrelated blockers still prevent running</strong>
+      <p style="margin:3px 0 4px;">A version exception never bypasses device connection, Appium, pledge, or unsupported-action blockers.</p>
+      <ul style="margin:0;padding-left:18px;">${others.map((r) => `<li>${esc(typeof r === "string" ? r : (r?.message || r?.title || r?.code || "Blocking issue"))}</li>`).join("")}</ul>
+    </section>`;
+  }
+
+  function renderRememberScopeDisclosureHtml(info, ttlDays = 30) {
+    const eligible = (info?.groupedItems || []).filter((it) => it && it.status === "known_mismatch" && !it.remembered_exception_active && it.remember_eligible);
+    if (!eligible.length) return "";
+    return `<div style="border:1px solid var(--puma-border);background:var(--puma-bg-subtle);border-radius:7px;padding:8px 10px;font-size:12px;">
+      <strong>Remember scope disclosure (${Number(ttlDays)} days)</strong>
+      <ul style="margin:4px 0 0;padding-left:18px;">${eligible.map((it) => {
+        const phoneName = it.device_alias || pinPhoneLabel(it);
+        const appName = it.app_name || state.apps?.[it.app_id]?.name || it.app_id || it.package_name || "App";
+        return `<li>${esc(appName)} on ${esc(phoneName)}: pinned <code>${esc(it.pinned_version || "—")}</code> vs observed <code>${esc(it.observed_version || "—")}</code>${it.observation_label ? ` (${esc(it.observation_label)})` : ""}</li>`;
+      }).join("")}</ul>
+      <div class="ic-muted" style="margin-top:4px;">Stored locally only. Does not carry across RC profiles, strict bench profiles, or different app/OS versions. Revoke anytime in Settings or the Run banner.</div>
+    </div>`;
+  }
+
+  async function saveRememberedExceptionsForGroups(plan, info, { directLocalRun = false, ttlDays = 30 } = {}) {
+    const groups = (info?.groupedItems || []).filter((it) => it && it.status === "known_mismatch" && !it.remembered_exception_active && it.remember_eligible);
+    if (!groups.length) throw new Error("No eligible mismatch group can be remembered for this configuration.");
+    const createdIds = [];
+    for (const grp of groups) {
+      const res = await api("version-exceptions", {
+        scenario: plan,
+        node_ids: Array.isArray(grp.node_ids) && grp.node_ids.length ? grp.node_ids : undefined,
+        device_id: grp.device_id || "",
+        app_id: grp.app_id || "",
+        action_ids: Array.isArray(grp.action_ids) && grp.action_ids.length ? grp.action_ids : undefined,
+        ttl_days: ttlDays,
+        direct_local_run: directLocalRun,
+      });
+      if (res?.exception?.id) createdIds.push(res.exception.id);
+    }
+    return createdIds;
+  }
+
+  function openStepRunConfirmDialog(exploratoryFingerprint = "", checkedFingerprint = "", phones = [], planReview = "", effectsHtml = "", opts = {}) {
     if (state.config?.preview) {
       toast("Preview mode disables physical device execution (connect handsets & Appium in live mode).", true);
       return;
     }
+    const { driftInfo = null, rememberedExceptionIds = [], parentScenarioRunId = "", onForgetReload = null } = opts;
+    const activeIds = [...new Set([
+      ...rememberedExceptionIds,
+      ...((driftInfo?.activeRemembered || []).map((ex) => ex.id).filter(Boolean)),
+    ])];
     $("#aux-dialog-title").textContent = "Step through scenario on physical handset";
     $("#aux-dialog-body").innerHTML = `
       ${scopedPhoneList(phones)}
       ${planReview}
+      ${driftInfo ? renderActiveRememberedExceptionsBannerHtml(driftInfo) : ""}
       <p>You choose when to dispatch each checked step.</p>
       ${effectsHtml}
-      ${exploratoryFingerprint ? "<p><strong>Exploratory version drift:</strong> the original scenario runs without promoting compatibility verification.</p>" : ""}
+      ${exploratoryFingerprint ? "<p><strong>Exploratory version mismatch:</strong> the original scenario runs once without promoting compatibility verification.</p>" : ""}
       <label class="ic-field-inline"><input type="checkbox" id="test-confirm-real"> I confirm the assigned handsets &amp; accounts are authorised and may generate real artefacts.</label>
       <div class="ic-dialog-actions">
+        <button type="button" id="test-cancel-btn" class="ic-pill">Cancel</button>
         <button type="button" id="test-begin-btn" data-checked-fingerprint="${esc(checkedFingerprint)}" class="ic-pill ic-pill-run" data-exploratory-fingerprint="${esc(exploratoryFingerprint)}">Start step-through run</button>
       </div>
     `;
+    if (driftInfo) bindForgetActiveExceptions($("#aux-dialog-body"), onForgetReload || (() => { $("#aux-dialog").close(); void runScenario(null); }));
+    const cancelBtn = $("#test-cancel-btn");
+    if (cancelBtn) cancelBtn.onclick = () => $("#aux-dialog").close();
+    const beginBtn = $("#test-begin-btn");
+    if (beginBtn) {
+      beginBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const confirmed = $("#test-confirm-real")?.checked === true;
+        if (!confirmed) {
+          toast("Confirm the physical execution artefact notice first.", true);
+          return;
+        }
+        if (dispatchState.pending || isScenarioDirty()) return;
+        dispatchState.pending = true;
+        beginBtn.disabled = true;
+        try {
+          const plan = structuredClone(state.scenario);
+          const grant = exploratoryFingerprint ? (await api("scenarios/exploratory-authorisation", {
+            scenario: plan, fingerprint: exploratoryFingerprint, mode: "step",
+            confirmed_physical_artifacts: true, exception_scope: "once",
+          })).grant : "";
+          const request = {
+            scenario: plan,
+            checked_fingerprint: checkedFingerprint,
+            mode: "step",
+            confirmed_physical_artifacts: true,
+            recording_session_id: state.recActiveId,
+            exploratory_grant: grant,
+            ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
+            ...(activeIds.length ? { remembered_exception_ids: activeIds } : {}),
+          };
+          const approval = await api("scenarios/normal-approval", request);
+          if (isScenarioDirty() || state.scenario.id !== plan.id || state.scenario.revision !== plan.revision) {
+            throw new Error("The plan changed after approval. Check it again.");
+          }
+          state.activeTest = await api("scenarios/execute", { ...request, normal_approval: approval.approval });
+          $("#aux-dialog").close();
+          renderCanvas();
+          playSound("execution", "start");
+        } catch (err) {
+          toast(err?.message || "Could not start step-through run.", true);
+        } finally {
+          dispatchState.pending = false;
+          if (beginBtn.isConnected) beginBtn.disabled = false;
+        }
+      };
+    }
     showAuxModal();
+    if (exploratoryFingerprint && cancelBtn) cancelBtn.focus();
   }
 
   async function loadStepOperatorReview(result, target) {
@@ -198,10 +471,22 @@ export function createRunControls({
     const stepAppHtml = res.app_id
       ? `<p class="ic-with-logo">${appLogo(res.app_id, 22)}<strong>${esc(stepAppName)}</strong></p>`
       : "";
+    const stepExpMode = String(res.version_decision_mode || diag.version_decision_mode || state.activeTest?.version_decision_mode || "").trim().toLowerCase();
+    const stepObsLabel = String(res.observation_label || diag.observation_label || "").trim();
+    const stepIsOsDerived = Boolean(res.is_os_derived || diag.is_os_derived);
+    const stepParentRun = String(res.parent_scenario_run_id || state.activeTest?.parent_scenario_run_id || "").trim();
+    const stepRemExcId = String(res.remembered_exception_id || diag.remembered_exception_id || "").trim();
+    const stepExpBadge = (stepExpMode === "exploratory_once" || stepExpMode === "exploratory_remembered")
+      ? ` <span class="ic-badge-pill" style="background:var(--puma-warn-soft);border-color:var(--puma-warn-border);color:var(--puma-warn);">Exploratory${stepExpMode === "exploratory_remembered" ? " · remembered" : " · once"}</span>`
+      : "";
+    const stepVersionMetaHtml = (stepObsLabel || stepParentRun || stepRemExcId)
+      ? `<p class="ic-muted" style="font-size:12px;">${stepObsLabel ? `${esc(stepObsLabel)}${stepIsOsDerived ? " (OS-derived)" : ""}` : ""}${stepRemExcId ? `${stepObsLabel ? " · " : ""}Exception: <code>${esc(stepRemExcId.slice(0, 16))}</code>` : ""}${stepParentRun ? `${(stepObsLabel || stepRemExcId) ? " · " : ""}Prior run: <code>${esc(stepParentRun)}</code>` : ""}</p>`
+      : "";
     $("#aux-dialog-title").textContent = `Execution step: ${res.label}`;
     $("#aux-dialog-body").innerHTML = `
       ${stepAppHtml}
-      <p><strong>Execution result:</strong> <code>${esc(res.status)}</code> · <strong>Duration:</strong> ${esc(durTxt)} · <strong>Device:</strong> ${esc(res.device_alias || res.device_id)} ${ledgerBadge}</p>
+      <p><strong>Execution result:</strong> <code>${esc(res.status)}</code>${stepExpBadge} · <strong>Duration:</strong> ${esc(durTxt)} · <strong>Device:</strong> ${esc(res.device_alias || res.device_id)} ${ledgerBadge}</p>
+      ${stepVersionMetaHtml}
       <p><strong>Predicted state:</strong> <code>${esc(res.expected_entry_state || "—")}</code> → <code>${esc(res.expected_end_state || "—")}</code><br>
          <strong>Observed state:</strong> <code>${esc(obsStatesTxt)}</code>${diag.execution_stage ? ` · <strong>Stage:</strong> <code>${esc(diag.execution_stage)}</code>` : ""}${diag.outcome_status ? ` · <strong>Reconciliation:</strong> <code>${esc(diag.outcome_status)}</code>` : ""}</p>
       ${diag.reconciliation_reason ? `<p class="ic-muted">${esc(diag.reconciliation_reason)}</p>` : ""}
@@ -366,28 +651,96 @@ export function createRunControls({
     return phoneDisplayName({ ...phone, alias: phone.alias || phone.model || "Test phone" }, state.devices);
   }
 
-  function showExploratoryExecutionDialog(val, selectedIds = null, planReview = "") {
-    const drift = (val.errors || []).filter((item) =>
-      String(item.message || "").startsWith("Version drift on ") && item.fix?.kind === "repair_commission"
-    );
-    $("#aux-dialog-title").textContent = "Test a different app version";
+  function showVersionMismatchReviewModal({ plan, val, selectedIds = null, planReview = "", parentScenarioRunId = "", onProceedOnce, onProceedRemembered }) {
+    const dlg = $("#aux-dialog");
+    const info = getVersionDriftInfo(val);
+    const strictBench = hasStrictBenchProfile(val);
+    const nonApprovable = info.hasUnknownOrConflicting || info.hasStale;
+    const canOfferOnce = info.exceptionEligible && !nonApprovable && !info.blockingOther.length;
+    const canOfferRemember = canOfferOnce && info.rememberEligible && !strictBench;
+    const rememberReason = strictBench
+      ? "Remembered local exceptions are disabled when a strict bench profile is active."
+      : (info.rememberIneligibleReason || "Remembering is not eligible for this version reading.");
+    $("#aux-dialog-title").textContent = "Version mismatch review";
     $("#aux-dialog-body").innerHTML = `
-      ${planReview}
-      <p>The saved app version differs from PUMA’s pin. This one-time test still needs Run confirmation and does not qualify the version.</p>
-      <div class="ic-check-meta"><span>${drift.length} version-drift blocker${drift.length === 1 ? "" : "s"}</span><span>Pins and installed versions remain in execution evidence</span></div>
-      <div class="ic-dialog-actions">
-        <button type="button" id="drift-run-anyway-btn" class="ic-pill ic-pill-run">Run anyway (one version test)</button>
-        <button type="button" id="drift-setup-btn" class="ic-pill">Review live setup</button>
+      ${renderActiveRememberedExceptionsBannerHtml(info)}
+      ${renderBlockingOtherReasonsHtml(info)}
+      <p style="margin:4px 0 8px;">${nonApprovable
+        ? "One or more app version readings are unknown, stale, or conflicting. Refresh discovery on the assigned phone before running — these readings cannot be approved as exploratory exceptions."
+        : "The observed app version differs from PUMA’s pin. Review each affected group below before choosing how to proceed. Ordinary live run confirmation still follows."}</p>
+      ${renderVersionMismatchItemsHtml(info, { maxHeight: "200px" })}
+      ${canOfferOnce ? `<div id="drift-remember-scope-wrap" hidden style="margin-top:8px;">${renderRememberScopeDisclosureHtml(info, 30)}</div>` : ""}
+      ${(!nonApprovable && !canOfferRemember && info.exceptionEligible) ? `<p class="ic-muted" style="margin:8px 0 0;font-size:12px;"><strong>Remember unavailable:</strong> ${esc(rememberReason)}</p>` : ""}
+      ${planReview ? `<details class="ic-run-check-details" style="margin-top:8px;"><summary>Plan review</summary>${planReview}</details>` : ""}
+      <p id="drift-modal-status" class="ic-muted" role="status" aria-live="polite" style="margin:6px 0 0;"></p>
+      <div class="ic-dialog-actions" style="flex-wrap:wrap;gap:6px;">
         <button type="button" id="drift-cancel-btn" class="ic-pill">Cancel</button>
+        ${canOfferOnce ? `<button type="button" id="drift-run-anyway-btn" class="ic-pill ic-pill-run">Run once</button>` : ""}
+        ${canOfferOnce ? `<button type="button" id="drift-remember-btn" class="ic-pill"${canOfferRemember ? "" : ` disabled title="${esc(rememberReason)}"`}>Remember for this configuration</button>` : ""}
+        ${nonApprovable ? `<button type="button" id="drift-setup-btn" class="ic-pill">Open Phones &amp; discovery</button>` : ""}
       </div>
     `;
-    $("#drift-run-anyway-btn").onclick = (event) => {
-      event.stopPropagation();
-      $("#aux-dialog").close();
-      void runScenario(selectedIds, val.fingerprint);
-    };
-    $("#drift-setup-btn").onclick = () => openRunSetup("settings-normal-open");
-    showAuxModal();
+    bindForgetActiveExceptions($("#aux-dialog-body"), () => {
+      dlg.close();
+      void runScenario(selectedIds, "", { parentScenarioRunId });
+    });
+    const cancelBtn = $("#drift-cancel-btn");
+    if (cancelBtn) cancelBtn.onclick = () => dlg.close();
+    const runOnceBtn = $("#drift-run-anyway-btn");
+    if (runOnceBtn) {
+      runOnceBtn.onclick = (event) => {
+        event.stopPropagation();
+        dlg.close();
+        if (typeof onProceedOnce === "function") onProceedOnce();
+        else void runScenario(selectedIds, val.fingerprint, { parentScenarioRunId });
+      };
+    }
+    const remBtn = $("#drift-remember-btn");
+    const scopeWrap = $("#drift-remember-scope-wrap");
+    const statusEl = $("#drift-modal-status");
+    let scopeConfirmed = false;
+    if (remBtn && canOfferRemember) {
+      remBtn.onclick = async (event) => {
+        event.stopPropagation();
+        if (!scopeConfirmed) {
+          scopeConfirmed = true;
+          if (scopeWrap) scopeWrap.hidden = false;
+          remBtn.textContent = "Confirm & remember (30 days)";
+          remBtn.classList.add("ic-pill-run");
+          if (statusEl) statusEl.textContent = "Review the scope above, then click Confirm & remember to save this local exception and continue to Run confirmation.";
+          return;
+        }
+        remBtn.disabled = true;
+        if (runOnceBtn) runOnceBtn.disabled = true;
+        if (statusEl) statusEl.textContent = "Saving local version exception…";
+        try {
+          const createdIds = await saveRememberedExceptionsForGroups(plan, info, { directLocalRun: false, ttlDays: 30 });
+          toast("Saved local version exception.");
+          dlg.close();
+          if (typeof onProceedRemembered === "function") onProceedRemembered(createdIds);
+          else void runScenario(selectedIds, "", { rememberedExceptionIds: createdIds, parentScenarioRunId });
+        } catch (err) {
+          if (statusEl && statusEl.isConnected) statusEl.textContent = err?.message || "Could not save version exception.";
+          toast(err?.message || "Could not save version exception.", true);
+          if (remBtn.isConnected) remBtn.disabled = false;
+          if (runOnceBtn && runOnceBtn.isConnected) runOnceBtn.disabled = false;
+        }
+      };
+    }
+    const setupBtn = $("#drift-setup-btn");
+    if (setupBtn) setupBtn.onclick = () => { dlg.close(); $("#device-pill")?.click(); };
+    showAuxModal(dlg);
+    cancelBtn?.focus();
+  }
+
+  function showExploratoryExecutionDialog(val, selectedIds = null, planReview = "", opts = {}) {
+    showVersionMismatchReviewModal({
+      plan: structuredClone(state.scenario),
+      val,
+      selectedIds,
+      planReview,
+      parentScenarioRunId: opts.parentScenarioRunId || "",
+    });
   }
 
   function openRunSetup(section) {
@@ -823,21 +1176,24 @@ export function createRunControls({
       <p>Revision ${Number(info.revision)} · ${steps} ${steps === 1 ? "step" : "steps"} · ${links} ${links === 1 ? "link" : "links"}. ${explanation}</p></section>`;
   }
 
-  function confirmPhysicalRun(plan, mode, selectedIds, iterations, drift, phones, planReview, checked) {
+  function confirmPhysicalRun(plan, mode, selectedIds, iterations, drift, phones, planReview, checked, opts = {}) {
     const dlg = $("#aux-dialog");
     if (dlg.open) dlg.close();
     dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    const driftInfo = getVersionDriftInfo(checked);
     const scope = mode === "selected" ? selectedIds.length + " selected steps"
       : (mode === "repeat" ? "Full plan × " + iterations : "Full plan");
     $("#aux-dialog-title").textContent = "Run on real phones?";
     $("#aux-dialog-body").innerHTML = `
       <p><strong>${esc(plan.name)}</strong> · revision ${Number(plan.revision)} · ${esc(scope)}</p>
+      ${renderActiveRememberedExceptionsBannerHtml(driftInfo)}
       ${scopedPhoneList(phones)}
       ${savedOwnedPlanInfo(checked?.owned_plan)}
       ${planReview}
       ${renderPlannedEffects(plan, checked, mode, selectedIds)}
       <p>Nothing has started. By choosing Run on real phones, confirm that the test phones and accounts are authorised for these actions and the records they may create.</p>
-      ${drift ? "<p>The app version differs from the saved pin. This run is exploratory only.</p>" : ""}
+      ${drift ? "<p>The app version differs from the saved pin. This run uses a one-time exploratory approval and does not qualify the version.</p>" : ""}
+      ${opts.parentScenarioRunId ? `<p class="ic-muted" style="font-size:12px;">Linked to prior failed run: <code>${esc(opts.parentScenarioRunId)}</code></p>` : ""}
       <div class="ic-dialog-actions">
         <button type="button" id="cancel-live-btn" class="ic-pill">Cancel</button>
         <button type="button" id="confirm-live-btn" class="ic-pill ic-pill-run">Run on real phones</button>
@@ -845,6 +1201,7 @@ export function createRunControls({
     return new Promise(resolve => {
       let accepted = false;
       dlg.addEventListener("close", () => resolve(accepted), { once: true });
+      bindForgetActiveExceptions($("#aux-dialog-body"), () => { dlg.close(); });
       $("#cancel-live-btn").onclick = () => dlg.close();
       $("#confirm-live-btn").onclick = () => { accepted = true; dlg.close(); };
       showAuxModal(dlg);
@@ -968,7 +1325,7 @@ export function createRunControls({
       },
       ios_python_unhealthy: {
         title: "Canvas Python environment needs repair",
-        next: "Launch Canvas with the managed .venv Python interpreter (for example: scripts/mac_launch_rc3.sh) and check again.",
+        next: "Launch Canvas with the managed .venv Python interpreter (for example: scripts/mac_launch_rc4.sh) and check again.",
       },
       ios_device_offline: {
         title: "iPhone is offline or not trusted",
@@ -1236,6 +1593,8 @@ export function createRunControls({
     }
     const planForPhones = planContext?.plan || state.scenario;
     const iosCtx = iosReadinessSummaryLines(val, planForPhones, appiumUrl);
+    const driftInfo = getVersionDriftInfo(val);
+    const showDriftDetails = driftInfo.hasUnknownOrConflicting || driftInfo.hasStale || driftInfo.hasUnapprovedDrift;
     const heldPhones = (codeSet.has("cleanup_required") && !hasStrictBenchProfile(val))
       ? (() => {
           const opDevices = val?.layers?.operational?.devices || [];
@@ -1276,6 +1635,8 @@ export function createRunControls({
         ${appiumUrl ? `<span class="ic-muted">Appium URL: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
       ${iosContextHtml}
+      ${renderActiveRememberedExceptionsBannerHtml(driftInfo)}
+      ${showDriftDetails ? `<div style="margin-bottom:10px;">${renderVersionMismatchItemsHtml(driftInfo, { maxHeight: "160px" })}</div>` : ""}
       ${renderTeardownWarningsHtml(readiness)}
       <ul class="ic-quick-run-checklist">
         ${items.map(item => `<li><strong>${esc(item.title)}</strong><div class="ic-muted">${esc(item.next)}</div></li>`).join("")}
@@ -1291,6 +1652,10 @@ export function createRunControls({
     `;
     const statusEl = $("#qr-blockers-status");
     const rerunScope = () => planContext?.selectedIds?.length ? planContext.selectedIds : null;
+    bindForgetActiveExceptions(body, () => {
+      dlg.close();
+      void runScenario(rerunScope());
+    });
     for (const btn of body.querySelectorAll("[data-qr-clear-hold]")) {
       btn.onclick = async () => {
         const did = btn.dataset.qrClearHold;
@@ -1370,16 +1735,26 @@ export function createRunControls({
     $("#qr-blockers-recheck").focus();
   }
 
-  function openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context) {
+  function openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context, opts = {}) {
     const dlg = $("#aux-dialog");
     const body = $("#aux-dialog-body");
     dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
     const readiness = val?.normal_run_readiness || {};
+    const driftInfo = getVersionDriftInfo(val);
+    const parentScenarioRunId = String(opts.parentScenarioRunId || "");
+    const initialRememberedIds = Array.isArray(opts.rememberedExceptionIds) ? opts.rememberedExceptionIds.filter(Boolean) : [];
+    const strictBench = hasStrictBenchProfile(val);
     const missingPledges = Array.isArray(readiness.quick_run_missing_pledges)
       ? readiness.quick_run_missing_pledges.filter(Boolean)
       : [];
     const missingSet = new Set(missingPledges);
-    const quickRunDrift = Boolean(readiness.quick_run_drift);
+    const nonApprovableDrift = driftInfo.hasUnknownOrConflicting || driftInfo.hasStale;
+    const needsDriftDecision = driftInfo.hasUnapprovedDrift || Boolean(readiness.quick_run_drift && !driftInfo.activeRemembered.length);
+    const canApproveOnce = needsDriftDecision && !nonApprovableDrift && (driftInfo.fromSummary ? driftInfo.exceptionEligible : true) && !driftInfo.blockingOther.length;
+    const canRememberDrift = canApproveOnce && driftInfo.rememberEligible && !strictBench;
+    const rememberBlockReason = strictBench
+      ? "Disabled when a strict bench profile is active."
+      : (driftInfo.rememberIneligibleReason || "Not eligible for remembering.");
     const isDirty = !plan.id || isScenarioDirty();
     const phones = collectQuickRunPhones(plan, val);
     for (const devId of missingPledges) {
@@ -1398,12 +1773,6 @@ export function createRunControls({
       : (mode === "repeat" ? `Full plan × ${iterations}` : "Full plan");
     const appiumUrl = readiness.appium_url || "";
     const hasIosInRun = Boolean(val?.layers?.operational?.ios_readiness?.applicable) || phones.some(p => p.device?.platform === "ios");
-    const driftRows = quickRunDrift
-      ? (val.layers?.operational?.saved_app_versions || []).filter(r => r.comparison === "differs_from_pin")
-      : [];
-    const driftErrors = quickRunDrift && !driftRows.length
-      ? (val.errors || []).filter(e => e.code === "version_drift" || String(e.message || "").startsWith("Version drift on "))
-      : [];
     const phonesHtml = phones.length
       ? `<section class="ic-check-section" aria-label="Phones in this run">
           <h3>Phones in this run</h3>
@@ -1433,41 +1802,56 @@ export function createRunControls({
           </label>` : ""}
         </section>`
       : "";
-    const driftSummary = driftRows.length
-      ? driftRows.map(r => `<li><strong>${esc(r.app || r.app_id)}</strong>: installed <code>${esc(r.recorded_version || "unknown")}</code> vs pinned <code>${esc(r.pinned_version || "unknown")}</code></li>`).join("")
-      : driftErrors.map(e => `<li>${esc(e.display_message || e.message || "App version differs from pin")}</li>`).join("");
-    const driftCheckHtml = quickRunDrift ? `
-      <section class="ic-quick-run-checklist" aria-label="Version drift">
-        <div class="ic-quick-run-inline-check" style="flex-direction:column;align-items:stretch;cursor:default;">
-          <div><strong>Version drift detected</strong> — both the installed and pinned versions are saved in run evidence.</div>
-          ${driftSummary ? `<ul>${driftSummary}</ul>` : ""}
-          <label class="ic-field-inline">
-            <input type="checkbox" id="qr-drift-check">
-            <span>Run anyway with the installed app version(s) for this run.</span>
-          </label>
+    const driftCheckHtml = needsDriftDecision ? `
+      <section class="ic-quick-run-checklist" aria-label="Version mismatch review" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>Version mismatch review</strong>
+          <span class="ic-muted" style="font-size:12px;">Both pinned and observed versions remain in run evidence.</span>
         </div>
+        ${renderBlockingOtherReasonsHtml(driftInfo)}
+        ${renderVersionMismatchItemsHtml(driftInfo, { maxHeight: "170px" })}
+        ${nonApprovableDrift ? `<p style="margin:0;color:var(--puma-bad);font-size:12px;">Unknown, stale, or conflicting version readings cannot be approved as exploratory exceptions. Refresh discovery and check again.</p>` : ""}
+        ${canApproveOnce ? `
+          <fieldset style="border:1px solid var(--puma-border);border-radius:7px;padding:8px 10px;margin:0;display:flex;flex-direction:column;gap:5px;">
+            <legend style="font-size:12px;font-weight:600;padding:0 4px;">Choose approval for this mismatch</legend>
+            <label class="ic-field-inline" style="margin:0;">
+              <input type="radio" name="qr-drift-choice" id="qr-drift-once" value="once">
+              <span><strong>Run once</strong> — one-use approval for this run only (next run prompts again)</span>
+            </label>
+            <label class="ic-field-inline" style="margin:0;${canRememberDrift ? "" : "opacity:0.75;"}">
+              <input type="radio" name="qr-drift-choice" id="qr-drift-remember" value="remember"${canRememberDrift ? "" : " disabled"}>
+              <span><strong>Remember for this configuration</strong> (30 days)${canRememberDrift ? "" : ` — ${esc(rememberBlockReason)}`}</span>
+            </label>
+            <div id="qr-remember-scope-wrap" hidden>${renderRememberScopeDisclosureHtml(driftInfo, 30)}</div>
+          </fieldset>` : ""}
       </section>` : "";
     const primaryLabel = isDirty ? "Save and start run" : "Start run";
     $("#aux-dialog-title").textContent = "Confirm phone run";
     body.innerHTML = `
       <div class="ic-quick-run-banner">
-        <span class="ic-badge-pill ic-st-tested">Ready to run</span>
+        <span class="ic-badge-pill ${nonApprovableDrift ? "ic-st-stale" : "ic-st-tested"}">${nonApprovableDrift ? "Version check blocked" : "Ready to run"}</span>
         <strong>${esc(plan.name || "Untitled plan")}</strong>
         <span>${plan.id ? `rev ${Number(plan.revision)}` : "Unsaved draft"}${plan.id && isDirty ? " · unsaved changes" : ""} · ${esc(scopeLabel)}</span>
         ${appiumUrl ? `<span class="ic-muted">Appium: <code>${esc(appiumUrl)}</code></span>` : ""}
       </div>
+      ${parentScenarioRunId ? `<p class="ic-muted" style="margin:4px 0;font-size:12px;">Linked to prior failed run: <code>${esc(parentScenarioRunId)}</code></p>` : ""}
+      ${renderActiveRememberedExceptionsBannerHtml(driftInfo)}
       ${renderTeardownWarningsHtml(readiness)}
-      <p class="ic-muted" style="margin:6px 0 10px;">Normal runs never wipe or reset phones.${hasIosInRun ? " WebDriverAgent starts on demand on a per-UDID port (8200–8999) when an iOS session opens; it does not listen beforehand." : ""}</p>
+      <p class="ic-muted" style="margin:6px 0 8px;">Normal runs never wipe or reset phones.${hasIosInRun ? " WebDriverAgent starts on demand on a per-UDID port (8200–8999) when an iOS session opens." : ""}</p>
       ${phonesHtml}
       ${driftCheckHtml}
-      ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
-      ${renderBlueprintPlanReview(plan, val, mode === "selected" ? selectedIds : null)}
-      ${renderCleanAppVersionSection(val, pinPhoneLabel, { liveCheck: true })}
+      <details class="ic-run-check-details" style="margin-top:6px;">
+        <summary>Plan &amp; version details</summary>
+        ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
+        ${renderBlueprintPlanReview(plan, val, mode === "selected" ? selectedIds : null)}
+        ${renderCleanAppVersionSection(val, pinPhoneLabel, { liveCheck: true })}
+      </details>
       <section class="ic-quick-run-discover" aria-label="Things you can configure">
         <h3>Things you can configure</h3>
         <div class="ic-quick-run-discover-actions">
           <button type="button" class="ic-btn-xs" data-qr-open-defaults="all">Defaults and profiles</button>
           <button type="button" class="ic-btn-xs" data-qr-open-defaults="version-pin">Version pinning</button>
+          <button type="button" class="ic-btn-xs" data-qr-open-exceptions="1">Saved version exceptions</button>
           <a href="/help.html#strict-bench" target="_blank" rel="noopener">Strict bench profiles</a>
           <a href="/help.html" target="_blank" rel="noopener">Help guide</a>
         </div>
@@ -1475,33 +1859,55 @@ export function createRunControls({
       <p id="qr-status" class="ic-muted" role="status" aria-live="polite"></p>
       <div class="ic-dialog-actions">
         <button type="button" id="qr-cancel-btn" class="ic-pill">Cancel</button>
-        <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run">${esc(primaryLabel)}</button>
+        <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run"${nonApprovableDrift ? " disabled" : ""}>${esc(primaryLabel)}</button>
       </div>
     `;
+    bindForgetActiveExceptions(body, () => {
+      dlg.close();
+      void runScenario(mode === "selected" ? selectedIds : null, "", { parentScenarioRunId });
+    });
     const pledgeAllBox = $("#qr-pledge-all-check");
     pledgeAllBox?.addEventListener("change", () => {
       playSound("ui", pledgeAllBox.checked ? "tick" : "untick");
     });
-    const driftCheckBox = $("#qr-drift-check");
-    driftCheckBox?.addEventListener("change", () => {
-      playSound("ui", driftCheckBox.checked ? "tick" : "untick");
-    });
+    const onceRadio = $("#qr-drift-once");
+    const rememberRadio = $("#qr-drift-remember");
+    const scopeWrap = $("#qr-remember-scope-wrap");
+    const runBtn = $("#qr-run-btn");
+    const syncDriftChoiceUi = () => {
+      if (scopeWrap) scopeWrap.hidden = !rememberRadio?.checked;
+      if (runBtn && !nonApprovableDrift) {
+        if (rememberRadio?.checked) runBtn.textContent = isDirty ? "Save, remember & start run" : "Remember & start run";
+        else runBtn.textContent = primaryLabel;
+      }
+    };
+    onceRadio?.addEventListener("change", () => { playSound("ui", "tick"); syncDriftChoiceUi(); });
+    rememberRadio?.addEventListener("change", () => { playSound("ui", "tick"); syncDriftChoiceUi(); });
     for (const btn of body.querySelectorAll("[data-qr-open-defaults]")) {
       btn.onclick = () => {
         dlg.close();
         void openDefaultsModal("", "", {
           focusId: btn.dataset.qrOpenDefaults === "version-pin" ? "def-ver" : "",
           backLabel: "Back to Run",
-          onBack: () => { void runScenario(mode === "selected" ? selectedIds : null); },
+          onBack: () => { void runScenario(mode === "selected" ? selectedIds : null, "", { parentScenarioRunId }); },
         });
       };
     }
+    for (const btn of body.querySelectorAll("[data-qr-open-exceptions]")) {
+      btn.onclick = () => {
+        dlg.close();
+        openAboutModal(null, "version-exceptions");
+      };
+    }
     const cancelBtn = $("#qr-cancel-btn");
-    const runBtn = $("#qr-run-btn");
     const statusEl = $("#qr-status");
     cancelBtn.onclick = () => dlg.close();
     runBtn.onclick = async () => {
       if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
+      if (nonApprovableDrift) {
+        statusEl.textContent = "Unknown, stale, or conflicting version readings cannot be approved. Refresh discovery first.";
+        return;
+      }
       if (missingPledges.length) {
         if (!pledgeAllBox?.checked) {
           statusEl.textContent = "Confirm that the listed phones are dedicated test phones before starting.";
@@ -1521,13 +1927,13 @@ export function createRunControls({
           }
         }
       }
-      if (quickRunDrift) {
-        const driftBox = $("#qr-drift-check");
-        if (!driftBox?.checked) {
-          statusEl.textContent = "Confirm the version-drift checkbox to run with the installed version.";
-          driftBox?.focus();
-          return;
-        }
+      const chosenDriftMode = rememberRadio?.checked ? "remember" : (onceRadio?.checked ? "once" : "");
+      if (needsDriftDecision && !chosenDriftMode) {
+        statusEl.textContent = canApproveOnce
+          ? "Choose Run once or Remember for this configuration before starting, or click Cancel."
+          : "Resolve the blocking issues above before starting.";
+        (onceRadio || cancelBtn)?.focus();
+        return;
       }
       dispatchState.pending = true;
       renderRunModeControl();
@@ -1536,6 +1942,10 @@ export function createRunControls({
       try {
         let activePlan = structuredClone(state.scenario);
         let activeVal = val;
+        let rememberedIds = [...new Set([
+          ...initialRememberedIds,
+          ...driftInfo.activeRemembered.map((ex) => ex.id).filter(Boolean),
+        ])];
         const needSaveNow = !state.scenario.id || isScenarioDirty();
         if (needSaveNow) {
           statusEl.textContent = "Saving plan…";
@@ -1581,6 +1991,22 @@ export function createRunControls({
           syncCheckState(activeVal, refreshedSnapshot, mode === "complete");
           renderCanvas();
         }
+        if (chosenDriftMode === "remember") {
+          statusEl.textContent = "Saving local version exception…";
+          const latestDriftInfo = getVersionDriftInfo(activeVal);
+          const created = await saveRememberedExceptionsForGroups(activePlan, latestDriftInfo, { directLocalRun: true, ttlDays: 30 });
+          rememberedIds = [...new Set([...rememberedIds, ...created])];
+          const reSnapshot = JSON.stringify(activePlan);
+          const reScope = captureRunStatusScope(state);
+          activeVal = await api("scenarios/validate", { ...activePlan, require_live_devices: true });
+          state.lastValidation = activeVal;
+          state.validationUnavailable = false;
+          state.nodeIssues = activeVal.node_issues || {};
+          state.nodeFixes = activeVal.node_fixes || {};
+          rememberRunStatusCheck(state, activeVal, () => reScope(), mode === "complete");
+          syncCheckState(activeVal, reSnapshot, mode === "complete");
+          renderCanvas();
+        }
         const planDigest = activeVal?.quick_run_plan_digest;
         if (typeof planDigest !== "string" || !/^[0-9a-f]{64}$/.test(planDigest)) {
           if (activeVal?.normal_run_readiness?.quick_run_blockers?.length ||
@@ -1591,8 +2017,8 @@ export function createRunControls({
           }
           throw new Error("The saved plan digest is unavailable. Check the plan blockers and try again.");
         }
-        const grant = quickRunDrift && $("#qr-drift-check")?.checked
-          ? (statusEl.textContent = "Authorising version-drift run…",
+        const grant = chosenDriftMode === "once"
+          ? (statusEl.textContent = "Authorising one-time version run…",
             (await api("scenarios/exploratory-authorisation", {
               scenario: activePlan,
               fingerprint: activeVal.fingerprint,
@@ -1601,6 +2027,7 @@ export function createRunControls({
               selected_node_ids: selectedIds,
               confirmed_physical_artifacts: true,
               direct_local_run: true,
+              exception_scope: "once",
             })).grant)
           : "";
         statusEl.textContent = "Approving run…";
@@ -1615,6 +2042,8 @@ export function createRunControls({
           exploratory_grant: grant,
           direct_local_run: true,
           owned_plan_digest: planDigest,
+          ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
+          ...(rememberedIds.length ? { remembered_exception_ids: rememberedIds } : {}),
         };
         const approval = await api("scenarios/normal-approval", request);
         statusEl.textContent = "Starting run…";
@@ -1638,11 +2067,124 @@ export function createRunControls({
     };
     playSound("ui", "modal_open");
     showAuxModal(dlg);
-    runBtn.focus();
+    if (needsDriftDecision || nonApprovableDrift) cancelBtn.focus();
+    else runBtn.focus();
+  }
+
+  async function openMismatchRecoveryModal({ scenarioRunId = "", journalEntryId = "" } = {}) {
+    const dlg = $("#aux-dialog");
+    const body = $("#aux-dialog-body");
+    dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
+    $("#aux-dialog-title").textContent = "Review version mismatch";
+    body.innerHTML = `<p id="mismatch-rec-loading" class="ic-muted" role="status">Loading saved run breakdown…</p>`;
+    showAuxModal(dlg);
+    let rec;
+    try {
+      rec = await api("scenarios/prepare-mismatch-recovery", {
+        scenario_run_id: scenarioRunId,
+        journal_entry_id: journalEntryId,
+      });
+    } catch (err) {
+      if (body.isConnected) {
+        body.innerHTML = `<p class="ic-fail-banner">${esc(err?.message || "Could not prepare mismatch recovery.")}</p>
+          <div class="ic-dialog-actions"><button type="button" id="mismatch-rec-close" class="ic-pill">Close</button></div>`;
+        $("#mismatch-rec-close").onclick = () => dlg.close();
+        $("#mismatch-rec-close").focus();
+      }
+      return;
+    }
+    if (!body.isConnected || !dlg.open) return;
+    const resolvedRunId = String(rec?.scenario_run_id || scenarioRunId || "");
+    const completed = Array.isArray(rec?.completed_steps) ? rec.completed_steps : [];
+    const failed = Array.isArray(rec?.failed_steps) ? rec.failed_steps : [];
+    const uncertain = Array.isArray(rec?.uncertain_steps) ? rec.uncertain_steps : [];
+    const skipped = Array.isArray(rec?.skipped_steps) ? rec.skipped_steps : [];
+    const safeNodeIds = Array.isArray(rec?.safe_node_ids)
+      ? rec.safe_node_ids
+      : [...new Set(skipped.map((s) => s?.node_id).filter(Boolean))];
+    const fakeInfo = {
+      groupedItems: Array.isArray(rec?.grouped_items)
+        ? rec.grouped_items.filter((it) => it && it.status !== "exact_match")
+        : (Array.isArray(rec?.version_decisions) ? rec.version_decisions.filter((it) => it && it.status !== "exact_match") : []),
+      activeRemembered: [],
+      blockingOther: Array.isArray(rec?.blocking_other_reasons) ? rec.blocking_other_reasons : [],
+    };
+    const renderStepList = (label, rows, toneBg, toneInk) => `
+      <div style="border:1px solid var(--puma-border);border-radius:7px;padding:7px 9px;background:var(--puma-bg-elevated);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+          <strong style="font-size:12px;">${esc(label)}</strong>
+          <span class="ic-badge-pill" style="background:${toneBg};color:${toneInk};font-size:11px;">${rows.length}</span>
+        </div>
+        ${rows.length ? `<ul style="margin:0;padding-left:16px;font-size:12px;">${rows.slice(0, 8).map((s) => `<li>${esc(s?.label || s?.step_label || s?.node_id || s?.action_id || "Step")}</li>`).join("")}${rows.length > 8 ? `<li class="ic-muted">+${rows.length - 8} more</li>` : ""}</ul>` : `<span class="ic-muted" style="font-size:11.5px;">None</span>`}
+      </div>`;
+    const selectableSteps = [...failed, ...skipped].filter((s, idx, arr) => {
+      const nid = s?.node_id || s?.id || "";
+      if (!nid) return false;
+      return arr.findIndex((o) => (o?.node_id || o?.id || "") === nid) === idx;
+    });
+    body.innerHTML = `
+      <p style="margin:0 0 8px;">Original failed run <code>${esc(resolvedRunId || "unknown")}</code> remains preserved unchanged. Completed, attempted, and uncertain steps are <strong>never</strong> replayed automatically.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px;">
+        ${renderStepList("Completed", completed, "var(--puma-good-soft)", "var(--puma-good)")}
+        ${renderStepList("Failed", failed, "var(--puma-bad-soft)", "var(--puma-bad)")}
+        ${renderStepList("Uncertain", uncertain, "var(--puma-warn-soft)", "var(--puma-warn)")}
+        ${renderStepList("Skipped", skipped, "var(--puma-slate-pill-bg)", "var(--puma-slate)")}
+      </div>
+      ${renderBlockingOtherReasonsHtml(fakeInfo)}
+      ${renderVersionMismatchItemsHtml(fakeInfo, { maxHeight: "150px" })}
+      ${selectableSteps.length ? `
+        <fieldset style="border:1px solid var(--puma-border);border-radius:7px;padding:8px 10px;margin:8px 0 0;">
+          <legend style="font-size:12px;font-weight:600;padding:0 4px;">Select safe scope for linked new attempt</legend>
+          <div style="display:flex;flex-direction:column;gap:4px;max-height:120px;overflow:auto;">
+            ${selectableSteps.map((s) => {
+              const nid = s.node_id || s.id;
+              const isSafeDefault = safeNodeIds.includes(nid);
+              return `<label class="ic-field-inline" style="margin:0;font-size:12px;">
+                <input type="checkbox" data-rec-node="${esc(nid)}"${isSafeDefault ? " checked" : ""}>
+                <span>${esc(s.label || s.step_label || nid)}${s.status ? ` <span class="ic-muted">(${esc(s.status)})</span>` : ""}</span>
+              </label>`;
+            }).join("")}
+          </div>
+        </fieldset>` : ""}
+      <p id="mismatch-rec-status" class="ic-muted" role="status" style="margin:6px 0 0;"></p>
+      <div class="ic-dialog-actions">
+        <button type="button" id="mismatch-rec-cancel" class="ic-pill">Cancel</button>
+        <button type="button" id="mismatch-rec-continue" class="ic-pill ic-pill-run">Review linked new attempt</button>
+      </div>
+    `;
+    const cancelBtn = $("#mismatch-rec-cancel");
+    const continueBtn = $("#mismatch-rec-continue");
+    const statusEl = $("#mismatch-rec-status");
+    cancelBtn.onclick = () => dlg.close();
+    continueBtn.onclick = async () => {
+      const chosenIds = [...body.querySelectorAll("[data-rec-node]:checked")].map((el) => el.dataset.recNode).filter(Boolean);
+      const targetScenarioId = String(rec?.scenario_id || "");
+      if (targetScenarioId && targetScenarioId !== state.scenario?.id && typeof applyLoadedScenario === "function") {
+        statusEl.textContent = "Loading scenario…";
+        try {
+          const loaded = await api(`scenarios/${encodeURIComponent(targetScenarioId)}`);
+          if (loaded?.id) applyLoadedScenario(loaded);
+        } catch (err) {
+          statusEl.textContent = err?.message || "Could not load scenario.";
+          return;
+        }
+      }
+      dlg.close();
+      if (chosenIds.length) {
+        state.selectedNodes = new Set(chosenIds);
+        state.runMode = "selected";
+        renderRunModeControl();
+        renderCanvas();
+        void runScenario(chosenIds, "", { parentScenarioRunId: resolvedRunId });
+      } else {
+        void runScenario(null, "", { parentScenarioRunId: resolvedRunId });
+      }
+    };
+    cancelBtn.focus();
   }
 
   const dispatchState = { pending: false };
-  async function runScenario(overrideSelectedIds = null, exploratoryFingerprint = "") {
+  async function runScenario(overrideSelectedIds = null, exploratoryFingerprint = "", opts = {}) {
     if (dispatchState.pending || ["running", "cancelling"].includes(state.activeRun?.state)) return;
     if (!$("#node-card")?.hidden && isNodeCardDirty()) {
       toast("Apply or discard the open action first.", true);
@@ -1651,14 +2193,16 @@ export function createRunControls({
     dispatchState.pending = true;
     renderRunModeControl();
     try {
-      await prepareRun(overrideSelectedIds, exploratoryFingerprint);
+      await prepareRun(overrideSelectedIds, exploratoryFingerprint, opts);
     } finally {
       dispatchState.pending = false;
       renderRunModeControl();
     }
   }
 
-  async function prepareRun(overrideSelectedIds, exploratoryFingerprint) {
+  async function prepareRun(overrideSelectedIds, exploratoryFingerprint, opts = {}) {
+    const parentScenarioRunId = String(opts?.parentScenarioRunId || "");
+    const initialRememberedIds = Array.isArray(opts?.rememberedExceptionIds) ? opts.rememberedExceptionIds.filter(Boolean) : [];
     const manual = state.scenario.nodes.find(manualActivity);
     if (manual) {
       const dlg = $("#aux-dialog");
@@ -1848,7 +2392,10 @@ export function createRunControls({
     if (!state.config.preview && supportsQuickRun(val)) {
       const qr = val.normal_run_readiness || {};
       if (qr.quick_run_eligible === true || qr.quick_run_available_with_pledge === true) {
-        openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context);
+        openQuickRunDialog(plan, val, mode, selectedIds, iterations, planContext, context, {
+          parentScenarioRunId,
+          rememberedExceptionIds: initialRememberedIds,
+        });
         return;
       }
       playSound("execution", "blocked");
@@ -1872,21 +2419,27 @@ export function createRunControls({
         return;
       }
     }
+    const valDriftInfo = getVersionDriftInfo(val);
     if (!val.valid) {
-      const issues = val.errors || [];
-      const drift = issues.filter((item) => String(item.message || "").startsWith("Version drift on ") && item.fix?.kind === "repair_commission");
-      const exactDriftReview = !state.config.preview && val.normal_run_readiness?.can_request_one_drift_run === true
-        && val.logical_valid && drift.length === issues.length && drift.length > 0
-        && mode === "complete" && !state.recActiveId && !selectedIds.length;
+      const nonApprovableDrift = valDriftInfo.hasUnknownOrConflicting || valDriftInfo.hasStale;
+      const exactDriftReview = !state.config.preview && valDriftInfo.hasDrift
+        && val.logical_valid && !state.recActiveId && !valDriftInfo.blockingOther.length
+        && (valDriftInfo.fromSummary ? (valDriftInfo.exceptionEligible || nonApprovableDrift) : (val.normal_run_readiness?.can_request_one_drift_run === true));
       if (!exactDriftReview || (exploratoryFingerprint && exploratoryFingerprint !== val.fingerprint)) {
         playSound("alerts", "warning");
         if (!showNormalRunBlockers(val, context, "", true)) showValidationDialog(val, planContext);
         return;
       }
-      if (needsSave) { returnToDraft(planReview(val)); return; }
-      if (!exploratoryFingerprint) {
+      if (needsSave && !nonApprovableDrift) { returnToDraft(planReview(val)); return; }
+      if (!exploratoryFingerprint || nonApprovableDrift) {
         playSound("alerts", "warning");
-        showExploratoryExecutionDialog(val, overrideSelectedIds, planReview(val));
+        showVersionMismatchReviewModal({
+          plan,
+          val,
+          selectedIds: overrideSelectedIds,
+          planReview: planReview(val),
+          parentScenarioRunId,
+        });
         return;
       }
     }
@@ -1914,11 +2467,19 @@ export function createRunControls({
     } else {
       const {phones} = await api("scenarios/phone-scope", {scenario:plan, selected_node_ids:mode === "selected" ? selectedIds : []});
       if (changed()) throw new Error("The plan changed. Check the phone assignments again.");
+      const activeRememberedIds = [...new Set([
+        ...initialRememberedIds,
+        ...valDriftInfo.activeRemembered.map((ex) => ex.id).filter(Boolean),
+      ])];
       if (mode === "step") {
-        openStepRunConfirmDialog(exploratoryFingerprint, val.fingerprint, phones, planReview(val), renderPlannedEffects(plan, val, mode));
+        openStepRunConfirmDialog(exploratoryFingerprint, val.fingerprint, phones, planReview(val), renderPlannedEffects(plan, val, mode), {
+          driftInfo: valDriftInfo,
+          rememberedExceptionIds: activeRememberedIds,
+          parentScenarioRunId,
+        });
         return;
       }
-      if (!await confirmPhysicalRun(plan, mode, selectedIds, iterations, exploratoryFingerprint, phones, planReview(val), val)) return;
+      if (!await confirmPhysicalRun(plan, mode, selectedIds, iterations, exploratoryFingerprint, phones, planReview(val), val, { parentScenarioRunId })) return;
       if (changed()) throw new Error("The plan changed. Check it again.");
       const reviewedDigest = val.owned_plan?.digest;
       if (typeof reviewedDigest !== "string" || !/^[0-9a-f]{64}$/.test(reviewedDigest)) {
@@ -1927,6 +2488,7 @@ export function createRunControls({
       const grant = exploratoryFingerprint ? (await api("scenarios/exploratory-authorisation", {
         scenario: plan, fingerprint: exploratoryFingerprint, mode, iterations,
         selected_node_ids: selectedIds, confirmed_physical_artifacts: true,
+        exception_scope: "once",
       })).grant : "";
       const request = {
         scenario: plan, checked_fingerprint: val.fingerprint, mode, iterations,
@@ -1934,6 +2496,8 @@ export function createRunControls({
         confirmed_physical_artifacts: true, recording_session_id: state.recActiveId,
         exploratory_grant: grant,
         owned_plan_digest: reviewedDigest,
+        ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
+        ...(activeRememberedIds.length ? { remembered_exception_ids: activeRememberedIds } : {}),
       };
       const approval = await api("scenarios/normal-approval", request);
       if (changed()) throw new Error("The plan changed after approval. Check it again.");
@@ -1948,5 +2512,5 @@ export function createRunControls({
   }
 
   return { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
-    watchCompatibility, dispatchState, runScenario };
+    watchCompatibility, dispatchState, runScenario, openMismatchRecoveryModal };
 }

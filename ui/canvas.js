@@ -3362,14 +3362,16 @@ const { openQuickGuide, showStartupRuntimeReview, restoreBoardSkin, restoreSmart
 });
 
 const { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
-    watchCompatibility, dispatchState, runScenario } = createRunControls({
+    watchCompatibility, dispatchState, runScenario, openMismatchRecoveryModal } = createRunControls({
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
   refreshRunsSummaryBadge: () => refreshRunsSummaryBadge(), renderCanvas, renderRunModeControl, renderTestStepper, saveCurrentScenario,
   scenarioDirtyFingerprint, showValidationDialog, openTestDevicePledge, openAboutModal, openNodeConfig, startRunPolling, stepObservedState, toast,
+  applyLoadedScenario,
   syncAuthoringCheck: (validation, snapshot = "") => {
     latestAuthoringCheck = validation ? { snapshot, validation } : null;
   },
 });
+window.pumaOpenMismatchRecovery = (opts = {}) => openMismatchRecoveryModal(opts);
 
 function applyLoadedScenario(scn, {draft = false} = {}) {
   if (state.workspaceMode !== "build") setWorkspaceMode("build");
@@ -3527,6 +3529,7 @@ async function ensureJournalWorkspace() {
         openExecutionInspector: rawOpenExecutionInspector,
         playSound, toast, onSwitchMode: setWorkspaceMode,
         onJumpToCanvasStep: (payload) => void jumpToCanvasStep(payload),
+        onOpenMismatchRecovery: (payload) => void openMismatchRecoveryModal(payload),
       });
       return journalWorkspace;
     }).catch((err) => {

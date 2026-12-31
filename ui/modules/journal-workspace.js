@@ -414,37 +414,41 @@ function statePillInfo(entry) {
   if (effRetracted(entry)) return { label: "Removed", tone: "bad", title: "Entry removed (original preserved in ledger)" };
   const ro = String(entry?.run_outcome || "").trim().toLowerCase();
   const po = String(effOutcome(entry) || "unreviewed").trim().toLowerCase();
+  const expMode = String(entry?.version_decision_mode || "").trim().toLowerCase();
+  const expLabel = expMode === "exploratory_remembered" ? "Exploratory (remembered)" : (expMode === "exploratory_once" ? "Exploratory" : "");
+  const expNote = expLabel ? (entry?.observation_label ? ` (${entry.observation_label})` : " (exploratory version approval)") : "";
+  const withExp = (pill) => expLabel ? { ...pill, expLabel, expMode, title: `${pill.title}${expNote}` } : pill;
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
-    return { label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" };
+    return withExp({ label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" });
   }
   if (ro === "failed" || ro === "error") {
-    return { label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" };
+    return withExp({ label: "Attempted · failed", tone: "bad", title: "Dispatched to the phone and failed during execution" });
   }
   if (ro === "uncertain" || ro === "inconclusive" || ro === "returned" || ro === "returned, unconfirmed" || ro === "partial") {
     if (po === "confirmed") {
-      return { label: "Ran · confirmed", tone: "good", epistemic: "verified_observed", title: "Ran on the phone and confirmed by practitioner review" };
+      return withExp({ label: "Ran · confirmed", tone: "good", epistemic: "verified_observed", title: "Ran on the phone and confirmed by practitioner review" });
     }
     if (po === "partial") {
-      return { label: "Ran · partial", tone: "warn", epistemic: "partial", title: "Ran on the phone; practitioner recorded partial confirmation" };
+      return withExp({ label: "Ran · partial", tone: "warn", epistemic: "partial", title: "Ran on the phone; practitioner recorded partial confirmation" });
     }
     if (po === "failed") {
-      return { label: "Ran · failed review", tone: "bad", epistemic: "failed", title: "Ran on the phone; practitioner recorded failure" };
+      return withExp({ label: "Ran · failed review", tone: "bad", epistemic: "failed", title: "Ran on the phone; practitioner recorded failure" });
     }
     if (po === "unable_to_confirm") {
-      return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive", title: "Ran on the phone; practitioner could not confirm outcome" };
+      return withExp({ label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive", title: "Ran on the phone; practitioner could not confirm outcome" });
     }
-    return { label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" };
+    return withExp({ label: "Ran · awaiting review", tone: "warn", title: "Ran on the phone; awaiting practitioner confirmation" });
   }
   if (ro === "running" || ro === "pending") {
-    return { label: "Running", tone: "accent", title: "Currently executing on the phone" };
+    return withExp({ label: "Running", tone: "accent", title: "Currently executing on the phone" });
   }
   if (entry?.entry_kind === "manual_activity" && (!ro || ro === "manual")) {
-    return { label: "Manual entry", tone: "violet", title: "Recorded manually by practitioner" };
+    return withExp({ label: "Manual entry", tone: "violet", title: "Recorded manually by practitioner" });
   }
   if (ro === "passed" || ro === "ok" || ro === "success" || ro === "completed") {
-    return { label: "Ran · passed", tone: "good", title: "Completed on the phone" };
+    return withExp({ label: "Ran · passed", tone: "good", title: "Completed on the phone" });
   }
-  return { label: OUTCOME_LABELS[ro] || ro || "Recorded", tone: "slate", title: "Recorded execution state" };
+  return withExp({ label: OUTCOME_LABELS[ro] || ro || "Recorded", tone: "slate", title: "Recorded execution state" });
 }
 
 function purposeMeta(purpose) {
@@ -545,6 +549,7 @@ export function createJournalWorkspace({
   $, $$, state, api, esc: passedEsc, appLogo: passedAppLogo, deviceColor,
   applyLoadedScenario, confirmUnsavedScenarioChanges,
   openExecutionInspector, playSound, toast, onSwitchMode, onJumpToCanvasStep, onJumpToCanvasRun,
+  onOpenMismatchRecovery,
 } = {}) {
   const esc = passedEsc || defaultEsc;
   const appLogo = passedAppLogo || defaultAppLogo;
@@ -892,6 +897,8 @@ export function createJournalWorkspace({
       parts.push(`Phone date & time: ${safeCell(entry.device_reported_at)}${entry.device_timezone ? ` (${safeCell(entry.device_timezone)})` : ""}`);
     }
     parts.push(`Execution: ${safeCell(entry.run_outcome || "unknown")} | Verdict: ${safeCell(OUTCOME_LABELS[effOutcome(entry)] || effOutcome(entry))}`);
+    if (entry.version_decision_mode) parts.push(`Version decision: ${safeCell(entry.version_decision_mode)}${entry.observation_label ? ` (${safeCell(entry.observation_label)})` : ""}`);
+    if (entry.parent_scenario_run_id) parts.push(`Linked prior run: ${safeCell(entry.parent_scenario_run_id)}`);
     const note = effNote(entry);
     if (note) parts.push(`Note: ${safeCell(note)}`);
     const files = (Array.isArray(entry.evidence_refs) ? entry.evidence_refs : [])
@@ -3930,6 +3937,34 @@ export function createJournalWorkspace({
           <button type="button" class="ov-btn ov-btn-primary" data-ov-modal-close="1">Close</button>
         </div>
       `;
+    } else if (m.type === "mismatch-recovery") {
+      title = "Review version mismatch";
+      submitLabel = "";
+      const rec = m.recovery || null;
+      const counts = rec?.counts || {};
+      const items = Array.isArray(rec?.grouped_items) ? rec.grouped_items : (Array.isArray(rec?.version_decisions) ? rec.version_decisions.filter((d) => d?.status && d.status !== "exact_match") : []);
+      body = m.loading
+        ? `<p class="ov-muted-cell">Inspecting saved run breakdown…</p>`
+        : (m.error
+          ? `<div class="ov-form-error" role="alert">${esc(m.error)}</div><div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="ov-btn" data-ov-modal-close="1">Close</button></div>`
+          : `<div style="display:flex;flex-direction:column;gap:10px;">
+              <p class="ov-muted-cell">Original run <code>${esc(m.scenarioRunId || rec?.scenario_run_id || "")}</code> stays preserved unchanged. Completed, attempted, and uncertain steps are never replayed automatically.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;">
+                <span class="ov-pill is-good">Completed: ${Number(counts.completed ?? (rec?.completed_steps || []).length)}</span>
+                <span class="ov-pill is-bad">Failed: ${Number(counts.failed ?? (rec?.failed_steps || []).length)}</span>
+                <span class="ov-pill is-warn">Uncertain: ${Number(counts.uncertain ?? (rec?.uncertain_steps || []).length)}</span>
+                <span class="ov-pill is-slate">Skipped: ${Number(counts.skipped ?? (rec?.skipped_steps || []).length)}</span>
+              </div>
+              ${items.length ? `<div style="display:flex;flex-direction:column;gap:6px;">${items.map((it) => `
+                <div style="border:1px solid var(--puma-border);border-radius:7px;padding:8px 10px;background:var(--puma-bg-elevated);">
+                  <div><strong>${esc(it.app_name || it.app_id || "App")}</strong> · ${esc(it.device_alias || it.device_id || "Phone")}</div>
+                  <div style="font-size:12px;">Pinned <code>${esc(it.pinned_version || "unknown")}</code> vs observed <code>${esc(it.observed_version || "unknown")}</code>${it.is_os_derived ? ` <span class="ov-pill is-slate">OS-derived</span>` : ""}</div>
+                  ${it.observation_label ? `<div class="ov-muted-cell" style="font-size:11.5px;">${esc(it.observation_label)}</div>` : ""}
+                </div>`).join("")}</div>` : ""}
+              <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <button type="button" class="ov-btn" data-ov-modal-close="1">Close</button>
+              </div>
+            </div>`);
     } else if (m.type === "manual") {
       title = "Add manual note";
       submitLabel = "Save note";
@@ -4154,7 +4189,7 @@ export function createJournalWorkspace({
       `;
     }
 
-    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias" || m.type === "dataset-overview" || m.type === "shortcuts";
+    const selfContainedForm = m.type === "bind" || m.type === "session-new" || m.type === "edit-alias" || m.type === "dataset-overview" || m.type === "shortcuts" || m.type === "runner-logs" || m.type === "mismatch-recovery";
     const modalWidthCls = m.type === "dataset-overview" ? "ov-modal ov-modal-wide" : "ov-modal";
     bd.innerHTML = selfContainedForm ? `
       <div class="${modalWidthCls}">
@@ -6049,6 +6084,37 @@ export function createJournalWorkspace({
         jState.selectedRunId = rid;
         jState.filters.session_id = "";
         reloadFromServer({ resetPage: true, resetSnapshot: true });
+        return;
+      }
+
+      const reviewMismatchBtn = target.closest("[data-ov-review-mismatch]");
+      if (reviewMismatchBtn) {
+        const scenarioRunId = reviewMismatchBtn.dataset.ovReviewMismatch || "";
+        const journalEntryId = reviewMismatchBtn.dataset.ovReviewMismatchEntry || "";
+        if (typeof onOpenMismatchRecovery === "function") {
+          onOpenMismatchRecovery({ scenarioRunId, journalEntryId });
+        } else if (typeof globalThis.pumaOpenMismatchRecovery === "function") {
+          globalThis.pumaOpenMismatchRecovery({ scenarioRunId, journalEntryId });
+        } else {
+          openModal({ type: "mismatch-recovery", scenarioRunId, journalEntryId, loading: true, recovery: null, error: "" });
+          void (async () => {
+            try {
+              const rec = await api("scenarios/prepare-mismatch-recovery", {
+                scenario_run_id: scenarioRunId,
+                journal_entry_id: journalEntryId,
+              });
+              if (jState.modal?.type === "mismatch-recovery" && jState.modal.journalEntryId === journalEntryId) {
+                jState.modal = { ...jState.modal, loading: false, recovery: rec };
+                renderModal();
+              }
+            } catch (err) {
+              if (jState.modal?.type === "mismatch-recovery" && jState.modal.journalEntryId === journalEntryId) {
+                jState.modal = { ...jState.modal, loading: false, error: err?.message || "Could not load mismatch recovery details." };
+                renderModal();
+              }
+            }
+          })();
+        }
         return;
       }
 

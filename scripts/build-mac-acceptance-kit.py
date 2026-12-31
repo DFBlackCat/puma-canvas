@@ -27,7 +27,7 @@ from typing import Any
 import zipfile
 
 SCHEMA_VERSION = "canvas.mac-acceptance-kit/1"
-DEFAULT_KIT_VERSION = "0.9.0-rc.3"
+DEFAULT_KIT_VERSION = "0.9.0-rc.4"
 FIXED_ZIP_DATE_TIME = (2026, 12, 29, 0, 0, 0)
 UNIX_CREATE_SYSTEM = 3
 MODE_EXEC = (stat.S_IFREG | 0o755) << 16
@@ -47,6 +47,7 @@ ROOT_SCRIPTS: tuple[str, ...] = (
     "Start-Canvas-Mac.command",
     "scripts/install-mac-node.sh",
     "scripts/mac_launch_rc3.sh",
+    "scripts/mac_launch_rc4.sh",
     "scripts/uninstall-mac-node.sh",
 )
 
@@ -60,6 +61,7 @@ REQUIRED_RUNTIME_MODULES: tuple[str, ...] = (
     "puma_canvas/ios_discovery.py",
     "puma_canvas/ios_readiness.py",
     "puma_canvas/capability_model.py",
+    "puma_canvas/version_policy.py",
 )
 
 OPTIONAL_RUNTIME_MODULES: tuple[str, ...] = (
