@@ -45,6 +45,14 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.4` by topic t
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Legal | `EUPL-1.2` licensing, Leaflet `1.9.4`, 24 `CC0-1.0` audio cues, original icons, 33 locked wheels, and IANA timezone data |
 | [Repository agent guidance](../AGENTS.md) | Policy | Permanent documentation maintenance policy, technical writing rules, and verification commands |
 
+## Operation OBSERVER
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [Operation OBSERVER architecture and review](observer/OBSERVER_ARCHITECTURE_AND_REVIEW.md) | Architecture and review | Executive decision, baseline empirical proof on `3e24fd0e358b`, append-only schema and ledger, six-status taxonomy, attribution table, upstream assessment, rollback, and platform readiness |
+| [Operation OBSERVER physical run card](observer/OBSERVER_PHYSICAL_RUN_CARD.md) | Task | Matched physical Android and iOS operator checklist for Acceptance Case 12 |
+| [Operation OBSERVER acceptance evidence](observer/OBSERVER_ACCEPTANCE_EVIDENCE.md) | Evidence | Acceptance Matrix 01 through 12 ledger covering unit tests, HTTP checks, controlled browser doubles, screenshots, and pending physical hardware gate |
+
 ## Version drift remediation (`0.9.0-rc.4`)
 
 | Document | Topic type | Contents |
