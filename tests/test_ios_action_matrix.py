@@ -124,9 +124,9 @@ class TestIosActionMatrix(unittest.TestCase):
         self.assertIn("2026-12-31", safari_row["prior_operator_cli_observation"])
         self.assertIn("not Canvas UI acceptance", safari_row["prior_operator_cli_observation"])
 
-        # App list matches docs/puma_app_capabilities.json even in detached CI.
+        # App list matches docs/puma_app_capabilities.json plus the shared iOS driver location capability even in detached CI.
         register = json.loads(REGISTER_PATH.read_text(encoding="utf-8-sig"))
-        expected_apps = sorted(entry["id"] for entry in register.get("ios_applications") or [])
+        expected_apps = sorted([*(entry["id"] for entry in register.get("ios_applications") or []), "ios_device_location"])
         actual_apps = sorted({r["app_id"] for r in rows})
         self.assertEqual(actual_apps, expected_apps)
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-This guide uses a symptom-first format to diagnose and resolve installation, startup, device connection, execution, compatibility, Journal, and export issues in PUMA Canvas `0.9.0-rc.4`.
+This guide uses a symptom-first format to diagnose and resolve installation, startup, device connection, execution, compatibility, Journal, and export issues in PUMA Canvas `0.9.0-rc.5`.
 
 ## Installation errors
 
@@ -24,7 +24,7 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
 
 - **Message:** `Choose a new installation directory (already exists: ...)`
 - **Explanation:** `Install-PUMA-Canvas-Native.ps1` installs only into a new empty directory so previous builds and databases remain isolated.
-- **Response:** Provide a destination path that does not exist yet (for example `Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.4'`).
+- **Response:** Provide a destination path that does not exist yet (for example `Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.5'`).
 
 ### Source manifest or archive digest mismatch
 
@@ -143,6 +143,26 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
 
 - **Explanation:** `HTTP 400` occurs when no rows, runs, or phones are selected for export (`run_ids: []`). Excel cells exceeding 32,767 characters are truncated by `.xlsx` format limits.
 - **Response:** Select at least one entry, phone, or run before exporting. Read the `Overview` sheet truncation disclosure and consult `activities.csv` or `activities.jsonl` for full untruncated text.
+
+### `ios_apple_maps.start_route` rejects `TRANSIT` or decimal speed
+
+- **Explanation:** Upstream `AppleMaps.ROUTE_TRANSPORT_MODES` excludes `TRANSIT` from simulated routes and annotates `speed` as an integer (`minimum=0`).
+- **Response:** Choose `CAR`, `WALK`, or `BIKE`, and enter a whole-number speed in km/h (`0` pauses the simulated route at the start location).
+
+### `snapchat.send_snap` validation fails on empty target or conflicting stories
+
+- **Explanation:** `snapchat.send_snap` requires at least one target and forbids setting both `my_story` and `public_story` to `true` simultaneously.
+- **Response:** Specify a recipient or exactly one story flag before saving or running the step.
+
+### `Residual simulated location state possible` warning appears after a run
+
+- **Explanation:** Either the scoped persistent session worker crashed, timed out, or failed to verify `reset_location()` / `is_route_finished()`, or the target is an Android emulator (which retains the last injected coordinates after stopping the mock-location service).
+- **Response:** Inspect `location_cleanup.json` in the run artefacts directory, confirm mock location is cleared on the device directly before running location-sensitive scenarios, and do not describe simulated inputs as physical travel.
+
+### `XLSX export requires optional dependency 'openpyxl' or 'xlsxwriter'`
+
+- **Explanation:** Neither `openpyxl` nor the `xlsxwriter` fallback renderer could be imported in the active Python environment.
+- **Response:** Install dependencies from the repository lockfile (both `openpyxl==3.1.5` and `XlsxWriter==3.3.5` are listed in `pyproject.toml`), or export as `.csv` or `.jsonl` until the environment is repaired.
 
 ### `check_package.py` returns exit code `2` or `3`
 

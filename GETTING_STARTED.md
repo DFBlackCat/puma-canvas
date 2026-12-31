@@ -1,6 +1,6 @@
 # Getting started with PUMA Canvas
 
-This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.9.0-rc.4` to your first visual scenario, Android execution, Journal review, and exported package.
+This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.9.0-rc.5` to your first visual scenario, Android execution, Journal review, and exported package.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ For offline or air-gapped installation, follow [Native Windows installation](doc
 From the extracted PUMA Canvas source folder, install into a new empty directory and launch **Normal** mode:
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.4'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.5'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -50,5 +50,6 @@ Demo mode uses an isolated `demo-data` database and blocks ADB discovery, APK in
 ## Next steps
 
 - Review all five workspaces in the [User guide](USER_GUIDE.md).
+- Compare native `pumapy==7.1.0` capabilities against Canvas in [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md).
 - Configure strict bench profiles, environment variables, or offline maps in [Installation and configuration](docs/installation-and-configuration.md).
 - Verify exported packages offline with `py -3.12 .\check_package.py <package.zip>`.

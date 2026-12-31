@@ -1,6 +1,6 @@
 # PUMA Canvas user guide
 
-This guide provides the task overview for PUMA Canvas `0.9.0-rc.4` on Windows x64. Deep procedures, parameter tables, and edge cases live in the linked workspace guides under `docs/`.
+This guide provides the task overview for PUMA Canvas `0.9.0-rc.5` on Windows x64 (local release candidate pending physical Mac, iPhone, and Android acceptance). Deep procedures, parameter tables, and edge cases live in the linked workspace guides under `docs/`.
 
 ## Workspace navigation
 
@@ -21,9 +21,10 @@ Global utilities remain accessible in the top bar: **Phones** (quick discovery, 
 ### Authoring and reusing plans
 
 1. In **Build**, drag actions or blueprints onto **Canvas**, or double-click empty space to search.
-2. Select a card to open the step inspector, assign its target phone or role, enter parameters (or insert Magic Variables), and select **Apply**.
+2. Select a card to open the step inspector, assign its target phone or role, enter parameters (or insert Magic Variables), and select **Apply**. Secondary optional action parameters live inside the collapsible **More options** drawer (showing how many are set), and contextual **Next steps** chips suggest follow-on actions where applicable.
 3. Expand **Overrides & run settings** to configure per-step repeat, wait delay, timeout, failure behaviour, pinned-version enforcement, screenshot capture, and GTL recording.
-4. Save reusable multi-step graphs as versioned blueprints in **Blueprints** > **Save as blueprint**. See [Blueprint development](docs/blueprint-development.md).
+4. For simulated location or route workflows, note that `device_location` (Android) and `ios_device_location` (iOS) steps inject software coordinates (not physical travel) inside a scoped persistent per-device session worker. Inspect cleanup outcomes and any `residual_location_state_possible` warning before trusting subsequent location state.
+5. Save reusable multi-step graphs as versioned blueprints in **Blueprints** > **Save as blueprint**. See [Blueprint development](docs/blueprint-development.md).
 
 ### Preparing devices and test data
 
@@ -46,6 +47,8 @@ Global utilities remain accessible in the top bar: **Phones** (quick discovery, 
 ## Related references
 
 - [Feature reference](docs/feature-reference.md) for keyboard shortcuts, CLI subcommands, theme matrix, audio cues, and Settings tabs
-- [Application compatibility](docs/application-compatibility.md) for the 23-application / 252-action register and version-drift handling
+- [Application compatibility](docs/application-compatibility.md) for the 23-application / 252-action register, shared location/route APIs, and version-drift handling
+- [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md) for what remains outside Canvas compared with native `pumapy==7.1.0`
+- [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md) for dedicated Mac, iPhone, and Android Gate J checks
 - [Troubleshooting](TROUBLESHOOTING.md) for installation, connection, execution, and export issues
 - [Known limitations](KNOWN_LIMITATIONS.md) for current platform and beta boundaries

@@ -1,6 +1,6 @@
 # Platform support and known limitations
 
-This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.4` (pinned to NFI PUMA `7.1.0`; physical macOS and iPhone verification remains pending).
+This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.5` (pinned to NFI PUMA `7.1.0`; local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices).
 
 ## Platform support
 
@@ -10,8 +10,8 @@ This page records the verified platform scope, upstream runtime constraints, gat
 | Windows x64 + physical Android (USB or Wireless ADB) | Supported via gated paths | Unscoped default transport fails closed (`physical_transport_qualified: false`). Live runs use Quick Run (pledged device + sealed dispatch) or optional strict reviewed bench profiles |
 | Windows x64 + Android Virtual Devices (AVDs) | Supported | Requires Android SDK `emulator`, `avdmanager`, and `sdkmanager`; protects `Medium_Phone_API_35` |
 | Concurrent multi-phone orchestration | Authorable; pending formal qualification | Wave scheduler and **Phone lanes** support multi-phone plans; simultaneous handset runs are not formally qualified in this build |
-| Physical Android `whatsapp_business` (`33` actions) | Not supported | Uses deprecated legacy Appium implementation in NFI PUMA `7.1.0` (`executable_on_host: false`) |
-| Physical iOS (`10` apps, `102` actions) | Planning and export only | Execution requires macOS, Xcode, and WebDriverAgent (`executable_on_host: false` on Windows) |
+| Physical Android `whatsapp_business` (`33` legacy methods plus constructor) | Not supported | Deprecated upstream since PUMA `3.0.0` (does not use `StateGraph`); retained strictly as `inventory_only` (`executable_on_host: false`) |
+| Physical iOS (`10` apps, `102` declared actions plus `9` `ios_device_location` driver methods) | Planning and export only on Windows | All `111` matrix rows pass inert-double dispatch (`ok_inert_double`), with `physically_observed: false` pending Gate J on Apple Silicon macOS, Xcode, and WebDriverAgent (`executable_on_host: false` on Windows) |
 | Plain `X.Y.Z` release (`offline_v1` stage) | Demo mode only | Normal/Live mode is blocked by launchers and `server.py` unless `VERSION` includes `-beta.` or `-rc.` |
 
 ## Upstream NFI PUMA `7.1.0` application quirks
@@ -35,6 +35,12 @@ This page records the verified platform scope, upstream runtime constraints, gat
 - **Excel cell length limit:** Cells exceeding Excel's 32,767-character limit are truncated inside `.xlsx` exports (disclosed on `Overview`; full text remains in `.csv` and `.jsonl`).
 - **Journal density at `1366×768`:** **Clean** view fits without truncation; **Detailed** and **Technical** fit without horizontal scrolling by trimming long inner labels until columns are widened.
 - **Offline maps and AI classifier:** Launchers enforce `PUMA_MAP_OFFLINE=1` (disabling online map tiles and geocoding). The optional AI interruption classifier defaults to `none` and never invokes ADB or Appium.
+- **Simulated locations and emulator cleanup:** `device_location` and `ios_device_location` inject software coordinates rather than physical travel. On Android emulators, `reset_location()` stops the Appium mock-location service but the emulator retains the last spoofed coordinates because it has no physical GPS receiver. When worker cleanup cannot confirm reset, Canvas records `location_reset_confirmed=false` and `residual_location_state_possible=true`.
+- **Cross-platform route and camera quirks:** `ios_apple_maps.start_route` accepts integer `speed` (`>= 0`) and rejects `TRANSIT`; `google_maps.get_directions` routes from current device GPS rather than a preceding `search_place` pin. `open_camera` `zoom_amount` is a normalised `0.0–1.0` control-bar fraction rather than optical magnification. `google_camera` `front_camera` is tri-state (`Default (keep current)` leaves the active lens unchanged).
+- **Online external routing and lookup services:** Place-query route presets (`start_route_with_queries`, `google_maps.start_route`, `ios_apple_maps.start_route`) depend on OpenStreetMap Nominatim and OSRM (`routing.openstreetmap.de`). Local `.gpx` and explicit waypoint routes operate offline. iOS App Store lookups depend on `itunes.apple.com/lookup`.
+- **macOS launcher and setup guide paths:** This repository does not include `docs/IOS_MACOS_SETUP.md`; macOS and iOS guidance lives in [macOS acceptance kit](docs/macos-acceptance-kit.md), [macOS and iOS compatibility sweep](docs/bridge/MAC_IOS_SWEEP.md), [Mac on-site run card](docs/bridge/MAC_ONSITE_RUN_CARD.md), [Drift Mac run card](docs/drift/DRIFT_MAC_RUN_CARD.md), and [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md). `Start-Canvas-Mac.command` currently invokes `scripts/mac_launch_rc4.sh` (which still prints RC4 labels while loading this checkout's `VERSION`).
+- **XLSX fallback when `openpyxl` is absent:** `export.py` automatically falls back to `_render_sheets_to_xlsx_xlsxwriter()` using `xlsxwriter` when `openpyxl` is unavailable.
+- **Separate visual-design items not included in `0.9.0-rc.5`:** Tighter border radii, additional Sanzo Wada popup harmonisation, and Build phone-frame lane header adjustments are tracked separately and are not claimed as shipped in `0.9.0-rc.5`.
 - **Exported Python source (`.py`):** Canvas exports `.py` plans for inspection only and does not execute them internally.
 - **Install isolation:** Each release installs into a fresh empty folder; data directories are bound to one build and mode.
 - **Pinned transitive dependencies:** Locked packages retain strict compatibility with `pumapy==7.1.0` (`~=`) bounds. See [Security policy](SECURITY.md) for advisory reachability analysis.

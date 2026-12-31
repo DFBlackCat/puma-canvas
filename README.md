@@ -10,11 +10,11 @@
   <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
-# PUMA Canvas `0.9.0-rc.4`
+# PUMA Canvas `0.9.0-rc.5`
 
 Local visual scenario workbench, device manager, synthetic dataset generator, and persistent activity journal for mobile ground-truth and training data generation on pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) (`pumapy==7.1.0`).
 
-![Version](https://img.shields.io/badge/version-0.8.0--rc.1-1c4286)
+![Version](https://img.shields.io/badge/version-0.9.0--rc.5-1c4286)
 ![Licence](https://img.shields.io/badge/licence-EUPL--1.2-0f766e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Android-334155)
 ![Python](https://img.shields.io/badge/python-3.12-3776ab)
@@ -45,7 +45,8 @@ PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture 
 - **Editing and draft protection:** Use **Ctrl**+**C** / **Ctrl**+**V** to clone steps and edges, **Ctrl**+**D** to duplicate, and **Ctrl**+**S** to save. Drafts auto-save locally (`puma_canvas_unsaved_draft_v1`), dirty indicators flag unsaved changes, and prompts let you save, discard, or cancel.
 - **Unknown-parameter preservation:** Unrecognised action, session, blueprint, and step parameters stay under **Unavailable parameters** with their original JSON types until you confirm removal.
 - **Edge conditions:** Directional connectors support `always` (**Always**), `on_success` (**If returned**), and `on_failure` (**If failed**). Dedicated `Loop`, `Condition`, and `Parallel` blocks are not included. Use per-action **Repeat**, scenario **Repeat ×N**, parallel **Phone lanes**, and directional edges instead.
-- **Contextual pickers and file chains:** Includes a **location** picker (vendored Leaflet `1.9.4` with offline grid fallback), local 48×48 reference PNG preparation (`prepared_file_chain.py`), and fail-closed on-device file-chain receipt checks (`device_file_chain.py`).
+- **Contextual pickers, controls, and file chains:** Includes a **location** picker (vendored Leaflet `1.9.4` with offline grid fallback), a collapsible **More options** drawer for secondary optional action parameters, contextual **Next steps** follow-on chips (`20` curated mappings), an `OpenCamera` normalised `0.0–1.0` control-bar zoom slider, tri-state `GoogleCamera` `front_camera` (`Default (keep current)` / `True` / `False`), `.gpx` filename browsing hints, local 48×48 reference PNG preparation (`prepared_file_chain.py`), and fail-closed on-device file-chain receipt checks (`device_file_chain.py`).
+- **Five inspectable visible-step workflow presets (`puma_canvas/parity/presets.py`):** Built-in editable Canvas graphs for Android place-query routes, Android GPX routes, Google Maps simulated routes, Apple Maps simulated routes, and Android search-then-directions (explicitly clarifying that `get_directions` uses current GPS rather than the prior search pin). All simulated-location presets declare `simulated_location=true` and `physical_travel_claim=false` with explicit cleanup edges.
 - **Plan export and import:** Export **Canvas draft (`.json`)**, authority-stripped **Portable plan (`.json`)**, or inspection-only **Python source (`.py`)**. Canvas does not run exported `.py` files.
 
 <p align="center">
@@ -108,7 +109,7 @@ Detailed guide: [Library and Datasets & Packs](docs/library.md).
 
 ### Application compatibility
 
-- **Machine-readable capability register:** Bundles [`docs/puma_app_capabilities.json`](docs/puma_app_capabilities.json) covering **23 applications and 252 declared actions** from pinned NFI PUMA `7.1.0`: **13 Android apps** (12 `state_graph` executable on host; `whatsapp_business` `legacy_appium` excluded) and **10 iOS apps** (non-executable on Windows x64; requires macOS, Xcode, and WebDriverAgent).
+- **Machine-readable capability register and parity audit:** Bundles [`docs/puma_app_capabilities.json`](docs/puma_app_capabilities.json) covering **23 applications and 252 declared actions** from pinned NFI PUMA `7.1.0`: **13 Android apps** (12 `state_graph` executable on host; `whatsapp_business` `33` legacy methods deprecated since PUMA `3.0.0` remain `inventory_only`) and **10 iOS apps** (`102` declared actions, including eight undecorated public methods newly exposed in `0.9.0-rc.5`; non-executable on Windows x64). Exposes all nine shared `PumaDriver` location and route methods under `device_location` (Android) and `ios_device_location` (iOS). All `207` eligible operations from the 94-file `pumapy==7.1.0` parity audit (`578` raw operations) are covered with zero unresolved eligible gaps. See [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md).
 - **Honesty matrix and diagnostics:** Tracks seven compatibility states (`demonstrated_compatible`, `partially_compatible`, `known_incompatible`, `preparation_required`, `untested`, `version_difference`, `unavailable`) and classifies failures into nine diagnostic categories attached to `results.json` and Journal.
 - **Reversible runtime adapters:** Patches Android 15 and 16 Settings, Chrome `124.0.6367.219` (FRE and EEA ad-privacy preference for `No thanks` over `Turn it on`), and Google Maps `11.129.0103` in memory without modifying upstream `puma/` files.
 - **Version drift, Integration Hub, and upstream tracking:** Handles one-time app-version drift acknowledgements, supports custom integration bundles outside `--native-only` mode (`integration_hub.py`), and includes read-only AST/Git upstream update inspection (`upstream_updates.py`; no install or activation API).
@@ -118,7 +119,7 @@ Detailed guide: [Application compatibility](docs/application-compatibility.md).
 ### Scenario execution, monitoring, and recovery
 
 - **Execution modes and orchestration:** Run **complete scenarios**, **step through** interactively (`#test-stepper`), **repeat** 2–50 times, or run **selected actions**. A topological wave scheduler (`scheduler.py`) enforces AND-joins, edge conditions, muted tracks, `halt_all_phones`, cooperative OS file locks (`msvcrt.locking` / `fcntl.flock`), saved-plan SHA sealing, and zero automatic post-activity retries.
-- **Persistent Appium and monitoring:** Reuses W3C/Appium sessions cleanly within a lease (`persistent_appium.py`), displays live elapsed timers, status borders, always-visible **Stop**, 60 s warning / 120 s critical long-running prompts, **Stopped · review required** status, and direct **View failure & logs** jumps from the overlay, step popover, and right-click context menu straight to **Journal**.
+- **Persistent Appium, route session workers, and monitoring:** Reuses W3C/Appium sessions cleanly within a lease (`persistent_appium.py`), spawns a scoped persistent per-device session worker (`puma_canvas/engine/persistent_session_worker.py`) for stateful route, navigation, and location workflows with explicit cleanup and `location_cleanup.json` evidence, displays live elapsed timers, status borders, always-visible **Stop**, 60 s warning / 120 s critical long-running prompts, **Stopped · review required** status, and direct **View failure & logs** jumps from the overlay, step popover, and right-click context menu straight to **Journal**.
 - **Interruptions and manual checkpoints:** Nine built-in multi-signal interruption rules (`interruption_registry.py`) with forbidden-grant blocking; optional human-gated AI classifier (`interruption_classifier.py`, experimental, defaults to `none`, zero ADB/Appium access); one-shot Quick Run pre-activity restart (`app_restarted_pre_activity`); and boundary-paused `manual_checkpoint` steps with constant-time single-use resume-token verification (`fresh_state_sha256` and `device_epoch_id`).
 - **Failure handling and recovery:** Separates non-blocking Quick Run teardown notices from strict bench durable quarantine markers (`.pending` / `.jsonl` and `cleanup-audit.sqlite3`), projects interrupted runs strictly from saved revisions and host receipts, and creates untouched-work draft plans without auto-resuming lost workers.
 
@@ -131,7 +132,7 @@ Detailed guide: [Execution and recovery](docs/execution-and-recovery.md).
 - **Evidence viewer and inline GTL logs:** Open Hover Peek, the four-tab **Inspector** (**Summary**, **Evidence**, **Details**, and **History**), Lightbox, or Split view with SHA-256 verification and inline `.gtl` log viewing (**Wrap** and **Copy**). Zero-byte logs display plain-English diagnostics from `results.json`.
 - **Quick Record and Session Recorder:** Press **Shift**+**M** for **Quick Record** (manual or retrospective notes, separate `occurred_at` and `recorded_at`, and ADB screenshots without Appium). Use **Session Recorder** (`session_recorder.py`) for structured manual sessions and checkpoints.
 - **Environmental observations and version checkpoints (Operation OBSERVER):** Record unsolicited out-of-scenario handset events (such as an unexpected carrier Short Message Service (SMS) banner, call, or system dialogue) separately from `journal_entries` so scenario and manual-action counts stay unchanged (implemented; offline-verified; physical Case 12 pending hardware). Opt-in targeted read-only operating system (OS) and target-application version checkpoint collection (**Settings** > **General** > **Observer checkpoint collection**) is off by default, compares compatible readings without inferring causation or uninterrupted stability, renders results in Journal > **Environment**, and exports a companion `.zip` alongside optional non-breaking Journal export sections (offline-verified on controlled doubles; physical Case 12 pending hardware).
-- **Exports and offline verification:** Export **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, or a **Full package (`.zip`)** across 419 offline IANA timezones (`Europe/London` default). Also includes `.pumax/1` packages, regression diffs, KDL `v0.6` text chain checks, and the standalone `check_package.py` verifier.
+- **Exports, simulated-location provenance, and offline verification:** Export **Excel (`.xlsx`, with automatic `xlsxwriter` fallback when `openpyxl` is absent)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **HTML dossier (`gtd-dossier.html`)**, **CASE/UCO JSON-LD (`gtd-provenance.jsonld`)**, or a **Full package (`.zip`)** across 419 offline IANA timezones (`Europe/London` default). Journal and exports record simulated-location provenance (`Simulated location (not physical travel)`, `physical_travel_claim: false`) and `residual_location_state_possible` warnings whenever route or mock-location cleanup is unconfirmed. Also includes `.pumax/1` packages, regression diffs, KDL `v0.6` text chain checks, and the standalone `check_package.py` verifier.
 
 <p align="center">
   <img src="docs/media/03_journal_clean_sheet.png" alt="PUMA Journal Clean Sheet view in Light mode showing the synchronised timeline, calm failed reviewed pill, Ran confirmed and skipped status badges, filters, WHERE toggle, Record activity, and Export" width="900" />
@@ -166,7 +167,7 @@ Detailed guide: [PUMA Journal](docs/journal.md).
 flowchart LR
     UI["Browser UI<br/>(Home, Library, Build, Journal, Device Manager)"]
     Srv["Loopback HTTP server<br/>(server.py · 127.0.0.1 · X-PUMA-Token)"]
-    Core["Scenario, Blueprint, Library & Farm Services<br/>(134 Python modules)"]
+    Core["Scenario, Blueprint, Library & Farm Services<br/>(115 package + 34 root Python modules)"]
     DB[("SQLite v13 (WAL)<br/>workbench.sqlite3")]
     Run["Child runner & Adapters<br/>(action_runner.py)"]
     PUMA["NFI PUMA 7.1.0<br/>(Appium · ADB)"]
@@ -179,21 +180,22 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 
 ## Platform support and status
 
-| Area | Status in `0.9.0-rc.4` |
+| Area | Status in `0.9.0-rc.5` |
 | --- | --- |
 | Windows x64 authoring, **Home**, **Library**, **Datasets & Packs**, **Device Manager**, **Journal**, and online/offline installer | Operational (pinned NFI PUMA `7.1.0`) |
-| Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed) |
+| Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed; Gate J pending) |
 | Android Virtual Devices (AVDs) and disposable synthetic provisioning | Operational (`Medium_Phone_API_35` protected; provisioning restricted to disposable AVDs) |
 | Concurrent multi-phone orchestration | Authorable; pending formal multi-handset qualification |
+| Persistent route and simulated-location worker (`persistent_session_worker.py`) | Implemented and double-verified (`207/207` eligible `pumapy==7.1.0` operations covered; physical Gate J pending) |
 | Demo rehearsal (`rehearsal.py`) and Trial Queue | Partial / gated (static synthetic fixtures only) |
 | Virtual regression lab, AI interruption classifier, evolutionary generation, pairwise prototype | Experimental |
-| `whatsapp_business` Android execution (`33` actions) | Not implemented (`legacy_appium` excluded) |
-| Physical iOS execution (`10` apps, `102` actions) | Not implemented on Windows (requires macOS, Xcode, and WebDriverAgent) |
+| `whatsapp_business` Android execution (`33` legacy methods) | Not implemented (deprecated upstream since PUMA `3.0.0`; `inventory_only`) |
+| Physical iOS execution (`10` apps, `102` declared actions plus `9` `ios_device_location` driver methods) | Not implemented on Windows; `111/111` matrix rows `ok_inert_double` (`physically_observed: false` pending Gate J on Apple Silicon Mac + iPhone) |
 | Runtime, diagnostics, and remote nodes | Partial / experimental (`runtime_manager.py`, standalone `doctor.py` `canvas.doctor/2` with 43 checks, `canvas.remote-node/2` TLS, leases, and `/qualify`, `capability_model.py`, `ios_smoke.py`, and `macos_diag.py`; physical macOS/iPhone verification pending) |
 | macOS acceptance kit | Experimental ([macOS acceptance kit](docs/macos-acceptance-kit.md)) |
 | Operation OBSERVER (external observations and targeted checkpoints) | Partial / gated (manual observation recording implemented and offline-verified; targeted checkpoint collection opt-in, default off, and offline-verified on controlled doubles; physical Case 12 pending hardware; see [Operation OBSERVER architecture and review](docs/observer/OBSERVER_ARCHITECTURE_AND_REVIEW.md)) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
-| Verification baseline | 499 Python unit tests (52 `tests/test_*.py` files, including doc integrity, run detached with `PUMA_RESEARCH_ROOT=""`), 65 UI JS syntax checks (64 authored UI modules plus vendored `leaflet.js`) |
+| Verification baseline | Local release candidate (`85` `tests/test_*.py` files including doc integrity and parity gates, run detached with `PUMA_RESEARCH_ROOT=""`; `66` UI JS files; Gate J physical acceptance pending) |
 
 ## Quick start on Windows x64
 
@@ -210,7 +212,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 ### Install and launch
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.4'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.5'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -233,9 +235,11 @@ See [Installation and configuration](docs/installation-and-configuration.md) and
 
 ## Known limitations
 
-Key boundaries in `0.9.0-rc.4` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
+Key boundaries in `0.9.0-rc.5` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
 
-- Physical iOS execution and `whatsapp_business` Android execution are unavailable on Windows x64 / NFI PUMA `7.1.0`.
+- `0.9.0-rc.5` is a local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices.
+- Physical iOS execution is unavailable on Windows x64, and `whatsapp_business` Android execution (`33` legacy methods deprecated since PUMA `3.0.0`) remains `inventory_only`.
+- Simulated-location and route steps inject software coordinates (not physical travel), depend on online Nominatim and OSRM services for place-query routes, and leave emulators retaining last spoofed coordinates after `reset_location()`.
 - Unscoped physical transport fails closed; live runs use Quick Run or strict reviewed bench profiles.
 - Google Maps `en-GB` cycling labels (`Cycling mode` vs `Bicycling mode`, upstream [PR #362](https://github.com/NetherlandsForensicInstitute/puma/pull/362)) and version `26.49.00` `home_state` detection differ from pinned `26.47.00`.
 - On-device file chaining depends on producer receipts absent from NFI PUMA `7.1.0` camera actions; workstation test images stay local.
@@ -248,7 +252,7 @@ Key boundaries in `0.9.0-rc.4` (full list in [Known limitations](KNOWN_LIMITATIO
 | --- | --- |
 | Getting started | [Getting started](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation and configuration](docs/installation-and-configuration.md) · [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md) |
 | Workspace guides | [Scenario authoring](docs/scenario-authoring.md) · [Execution and recovery](docs/execution-and-recovery.md) · [Device management](docs/device-management.md) · [PUMA Journal](docs/journal.md) · [Library and Datasets & Packs](docs/library.md) · [Blueprint development](docs/blueprint-development.md) |
-| Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
+| Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md) · [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
 | Engineering and governance | [Technical architecture](docs/technical-architecture.md) · [Development and contribution](docs/development-and-contribution.md) · [Contributing](CONTRIBUTING.md) · [Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md) · [Full docs index](docs/README.md) |
 
 For OpenVAL architectural reuse and portability contracts across all 10 reusable capability domains, see [docs/openval-portability-contracts.md](docs/openval-portability-contracts.md).
