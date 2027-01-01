@@ -10,7 +10,7 @@ Covers:
 3. Repeated ``PersistentSessionWorkerClient`` lifecycles leave zero orphan child
    processes and zero stale ``_routes`` / ``__drivers`` entries.
 4. Extracted release archive smoke & parity gate check against
-   ``PUMA_PARITY_ARCHIVE_DIR/PUMA-Canvas-0.9.0-rc.6-Source-*.zip``
+   ``PUMA_PARITY_ARCHIVE_DIR/PUMA-Canvas-0.9.0-rc.7-Source-*.zip``
    (skips cleanly when ``PUMA_PARITY_ARCHIVE_DIR`` is unset or absent).
 """
 
@@ -64,7 +64,7 @@ def _find_release_archive() -> Path | None:
     art_dir = Path(env_dir)
     if not art_dir.is_dir():
         return None
-    matches = sorted(art_dir.glob("PUMA-Canvas-0.9.0-rc.6-Source-*.zip"))
+    matches = sorted(art_dir.glob("PUMA-Canvas-0.9.0-rc.7-Source-*.zip"))
     return matches[-1] if matches else None
 
 
@@ -336,7 +336,7 @@ class StabDriverCap:
                 app_root = children[0]
 
             self.assertTrue((app_root / "VERSION").is_file())
-            self.assertEqual((app_root / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0-rc.6")
+            self.assertEqual((app_root / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0-rc.7")
             self.assertTrue((app_root / "docs" / "parity" / "PUMAPY_API_INVENTORY.json").is_file())
 
             env = {**os.environ}

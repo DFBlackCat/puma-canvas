@@ -707,7 +707,7 @@ export function createWorkbenchSettings({
       : native.revision
         ? "Normal mode (plan and run on connected test phones)"
         : "Workspace mode";
-    const versionLabel = cfg.app_version || "0.9.0-rc.6";
+    const versionLabel = cfg.app_version || "0.9.0-rc.7";
     const stageLabel = cfg.release_stage === "public_beta" || !cfg.app_version
       ? " · Beta"
       : cfg.release_stage === "preliminary_v1_candidate"

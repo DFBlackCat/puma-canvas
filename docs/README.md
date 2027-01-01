@@ -1,6 +1,6 @@
 # PUMA Canvas documentation
 
-This index maps the documentation estate for PUMA Canvas `0.9.0-rc.6` by topic type. Each topic serves as the single source of truth for its subject.
+This index maps the documentation estate for PUMA Canvas `0.9.0-rc.7` by topic type. Each topic serves as the single source of truth for its subject.
 
 ## Getting started and user guides
 
@@ -11,6 +11,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.6` by topic t
 | [User guide](../USER_GUIDE.md) | Task hub | Navigation across Home, Library, Build, Journal, and Device Manager, linking to deep topic guides |
 | [Installation and configuration](installation-and-configuration.md) | Task and reference | Online and offline installation, all PowerShell scripts, `server.py` flags, ports, data directories, and all 25 environment variables |
 | [Native Windows installation](CANVAS_NATIVE_INSTALL.md) | Task | Archive digest checks, `-ReviewOnly` dry run, air-gapped setup, side-by-side upgrades, and receipt-verified rollback |
+| [macOS and physical iPhone setup](IOS_MACOS_SETUP.md) | Task and troubleshooting | Apple Silicon macOS prerequisites, `uv`-managed Python `3.12` (`pyexpat` caveat), side-by-side install, `devicectl`/`xctrace` discovery, Appium/WDA ports, version drift, and troubleshooting matrix |
 | [Scenario authoring](scenario-authoring.md) | Task and concept | Build workspace (`Canvas`, `Step stack`, `Phone lanes`), Magic Variables, edge conditions, phone roles, location picker, file chains, and portable plans |
 | [Execution and recovery](execution-and-recovery.md) | Task and concept | Execution modes, locking, persistent Appium, monitoring, interruption handling, Phase-1 recovery, manual checkpoints, and reading interrupted runs |
 | [Device management](device-management.md) | Task and concept | Device Manager, persistent biographies, operational states, Reset Readiness, identity reconciliation, Appium pool, AVDs, and disposable synthetic provisioning |
@@ -25,7 +26,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.6` by topic t
 | [Feature reference](feature-reference.md) | Reference | Complete capability inventory with status labels, CLI subcommands (`puma-canvas`, `synthetic_core`, `profile_preservation`), keyboard shortcuts, theme matrix, audio cues, and Settings tabs |
 | [Application compatibility](application-compatibility.md) | Reference | Complete 23-application / 252-action register for NFI PUMA `7.1.0`, seven-state honesty matrix, nine diagnostic categories, runtime adapters, Integration Hub, and upstream tracking |
 | [Troubleshooting](../TROUBLESHOOTING.md) | Troubleshooting | Symptom-based error index covering installation, startup, ADB/Appium, execution holds, locale and version drift, Journal, exports, and offline mode |
-| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.9.0-rc.6` quirks |
+| [Known limitations](../KNOWN_LIMITATIONS.md) | Reference | Platform boundaries, upstream app quirks, experimental and gated paths, and remaining `0.9.0-rc.7` quirks |
 | [Strict bench Windows eligibility](WINDOWS-NORMAL-ELIGIBILITY.md) | Reference | Optional strict reviewed Windows bench profile procedure, observation tools, and authenticated cleanup reconciliation boundary |
 
 ## Architecture, development, and governance
@@ -36,7 +37,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.6` by topic t
 | [Distributed execution ADR](DISTRIBUTED_EXECUTION_ADR.md) | Architecture and procedure | Experimental `canvas.remote-node/1` decision record (Option A versus B versus C), security boundaries, clock semantics, macOS acceptance procedure, and Acceptance Ladder status |
 | [Development and contribution](development-and-contribution.md) | Task | Local development setup, test suites, archive packaging, receipt auditing, documentation checks, and upstream NFI PUMA boundary |
 | [Contributing](../CONTRIBUTING.md) | Policy | Scope rules, asset and privacy hygiene, documentation requirement, and pull-request checks |
-| [Release notes](release-notes.md) | Release | Current `0.9.0-rc.6` summary, tagged release history, release-stage rules, and schema migration notes |
+| [Release notes](release-notes.md) | Release | Current `0.9.0-rc.7` summary, tagged release history, release-stage rules, and schema migration notes |
 | [macOS acceptance kit](macos-acceptance-kit.md) | Task | Guide for verifying, extracting, and running `Start.command` in `PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4.zip` |
 | [Changelog](../CHANGELOG.md) | Release | Chronological version-by-version change record |
 | [Roadmap](roadmap.md) | Planning | Distinct record of released, experimental, partial or gated, and unimplemented capabilities |
@@ -44,6 +45,13 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.6` by topic t
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Policy | Expected behaviour and enforcement |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Legal | `EUPL-1.2` licensing, Leaflet `1.9.4`, 24 `CC0-1.0` audio cues, original icons, 33 locked wheels, and IANA timezone data |
 | [Repository agent guidance](../AGENTS.md) | Policy | Permanent documentation maintenance policy, technical writing rules, and verification commands |
+
+## Operation INTERVENTION (`0.9.0-rc.7`)
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [INTERVENTION design and audit](intervention/INTERVENTION_DESIGN_AND_AUDIT.md) | Design and audit | Honest baseline discovery, requirement-by-requirement audit matrix, state-machine and HTTP API contract, seven-principle HCI design rationale, and Gate J hardware boundary |
+| [PARITY and INTERVENTION reconciliation](intervention/PARITY_AND_INTERVENTION_RECONCILIATION.md) | Reconciliation | Full reconciliation of `OPERATION_PARITY.md` Sections 1 through 5 and Operation INTERVENTION against RC7 code and tests, practitioner parity boundary table, and Foundation Gates A through J status |
 
 ## Operation CLARITY (`0.9.0-rc.6`)
 
