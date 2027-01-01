@@ -983,6 +983,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 halt_tag = (
                                     out_st
                                     if site_a_block_reason == "uncertain_physical_effect" and out_st in UNCERTAIN_OUTCOME_STATUSES
+                                    else f"node_failed ({site_a_block_reason})"
+                                    if effective_policy == "strict" and final_state == "failed"
                                     else site_a_block_reason
                                 )
                                 _mark_device_halted(did, halt_tag)
@@ -1453,6 +1455,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         halt_tag = (
                             step_out_st
                             if block_reason == "uncertain_physical_effect" and step_out_st in UNCERTAIN_OUTCOME_STATUSES
+                            else f"node_failed ({block_reason})"
+                            if effective_policy == "strict" and step_final_state == "failed"
                             else block_reason
                         )
                         is_hard_uncertain_state = (
@@ -2464,7 +2468,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 merged_halted_reasons.update(best_effort_halted_reasons)
             states = {nr["state"] for nr in node_results.values()}
             for p_nid, p_st in persisted_node_states.items():
-                if p_nid not in node_results and p_st:
+                # Exclude non-terminal rows (such as a consumed manual_checkpoint still marked 'pending').
+                if p_nid not in node_results and p_st in {"failed", "inconclusive", "skipped", "cancelled", "passed"}:
                     states.add(p_st)
             latest_iter_states: dict[tuple[str, int, int], str] = {}
             for entry in attempt_history:
