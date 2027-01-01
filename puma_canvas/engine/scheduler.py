@@ -13,7 +13,14 @@ from typing import Any
 import action_catalog
 import workbench as wb
 from .blueprint_compiler import expand_scenario_blueprints
-from .intervention import DEFAULT_MAX_RETRIES, UNCERTAIN_OUTCOME_STATUSES, best_effort_block_reason, classify_step_failure
+from .intervention import (
+    DEFAULT_MAX_RETRIES,
+    UNCERTAIN_OUTCOME_STATUSES,
+    _UNCERTAIN_STAGES,
+    _UNCERTAIN_TERMINATION_REASONS,
+    best_effort_block_reason,
+    classify_step_failure,
+)
 from .validator import _topological_waves
 from .recovery import prepare
 
@@ -22,6 +29,35 @@ _LOG = logging.getLogger(__name__)
 
 _CONTROL_KINDS = frozenset({"group", "loop", "condition", "parallel"})
 _EDGE_BLOCKED_OUTCOME_STATUSES = UNCERTAIN_OUTCOME_STATUSES | {"cancelled"}
+
+
+def _is_uncertain_hard_block_state(
+    block_reason: str,
+    *,
+    final_state: str,
+    outcome_status: str,
+    diag: dict[str, Any] | None,
+    classification: dict[str, Any] | None,
+) -> bool:
+    """Return True when an uncertain_physical_effect block must persist as 'inconclusive'.
+
+    Preserves 'failed' strictly for deterministic post-condition assertion failures
+    where the activity was observed completed with no uncertain/transport/forensic flags.
+    """
+    if block_reason != "uncertain_physical_effect":
+        return False
+    diag_dict = diag if isinstance(diag, dict) else {}
+    cls_dict = classification if isinstance(classification, dict) else {}
+    stage = str(diag_dict.get("execution_stage") or "").strip().lower()
+    is_deterministic_post_assertion = (
+        str(final_state or "").strip().lower() == "failed"
+        and str(outcome_status or "").strip().lower() == "activity_failed"
+        and stage == "activity_observed_completed"
+        and diag_dict.get("uncertain_physical_effect") is not True
+        and diag_dict.get("transport_failure") is not True
+        and cls_dict.get("failure_category") != "forensic_interpretation"
+    )
+    return not is_deterministic_post_assertion
 
 
 def _evaluate_step_policy_outcome(
@@ -48,10 +84,21 @@ def _evaluate_step_policy_outcome(
     """
     if cancel_requested:
         return "", False, None
+    diag_dict = diag if isinstance(diag, dict) else {}
+    stage_low = str(diag_dict.get("execution_stage") or "").strip().lower()
+    term_low = str(diag_dict.get("termination_reason") or "").strip().lower()
+    out_low = str(outcome_status or diag_dict.get("outcome_status") or "").strip().lower()
+    has_diag_uncertainty = bool(
+        diag_dict.get("uncertain_physical_effect") is True
+        or diag_dict.get("transport_failure") is True
+        or stage_low in _UNCERTAIN_STAGES
+        or term_low in _UNCERTAIN_TERMINATION_REASONS
+        or out_low in UNCERTAIN_OUTCOME_STATUSES
+    )
     is_failure_or_uncertain = (
         state == "failed"
-        or (state == "inconclusive" and outcome_status in UNCERTAIN_OUTCOME_STATUSES)
-        or outcome_status in UNCERTAIN_OUTCOME_STATUSES
+        or out_low in UNCERTAIN_OUTCOME_STATUSES
+        or (state == "inconclusive" and has_diag_uncertainty)
     )
     if not is_failure_or_uncertain:
         return "", False, None
@@ -719,6 +766,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     node_out = None
                     prov: dict = {}
                     step_final_state = ""
+                    step_pre_promotion_state = ""
                     step_out_st = ""
                     step_outcome_msg = ""
                     step_err_msg = ""
@@ -930,10 +978,56 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 runtime_outputs[nid] = result.returned
                         if final_state == "failed" and diag.get("exception_message") and diag["exception_message"] not in err_msg:
                             err_msg = f"{err_msg} — {diag['exception_type']}: {diag['exception_message']}" if err_msg else f"{diag['exception_type']}: {diag['exception_message']}"
+                        app_meta_disp = defs.get(node.get("app_id") or "") if isinstance(defs, dict) else None
+                        app_disp_name = str(
+                            (app_meta_disp.get("name") if isinstance(app_meta_disp, dict) else "")
+                            or (cfg or {}).get("name")
+                            or node.get("app_id")
+                            or ""
+                        )
+                        has_failure_fallback = any(
+                            str(e.get("condition") or "") == "on_failure"
+                            for e in active_edges
+                            if str(e.get("from") or "") == nid
+                        )
+                        site_a_block_reason, _site_a_eligible, site_a_cls = _evaluate_step_policy_outcome(
+                            node=node,
+                            diag=diag,
+                            error=err_msg,
+                            outcome=outcome_msg,
+                            outcome_status=out_st,
+                            state=final_state,
+                            pol=pol,
+                            has_failure_fallback=has_failure_fallback,
+                            cancel_requested=cancel_event.is_set(),
+                            dispatched=dispatched,
+                            elapsed_ms=elapsed_ms,
+                            app_name=app_disp_name,
+                            action_label=str(node.get("label") or node.get("action_id") or nid),
+                            retry_count=intervention_retry_count,
+                            max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                        )
+                        if _is_uncertain_hard_block_state(
+                            site_a_block_reason,
+                            final_state=final_state,
+                            outcome_status=out_st,
+                            diag=diag,
+                            classification=site_a_cls,
+                        ):
+                            step_pre_promotion_state = final_state
+                            final_state = "inconclusive"
                         retry_prevented = bool(
-                            not diag.get("retry_eligible", False)
-                            and (out_st in (UNCERTAIN_OUTCOME_STATUSES | {"interruption_blocked", "cancelled"})
-                                 or (final_state == "failed" and diag.get("execution_stage") == "activity_observed_completed"))
+                            site_a_block_reason == "uncertain_physical_effect"
+                            or (
+                                not diag.get("retry_eligible", False)
+                                and (out_st in (UNCERTAIN_OUTCOME_STATUSES | {"interruption_blocked", "cancelled"})
+                                     or (final_state == "failed" and diag.get("execution_stage") == "activity_observed_completed"))
+                            )
+                        )
+                        active_prior_hb = (
+                            {"prior_hard_blocked_reason": str(active_intervention_meta["prior_hard_blocked_reason"])}
+                            if isinstance(active_intervention_meta, dict) and active_intervention_meta.get("prior_hard_blocked_reason")
+                            else {}
                         )
                         result_entry = {
                             "state": final_state,
@@ -947,6 +1041,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "action_iteration": action_iter,
                             "action_iteration_total": repeat_count,
                             "action_iteration_id": action_iter_id,
+                            **active_prior_hb,
                         }
                         with state_lock:
                             node_results[nid] = result_entry
@@ -956,27 +1051,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             and final_state == "failed"
                             and out_st == "pre_activity_not_started"
                             and bool(diag.get("retry_eligible"))
-                        )
-                        has_failure_fallback = any(
-                            str(e.get("condition") or "") == "on_failure"
-                            for e in active_edges
-                            if str(e.get("from") or "") == nid
-                        )
-                        site_a_block_reason, _site_a_eligible, _site_a_cls = _evaluate_step_policy_outcome(
-                            node=node,
-                            diag=diag,
-                            error=err_msg,
-                            outcome=outcome_msg,
-                            outcome_status=out_st,
-                            state=final_state,
-                            pol=pol,
-                            has_failure_fallback=has_failure_fallback,
-                            cancel_requested=cancel_event.is_set(),
-                            dispatched=dispatched,
-                            elapsed_ms=elapsed_ms,
-                            action_label=str(node.get("label") or node.get("action_id") or nid),
-                            retry_count=intervention_retry_count,
-                            max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                            and site_a_block_reason != "uncertain_physical_effect"
                         )
                         if not will_retry and effective_policy != "assisted":
                             if site_a_block_reason:
@@ -1024,6 +1099,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "recovery_of_node_id": str(active_intervention_meta.get("recovery_of_node_id") or nid),
                                     "operator_reported": bool(active_intervention_meta.get("operator_reported", True)),
                                     "independently_verified": bool(active_intervention_meta.get("independently_verified", False)),
+                                    **active_prior_hb,
                                 }
                                 if isinstance(active_intervention_meta, dict) else {}
                             ),
@@ -1048,6 +1124,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "recovery_of_node_id": str(active_intervention_meta.get("recovery_of_node_id") or nid),
                                     "operator_reported": bool(active_intervention_meta.get("operator_reported", True)),
                                     "independently_verified": bool(active_intervention_meta.get("independently_verified", False)),
+                                    **active_prior_hb,
                                 }
                                 if isinstance(active_intervention_meta, dict) else {}
                             ),
@@ -1439,7 +1516,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         error=step_err_msg,
                         outcome=step_outcome_msg,
                         outcome_status=step_out_st,
-                        state=step_final_state,
+                        state=step_pre_promotion_state or step_final_state,
                         pol=pol,
                         has_failure_fallback=has_failure_fallback,
                         cancel_requested=cancel_event.is_set(),
@@ -1459,13 +1536,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             if effective_policy == "strict" and step_final_state == "failed"
                             else block_reason
                         )
-                        is_hard_uncertain_state = (
-                            block_reason == "uncertain_physical_effect"
-                            and (
-                                step_final_state == "inconclusive"
-                                or step_out_st in UNCERTAIN_OUTCOME_STATUSES
-                                or (classification or {}).get("failure_category") == "forensic_interpretation"
-                            )
+                        is_hard_uncertain_state = _is_uncertain_hard_block_state(
+                            block_reason,
+                            final_state=step_final_state,
+                            outcome_status=step_out_st,
+                            diag=step_diag,
+                            classification=classification,
                         )
                         if effective_policy == "best_effort":
                             _mark_device_halted(did, halt_tag)
@@ -1827,6 +1903,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             retry_count=intervention_retry_count,
                             max_retries=_int_mod.DEFAULT_MAX_RETRIES,
                         )
+                    with state_lock:
+                        orig_hard_blocked = str((node_results.get(nid) or {}).get("hard_blocked_reason") or block_reason or "").strip()
+                    prior_hb_fields = {"prior_hard_blocked_reason": orig_hard_blocked} if orig_hard_blocked else {}
                     int_rec = _int_mod.create_intervention(
                         scenario_run_id=srun_id,
                         node=node,
@@ -1841,6 +1920,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         parameter_specs=param_specs,
                         related_journal_entry_id=orig_failed_journal_id,
                         app_name=app_disp_name,
+                        prior_hard_blocked_reason=orig_hard_blocked,
                     )
                     int_id = int_rec["intervention_id"]
                     with state_lock:
@@ -1875,13 +1955,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         cancel_event.set()
                         stop_state = (
                             "inconclusive"
-                            if (
-                                block_reason == "uncertain_physical_effect"
-                                and (
-                                    step_final_state == "inconclusive"
-                                    or step_out_st in UNCERTAIN_OUTCOME_STATUSES
-                                    or (classification or {}).get("failure_category") == "forensic_interpretation"
-                                )
+                            if _is_uncertain_hard_block_state(
+                                block_reason,
+                                final_state=step_final_state,
+                                outcome_status=step_out_st,
+                                diag=step_diag,
+                                classification=classification,
                             )
                             else (step_final_state or "failed")
                         )
@@ -1890,6 +1969,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             node_results[nid]["intervention_id"] = int_id
                             if block_reason:
                                 node_results[nid]["hard_blocked_reason"] = block_reason
+                            if orig_hard_blocked:
+                                node_results[nid]["prior_hard_blocked_reason"] = orig_hard_blocked
                             intervention_node_meta[nid] = {
                                 "intervention_id": int_id,
                                 "intervention_kind": "stop_run",
@@ -1898,6 +1979,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_note": dec_note,
                                 "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             }
                         _update_node_db(
                             srun_id, nid, did, attempt, stop_state, started_at, wb.now(),
@@ -1920,8 +2002,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "note": dec_note,
                             "operator_reported": True,
                             "independently_verified": False,
+                            **prior_hb_fields,
                         }
                         with state_lock:
+                            if orig_hard_blocked:
+                                node_results[nid]["prior_hard_blocked_reason"] = orig_hard_blocked
                             intervention_node_meta[nid] = {
                                 "intervention_id": int_id,
                                 "intervention_kind": "retry_attempt",
@@ -1930,6 +2015,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_note": dec_note,
                                 "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             }
                         _append_log(f"[{nid}] Operator chose retry_step ({intervention_retry_count}/{_int_mod.DEFAULT_MAX_RETRIES})", did)
                         continue
@@ -1948,8 +2034,11 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "input_overrides": copy.deepcopy(active_input_overrides),
                             "operator_reported": True,
                             "independently_verified": False,
+                            **prior_hb_fields,
                         }
                         with state_lock:
+                            if orig_hard_blocked:
+                                node_results[nid]["prior_hard_blocked_reason"] = orig_hard_blocked
                             intervention_node_meta[nid] = {
                                 "intervention_id": int_id,
                                 "intervention_kind": "assisted_recovery",
@@ -1958,6 +2047,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_note": dec_note,
                                 "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             }
                         _append_log(f"[{nid}] Operator chose assisted_execute (operator={dec_op})", did)
                         continue
@@ -1984,6 +2074,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_kind": "manual_substitution",
                                     "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 }
                                 attempt_history.append({
                                     "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
@@ -1998,6 +2089,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_operator": dec_op, "intervention_note": dec_note,
                                     "recovery_of_node_id": nid, "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 })
                                 intervention_node_meta[nid] = {
                                     "intervention_id": int_id,
@@ -2007,6 +2099,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_note": dec_note,
                                     "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 }
                             _record_rep_outcome(nid, {
                                 "iteration": it_idx, "action_iteration": action_iter,
@@ -2020,6 +2113,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_operator": dec_op, "intervention_note": dec_note,
                                 "recovery_of_node_id": nid, "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             })
                             _update_node_db(
                                 srun_id, nid, did, attempt, "inconclusive", started_at, now_ts,
@@ -2044,6 +2138,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "action_iteration_total": repeat_count,
                                     "action_iteration_id": action_iter_id,
                                     "intervention_id": int_id,
+                                    **prior_hb_fields,
                                 }
                                 attempt_history.append({
                                     "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
@@ -2059,6 +2154,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_operator": dec_op, "intervention_note": dec_note,
                                     "recovery_of_node_id": nid, "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 })
                                 intervention_node_meta[nid] = {
                                     "intervention_id": int_id,
@@ -2069,6 +2165,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_note": dec_note,
                                     "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 }
                                 for dep_nid in dep_ids:
                                     dependency_skipped[dep_nid] = {
@@ -2077,6 +2174,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         "skip_reason": "dependency_skipped",
                                         "operator": dec_op,
                                         "note": dec_note,
+                                        **prior_hb_fields,
                                     }
                                     intervention_node_meta[dep_nid] = {
                                         "intervention_id": int_id,
@@ -2088,6 +2186,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         "intervention_note": dec_note,
                                         "operator_reported": True,
                                         "independently_verified": False,
+                                        **prior_hb_fields,
                                     }
                             _record_rep_outcome(nid, {
                                 "iteration": it_idx, "action_iteration": action_iter,
@@ -2102,6 +2201,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_operator": dec_op, "intervention_note": dec_note,
                                 "recovery_of_node_id": nid, "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             })
                             _update_node_db(
                                 srun_id, nid, did, attempt, "skipped", started_at, now_ts,
@@ -2129,6 +2229,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "action_iteration_total": repeat_count,
                                 "action_iteration_id": action_iter_id,
                                 "intervention_id": int_id,
+                                **prior_hb_fields,
                             }
                             attempt_history.append({
                                 "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
@@ -2144,6 +2245,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_operator": dec_op, "intervention_note": dec_note,
                                 "recovery_of_node_id": nid, "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             })
                             intervention_node_meta[nid] = {
                                 "intervention_id": int_id,
@@ -2154,6 +2256,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "intervention_note": dec_note,
                                 "operator_reported": True,
                                 "independently_verified": False,
+                                **prior_hb_fields,
                             }
                             for dep_nid in dep_ids:
                                 dependency_skipped[dep_nid] = {
@@ -2162,6 +2265,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "skip_reason": "dependency_skipped",
                                     "operator": dec_op,
                                     "note": dec_note,
+                                    **prior_hb_fields,
                                 }
                                 intervention_node_meta[dep_nid] = {
                                     "intervention_id": int_id,
@@ -2173,6 +2277,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "intervention_note": dec_note,
                                     "operator_reported": True,
                                     "independently_verified": False,
+                                    **prior_hb_fields,
                                 }
                         _record_rep_outcome(nid, {
                             "iteration": it_idx, "action_iteration": action_iter,
@@ -2187,6 +2292,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "intervention_operator": dec_op, "intervention_note": dec_note,
                             "recovery_of_node_id": nid, "operator_reported": True,
                             "independently_verified": False,
+                            **prior_hb_fields,
                         })
                         _update_node_db(
                             srun_id, nid, did, attempt, "skipped", started_at, now_ts,
@@ -2320,6 +2426,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         "outcome": dep_msg,
                                         "error": "",
                                         "run_id": "",
+                                        **({"prior_hard_blocked_reason": str(dep_skip_info["prior_hard_blocked_reason"])} if dep_skip_info.get("prior_hard_blocked_reason") else {}),
                                     }
                                     attempt_history.append({
                                         "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq_counter,
@@ -2342,6 +2449,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                         "operator_reported": bool(dep_skip_info.get("operator_reported", True)),
                                         "independently_verified": False,
                                         **({"execution_policy": str(dep_skip_info["execution_policy"])} if dep_skip_info.get("execution_policy") else {}),
+                                        **({"prior_hard_blocked_reason": str(dep_skip_info["prior_hard_blocked_reason"])} if dep_skip_info.get("prior_hard_blocked_reason") else {}),
                                         "reason": dep_msg,
                                         "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
                                         "run_id": "", "evidence_persisted": False,
@@ -2505,8 +2613,16 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             any_rep_failed = "failed" in latest_iter_states.values()
             any_rep_inconclusive = "inconclusive" in latest_iter_states.values()
             any_rep_cancelled = "cancelled" in latest_iter_states.values()
-            if cancel_event.is_set() and any(
-                entry["outcome_status"] in UNCERTAIN_OUTCOME_STATUSES for entry in attempt_history
+            if cancel_event.is_set() and (
+                any(entry.get("outcome_status") in UNCERTAIN_OUTCOME_STATUSES for entry in attempt_history)
+                or any(
+                    str(result.get("state") or "") == "inconclusive"
+                    and (
+                        str(result.get("hard_blocked_reason") or result.get("prior_hard_blocked_reason") or "") == "uncertain_physical_effect"
+                        or str((result.get("diagnostics") or {}).get("execution_stage") or "").strip().lower() in _UNCERTAIN_STAGES
+                    )
+                    for result in node_results.values()
+                )
             ):
                 overall = "completed_with_review"
             elif cancel_event.is_set() or "cancelled" in states or any_rep_cancelled:

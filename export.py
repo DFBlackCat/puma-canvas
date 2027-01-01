@@ -1669,6 +1669,7 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                     "intervention_operator": _scrub_text(rep.get("intervention_operator") or ""),
                     "intervention_note": _scrub_text(rep.get("intervention_note") or ""),
                     "recovery_of_node_id": str(rep.get("recovery_of_node_id") or ""),
+                    "prior_hard_blocked_reason": _scrub_text(rep.get("prior_hard_blocked_reason") or ""),
                     "operator_reported": bool(rep.get("operator_reported", False)),
                     "independently_verified": bool(rep.get("independently_verified", indep_ver)),
                 })
@@ -1952,6 +1953,12 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                 or srun.get("execution_policy")
                 or ""
             )
+        if not row.get("prior_hard_blocked_reason"):
+            row["prior_hard_blocked_reason"] = _scrub_text(
+                node_int_m.get("prior_hard_blocked_reason")
+                or node_int_sum.get("prior_hard_blocked_reason")
+                or ""
+            )
         has_int = bool(row.get("intervention_id") or row.get("intervention_kind") or row.get("skip_reason"))
         if "operator_reported" not in row:
             if "operator_reported" in node_int_m:
@@ -2045,6 +2052,7 @@ _SCENARIO_CSV_HEADERS = [
     ("independently_verified", "Independently verified"),
     ("related_entry_id", "Related entry ID"),
     ("execution_policy", "Execution policy"),
+    ("prior_hard_blocked_reason", "Prior hard blocked reason"),
     ("observation_or_error", "Observation / error"),
     ("planned_test_markers", "Planned test markers"),
 ]
@@ -2105,6 +2113,7 @@ _SCENARIO_XLSX_HEADERS = [
     ("independently_verified", "Independently verified"),
     ("related_entry_id", "Related entry ID"),
     ("execution_policy", "Execution policy"),
+    ("prior_hard_blocked_reason", "Prior hard blocked reason"),
     ("planned_test_markers", "Planned test markers"),
 ]
 
@@ -2371,6 +2380,11 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
                 _sanitize_formula_text(str(iv.get("journal_entry_id") or "")),
                 _sanitize_formula_text(str(iv.get("related_entry_id") or "")),
                 _sanitize_formula_text(str(iv.get("execution_policy") or "")),
+                _sanitize_formula_text(_scrub_text(
+                    (iv.get("technical_details") or {}).get("prior_hard_blocked_reason")
+                    if isinstance(iv.get("technical_details"), dict)
+                    else ""
+                ) or _scrub_text(iv.get("prior_hard_blocked_reason") or "")),
                 str(iv.get("created_at") or ""),
                 str(iv.get("resolved_at") or ""),
             ])
@@ -2394,10 +2408,11 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
                 "Journal entry ID",
                 "Related entry ID",
                 "Execution policy",
+                "Prior hard blocked reason",
                 "Created UTC",
                 "Resolved UTC",
             ],
-            "widths": [160, 140, 110, 140, 150, 110, 120, 280, 140, 260, 120, 180, 220, 160, 160, 140, 190, 190],
+            "widths": [160, 140, 110, 140, 150, 110, 120, 280, 140, 260, 120, 180, 220, 160, 160, 140, 180, 190, 190],
             "dateColumns": ["Created UTC", "Resolved UTC"],
             "rows": int_rows,
         })
@@ -2598,6 +2613,7 @@ def _scenario_ctx_to_journal_ctx(ctx: dict, *, tz_name: str = "UTC") -> dict:
             "recovery_of_node_id": str(row.get("recovery_of_node_id") or ""),
             "related_entry_id": str(row.get("related_entry_id") or ""),
             "execution_policy": str(row.get("execution_policy") or ctx.get("execution_policy") or ""),
+            "prior_hard_blocked_reason": _scrub_text(row.get("prior_hard_blocked_reason") or ""),
             "operator_reported": bool(row.get("operator_reported", False)),
             "independently_verified": bool(row.get("independently_verified", False)),
         })
@@ -2645,7 +2661,8 @@ def _scenario_interventions_csv_bytes_from_ctx(ctx: dict) -> bytes | None:
         "Execution ID", "Step ID", "Sequence", "Activity", "Run Outcome",
         "Intervention Kind", "Intervention ID", "Skip Reason", "Skipped By Step ID",
         "Intervention Operator", "Intervention Note", "Recovery Of Step ID",
-        "Related Entry ID", "Execution Policy", "Operator Reported", "Independently Verified",
+        "Related Entry ID", "Execution Policy", "Prior Hard Blocked Reason",
+        "Operator Reported", "Independently Verified",
     ]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
@@ -2666,6 +2683,7 @@ def _scenario_interventions_csv_bytes_from_ctx(ctx: dict) -> bytes | None:
             _clean_csv_text(r.get("recovery_of_node_id") or ""),
             _clean_csv_text(r.get("related_entry_id") or ""),
             _clean_csv_text(r.get("execution_policy") or ""),
+            _clean_csv_text(_scrub_text(r.get("prior_hard_blocked_reason") or "")),
             "Yes" if r.get("operator_reported") else "No",
             "Yes" if r.get("independently_verified") else "No",
         ])
@@ -3459,7 +3477,7 @@ def _scrub_journal_entry(entry: dict) -> dict:
     clean["epistemic_stages"] = _scrub_json_value(_entry_epistemic_stages(entry))
     int_fields = _entry_intervention_fields(entry)
     for ikey, ival in int_fields.items():
-        if ikey == "skip_reason" and ival and not clean.get(ikey):
+        if ikey in {"skip_reason", "prior_hard_blocked_reason"} and ival and not clean.get(ikey):
             clean[ikey] = ival
         else:
             clean.setdefault(ikey, ival)
@@ -4795,6 +4813,7 @@ def _has_intervention_data(ivf: dict) -> bool:
         or ivf.get("recovery_of_node_id")
         or ivf.get("related_entry_id")
         or ivf.get("execution_policy")
+        or ivf.get("prior_hard_blocked_reason")
     )
 
 
@@ -4811,6 +4830,7 @@ def _entry_intervention_fields(entry: dict) -> dict:
             "recovery_of_node_id": "",
             "related_entry_id": "",
             "execution_policy": "",
+            "prior_hard_blocked_reason": "",
             "operator_reported": False,
             "independently_verified": False,
         }
@@ -4832,7 +4852,12 @@ def _entry_intervention_fields(entry: dict) -> dict:
         or params.get("execution_policy")
         or ""
     ).strip()
-    has_iv = bool(kind or int_id or skip_reason or iv)
+    prior_hb = _scrub_text(
+        entry.get("prior_hard_blocked_reason")
+        or iv.get("prior_hard_blocked_reason")
+        or ""
+    ).strip()
+    has_iv = bool(kind or int_id or skip_reason or prior_hb or iv)
     if "operator_reported" in entry and entry.get("operator_reported") is not None:
         op_rep = bool(entry.get("operator_reported"))
     elif "operator_reported" in iv and iv.get("operator_reported") is not None:
@@ -4855,6 +4880,7 @@ def _entry_intervention_fields(entry: dict) -> dict:
         "recovery_of_node_id": rec_of,
         "related_entry_id": related_id,
         "execution_policy": exec_policy,
+        "prior_hard_blocked_reason": prior_hb,
         "operator_reported": op_rep,
         "independently_verified": indep_ver,
     }
@@ -4903,7 +4929,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Intervention Kind", "Intervention ID", "Skip Reason",
         "Skipped By Step ID", "Intervention Operator", "Intervention Note",
         "Recovery Of Step ID", "Operator Reported", "Independently Verified",
-        "Related Entry ID", "Execution Policy", "Manual Mode",
+        "Related Entry ID", "Execution Policy", "Prior Hard Blocked Reason", "Manual Mode",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
@@ -4981,6 +5007,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text("Yes" if ivf["independently_verified"] else "No"),
             _clean_csv_text(ivf["related_entry_id"]),
             _clean_csv_text(ivf["execution_policy"]),
+            _clean_csv_text(ivf["prior_hard_blocked_reason"]),
             _clean_csv_text(_format_manual_mode_label(_entry_manual_mode(entry))),
             _clean_csv_text(_entry_origin_class(entry)),
             _clean_csv_text(_entry_truth_domain(entry)),
@@ -5006,7 +5033,7 @@ def _journal_interventions_csv_bytes_from_ctx(ctx: dict) -> bytes | None:
         "Action / Intended Activity", "Run Outcome", "Execution Method", "Manual Mode",
         "Intervention Kind", "Intervention ID", "Skip Reason", "Skipped By Step ID",
         "Intervention Operator", "Intervention Note", "Recovery Of Step ID",
-        "Related Entry ID", "Execution Policy", "Operator Reported",
+        "Related Entry ID", "Execution Policy", "Prior Hard Blocked Reason", "Operator Reported",
         "Independently Verified", "Ledger Hash",
     ]
     buf = io.StringIO()
@@ -5033,6 +5060,7 @@ def _journal_interventions_csv_bytes_from_ctx(ctx: dict) -> bytes | None:
             _clean_csv_text(ivf["recovery_of_node_id"]),
             _clean_csv_text(ivf["related_entry_id"]),
             _clean_csv_text(ivf["execution_policy"]),
+            _clean_csv_text(ivf["prior_hard_blocked_reason"]),
             "Yes" if ivf["operator_reported"] else "No",
             "Yes" if ivf["independently_verified"] else "No",
             _clean_csv_text(entry.get("ledger_hash") or ""),
@@ -5237,6 +5265,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             "Yes" if ivf["independently_verified"] else "No",
             ivf["related_entry_id"],
             ivf["execution_policy"],
+            ivf["prior_hard_blocked_reason"],
             _format_manual_mode_label(_entry_manual_mode(entry)),
             _entry_origin_class(entry),
             _entry_truth_domain(entry),
@@ -5269,7 +5298,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Intervention Kind", "Intervention ID", "Skip Reason",
         "Skipped By Step ID", "Intervention Operator", "Intervention Note",
         "Recovery Of Step ID", "Operator Reported", "Independently Verified",
-        "Related Entry ID", "Execution Policy", "Manual Mode",
+        "Related Entry ID", "Execution Policy", "Prior Hard Blocked Reason", "Manual Mode",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     ja_date_cols = {2, 5}
@@ -6105,9 +6134,10 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
                 "Intervention Kind", "Intervention ID", "Skip Reason",
                 "Skipped By Step ID", "Intervention Operator", "Intervention Note",
                 "Recovery Of Step ID", "Related Entry ID", "Execution Policy",
+                "Prior Hard Blocked Reason",
                 "Operator Reported", "Independently Verified",
             ]
-            iv_widths = [10.0, 22.0, 28.0, 26.0, 22.0, 22.0, 22.0, 20.0, 20.0, 42.0, 20.0, 22.0, 18.0, 18.0, 22.0]
+            iv_widths = [10.0, 22.0, 28.0, 26.0, 22.0, 22.0, 22.0, 20.0, 20.0, 42.0, 20.0, 22.0, 18.0, 24.0, 18.0, 22.0]
             for c_idx, w in enumerate(iv_widths):
                 ws_iv.set_column(c_idx, c_idx, w)
             apply_banner(
@@ -6137,6 +6167,7 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
                     ivf["recovery_of_node_id"],
                     ivf["related_entry_id"],
                     ivf["execution_policy"],
+                    ivf["prior_hard_blocked_reason"],
                     "Yes" if ivf["operator_reported"] else "No",
                     "Yes" if ivf["independently_verified"] else "No",
                 ]
@@ -6230,7 +6261,8 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
         iv_html = (
             f'<br><small><code>{esc(ivf_of["intervention_kind"] or ivf_of["skip_reason"] or "intervention")}</code>'
             f'{(" (" + esc(ivf_of["intervention_id"]) + ")") if ivf_of["intervention_id"] else ""}'
-            f'{(" policy=" + esc(ivf_of["execution_policy"])) if ivf_of["execution_policy"] else ""}</small>'
+            f'{(" policy=" + esc(ivf_of["execution_policy"])) if ivf_of["execution_policy"] else ""}'
+            f'{(" prior_hard_blocked=" + esc(ivf_of["prior_hard_blocked_reason"])) if ivf_of["prior_hard_blocked_reason"] else ""}</small>'
             if _has_intervention_data(ivf_of)
             else ""
         )
@@ -6304,6 +6336,7 @@ def _render_journal_open_first_html(ctx: dict, included_files: list[str], eviden
             f"{(', skipped_by=' + esc(iv['skipped_by_node_id'])) if iv['skipped_by_node_id'] else ''}"
             f"{(', related_entry_id=' + esc(iv['related_entry_id'])) if iv['related_entry_id'] else ''}"
             f"{(', execution_policy=' + esc(iv['execution_policy'])) if iv['execution_policy'] else ''}"
+            f"{(', prior_hard_blocked_reason=' + esc(iv['prior_hard_blocked_reason'])) if iv['prior_hard_blocked_reason'] else ''}"
             f"{(', note: ' + esc(iv['intervention_note'])) if iv['intervention_note'] else ''})</li>"
             for iv in (_entry_intervention_fields(e) for e in of_int_entries)
         )
@@ -6509,6 +6542,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             f"{(', skipped_by=' + esc(iv['skipped_by_node_id'])) if iv['skipped_by_node_id'] else ''}"
             f"{(', related_entry_id=' + esc(iv['related_entry_id'])) if iv['related_entry_id'] else ''}"
             f"{(', execution_policy=' + esc(iv['execution_policy'])) if iv['execution_policy'] else ''}"
+            f"{(', prior_hard_blocked_reason=' + esc(iv['prior_hard_blocked_reason'])) if iv['prior_hard_blocked_reason'] else ''}"
             f"{(', note: ' + esc(iv['intervention_note'])) if iv['intervention_note'] else ''})</li>"
             for iv in (_entry_intervention_fields(e) for e in int_dossier_entries)
         )
@@ -6877,6 +6911,8 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                     iv_parts.append(f'related_entry_id={esc(ivf_app["related_entry_id"])}')
                 if ivf_app["execution_policy"]:
                     iv_parts.append(f'execution_policy={esc(ivf_app["execution_policy"])}')
+                if ivf_app["prior_hard_blocked_reason"]:
+                    iv_parts.append(f'prior_hard_blocked_reason={esc(ivf_app["prior_hard_blocked_reason"])}')
                 iv_parts.append(f'operator_reported={"Yes" if ivf_app["operator_reported"] else "No"}')
                 iv_parts.append(f'independently_verified={"Yes" if ivf_app["independently_verified"] else "No"}')
                 review_bits.append(f'<div class="meta-sub">{" &middot; ".join(iv_parts)}</div>')
@@ -6930,7 +6966,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"{('<div class=\"meta-sub\"><strong>' + esc(_entry_simulated_location_fields(e)[1]) + '</strong></div>') if _entry_simulated_location_fields(e)[0] else ''}"
         f"{'<div class=\"meta-sub\" style=\"color:#9a3412;font-weight:700;\">Residual simulated location state possible</div>' if _entry_simulated_location_fields(e)[2] else ''}"
         f"{('<div class=\"meta-sub\"><strong>' + esc(_format_manual_mode_label(_entry_manual_mode(e))) + '</strong></div>') if _format_manual_mode_label(_entry_manual_mode(e)) else ''}"
-        f"{('<div class=\"meta-sub\"><strong>Intervention:</strong> ' + esc(_entry_intervention_fields(e)['intervention_kind'] or _entry_intervention_fields(e)['skip_reason']) + ((' (' + esc(_entry_intervention_fields(e)['intervention_operator']) + ')') if _entry_intervention_fields(e)['intervention_operator'] else '') + ((' &middot; skipped_by=' + esc(_entry_intervention_fields(e)['skipped_by_node_id'])) if _entry_intervention_fields(e)['skipped_by_node_id'] else '') + ((' &middot; policy=' + esc(_entry_intervention_fields(e)['execution_policy'])) if _entry_intervention_fields(e)['execution_policy'] else '') + ((' &middot; related=' + esc(_entry_intervention_fields(e)['related_entry_id'])) if _entry_intervention_fields(e)['related_entry_id'] else '') + '</div>') if _has_intervention_data(_entry_intervention_fields(e)) else ''}</td>"
+        f"{('<div class=\"meta-sub\"><strong>Intervention:</strong> ' + esc(_entry_intervention_fields(e)['intervention_kind'] or _entry_intervention_fields(e)['skip_reason']) + ((' (' + esc(_entry_intervention_fields(e)['intervention_operator']) + ')') if _entry_intervention_fields(e)['intervention_operator'] else '') + ((' &middot; skipped_by=' + esc(_entry_intervention_fields(e)['skipped_by_node_id'])) if _entry_intervention_fields(e)['skipped_by_node_id'] else '') + ((' &middot; policy=' + esc(_entry_intervention_fields(e)['execution_policy'])) if _entry_intervention_fields(e)['execution_policy'] else '') + ((' &middot; prior_hard_blocked=' + esc(_entry_intervention_fields(e)['prior_hard_blocked_reason'])) if _entry_intervention_fields(e)['prior_hard_blocked_reason'] else '') + ((' &middot; related=' + esc(_entry_intervention_fields(e)['related_entry_id'])) if _entry_intervention_fields(e)['related_entry_id'] else '') + '</div>') if _has_intervention_data(_entry_intervention_fields(e)) else ''}</td>"
         f"<td class=\"num\">{round(max(0, int(e.get('duration_ms') or 0)) / 1000.0, 3):.3f}s</td>"
         f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '-'))}</div>"
         f"<div class=\"meta-sub\"><code>{esc(_scrub_text(e.get('scenario_run_id') or e.get('run_id') or ''))}</code></div></td>"
@@ -7842,6 +7878,7 @@ def _journal_case_uco_jsonld_bytes_from_ctx(ctx: dict, evidence_items: list[dict
             node["puma:independentlyVerified"] = bool(ivf_ld["independently_verified"])
             node["puma:relatedEntryId"] = _scrub_text(ivf_ld["related_entry_id"], _skip_uuid=True)
             node["puma:executionPolicy"] = _scrub_text(ivf_ld["execution_policy"])
+            node["puma:priorHardBlockedReason"] = ivf_ld["prior_hard_blocked_reason"]
             if ivf_ld["related_entry_id"]:
                 node["prov:wasInformedBy"] = {
                     "@id": f"urn:puma:journal:{_safe_urn_token(ivf_ld['related_entry_id'], fallback='entry')}"

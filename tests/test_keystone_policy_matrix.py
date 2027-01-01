@@ -1034,5 +1034,513 @@ class TestKeystoneAdmissionAndServerValidation(unittest.TestCase, _KeystoneHarne
             })
 
 
+class TestKeystoneFinalDefectClosure(unittest.TestCase, _KeystoneHarnessMixin):
+    """Targeted regression coverage for KEY-L02, KEY-L03, KEY-L05 Site A, and KEY-L06."""
+
+    def setUp(self) -> None:
+        self.data_dir, self.devs = self._setup_wb()
+
+    def _run_with_custom_result(
+        self,
+        srun_id: str,
+        scn: dict,
+        exec_fn,
+        result_fn,
+        *,
+        execution_policy: str = "strict",
+        insert_shell: bool = True,
+    ) -> dict:
+        if insert_shell:
+            self._insert_run_shell(srun_id, scn, execution_policy=execution_policy)
+        stop = se.ExecutionStop()
+
+        def fake_resolve(node, _scn, _devs, defs=None):
+            return {
+                "policies": {
+                    "delay_before_ms": 0,
+                    "timeout_s": 30,
+                    "max_attempts": 1,
+                    "backoff_ms": 0,
+                    "on_failure": str(node.get("on_failure") or "stop"),
+                }
+            }
+
+        with (
+            mock.patch.object(action_catalog, "definitions", return_value=TEST_DEFS),
+            mock.patch.object(se, "resolve_node_configuration", side_effect=fake_resolve),
+            mock.patch.object(se, "compile_node_config", side_effect=lambda n, *a, **kw: self._fake_compile(n, self.devs)),
+            mock.patch.object(se, "_result_for_execution", side_effect=result_fn),
+            mock.patch.object(se, "_pending_reconciliations_for_devices", return_value=set()),
+            mock.patch.object(se, "_persist_partial_evidence_on_exception", return_value=("", "", [], {}, "", "", "")),
+            mock.patch.object(wb, "devices", return_value=list(self.devs.values())),
+        ):
+            sched_mod._execute_scenario_worker(
+                srun_id,
+                scn,
+                stop,
+                node_executor=exec_fn,
+                mode="complete",
+                iterations=1,
+                devices=self.devs,
+                skip_live_check=True,
+                execution_policy=execution_policy,
+            )
+        return se.get_scenario_run(srun_id)
+
+    def _forensic_error_router(self, _out, node, _cfg, _dev, _ser, _prov, rc, _log, _ms, **_kw):
+        nid = node["id"]
+        did = node["device_id"]
+        if rc == 0:
+            return _ExecutionResult(
+                verdict="passed",
+                disposition="reported_result",
+                message=f"{nid} passed",
+                diagnostics={
+                    "execution_stage": "activity_returned",
+                    "outcome_status": "reported_result",
+                    "termination_reason": "",
+                    "transport_failure": False,
+                    "retry_eligible": False,
+                    "exception_type": "",
+                    "exception_message": "",
+                    "parameters": dict(node.get("inputs") or {}),
+                },
+                run_id=f"run-{did}-{nid}",
+            )
+        return _ExecutionResult(
+            verdict="failed",
+            disposition="post_activity_error",
+            message="Post-activity forensic extraction error",
+            diagnostics={
+                "execution_stage": "post_activity",
+                "outcome_status": "post_activity_error",
+                "termination_reason": "",
+                "transport_failure": False,
+                "retry_eligible": False,
+                "exception_type": "ForensicError",
+                "exception_message": "Post-activity forensic extraction failed",
+                "parameters": dict(node.get("inputs") or {}),
+            },
+            run_id=f"run-{did}-{nid}",
+        )
+
+    def test_key_l02_post_activity_forensic_error_inconclusive_across_all_policies_and_site_a_app_name(self) -> None:
+        # 1. strict and best_effort + KEY-L05 Site A app_name check
+        for policy in ("strict", "best_effort"):
+            with self.subTest(policy=policy):
+                scn = _make_scenario(
+                    f"scn-l02-{policy}",
+                    [
+                        _make_node("a", "phone-a", on_failure="continue"),
+                        _make_node("b", "phone-a", on_failure="stop"),
+                    ],
+                    [{"id": "e1", "from": "a", "to": "b", "condition": "always"}],
+                )
+                srun_id = f"srun-l02-{policy[:4]}"
+                calls: list[str] = []
+                eval_app_names: list[str] = []
+                orig_eval = sched_mod._evaluate_step_policy_outcome
+
+                def spy_eval(*args, **kwargs):
+                    eval_app_names.append(str(kwargs.get("app_name") or ""))
+                    return orig_eval(*args, **kwargs)
+
+                def exec_fn(cfg, *_a, **_k):
+                    nid = cfg["provenance"]["node_id"]
+                    calls.append(nid)
+                    return (1, "forensic error") if nid == "a" else (0, "ok")
+
+                with mock.patch.object(sched_mod, "_evaluate_step_policy_outcome", side_effect=spy_eval):
+                    run = self._run_with_custom_result(
+                        srun_id, scn, exec_fn, self._forensic_error_router, execution_policy=policy,
+                    )
+                self.assertEqual(calls, ["a"])
+                self.assertTrue(eval_app_names)
+                self.assertTrue(all(name == "Apple Maps" for name in eval_app_names), eval_app_names)
+                self.assertEqual(run["nodes"]["a"]["state"], "inconclusive")
+                self.assertEqual(run["nodes"]["b"]["state"], "skipped")
+                self.assertEqual(run["state"], "completed_with_review")
+                self.assertEqual(run["fitness"]["verification_status"], "needs_review")
+                if policy == "best_effort":
+                    self.assertEqual(run["fitness"]["best_effort_halted_reasons"]["a"], "uncertain_physical_effect")
+                j_entries = [
+                    e for e in journal_store.list_entries(scenario_run_id=srun_id)["entries"]
+                    if e["node_id"] == "a"
+                ]
+                self.assertTrue(j_entries)
+                self.assertEqual(j_entries[0]["run_outcome"], "uncertain")
+
+        # 2. assisted + stop_run
+        scn_ast = _make_scenario(
+            "scn-l02-assisted",
+            [
+                _make_node("a", "phone-a", on_failure="continue"),
+                _make_node("b", "phone-a", on_failure="stop"),
+            ],
+            [{"id": "e1", "from": "a", "to": "b", "condition": "always"}],
+        )
+        srun_ast = "srun-l02-ast01"
+        self._insert_run_shell(srun_ast, scn_ast, execution_policy="assisted")
+        run_box: dict[str, dict] = {}
+        ast_calls: list[str] = []
+
+        def exec_ast(cfg, *_a, **_k):
+            nid = cfg["provenance"]["node_id"]
+            ast_calls.append(nid)
+            return 1, "forensic error"
+
+        t = threading.Thread(
+            target=lambda: run_box.setdefault(
+                "res",
+                self._run_with_custom_result(
+                    srun_ast, scn_ast, exec_ast, self._forensic_error_router,
+                    execution_policy="assisted", insert_shell=False,
+                ),
+            ),
+            daemon=True,
+        )
+        t.start()
+        self.addCleanup(lambda: (intv.wake_run_waiters(srun_ast, reason="cancelled"), t.join(timeout=5)))
+        pending = None
+        for _ in range(100):
+            st = intv.get_run_intervention_state(srun_ast)
+            if st["pending"] is not None:
+                pending = st["pending"]
+                break
+            threading.Event().wait(0.05)
+        self.assertIsNotNone(pending)
+        self.assertTrue(pending["uncertain_physical_effect"])
+        self.assertNotIn("retry_step", pending["allowed_decisions"])
+        self.assertNotIn("assisted_execute", pending["allowed_decisions"])
+        with wb.transaction() as db:
+            full = intv.list_interventions(db, srun_ast, include_live_token=True)[0]
+        with self.assertRaises(wb.ConflictError):
+            intv.decide_intervention(srun_ast, {
+                "intervention_id": full["intervention_id"],
+                "decision_token": full["decision_token"],
+                "decision": "retry_step",
+                "operator": "Op L02",
+            })
+        intv.decide_intervention(srun_ast, {
+            "intervention_id": full["intervention_id"],
+            "decision_token": full["decision_token"],
+            "decision": "stop_run",
+            "operator": "Op L02",
+            "note": "Stop uncertain forensic error",
+        })
+        t.join(timeout=10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(ast_calls, ["a"])
+        self.assertEqual(run_box["res"]["nodes"]["a"]["state"], "inconclusive")
+        self.assertEqual(run_box["res"]["nodes"]["b"]["state"], "cancelled")
+        self.assertEqual(run_box["res"]["state"], "completed_with_review")
+        self.assertEqual(run_box["res"]["fitness"]["verification_status"], "needs_review")
+        with wb.transaction() as db:
+            row_a = db.execute(
+                "SELECT state FROM scenario_node_runs WHERE scenario_run_id=? AND node_id='a'",
+                (srun_ast,),
+            ).fetchone()
+        self.assertEqual(row_a["state"], "inconclusive")
+
+    def test_key_l02_deterministic_activity_failed_assertion_stays_failed_under_strict(self) -> None:
+        def make_router(*, uncertain_flag: bool = False, transport_flag: bool = False):
+            def _router(_out, node, _cfg, _dev, _ser, _prov, _rc, _log, _ms, **_kw):
+                return _ExecutionResult(
+                    verdict="failed",
+                    disposition="activity_failed",
+                    message="Post-condition assertion failed",
+                    diagnostics={
+                        "execution_stage": "activity_observed_completed",
+                        "outcome_status": "activity_failed",
+                        "termination_reason": "",
+                        "transport_failure": transport_flag,
+                        "uncertain_physical_effect": uncertain_flag,
+                        "retry_eligible": False,
+                        "exception_type": "AssertionError",
+                        "exception_message": "Expected screen banner missing",
+                        "parameters": dict(node.get("inputs") or {}),
+                    },
+                    run_id="",
+                )
+            return _router
+
+        scn = _make_scenario(
+            "scn-l02-assert",
+            [_make_node("a", "phone-a", on_failure="stop"), _make_node("b", "phone-a", on_failure="stop")],
+            [{"id": "e1", "from": "a", "to": "b", "condition": "always"}],
+        )
+        run_det = self._run_with_custom_result(
+            "srun-l02-det", scn, lambda *_a, **_k: (1, "boom"), make_router(), execution_policy="strict",
+        )
+        self.assertEqual(run_det["nodes"]["a"]["state"], "failed")
+        self.assertEqual(run_det["nodes"]["b"]["state"], "skipped")
+        self.assertEqual(run_det["state"], "failed")
+
+        run_unc = self._run_with_custom_result(
+            "srun-l02-uncf", scn, lambda *_a, **_k: (1, "boom"),
+            make_router(uncertain_flag=True), execution_policy="strict",
+        )
+        self.assertEqual(run_unc["nodes"]["a"]["state"], "inconclusive")
+        self.assertEqual(run_unc["state"], "completed_with_review")
+
+        run_tr = self._run_with_custom_result(
+            "srun-l02-trf", scn, lambda *_a, **_k: (1, "boom"),
+            make_router(transport_flag=True), execution_policy="strict",
+        )
+        self.assertEqual(run_tr["nodes"]["a"]["state"], "inconclusive")
+        self.assertEqual(run_tr["state"], "completed_with_review")
+
+    def test_key_l03_rejects_malformed_defaults_policy_and_halt_all_phones_preserving_legacy(self) -> None:
+        bad_policies = ("", "   ", 123, True, False, "invalid_policy", [], {})
+        bad_bools = ("true", "false", 1, 0, [], {})
+
+        for bad_ep in bad_policies:
+            with self.subTest(bad_ep=bad_ep):
+                with self.assertRaises(ValueError):
+                    models_mod.normalize_scenario({
+                        "id": "scn-l03-bad-ep",
+                        "defaults": {"execution_policy": bad_ep},
+                        "nodes": [],
+                        "edges": [],
+                    })
+                with self.assertRaises(ValueError):
+                    intv.parse_execution_policy_request({}, defaults={"execution_policy": bad_ep})
+                with self.assertRaises(ValueError):
+                    intv.parse_execution_policy_request(
+                        {"execution_policy": "strict"},
+                        defaults={"execution_policy": bad_ep},
+                    )
+                with self.assertRaises(ValueError):
+                    intv.resolve_execution_policy(scenario_defaults={"execution_policy": bad_ep})
+                with self.assertRaises(ValueError):
+                    intv.resolve_execution_policy(execution_policy=bad_ep)
+
+        for bad_b in bad_bools:
+            with self.subTest(bad_bool=bad_b):
+                with self.assertRaises(ValueError):
+                    models_mod.normalize_scenario({
+                        "id": "scn-l03-bad-hap",
+                        "halt_all_phones": bad_b,
+                        "nodes": [],
+                        "edges": [],
+                    })
+                with self.assertRaises(ValueError):
+                    intv.resolve_execution_policy(interactive_recovery=bad_b)
+
+        # Valid legacy scenarios (omitted or None) stay unchanged with identical fingerprints.
+        omitted = models_mod.normalize_scenario({
+            "id": "scn-l03-legacy",
+            "name": "Legacy",
+            "nodes": [_make_node("a", "phone-a")],
+            "edges": [],
+        })
+        explicit_none = models_mod.normalize_scenario({
+            "id": "scn-l03-legacy",
+            "name": "Legacy",
+            "defaults": {"execution_policy": None},
+            "halt_all_phones": None,
+            "nodes": [_make_node("a", "phone-a")],
+            "edges": [],
+        })
+        explicit_false = models_mod.normalize_scenario({
+            "id": "scn-l03-legacy",
+            "name": "Legacy",
+            "halt_all_phones": False,
+            "nodes": [_make_node("a", "phone-a")],
+            "edges": [],
+        })
+        self.assertNotIn("execution_policy", omitted["defaults"])
+        self.assertNotIn("halt_all_phones", omitted)
+        self.assertEqual(omitted, explicit_none)
+        self.assertEqual(omitted, explicit_false)
+        self.assertEqual(se.scenario_fingerprint(omitted), se.scenario_fingerprint(explicit_none))
+        self.assertEqual(se.scenario_fingerprint(omitted), se.scenario_fingerprint(explicit_false))
+        self.assertEqual(intv.parse_execution_policy_request({}, defaults={"execution_policy": None}), ("strict", False))
+        self.assertEqual(intv.resolve_execution_policy(scenario_defaults={"execution_policy": None}), "strict")
+
+    def test_key_l06_prior_hard_blocked_reason_preserved_across_manual_substitute_skip_and_exports(self) -> None:
+        import csv
+        import io
+        import zipfile
+        from openpyxl import load_workbook
+        import export as export_mod
+
+        # Case A: manual_substitute(observed) continues downstream and preserves prior_hard_blocked_reason.
+        scn_sub = _make_scenario(
+            "scn-l06-sub",
+            [
+                _make_node("a", "phone-a", on_failure="stop"),
+                _make_node("b", "phone-a", on_failure="stop"),
+            ],
+            [{"id": "e1", "from": "a", "to": "b", "condition": "always"}],
+        )
+        srun_sub = "srun-l06-sub01"
+        self._insert_run_shell(srun_sub, scn_sub, execution_policy="assisted")
+        sub_box: dict[str, dict] = {}
+        sub_calls: list[str] = []
+
+        def exec_sub(cfg, *_a, **_k):
+            nid = cfg["provenance"]["node_id"]
+            sub_calls.append(nid)
+            return (1, "forensic error") if nid == "a" else (0, "ok")
+
+        t_sub = threading.Thread(
+            target=lambda: sub_box.setdefault(
+                "res",
+                self._run_with_custom_result(
+                    srun_sub, scn_sub, exec_sub, self._forensic_error_router,
+                    execution_policy="assisted", insert_shell=False,
+                ),
+            ),
+            daemon=True,
+        )
+        t_sub.start()
+        self.addCleanup(lambda: (intv.wake_run_waiters(srun_sub, reason="cancelled"), t_sub.join(timeout=5)))
+        pending = None
+        for _ in range(100):
+            st = intv.get_run_intervention_state(srun_sub)
+            if st["pending"] is not None:
+                pending = st["pending"]
+                break
+            threading.Event().wait(0.05)
+        self.assertIsNotNone(pending)
+        with wb.transaction() as db:
+            full = intv.list_interventions(db, srun_sub, include_live_token=True)[0]
+        self.assertEqual(full["technical_details"].get("prior_hard_blocked_reason"), "uncertain_physical_effect")
+        intv.decide_intervention(srun_sub, {
+            "intervention_id": full["intervention_id"],
+            "decision_token": full["decision_token"],
+            "decision": "manual_substitute",
+            "outcome": "observed",
+            "operator": "Op L06",
+            "note": "Observed expected card directly on device screen",
+        })
+        t_sub.join(timeout=10)
+        self.assertFalse(t_sub.is_alive())
+        run_sub = sub_box["res"]
+        self.assertEqual(sub_calls, ["a", "b"], "manual_substitute(observed) must permit downstream continuation")
+        self.assertEqual(run_sub["nodes"]["b"]["state"], "passed")
+        self.assertEqual(run_sub["fitness"]["intervention_node_meta"]["a"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        sub_att = [
+            x for x in run_sub["fitness"]["attempt_history"]
+            if x.get("node_id") == "a" and x.get("intervention_kind") == "manual_substitution"
+        ]
+        self.assertTrue(sub_att)
+        self.assertEqual(sub_att[0]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        j_sub_entries = [
+            e for e in journal_store.list_entries(scenario_run_id=srun_sub)["entries"]
+            if e.get("intervention_kind") == "manual_substitution"
+        ]
+        self.assertEqual(len(j_sub_entries), 1)
+        self.assertEqual(j_sub_entries[0]["intervention"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+
+        # Case B: skip_with_dependents preserves prior_hard_blocked_reason on skipped step and dependent.
+        scn_sk = _make_scenario(
+            "scn-l06-skip",
+            [
+                _make_node("a", "phone-a", on_failure="stop"),
+                _make_node("b", "phone-a", on_failure="stop"),
+            ],
+            [{"id": "e1", "from": "a", "to": "b", "condition": "always"}],
+        )
+        srun_sk = "srun-l06-sk01"
+        self._insert_run_shell(srun_sk, scn_sk, execution_policy="assisted")
+        sk_box: dict[str, dict] = {}
+        t_sk = threading.Thread(
+            target=lambda: sk_box.setdefault(
+                "res",
+                self._run_with_custom_result(
+                    srun_sk, scn_sk, lambda *_a, **_k: (1, "forensic error"), self._forensic_error_router,
+                    execution_policy="assisted", insert_shell=False,
+                ),
+            ),
+            daemon=True,
+        )
+        t_sk.start()
+        self.addCleanup(lambda: (intv.wake_run_waiters(srun_sk, reason="cancelled"), t_sk.join(timeout=5)))
+        pending_sk = None
+        for _ in range(100):
+            st = intv.get_run_intervention_state(srun_sk)
+            if st["pending"] is not None:
+                pending_sk = st["pending"]
+                break
+            threading.Event().wait(0.05)
+        self.assertIsNotNone(pending_sk)
+        with wb.transaction() as db:
+            full_sk = intv.list_interventions(db, srun_sk, include_live_token=True)[0]
+        intv.decide_intervention(srun_sk, {
+            "intervention_id": full_sk["intervention_id"],
+            "decision_token": full_sk["decision_token"],
+            "decision": "skip_with_dependents",
+            "confirmed_blast_radius_node_ids": ["b"],
+            "operator": "Op L06",
+            "note": "Skipping uncertain step and dependent",
+        })
+        t_sk.join(timeout=10)
+        self.assertFalse(t_sk.is_alive())
+        run_sk = sk_box["res"]
+        self.assertEqual(run_sk["nodes"]["a"]["state"], "skipped")
+        self.assertEqual(run_sk["nodes"]["b"]["state"], "skipped")
+        self.assertEqual(run_sk["fitness"]["intervention_node_meta"]["a"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        self.assertEqual(run_sk["fitness"]["intervention_node_meta"]["b"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        sk_att_a = [x for x in run_sk["fitness"]["attempt_history"] if x.get("node_id") == "a" and x.get("intervention_kind") == "operator_skipped"]
+        sk_att_b = [x for x in run_sk["fitness"]["attempt_history"] if x.get("node_id") == "b" and x.get("intervention_kind") == "dependency_skipped"]
+        self.assertEqual(sk_att_a[0]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        self.assertEqual(sk_att_b[0]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        j_sk_entries = journal_store.list_entries(scenario_run_id=srun_sk)["entries"]
+        j_op_sk = [e for e in j_sk_entries if e.get("intervention_kind") == "operator_skipped"]
+        j_dep_sk = [e for e in j_sk_entries if e.get("intervention_kind") == "dependency_skipped"]
+        self.assertEqual(j_op_sk[0]["intervention"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+        self.assertEqual(j_dep_sk[0]["intervention"]["prior_hard_blocked_reason"], "uncertain_physical_effect")
+
+        # Verify Journal export package across CSV / interventions.csv / JSONL / manifest / JSON-LD / HTML / XLSX.
+        _fn, _mime, pkg_bytes = export_mod.export_journal_bundle(scope="all_phones", formats=["package"])
+        with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
+            csv_rows = list(csv.DictReader(io.StringIO(zf.read("journal.csv").decode("utf-8-sig"))))
+            int_csv_rows = list(csv.DictReader(io.StringIO(zf.read("interventions.csv").decode("utf-8-sig"))))
+            jsonl_rows = [json.loads(ln) for ln in zf.read("journal.jsonl").decode("utf-8").splitlines() if ln.strip()]
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            jsonld = json.loads(zf.read("gtd-provenance.jsonld").decode("utf-8"))
+            dossier_html = zf.read("gtd-dossier.html").decode("utf-8")
+            open_first_html = zf.read("OPEN-FIRST.html").decode("utf-8")
+            book = load_workbook(io.BytesIO(zf.read("journal.xlsx")), data_only=False)
+
+        sub_je_id = j_sub_entries[0]["id"]
+        op_sk_je_id = j_op_sk[0]["id"]
+        for eid in (sub_je_id, op_sk_je_id):
+            self.assertEqual(next(r for r in csv_rows if r["Entry ID"] == eid)["Prior Hard Blocked Reason"], "uncertain_physical_effect")
+            self.assertEqual(next(r for r in int_csv_rows if r["Entry ID"] == eid)["Prior Hard Blocked Reason"], "uncertain_physical_effect")
+            self.assertEqual(next(r for r in jsonl_rows if r["id"] == eid)["prior_hard_blocked_reason"], "uncertain_physical_effect")
+            self.assertEqual(next(r for r in manifest["entries"] if r["id"] == eid)["prior_hard_blocked_reason"], "uncertain_physical_effect")
+            ld_node = next(n for n in jsonld["@graph"] if n.get("puma:entryId") == eid)
+            self.assertEqual(ld_node["puma:priorHardBlockedReason"], "uncertain_physical_effect")
+
+        self.assertIn("uncertain_physical_effect", dossier_html)
+        import inspect
+        self.assertNotIn("\u2014", inspect.getsource(export_mod._render_journal_gtd_dossier_html))
+        self.assertIn("uncertain_physical_effect", open_first_html)
+        for sheet_name in ("Journal Activities", "Interventions"):
+            ws = book[sheet_name]
+            hdrs = [ws.cell(4, c).value for c in range(1, ws.max_column + 1)]
+            self.assertIn("Prior Hard Blocked Reason", hdrs)
+            col_idx = hdrs.index("Prior Hard Blocked Reason") + 1
+            col_vals = [ws.cell(r, col_idx).value for r in range(5, ws.max_row + 1)]
+            self.assertIn("uncertain_physical_effect", col_vals)
+
+        # Verify scenario run export bundle as well.
+        _sfn, _smime, scn_pkg = export_mod.make_scenario_run_export_bundle(
+            srun_sub, ["package", "html_dossier", "jsonld"],
+        )
+        with zipfile.ZipFile(io.BytesIO(scn_pkg), "r") as zf:
+            scn_int_csv = list(csv.DictReader(io.StringIO(zf.read("interventions.csv").decode("utf-8-sig"))))
+            self.assertTrue(any(r["Prior Hard Blocked Reason"] == "uncertain_physical_effect" for r in scn_int_csv))
+            scn_ld = json.loads(zf.read("gtd-provenance.jsonld").decode("utf-8"))
+            self.assertTrue(any(n.get("puma:priorHardBlockedReason") == "uncertain_physical_effect" for n in scn_ld["@graph"]))
+            scn_book = load_workbook(io.BytesIO(zf.read("execution-report.xlsx")), data_only=False)
+            ws_scn_iv = scn_book["Interventions"]
+            scn_iv_hdrs = [ws_scn_iv.cell(4, c).value for c in range(1, ws_scn_iv.max_column + 1)]
+            self.assertIn("Prior hard blocked reason", scn_iv_hdrs)
+
+
 if __name__ == "__main__":
     unittest.main()

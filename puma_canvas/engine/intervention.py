@@ -13,6 +13,7 @@ import copy
 from datetime import datetime, timezone
 from hashlib import sha256
 import hmac
+import inspect
 import json
 import logging
 import math
@@ -172,6 +173,25 @@ _REQUIRED_TRIGGERS: frozenset[str] = frozenset({
 _SCHEMA_READY_CACHE_CAP = 256
 
 
+def _validate_execution_policy_str(value: Any, label: str = "execution_policy") -> str:
+    if not isinstance(value, str):
+        raise ValueError(
+            f"Invalid {label} type {type(value).__name__}. Expected a non-empty string."
+        )
+    norm = value.strip().lower()
+    if not norm:
+        raise ValueError(
+            f"{label} cannot be empty or whitespace-only. "
+            f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+        )
+    if norm not in VALID_EXECUTION_POLICIES:
+        raise ValueError(
+            f"Invalid {label} {value!r}. "
+            f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+        )
+    return norm
+
+
 def parse_execution_policy_request(
     payload: dict[str, Any],
     defaults: dict[str, Any] | None = None,
@@ -183,25 +203,12 @@ def parse_execution_policy_request(
     if not isinstance(payload, dict):
         raise ValueError("Request payload must be a JSON object.")
 
+    if isinstance(defaults, dict) and "execution_policy" in defaults and defaults["execution_policy"] is not None:
+        _validate_execution_policy_str(defaults["execution_policy"], "scenario default execution_policy")
+
     raw_ep: str | None = None
     if "execution_policy" in payload and payload["execution_policy"] is not None:
-        ep_val = payload["execution_policy"]
-        if not isinstance(ep_val, str):
-            raise ValueError(
-                f"Invalid execution_policy type {type(ep_val).__name__}. Expected a non-empty string."
-            )
-        ep_norm = ep_val.strip().lower()
-        if not ep_norm:
-            raise ValueError(
-                "execution_policy cannot be empty or whitespace-only. "
-                f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
-            )
-        if ep_norm not in VALID_EXECUTION_POLICIES:
-            raise ValueError(
-                f"Invalid execution_policy {ep_val!r}. "
-                f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
-            )
-        raw_ep = ep_norm
+        raw_ep = _validate_execution_policy_str(payload["execution_policy"], "execution_policy")
 
     raw_ir: bool | None = None
     if "interactive_recovery" in payload and payload["interactive_recovery"] is not None:
@@ -246,30 +253,24 @@ def resolve_execution_policy(
     4. ``scenario_defaults["execution_policy"]`` (validated strictly).
     5. Default ``"strict"``.
     """
+    def_policy: str | None = None
+    if isinstance(scenario_defaults, dict) and "execution_policy" in scenario_defaults and scenario_defaults["execution_policy"] is not None:
+        def_policy = _validate_execution_policy_str(
+            scenario_defaults["execution_policy"],
+            "scenario default execution_policy",
+        )
     if execution_policy is not None:
-        raw = str(execution_policy).strip().lower()
-        if raw:
-            if raw not in VALID_EXECUTION_POLICIES:
-                raise ValueError(
-                    f"Invalid execution_policy {execution_policy!r}. "
-                    f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
-                )
-            return raw
+        return _validate_execution_policy_str(execution_policy, "execution_policy")
+    if interactive_recovery is not None and not isinstance(interactive_recovery, bool):
+        raise ValueError(
+            f"Invalid interactive_recovery value {interactive_recovery!r}. Expected a boolean (true or false)."
+        )
     if interactive_recovery is True:
         return "assisted"
     if interactive_recovery is False:
         return "strict"
-    if isinstance(scenario_defaults, dict):
-        raw_def = scenario_defaults.get("execution_policy")
-        if raw_def is not None:
-            def_val = str(raw_def).strip().lower()
-            if def_val:
-                if def_val not in VALID_EXECUTION_POLICIES:
-                    raise ValueError(
-                        f"Invalid scenario default execution_policy {raw_def!r}. "
-                        f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
-                    )
-                return def_val
+    if def_policy is not None:
+        return def_policy
     return "strict"
 
 
@@ -1304,6 +1305,236 @@ def expire_orphaned_interventions(db: sqlite3.Connection, scenario_run_id: str |
     return expired_count
 
 
+def _record_journal_intervention_event(
+    journal_store_mod: Any,
+    *,
+    prior_hard_blocked_reason: str = "",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Append an intervention Journal entry preserving prior_hard_blocked_reason immutably."""
+    clean_prior = str(prior_hard_blocked_reason or "").strip()[:120]
+    if not clean_prior:
+        return journal_store_mod.record_intervention_event(**kwargs)
+    sig = inspect.signature(journal_store_mod.record_intervention_event)
+    if "prior_hard_blocked_reason" in sig.parameters:
+        return journal_store_mod.record_intervention_event(
+            prior_hard_blocked_reason=clean_prior,
+            **kwargs,
+        )
+
+    kind = str(kwargs.get("intervention_kind") or "").strip().lower()
+    if kind not in journal_store_mod.VALID_INTERVENTION_KINDS:
+        raise ValueError(
+            f"Unsupported intervention_kind {kwargs.get('intervention_kind')!r}. "
+            f"Choose one of: {', '.join(sorted(journal_store_mod.VALID_INTERVENTION_KINDS))}."
+        )
+    srun_id = str(kwargs.get("scenario_run_id") or "").strip()
+    nid = str(kwargs.get("node_id") or "").strip()
+    int_id = str(kwargs.get("intervention_id") or "").strip()
+    if not srun_id or not nid or not int_id:
+        raise ValueError("scenario_run_id, node_id, and intervention_id are required.")
+
+    outcome = str(kwargs.get("outcome") or "").strip().lower()
+    if kind == "manual_substitution":
+        entry_kind = "manual_activity"
+        origin_class = "manual_observation"
+        truth_domain = "observed"
+        exec_method = "manual_user"
+        run_outcome = "manual" if outcome != "unresolved" else "skipped"
+    elif kind == "assisted_recovery":
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "execution_reported"
+        exec_method = "assisted_hybrid"
+        run_outcome = "pending"
+    elif kind == "retry_attempt":
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "execution_reported"
+        exec_method = "puma_behavioural"
+        run_outcome = "pending"
+    elif kind in {"operator_skipped", "dependency_skipped", "best_effort_skipped"}:
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "observed"
+        exec_method = "not_executed"
+        run_outcome = "skipped"
+    else:
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "observed"
+        exec_method = "not_executed"
+        run_outcome = "cancelled"
+
+    clean_operator = str(kwargs.get("operator") or "operator").strip()[:120]
+    clean_note = str(kwargs.get("note") or "").strip()[:2000]
+    clean_reason = str(kwargs.get("reason") or kind).strip()[:240]
+    clean_skip_reason = str(
+        kwargs.get("skip_reason")
+        or (kind if kind in {"operator_skipped", "dependency_skipped", "best_effort_skipped"} else "")
+    ).strip()[:80]
+    clean_skipped_by = str(kwargs.get("skipped_by_node_id") or "").strip()[:120]
+    clean_recovery_of = str(kwargs.get("recovery_of_node_id") or nid).strip()[:120]
+    clean_related = str(kwargs.get("related_entry_id") or "").strip()[:120]
+    clean_policy = str(kwargs.get("execution_policy") or "").strip()[:64]
+    clean_evidence_ref = str(kwargs.get("evidence_ref") or "").strip()[:500]
+    raw_overrides = kwargs.get("input_overrides")
+    clean_overrides = (
+        journal_store_mod._scrub_ios_signing_params(dict(raw_overrides))
+        if isinstance(raw_overrides, dict) and raw_overrides
+        else {}
+    )
+    indep_verified = bool(kwargs.get("independently_verified", False))
+    op_reported_arg = kwargs.get("operator_reported")
+    eff_operator_reported = (kind != "best_effort_skipped") if op_reported_arg is None else bool(op_reported_arg)
+
+    intervention_meta: dict[str, Any] = {
+        "intervention_id": int_id,
+        "intervention_kind": kind,
+        "recovery_of_node_id": clean_recovery_of,
+        "related_entry_id": clean_related,
+        "operator": clean_operator,
+        "note": clean_note,
+        "reason": clean_reason,
+        "skip_reason": clean_skip_reason,
+        "skipped_by_node_id": clean_skipped_by,
+        "independently_verified": indep_verified,
+        "operator_reported": eff_operator_reported,
+        "prior_hard_blocked_reason": clean_prior,
+    }
+    if clean_policy:
+        intervention_meta["execution_policy"] = clean_policy
+    if outcome:
+        intervention_meta["outcome"] = outcome
+    if clean_evidence_ref:
+        intervention_meta["evidence_ref"] = clean_evidence_ref
+    if clean_overrides:
+        intervention_meta["input_overrides"] = clean_overrides
+
+    evidence_refs: list[dict[str, Any]] = []
+    if clean_evidence_ref:
+        evidence_refs.append({
+            "kind": "operator_evidence_ref",
+            "label": clean_evidence_ref[:160],
+            "reference": clean_evidence_ref,
+            "source": "manual_observation" if kind == "manual_substitution" else "system_audit",
+            "operator_reported": eff_operator_reported,
+            "independently_verified": indep_verified,
+        })
+
+    ts = journal_store_mod._now()
+    eff_source_key = str(kwargs.get("source_key") or f"int:{srun_id}:{int_id}:{kind}:{nid}").strip()
+    action_id = str(kwargs.get("action_id") or "")
+    action_label = str(kwargs.get("action_label") or "")
+    intended_text = str(action_label or action_id or nid).strip()
+    if kind == "manual_substitution":
+        intended_text = f"Manual substitution for {intended_text} ({outcome or 'observed'})"
+    elif kind == "assisted_recovery":
+        intended_text = f"Assisted recovery requested for {intended_text}"
+    elif kind == "operator_skipped":
+        intended_text = f"Operator skipped {intended_text}"
+    elif kind == "dependency_skipped":
+        intended_text = f"Dependency-skipped {intended_text} (after {clean_skipped_by or clean_recovery_of})"
+    elif kind == "best_effort_skipped":
+        intended_text = f"Best-effort skipped {intended_text}"
+    elif kind == "retry_attempt":
+        intended_text = f"Operator retry requested for {intended_text}"
+    elif kind == "stop_run":
+        intended_text = f"Operator stopped run at {intended_text}"
+
+    def _do_insert(conn: sqlite3.Connection) -> dict[str, Any]:
+        s_id = str(kwargs.get("scenario_id") or "")
+        s_name = str(kwargs.get("scenario_name") or "")
+        s_rev = int(kwargs.get("scenario_revision") or 0)
+        if not s_name and srun_id:
+            meta = journal_store_mod._lookup_scenario_meta(conn, srun_id)
+            s_id = s_id or meta.get("scenario_id", "")
+            s_name = s_name or meta.get("scenario_name", "")
+            s_rev = s_rev or int(meta.get("scenario_revision") or 0)
+        device_id = str(kwargs.get("device_id") or "")
+        d_lbl = str(kwargs.get("device_label") or "") or (
+            journal_store_mod._lookup_device_label(conn, device_id) if device_id else ""
+        )
+        d_ep = str(kwargs.get("device_epoch_id") or "") or (
+            journal_store_mod._lookup_active_epoch(conn, device_id) if device_id else ""
+        )
+        sess_id = str(kwargs.get("session_id") or "")
+        sess_name = str(kwargs.get("session_name") or "")
+        if not sess_id:
+            sess_id, sess_name = journal_store_mod._active_session_info(conn)
+        elif not sess_name:
+            sess_name = journal_store_mod._lookup_session_name(conn, sess_id)
+        app_id = str(kwargs.get("app_id") or "")
+        app_name = str(kwargs.get("app_name") or "")
+        entry = journal_store_mod._insert_entry_row(conn, {
+            "entry_kind": entry_kind,
+            "device_id": device_id,
+            "device_label": d_lbl,
+            "device_epoch_id": d_ep,
+            "scenario_id": s_id,
+            "scenario_name": s_name,
+            "scenario_revision": s_rev,
+            "scenario_run_id": srun_id,
+            "run_id": "",
+            "node_id": nid,
+            "attempt_index": 0,
+            "session_id": sess_id,
+            "session_name": sess_name,
+            "app_id": journal_store_mod.infer_app_id(app_name, app_id),
+            "app_name": app_name or app_id,
+            "action_id": action_id or kind,
+            "action_label": action_label or intended_text,
+            "intended_activity": intended_text,
+            "parameters": {
+                "intervention_operator": clean_operator,
+                "intervention_reason": clean_reason,
+                "prior_hard_blocked_reason": clean_prior,
+                **({"input_overrides": clean_overrides} if clean_overrides else {}),
+            },
+            "intervention": intervention_meta,
+            "started_at": ts,
+            "finished_at": ts,
+            "run_outcome": run_outcome,
+            "practitioner_outcome": "unreviewed",
+            "practitioner_note": clean_note,
+            "evidence_refs": evidence_refs,
+            "source_key": eff_source_key,
+            "origin_class": origin_class,
+            "truth_domain": truth_domain,
+            "provenance_dimensions": {"execution_method": exec_method},
+        })
+        if clean_related and entry.get("id") and clean_related != entry["id"]:
+            try:
+                has_rel = conn.execute(
+                    "SELECT 1 FROM journal_entries WHERE id = ?",
+                    (clean_related,),
+                ).fetchone()
+                if has_rel:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO journal_relationships
+                           (id, from_entry_id, to_entry_id, relation_type, note, created_by, created_at)
+                           VALUES (?, ?, ?, 'caused_by', ?, ?, ?)""",
+                        (
+                            f"jrel-{secrets.token_hex(6)}",
+                            str(entry["id"]),
+                            clean_related,
+                            f"{kind} ({int_id})",
+                            clean_operator,
+                            ts,
+                        ),
+                    )
+            except sqlite3.Error:
+                pass
+        return entry
+
+    conn_arg = kwargs.get("db")
+    if conn_arg is not None:
+        return _do_insert(conn_arg)
+    with wb.transaction() as conn:
+        journal_store_mod.ensure_schema(conn)
+        return _do_insert(conn)
+
+
 def create_intervention(
     *,
     scenario_run_id: str,
@@ -1319,6 +1550,7 @@ def create_intervention(
     parameter_specs: list[dict[str, Any]] | None = None,
     related_journal_entry_id: str = "",
     app_name: str = "",
+    prior_hard_blocked_reason: str = "",
 ) -> dict[str, Any]:
     """Persist a new pending intervention, mark run and node awaiting_intervention, and register waiter."""
     srun_id = str(scenario_run_id or "").strip()
@@ -1334,6 +1566,9 @@ def create_intervention(
     tech = copy.deepcopy(classification.get("technical_details") or {})
     if related_journal_entry_id:
         tech["original_failed_journal_entry_id"] = str(related_journal_entry_id)
+    clean_prior_hb = str(prior_hard_blocked_reason or tech.get("prior_hard_blocked_reason") or "").strip()[:120]
+    if clean_prior_hb:
+        tech["prior_hard_blocked_reason"] = clean_prior_hb
     app_id_str = str(node.get("app_id") or "")
     tech["app_id"] = app_id_str
     tech["app_name"] = str(app_name or tech.get("app_name") or "").strip() or _resolve_app_name(app_id_str)
@@ -1580,6 +1815,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
         expected_dep_ids = [str(d["node_id"]) for d in expected_dep_nodes if isinstance(d, dict) and d.get("node_id")]
         tech = rec["technical_details"] if isinstance(rec["technical_details"], dict) else {}
         orig_journal_id = str(tech.get("original_failed_journal_entry_id") or "")
+        prior_hard_blocked = str(tech.get("prior_hard_blocked_reason") or "").strip()[:120]
 
         validated_overrides: dict[str, str] = {}
         skipped_node_ids: list[str] = []
@@ -1654,7 +1890,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
             node_label = str(tech.get("node_label") or node_id)
 
             if decision == "manual_substitute":
-                je = journal_store.record_intervention_event(
+                je = _record_journal_intervention_event(
+                    journal_store,
+                    prior_hard_blocked_reason=prior_hard_blocked,
                     scenario_run_id=srun_id,
                     node_id=node_id,
                     device_id=device_id,
@@ -1686,7 +1924,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                             continue
                         dep_app_id = str(dep_node.get("app_id") or "")
                         dep_app_name = str(dep_node.get("app_name") or "").strip() or _resolve_app_name(dep_app_id, catalog_defs)
-                        journal_store.record_intervention_event(
+                        _record_journal_intervention_event(
+                            journal_store,
+                            prior_hard_blocked_reason=prior_hard_blocked,
                             scenario_run_id=srun_id,
                             node_id=dep_nid,
                             device_id=str(dep_node.get("device_id") or ""),
@@ -1710,7 +1950,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                             db=db,
                         )
             elif decision == "skip_with_dependents":
-                je = journal_store.record_intervention_event(
+                je = _record_journal_intervention_event(
+                    journal_store,
+                    prior_hard_blocked_reason=prior_hard_blocked,
                     scenario_run_id=srun_id,
                     node_id=node_id,
                     device_id=device_id,
@@ -1739,7 +1981,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                         continue
                     dep_app_id = str(dep_node.get("app_id") or "")
                     dep_app_name = str(dep_node.get("app_name") or "").strip() or _resolve_app_name(dep_app_id, catalog_defs)
-                    journal_store.record_intervention_event(
+                    _record_journal_intervention_event(
+                        journal_store,
+                        prior_hard_blocked_reason=prior_hard_blocked,
                         scenario_run_id=srun_id,
                         node_id=dep_nid,
                         device_id=str(dep_node.get("device_id") or ""),
@@ -1763,7 +2007,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                         db=db,
                     )
             elif decision == "retry_step":
-                je = journal_store.record_intervention_event(
+                je = _record_journal_intervention_event(
+                    journal_store,
+                    prior_hard_blocked_reason=prior_hard_blocked,
                     scenario_run_id=srun_id,
                     node_id=node_id,
                     device_id=device_id,
@@ -1786,7 +2032,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                 )
                 journal_entry_id = str(je.get("id") or "")
             elif decision == "assisted_execute":
-                je = journal_store.record_intervention_event(
+                je = _record_journal_intervention_event(
+                    journal_store,
+                    prior_hard_blocked_reason=prior_hard_blocked,
                     scenario_run_id=srun_id,
                     node_id=node_id,
                     device_id=device_id,
@@ -1810,7 +2058,9 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                 )
                 journal_entry_id = str(je.get("id") or "")
             elif decision == "stop_run":
-                je = journal_store.record_intervention_event(
+                je = _record_journal_intervention_event(
+                    journal_store,
+                    prior_hard_blocked_reason=prior_hard_blocked,
                     scenario_run_id=srun_id,
                     node_id=node_id,
                     device_id=device_id,
@@ -1894,6 +2144,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     "journal_entry_id": journal_entry_id,
                     "skipped_node_ids": skipped_node_ids,
                     "dependency_skipped_node_ids": dep_skipped_node_ids,
+                    **({"prior_hard_blocked_reason": prior_hard_blocked} if prior_hard_blocked else {}),
                 },
             )
         except Exception:
@@ -1912,6 +2163,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
         "skipped_node_ids": skipped_node_ids,
         "dependency_skipped_node_ids": dep_skipped_node_ids,
         "resolved_at": resolved_at,
+        **({"prior_hard_blocked_reason": prior_hard_blocked} if prior_hard_blocked else {}),
     }
     signal_decision(srun_id, int_id, decision_envelope)
 
