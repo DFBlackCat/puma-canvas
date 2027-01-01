@@ -109,6 +109,163 @@ class TestJournalStoreCacheCorrectness(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_dead_known_apps_cache_removed(self) -> None:
+        self.assertFalse(hasattr(journal_store, "_KNOWN_APPS_CACHE"))
+        journal_store.clear_dataset_meta_cache()
+
+    def test_dataset_meta_invalidates_on_inplace_backup_same_shape_and_length(self) -> None:
+        # Both DBs created identically so byte size matches strictly after backup().
+        db_path = self.data_dir / "journal_a.sqlite3"
+        self._seed_journal_db(db_path, entry_id="ent-same", app_name="AppAlpha")
+        orig_stat = os.stat(db_path)
+
+        conn1 = sqlite3.connect(str(db_path))
+        try:
+            m1 = journal_store._get_dataset_meta_cached(conn1)
+            self.assertEqual([a["name"] for a in m1["known_apps"]], ["AppAlpha"])
+        finally:
+            conn1.close()
+
+        # In-place SQLite backup preserves (st_ino, st_ctime_ns); same entry_id, seq, count, and string length.
+        alt_db = self.data_dir / "journal_b.sqlite3"
+        self._seed_journal_db(alt_db, entry_id="ent-same", app_name="AppOmega")
+        src = sqlite3.connect(str(alt_db))
+        dst = sqlite3.connect(str(db_path))
+        try:
+            src.backup(dst)
+        finally:
+            src.close()
+            dst.close()
+        # Force identical mtime tick as well to prove invalidation does not depend on mtime alone.
+        os.utime(db_path, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+        after_stat = os.stat(db_path)
+        self.assertEqual(after_stat.st_ino, orig_stat.st_ino)
+        self.assertEqual(after_stat.st_ctime_ns, orig_stat.st_ctime_ns)
+        self.assertEqual(after_stat.st_mtime_ns, orig_stat.st_mtime_ns)
+        self.assertEqual(after_stat.st_size, orig_stat.st_size)
+
+        conn2 = sqlite3.connect(str(db_path))
+        try:
+            m2 = journal_store._get_dataset_meta_cached(conn2)
+            self.assertEqual([a["name"] for a in m2["known_apps"]], ["AppOmega"])
+            # Also verify invalidation even if file fingerprint were completely frozen.
+            frozen_fp = (
+                (os.path.normcase(os.path.abspath(str(db_path))), int(orig_stat.st_ino), int(orig_stat.st_ctime_ns)),
+                (int(orig_stat.st_mtime_ns), int(orig_stat.st_size), b"\x00" * 20, (0, 0, b"", b""), 1),
+            )
+            with mock.patch.object(journal_store, "_db_file_fingerprint", return_value=frozen_fp):
+                m_f1 = journal_store._get_dataset_meta_cached(conn2)
+                self.assertEqual([a["name"] for a in m_f1["known_apps"]], ["AppOmega"])
+                conn_a = sqlite3.connect(str(db_path))
+                try:
+                    conn_a.execute("DROP TRIGGER trg_journal_entries_no_update")
+                    conn_a.execute(
+                        "UPDATE journal_entries SET app_id = 'appalpha', app_name = 'AppAlpha' WHERE id = 'ent-same'"
+                    )
+                    conn_a.commit()
+                finally:
+                    conn_a.close()
+                m_f2 = journal_store._get_dataset_meta_cached(conn2)
+                self.assertEqual([a["name"] for a in m_f2["known_apps"]], ["AppAlpha"])
+        finally:
+            conn2.close()
+
+    def test_dataset_meta_invalidates_on_external_connection_modification(self) -> None:
+        db_path = self.data_dir / "workbench.sqlite3"
+        conn1 = sqlite3.connect(str(db_path))
+        try:
+            conn1.execute("PRAGMA journal_mode=WAL")
+            journal_store.ensure_schema(conn1)
+            rows = [
+                (
+                    f"ent-{i:04d}",
+                    i,
+                    "automated_action",
+                    "dev-1",
+                    "Pixel",
+                    "sess-1",
+                    "Session 1",
+                    "appalpha",
+                    "AppAlpha",
+                    "act_1",
+                    "Test",
+                    f"ent-{i:04d}",
+                    1,
+                    "2027-01-01T00:00:00.000+00:00",
+                    "2027-01-01T00:00:00.000+00:00",
+                    "returned",
+                    "confirmed",
+                    0,
+                )
+                for i in range(1, 21)
+            ]
+            conn1.executemany(
+                """INSERT INTO journal_entries(
+                    id, seq, entry_kind, device_id, device_label, session_id, session_name,
+                    app_id, app_name, action_id, intended_activity, root_entry_id, revision_n,
+                    started_at, recorded_at, run_outcome, practitioner_outcome, retracted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+            conn1.commit()
+            m1 = journal_store._get_dataset_meta_cached(conn1)
+            self.assertEqual([a["name"] for a in m1["known_apps"]], ["AppAlpha"])
+
+            # External second connection modifies a middle row (not head, not tail) with identical length.
+            conn2 = sqlite3.connect(str(db_path))
+            try:
+                conn2.execute("DROP TRIGGER trg_journal_entries_no_update")
+                conn2.execute(
+                    "UPDATE journal_entries SET app_id = 'appomega', app_name = 'AppOmega' WHERE seq = 10"
+                )
+                conn2.commit()
+            finally:
+                conn2.close()
+
+            m2 = journal_store._get_dataset_meta_cached(conn1)
+            self.assertEqual([a["name"] for a in m2["known_apps"]], ["AppAlpha", "AppOmega"])
+        finally:
+            conn1.close()
+
+    def test_dataset_meta_concurrent_reads_and_clear_cache_stress(self) -> None:
+        db_path = self.data_dir / "workbench.sqlite3"
+        self._seed_journal_db(db_path, entry_id="ent-conc", app_name="AppAlpha")
+        errors: list[BaseException] = []
+        stop = threading.Event()
+
+        def reader(idx: int) -> None:
+            tconn = sqlite3.connect(str(db_path), timeout=10.0)
+            try:
+                for _ in range(30):
+                    m = journal_store._get_dataset_meta_cached(tconn)
+                    assert m["raw_total"] == 1
+                    assert m["known_apps"] == [{"id": "appalpha", "name": "AppAlpha"}]
+                    m["known_apps"][0]["name"] = f"mut-{idx}"
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                tconn.close()
+
+        def clearer() -> None:
+            try:
+                while not stop.wait(0.001):
+                    journal_store.clear_dataset_meta_cache()
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=reader, args=(i,)) for i in range(6)]
+        clr = threading.Thread(target=clearer)
+        clr.start()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+            self.assertFalse(t.is_alive(), "reader thread timed out")
+        stop.set()
+        clr.join(timeout=5)
+        self.assertFalse(clr.is_alive(), "clearer thread timed out")
+        self.assertEqual(errors, [])
+
     def test_dataset_meta_invalidates_on_db_replace_with_same_shape(self) -> None:
         db_path = self.data_dir / "workbench.sqlite3"
         self._seed_journal_db(db_path, entry_id="ent-same", app_name="Signal")

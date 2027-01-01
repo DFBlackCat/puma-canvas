@@ -73,7 +73,7 @@ def _isolated_wb(tc: unittest.TestCase) -> Path:
     wb.setup()
 
     def _cleanup() -> None:
-        journal_store._KNOWN_APPS_CACHE.clear()
+        journal_store.clear_dataset_meta_cache()
         wb.DATA = old_data
         wb.PREVIEW_ONLY = old_preview
         tmp.cleanup()

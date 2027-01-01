@@ -15,10 +15,10 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_TMP_ROOT = tempfile.TemporaryDirectory(prefix="puma-wave10-tests-")
-os.environ.setdefault("PUMA_WORKBENCH_DATA", _TMP_ROOT.name)
 
 import export  # noqa: E402
+import journal_store  # noqa: E402
+from puma_canvas.engine import intervention  # noqa: E402
 import session_recorder  # noqa: E402
 import workbench as wb  # noqa: E402
 from tests.test_wave1_exports_markers_ux22 import _build_physical_run_fixture  # noqa: E402
@@ -207,20 +207,45 @@ console.log("WAVE10_RENDER_OK");
 
 class TestWave10BeautifiedAllExports(unittest.TestCase):
     @classmethod
+    def _restore_and_cleanup(cls) -> None:
+        journal_store._reset_schema_cache()
+        journal_store.clear_dataset_meta_cache()
+        intervention.reset_schema_cache()
+        wb.DATA = cls._orig_data
+        if cls._orig_env_data is None:
+            os.environ.pop("PUMA_WORKBENCH_DATA", None)
+        else:
+            os.environ["PUMA_WORKBENCH_DATA"] = cls._orig_env_data
+        cls._tmp.cleanup()
+
+    @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory(prefix="puma-wave10-exp-")
-        cls.fixture_dir = Path(cls._tmp.name) / "fixtures"
+        cls._orig_data = wb.DATA
+        cls._orig_env_data = os.environ.get("PUMA_WORKBENCH_DATA")
+        data_dir = Path(cls._tmp.name).resolve() / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["PUMA_WORKBENCH_DATA"] = str(data_dir)
+        wb.DATA = data_dir
+        journal_store._reset_schema_cache()
+        journal_store.clear_dataset_meta_cache()
+        intervention.reset_schema_cache()
+        cls.fixture_dir = Path(cls._tmp.name).resolve() / "fixtures"
         cls.fixture_dir.mkdir(parents=True, exist_ok=True)
-        wb.setup()
-        cls.fixture = _build_physical_run_fixture(
-            cls.fixture_dir,
-            srun_id="srun-wave10-001",
-            add_observation=True,
-        )
+        try:
+            wb.setup()
+            cls.fixture = _build_physical_run_fixture(
+                cls.fixture_dir,
+                srun_id="srun-wave10-001",
+                add_observation=True,
+            )
+        except Exception:
+            cls._restore_and_cleanup()
+            raise
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls._tmp.cleanup()
+        cls._restore_and_cleanup()
 
     def test_scenario_xlsx_autofilter_banners_widths_and_headers(self) -> None:
         _, xlsx_bytes = export.make_scenario_run_workbook(self.fixture["srun_id"], tz_name="Europe/London")

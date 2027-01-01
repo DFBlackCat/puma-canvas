@@ -468,7 +468,7 @@ def _isolated_workbench(research_root: Path):
         try:
             yield wb, Path(tmp)
         finally:
-            journal_store._KNOWN_APPS_CACHE.clear()
+            journal_store.clear_dataset_meta_cache()
             wb.RESEARCH = old_research
             wb.DATA = old_data
 

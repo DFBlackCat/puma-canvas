@@ -5968,11 +5968,18 @@ _ALLOWED_LIST_SORT_COLS: dict[str, str] = {
     "entry_kind": "j.entry_kind",
 }
 
-_KNOWN_APPS_CACHE: dict[tuple[str, int, int], list[dict[str, str]]] = {}
-
-
 _DATASET_META_LOCK = threading.Lock()
 _DATASET_META_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_SNAPSHOT_ROW_COLS = (
+    "id, app_id, app_name, session_id, scenario_run_id, retracted, "
+    "entry_kind, amends_entry_id, supersedes_entry_id, recorded_at, ledger_hash, payload_sha256"
+)
+
+
+def clear_dataset_meta_cache() -> None:
+    """Clear the process-local dataset metadata snapshot cache."""
+    with _DATASET_META_LOCK:
+        _DATASET_META_CACHE.clear()
 
 
 def _copy_dataset_meta(meta: dict[str, Any]) -> dict[str, Any]:
@@ -5987,17 +5994,106 @@ def _copy_dataset_meta(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _dataset_snapshot_key(db: sqlite3.Connection, *, max_seq: int | None = None) -> tuple[tuple[str, int, int, str], int, int]:
-    """Return ``(cache_key, cnt_val, seq_val)`` bound to append-only table state."""
-    if max_seq is not None:
-        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries WHERE seq <= ?", (int(max_seq),)).fetchone()
+def _db_file_fingerprint(db: sqlite3.Connection) -> tuple[tuple[str, int, int] | None, tuple[Any, ...]]:
+    """Return ``(schema_key, file_fp)`` from read-only stat, SQLite header, WAL, and data_version."""
+    try:
+        db_rows = db.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error:
+        return None, ()
+    db_file = ""
+    for row in db_rows:
+        if row[1] == "main":
+            db_file = str(row[2] or "").strip()
+            break
+    if not db_file:
+        return None, ()
+    try:
+        st = os.stat(db_file)
+    except OSError:
+        return None, ()
+    if not st.st_ino:
+        return None, ()
+    schema_key = (os.path.normcase(os.path.abspath(db_file)), int(st.st_ino), int(st.st_ctime_ns))
+    header_slice = b""
+    page_size = 4096
+    if st.st_size >= 100:
+        try:
+            with open(db_file, "rb") as fh:
+                hdr = fh.read(100)
+        except OSError:
+            return None, ()
+        if len(hdr) >= 100:
+            header_slice = hdr[24:44]
+            raw_ps = int.from_bytes(hdr[16:18], "big")
+            page_size = 65536 if raw_ps == 1 else (raw_ps if raw_ps >= 512 else 4096)
+    wal_fp: tuple[int, int, bytes, bytes] = (0, 0, b"", b"")
+    wal_path = f"{db_file}-wal"
+    try:
+        wst = os.stat(wal_path)
+    except FileNotFoundError:
+        wst = None
+    except OSError:
+        return None, ()
+    if wst is not None:
+        try:
+            with open(wal_path, "rb") as wfh:
+                wal_head = wfh.read(32)
+                wal_tail = b""
+                frame_sz = 24 + page_size
+                if wst.st_size >= 32 + frame_sz:
+                    n_frames = (wst.st_size - 32) // frame_sz
+                    wfh.seek(32 + (n_frames - 1) * frame_sz)
+                    wal_tail = wfh.read(24)
+                elif wst.st_size >= 24:
+                    wfh.seek(wst.st_size - 24)
+                    wal_tail = wfh.read(24)
+            wal_fp = (int(wst.st_mtime_ns), int(wst.st_size), wal_head, wal_tail)
+        except OSError:
+            return None, ()
+    try:
+        dv_row = db.execute("PRAGMA data_version").fetchone()
+        data_version = int(dv_row[0] or 0) if dv_row else 0
+    except sqlite3.Error:
+        return None, ()
+    return schema_key, (int(st.st_mtime_ns), int(st.st_size), header_slice, wal_fp, data_version)
+
+
+def _dataset_snapshot_key(
+    db: sqlite3.Connection,
+    *,
+    max_seq: int | None = None,
+    _file_fp: tuple[Any, ...] | None = None,
+) -> tuple[tuple[Any, ...], int, int]:
+    """Return ``(cache_key, cnt_val, seq_val)`` bound to file state and table endpoints."""
+    file_fp = _file_fp if _file_fp is not None else _db_file_fingerprint(db)[1]
+    norm_max_seq = int(max_seq) if max_seq is not None else None
+    if norm_max_seq is not None:
+        row = db.execute(
+            "SELECT COUNT(*), COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM journal_entries WHERE seq <= ?",
+            (norm_max_seq,),
+        ).fetchone()
     else:
-        row = db.execute("SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM journal_entries").fetchone()
+        row = db.execute(
+            "SELECT COUNT(*), COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM journal_entries"
+        ).fetchone()
     cnt_val = int(row[0] or 0)
-    seq_val = int(row[1] or 0)
-    tail = db.execute("SELECT id FROM journal_entries WHERE seq = ? LIMIT 1", (seq_val,)).fetchone() if seq_val else None
-    tail_id = str(tail[0] or "") if tail else ""
-    return (str(wb.DATA), cnt_val, seq_val, tail_id), cnt_val, seq_val
+    min_seq = int(row[1] or 0)
+    seq_val = int(row[2] or 0)
+    if cnt_val:
+        tail = db.execute(
+            f"SELECT {_SNAPSHOT_ROW_COLS} FROM journal_entries WHERE seq = ? ORDER BY id DESC LIMIT 1",
+            (seq_val,),
+        ).fetchone()
+        head = db.execute(
+            f"SELECT {_SNAPSHOT_ROW_COLS} FROM journal_entries WHERE seq = ? ORDER BY id ASC LIMIT 1",
+            (min_seq,),
+        ).fetchone()
+        tail_fp = tuple("" if v is None else v for v in tail) if tail else ()
+        head_fp = tuple("" if v is None else v for v in head) if head else ()
+    else:
+        tail_fp = ()
+        head_fp = ()
+    return (str(wb.DATA), norm_max_seq, file_fp, cnt_val, min_seq, seq_val, head_fp, tail_fp), cnt_val, seq_val
 
 
 def _get_dataset_meta_cached(
@@ -6007,9 +6103,9 @@ def _get_dataset_meta_cached(
     sup_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Return cached append-only metadata (sup_ids, raw_total, eff_total, known_apps, sess_counts, run_counts)."""
-    schema_key = _schema_cache_key(db)
+    schema_key, file_fp = _db_file_fingerprint(db)
     use_cache = (sup_ids is None) and (schema_key is not None)
-    ckey, cnt_val, seq_val = _dataset_snapshot_key(db, max_seq=max_seq)
+    ckey, cnt_val, seq_val = _dataset_snapshot_key(db, max_seq=max_seq, _file_fp=file_fp)
     full_key = (schema_key, ckey)
     if use_cache:
         with _DATASET_META_LOCK:

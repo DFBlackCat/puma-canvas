@@ -311,7 +311,7 @@ class _IsolatedControllerMixin:
         return wb.DATA
 
     def _teardown_controller(self) -> None:
-        journal_store._KNOWN_APPS_CACHE.clear()
+        journal_store.clear_dataset_meta_cache()
         wb.DATA = self._orig_data
         wb.PREVIEW_ONLY = self._orig_preview
         self._tmp.cleanup()
@@ -995,7 +995,7 @@ class TestDeviceNodeNetworkChaos(_IsolatedControllerMixin, unittest.TestCase):
             state="returned",
             mission_sha256=msha,
         )
-        journal_store._KNOWN_APPS_CACHE.clear()
+        journal_store.clear_dataset_meta_cache()
         reloaded = journal_store.list_entries(limit=10)["entries"]
         hit = next(e for e in reloaded if e["id"] == saved["id"])
         self.assertEqual(hit["mission_sha256"], msha)

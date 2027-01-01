@@ -21,13 +21,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-_TMP_ROOT = tempfile.mkdtemp(prefix="puma_wave1_test_")
-os.environ["PUMA_WORKBENCH_DATA"] = _TMP_ROOT
-
 import check_package
 import export
+import journal_store
 import observations
-from puma_canvas.engine import recovery, test_markers
+from puma_canvas.engine import intervention, recovery, test_markers
 import pumax_selected
 import workbench as wb
 
@@ -330,35 +328,61 @@ def _build_physical_run_fixture(
     }
 
 
-def tearDownModule():
-    shutil.rmtree(_TMP_ROOT, ignore_errors=True)
-
-
 class TestWave1ExportsMarkersUx22(unittest.TestCase):
     @classmethod
+    def _restore_and_cleanup(cls):
+        journal_store._reset_schema_cache()
+        journal_store.clear_dataset_meta_cache()
+        intervention.reset_schema_cache()
+        wb.DATA = cls._orig_data
+        if cls._orig_env_data is None:
+            os.environ.pop("PUMA_WORKBENCH_DATA", None)
+        else:
+            os.environ["PUMA_WORKBENCH_DATA"] = cls._orig_env_data
+        cls._tmp.cleanup()
+
+    @classmethod
     def setUpClass(cls):
-        wb.setup()
-        cls.fixture_dir = Path(_TMP_ROOT) / "fixtures"
+        cls._tmp = tempfile.TemporaryDirectory(prefix="puma_wave1_test_")
+        cls._orig_data = wb.DATA
+        cls._orig_env_data = os.environ.get("PUMA_WORKBENCH_DATA")
+        data_dir = Path(cls._tmp.name).resolve() / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["PUMA_WORKBENCH_DATA"] = str(data_dir)
+        wb.DATA = data_dir
+        journal_store._reset_schema_cache()
+        journal_store.clear_dataset_meta_cache()
+        intervention.reset_schema_cache()
+        cls.fixture_dir = Path(cls._tmp.name).resolve() / "fixtures"
         cls.fixture_dir.mkdir(parents=True, exist_ok=True)
-        cls.physical = _build_physical_run_fixture(
-            cls.fixture_dir,
-            srun_id="srun-phys-ok",
-            add_markers=True,
-            target_device=True,
-            add_observation=True,
-        )
-        cls.physical_scope_unavailable = _build_physical_run_fixture(
-            cls.fixture_dir,
-            srun_id="srun-phys-noepoch",
-            actor_epoch="",
-            add_observation=False,
-        )
-        cls.physical_unbound = _build_physical_run_fixture(
-            cls.fixture_dir,
-            srun_id="srun-phys-unbound",
-            add_observation=True,
-            unbound_observation=True,
-        )
+        try:
+            wb.setup()
+            cls.physical = _build_physical_run_fixture(
+                cls.fixture_dir,
+                srun_id="srun-phys-ok",
+                add_markers=True,
+                target_device=True,
+                add_observation=True,
+            )
+            cls.physical_scope_unavailable = _build_physical_run_fixture(
+                cls.fixture_dir,
+                srun_id="srun-phys-noepoch",
+                actor_epoch="",
+                add_observation=False,
+            )
+            cls.physical_unbound = _build_physical_run_fixture(
+                cls.fixture_dir,
+                srun_id="srun-phys-unbound",
+                add_observation=True,
+                unbound_observation=True,
+            )
+        except Exception:
+            cls._restore_and_cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._restore_and_cleanup()
 
     def test_physical_export_with_phone_observations_passes_check_package(self):
         _, zip_bytes = export.make_scenario_run_evidence_package(self.physical["srun_id"])
