@@ -2097,13 +2097,17 @@ fieldset.ic-field > legend {
 .ic-sc-tail {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
+  max-width: 100%;
+  min-width: 0;
   white-space: nowrap;
 }
 
 .ic-sc-punct {
+  flex: 0 0 auto;
   color: var(--ic-pressed);
   font-weight: 500;
+  line-height: 1;
 }
 
 .ic-sc-token-wrap {
@@ -2486,7 +2490,7 @@ fieldset.ic-field > legend {
 .ic-lp-pin-dot {
   width: 16px;
   height: 16px;
-  border-radius: 999px;
+  border-radius: 50%;
   background: var(--ic-accent);
   border: 3px solid var(--ic-bg);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.38);
@@ -4445,7 +4449,7 @@ fieldset.ic-field > legend {
   flex-shrink: 0;
   width: 24px;
   height: 24px;
-  border-radius: 999px;
+  border-radius: 50%;
   display: inline-grid;
   place-items: center;
   font-weight: 700;
@@ -6193,7 +6197,7 @@ fieldset.ic-field > legend {
 .ic-edge-exec-tick {
   width: 18px;
   height: 18px;
-  border-radius: 999px;
+  border-radius: 50%;
   background: var(--ic-good-tint);
   border: 1.5px solid var(--ic-good);
   color: var(--ic-good);
@@ -6203,7 +6207,7 @@ fieldset.ic-field > legend {
 .ic-edge-exec-break {
   width: 18px;
   height: 18px;
-  border-radius: 999px;
+  border-radius: 50%;
   background: var(--ic-bad-tint);
   border: 1.5px solid var(--ic-bad);
   color: var(--ic-bad);
@@ -7372,7 +7376,7 @@ fieldset.ic-field > legend {
   display: inline-block;
   width: 7px;
   height: 7px;
-  border-radius: var(--ic-r-pill);
+  border-radius: 50%;
   background: var(--ic-warn);
   flex-shrink: 0;
 }
@@ -8513,8 +8517,8 @@ ul.ic-quick-run-checklist,
 }
 
 #group-layer .ic-canvas-swimlane-head {
-  flex: 0 0 138px;
-  width: 138px;
+  flex: 0 0 164px;
+  width: 164px;
   box-sizing: border-box;
   background-color: var(--puma-bg-surface, #FFFFFF);
   color: var(--puma-text-primary, #14243B);
@@ -8641,7 +8645,9 @@ ul.ic-quick-run-checklist,
 
 #group-layer .ic-canvas-swimlane-alias,
 #plan-projection-content .ic-phone-lane-alias {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: 12px;
   font-weight: 700;
   line-height: 1.25;
@@ -8650,7 +8656,8 @@ ul.ic-quick-run-checklist,
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 #group-layer .ic-canvas-swimlane-badge,
@@ -8884,6 +8891,7 @@ ul.ic-quick-run-checklist,
 /* ---- 5. Wada 179 Step Nodes, Selected Beacon, Error Triangle & Semantic Zoom ---- */
 #node-layer .ic-node {
   box-sizing: border-box;
+  min-width: 216px;
   max-width: 276px;
   background-color: var(--puma-bg-surface, #FFFFFF);
   background-image: none;
@@ -8959,6 +8967,12 @@ ul.ic-quick-run-checklist,
   font-weight: 700;
   line-height: 1.25;
   color: var(--puma-text-primary, #14243B);
+  overflow-wrap: break-word;
+  word-break: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 #node-layer .ic-node.ic-node-compact {
@@ -8974,6 +8988,7 @@ ul.ic-quick-run-checklist,
 }
 
 #node-layer .ic-node.ic-node-compact .ic-node-title {
+  display: block;
   font-size: 13px;
   white-space: nowrap;
   overflow: hidden;

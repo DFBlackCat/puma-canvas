@@ -144,7 +144,7 @@ function injectStyles() {
   border: 1px solid var(--puma-border);
   background: var(--puma-bg-surface);
   color: var(--puma-text-secondary);
-  border-radius: var(--puma-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   padding: 4px 10px;
   font-size: 11.5px;
   font-weight: 600;
@@ -220,7 +220,7 @@ function injectStyles() {
   align-items: center;
   gap: 4px;
   padding: 3px 9px;
-  border-radius: var(--puma-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.2;

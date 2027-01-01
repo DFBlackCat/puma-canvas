@@ -54,6 +54,20 @@ function resolvePlatformKey(entry) {
   return "android";
 }
 
+function compactAppColumnLabel(appLabel, entry) {
+  const full = String(appLabel || "").trim();
+  if (!full) return "";
+  const platformKey = resolvePlatformKey(entry);
+  if (platformKey === "ios") {
+    const stripped = full.replace(/\s*\(iOS\)\s*$/i, "").trim();
+    if (stripped) return stripped;
+  } else if (platformKey === "android") {
+    const stripped = full.replace(/\s*\(Android\)\s*$/i, "").trim();
+    if (stripped) return stripped;
+  }
+  return full;
+}
+
 function renderPlatformBadge(entry, customPlatformLogo) {
   const platformKey = resolvePlatformKey(entry);
   const label = platformKey === "ios" ? "iOS" : "Android";
@@ -920,6 +934,7 @@ export function renderEntryRow(entry, ctx = {}) {
   const devId = String(entry?.device_id || "");
   const devLabel = String(entry?.device_display_label || entry?.device_label || devId);
   const appLabel = String(entry?.app_name || entry?.app_id || "");
+  const appDisplayLabel = compactAppColumnLabel(appLabel, entry);
   const appSvg = safeAppIcon(entry?.app_id, entry?.app_name);
   const hideAppInCombined = Boolean(ctx.hideAppInCombined);
   const platformIconHtml = renderPlatformBadge(entry, ctx.platformLogo);
@@ -990,7 +1005,7 @@ export function renderEntryRow(entry, ctx = {}) {
 
       case "app": {
         const m = cellMetaAttrs(col.id, appLabel, colIndex);
-        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(appLabel)}"${m.styleAttr}>${appLabel ? `<span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appLabel)}</span></span>` : '<span class="ov-muted-cell">—</span>'}</td>`;
+        return `<td role="gridcell" class="is-${esc(col.id)}${resizedCls}${m.pinnedCls}" ${m.dataAttrs} title="${esc(appLabel)}"${m.styleAttr}>${appDisplayLabel ? `<span class="ov-app-cell"><span class="ov-app-icon-slot" aria-hidden="true">${appSvg}</span><span class="ov-app-label">${esc(appDisplayLabel)}</span></span>` : '<span class="ov-muted-cell">—</span>'}</td>`;
       }
 
       case "phone_app": {

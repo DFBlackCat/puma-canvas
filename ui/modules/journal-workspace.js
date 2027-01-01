@@ -2721,15 +2721,21 @@ export function createJournalWorkspace({
       if (clamped !== null) {
         jState.inspectorWidthPx = clamped;
         mount.style.setProperty("--ov-insp-width", `${clamped}px`);
-        if (resizer) resizer.setAttribute("aria-valuenow", String(clamped));
+        if (resizer) {
+          resizer.setAttribute("aria-valuenow", String(clamped));
+          resizer.setAttribute("aria-valuetext", `${clamped} pixels`);
+        }
       }
     } else {
       mount.style.removeProperty("--ov-insp-width");
       if (resizer && insp && !isHidden) {
         const curW = Math.round(insp.getBoundingClientRect?.().width || 380);
-        if (curW > 0) resizer.setAttribute("aria-valuenow", String(clampInspectorWidth(curW) || 380));
+        const resolvedW = curW > 0 ? (clampInspectorWidth(curW) || 380) : 380;
+        resizer.setAttribute("aria-valuenow", String(resolvedW));
+        resizer.setAttribute("aria-valuetext", `${resolvedW} pixels (default)`);
       } else if (resizer) {
         resizer.setAttribute("aria-valuenow", "380");
+        resizer.setAttribute("aria-valuetext", "380 pixels (default)");
       }
     }
   }
@@ -5949,13 +5955,15 @@ export function createJournalWorkspace({
     if (!resizer) return;
     let dragState = null;
 
-    const applyResizerWidth = (nextPx, persist = false) => {
+    const applyResizerWidth = (nextPx, persist = false, shouldAnnounce = false) => {
       const clamped = clampInspectorWidth(nextPx);
       if (clamped === null) return;
       jState.inspectorWidthPx = clamped;
       mount.style.setProperty("--ov-insp-width", `${clamped}px`);
       resizer.setAttribute("aria-valuenow", String(clamped));
+      resizer.setAttribute("aria-valuetext", `${clamped} pixels`);
       if (persist) savePersistedInspectorWidth(clamped);
+      if (shouldAnnounce) announce(`Entry inspector width set to ${clamped} pixels.`);
     };
 
     resizer.addEventListener("pointerdown", (ev) => {
@@ -5987,6 +5995,7 @@ export function createJournalWorkspace({
       } catch { /* ignore */ }
       if (jState.inspectorWidthPx !== null) {
         savePersistedInspectorWidth(jState.inspectorWidthPx);
+        announce(`Entry inspector width set to ${jState.inspectorWidthPx} pixels.`);
       }
     };
 
@@ -5999,6 +6008,8 @@ export function createJournalWorkspace({
       savePersistedInspectorWidth(null);
       mount.style.removeProperty("--ov-insp-width");
       syncInspectorWidthAndResizer();
+      const resetW = resizer.getAttribute("aria-valuenow");
+      announce(resetW ? `Entry inspector width reset to default (${resetW} pixels).` : "Entry inspector width reset to default.");
     });
 
     resizer.addEventListener("keydown", (ev) => {
@@ -6011,19 +6022,19 @@ export function createJournalWorkspace({
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
         ev.stopPropagation();
-        applyResizerWidth(cur + step, true);
+        applyResizerWidth(cur + step, true, true);
       } else if (ev.key === "ArrowRight") {
         ev.preventDefault();
         ev.stopPropagation();
-        applyResizerWidth(cur - step, true);
+        applyResizerWidth(cur - step, true, true);
       } else if (ev.key === "Home") {
         ev.preventDefault();
         ev.stopPropagation();
-        applyResizerWidth(INSP_WIDTH_MIN, true);
+        applyResizerWidth(INSP_WIDTH_MIN, true, true);
       } else if (ev.key === "End") {
         ev.preventDefault();
         ev.stopPropagation();
-        applyResizerWidth(maxW, true);
+        applyResizerWidth(maxW, true, true);
       }
     });
   }

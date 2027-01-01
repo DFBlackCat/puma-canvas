@@ -47,6 +47,52 @@ export function createGraphRenderer({
     return parts.join("");
   }
 
+  function formatUnassignedLaneLabel(rawId) {
+    const s = String(rawId || "").trim();
+    if (!s || s === "__unassigned__") return "Unassigned lane";
+    if (/^role:/i.test(s)) {
+      const body = s.replace(/^role:/i, "").trim();
+      const phoneMatch = body.match(/^(?:phone|device)[_-]?([a-z0-9]+)$/i);
+      if (phoneMatch) {
+        const token = phoneMatch[1];
+        const formatted = token.length === 1 ? token.toUpperCase() : token.replace(/^./, (ch) => ch.toUpperCase());
+        return `Unassigned role ${formatted}`;
+      }
+      const cleaned = body.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+      return cleaned ? `Unassigned role ${cleaned}` : "Unassigned lane";
+    }
+    return s;
+  }
+
+  function laneDeviceDisplayName(dev, roster = []) {
+    if (!dev) return "Unassigned lane";
+    const baseRaw = [dev.friendly_name, dev.persona_name, dev.nickname, dev.alias, dev.model, dev.id]
+      .map((value) => String(value || "").trim())
+      .find(Boolean) || "Test phone";
+    const cleaned = baseRaw
+      .replace(/ \[SIMULATION\]$/, "")
+      .replace(/\s*(?:·|\||-)\s*(?:iOS|Android)\s*$/i, "")
+      .replace(/\s*\((?:iOS|Android)\)\s*$/i, "")
+      .trim() || baseRaw;
+    if (!dev.id) return cleaned;
+    const duplicates = (roster || []).filter((candidate) => {
+      if (!candidate || candidate.id === dev.id) return false;
+      const otherRaw = [candidate.friendly_name, candidate.persona_name, candidate.nickname, candidate.alias, candidate.model, candidate.id]
+        .map((value) => String(value || "").trim())
+        .find(Boolean) || "";
+      const otherClean = otherRaw
+        .replace(/ \[SIMULATION\]$/, "")
+        .replace(/\s*(?:·|\||-)\s*(?:iOS|Android)\s*$/i, "")
+        .replace(/\s*\((?:iOS|Android)\)\s*$/i, "")
+        .trim();
+      return otherClean.toLocaleLowerCase() === cleaned.toLocaleLowerCase();
+    });
+    if (!duplicates.length) return cleaned;
+    const idStr = String(dev.id);
+    const shortId = idStr.length > 6 ? `…${idStr.slice(-4)}` : idStr;
+    return `${cleaned} (${shortId})`;
+  }
+
   function laneDeviceMeta(devId, dev, role) {
     const rawId = String(devId || "").trim();
     const isRolePlaceholder = !rawId || rawId === "__unassigned__" || rawId.startsWith("role:");
@@ -95,7 +141,7 @@ export function createGraphRenderer({
   }
 
   function renderLaneDeviceFrameHtml({
-    devId, linkDeviceId, alias, letter, color, dev, role,
+    devId, linkDeviceId, alias, fullTitle = "", letter, color, dev, role,
     badgeCls, aliasCls, linkCls, roleChipHtml = "", useHeading = false,
   }) {
     const meta = laneDeviceMeta(devId, dev, role);
@@ -103,14 +149,15 @@ export function createGraphRenderer({
       ? "is-ios"
       : (meta.platformKey === "android" ? "is-android" : "is-generic");
     const savedStatus = recordedPhoneStatus(dev);
+    const tipBase = fullTitle || alias;
     const nameTitle = linkDeviceId
-      ? `${alias} (open in Device Manager)`
-      : alias;
+      ? `${tipBase} (open in Device Manager)`
+      : tipBase;
     const innerNameHtml = linkDeviceId
       ? `<button type="button" class="${esc(linkCls)}" data-open-device-manager="${esc(linkDeviceId)}" title="${esc(nameTitle)}" aria-label="Open ${esc(alias)} in Device Manager"><span class="${esc(aliasCls)}">${esc(alias)}</span></button>`
-      : `<span class="${esc(aliasCls)}" title="${esc(alias)}">${esc(alias)}</span>`;
+      : `<span class="${esc(aliasCls)}" title="${esc(tipBase)}">${esc(alias)}</span>`;
     const primaryNameHtml = useHeading
-      ? `<h3 class="ic-lane-device-heading" title="${esc(alias)}">${innerNameHtml}${roleChipHtml}</h3>`
+      ? `<h3 class="ic-lane-device-heading" title="${esc(tipBase)}">${innerNameHtml}${roleChipHtml}</h3>`
       : innerNameHtml;
     const assignHtml = meta.needsName
       ? `<button type="button" class="ic-lane-assign-name" data-assign-lane-name="${esc(devId)}" data-lane-registered="${linkDeviceId ? "1" : "0"}" title="${esc(linkDeviceId ? `Set a friendly name for ${alias} in Device Manager` : "Assign a phone or role name for this lane")}">Assign name</button>`
@@ -1792,7 +1839,7 @@ export function createGraphRenderer({
     ]);
     if (signature === projectionSignature) return;
     projectionSignature = signature;
-    $("#plan-projection-title").textContent = lanes ? "Phone Lanes" : "Step Stack";
+    $("#plan-projection-title").textContent = lanes ? "Phone lanes" : "Step stack";
     $("#plan-projection-note").textContent = lanes
       ? "Sequential multi-phone timeline: columns are execution stages (same column runs in parallel; next column runs after). Use + Next to chain turns across phones."
       : "Inherited execution order grouped by stage. Cards in the same stage may run concurrently on different phones.";
@@ -1824,7 +1871,7 @@ export function createGraphRenderer({
           || (primaryPhoneId ? assignedLaneRole(state.scenario, primaryPhoneId) : null));
       const roleColor = nodeRole ? roleColorFor(nodeRole.role_id, state.scenario.phone_roles) : "";
       const phoneColor = roleColor || (primaryPhoneId ? colorOfPhone(primaryPhoneId) : "#94a3b8");
-      const phones = nodePhones.map(id => labels.get(id) || id);
+      const phones = nodePhones.map(id => labels.get(id) || formatUnassignedLaneLabel(id));
       const device = other ? "Receiving phone · observation not established" : phones.join(" · ") || "No phone assigned";
       const manual = manualActivity(n);
       const manualApp = String(n.inputs?.application || "").trim();
@@ -1962,9 +2009,10 @@ export function createGraphRenderer({
 
       const tracksHtml = orderedIds.map((id, laneIdx) => {
         const phone = devices.get(id);
-        const name = labels.get(id) || id;
         const laneLetter = String.fromCharCode(65 + (laneIdx % 26));
         const laneRole = assignedLaneRole(state.scenario, id);
+        const fullLabel = labels.get(id) || (laneRole?.label || formatUnassignedLaneLabel(id));
+        const name = phone ? laneDeviceDisplayName(phone, roster) : (laneRole?.label || formatUnassignedLaneLabel(id));
         const laneRoleColor = laneRole ? roleColorFor(laneRole.role_id, state.scenario.phone_roles) : "";
         const color = laneRoleColor || colorOfPhone(id);
         const laneRoleChip = laneRole
@@ -1974,6 +2022,7 @@ export function createGraphRenderer({
           devId: id,
           linkDeviceId: phone?.id ? String(phone.id) : "",
           alias: name,
+          fullTitle: fullLabel,
           letter: laneLetter,
           color,
           dev: phone,
@@ -2470,14 +2519,15 @@ export function createGraphRenderer({
         const role = assignedLaneRole(state.scenario, devId);
         const roleColor = role ? roleColorFor(role.role_id, state.scenario.phone_roles) : "";
         const laneColor = roleColor || (dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#1C4286") : "#64748b");
-        const alias = dev ? phoneDisplayName(dev, state.devices) : (role?.label || devId);
+        const fullAlias = dev ? phoneDisplayName(dev, state.devices) : (role?.label || formatUnassignedLaneLabel(devId));
+        const alias = dev ? laneDeviceDisplayName(dev, state.devices) : (role?.label || formatUnassignedLaneLabel(devId));
         const linkDeviceId = dev?.id
           ? String(dev.id)
           : (devId && devId !== "__unassigned__" && !String(devId).startsWith("role:") ? String(devId) : "");
-        rawBands.push({ devId, linkDeviceId, alias, dev, role, laneColor, minX, minY, maxX, maxY });
+        rawBands.push({ devId, linkDeviceId, alias, fullAlias, dev, role, laneColor, minX, minY, maxX, maxY });
       }
       rawBands.sort((a, b) => a.minY - b.minY);
-      const laneHeaderW = 138;
+      const laneHeaderW = 164;
       const padLeft = 24;
       const padRight = 30;
       const padY = 22;
@@ -2506,6 +2556,7 @@ export function createGraphRenderer({
         devId: lane.devId,
         linkDeviceId: lane.linkDeviceId,
         alias: lane.alias,
+        fullTitle: lane.fullAlias,
         letter: lane.letter,
         color: lane.laneColor,
         dev: lane.dev,

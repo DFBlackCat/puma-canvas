@@ -1340,8 +1340,14 @@ export function createNodeEditor({
         }
         if (!segHtml) continue;
         if (isNextPunct && nextLeadMatch) {
-          chunks.push(`<span class="ic-sc-tail">${segHtml}<span class="ic-sc-punct">${esc(nextLeadMatch[1])}</span></span>`);
+          const punct = nextLeadMatch[1];
           const rem = String(nextLeadMatch[2] || "").trim();
+          const suppressTrailingPhonePeriod = seg.kind === "phone" && punct === ".";
+          if (suppressTrailingPhonePeriod) {
+            chunks.push(segHtml);
+          } else {
+            chunks.push(`<span class="ic-sc-tail">${segHtml}<span class="ic-sc-punct">${esc(punct)}</span></span>`);
+          }
           if (rem) chunks.push(`<span class="ic-sc-word">${esc(rem)}</span>`);
           i++;
         } else {

@@ -1457,6 +1457,10 @@
   gap: 10px;
 }
 
+.lib-insp-scroll > * {
+  flex-shrink: 0;
+}
+
 .lib-insp-empty {
   padding: 24px 18px;
 }
@@ -1504,12 +1508,13 @@
 }
 
 .lib-insp-section {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   padding-top: 8px;
   border-top: 1px solid var(--lib-border);
 }
@@ -1548,7 +1553,7 @@
   gap: 4px 8px;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   font-size: 12px;
 }
 
@@ -1628,7 +1633,7 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   padding: 6px 4px;
   border: none;
   border-bottom: 1px solid var(--lib-border);
@@ -1686,7 +1691,7 @@
   gap: 9px;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   padding: 9px 10px;
   border-radius: var(--lib-radius-card);
   border: 1px solid var(--lib-border);
@@ -1809,7 +1814,7 @@
   flex-shrink: 0;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   padding: 10px 15px 10px;
   border-top: 1px solid var(--lib-border);
   background: var(--lib-bg-surface);

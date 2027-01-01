@@ -230,7 +230,7 @@ function ensureObserverStyles() {
       gap: 4px;
       width: fit-content;
       padding: 2px 8px;
-      border-radius: 999px;
+      border-radius: var(--puma-radius-badge, 4px);
       font-size: 11px;
       font-weight: 600;
       line-height: 1.4;

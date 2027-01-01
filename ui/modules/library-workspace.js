@@ -440,6 +440,17 @@ function prettyRoleLabel(raw, idx = 0) {
   const s = String(raw || "").trim();
   if (!s) return idx === 0 ? "Primary" : `Device ${idx + 1}`;
   if (isLongHexId(s)) return s;
+  if (/^role:/i.test(s)) {
+    const body = s.replace(/^role:/i, "").trim();
+    const phoneMatch = body.match(/^(?:phone|device)[_-]?([a-z0-9]+)$/i);
+    if (phoneMatch) {
+      const token = phoneMatch[1];
+      const formatted = token.length === 1 ? token.toUpperCase() : token.replace(/^./, (ch) => ch.toUpperCase());
+      return `Phone role ${formatted}`;
+    }
+    const cleaned = body.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+    return cleaned ? `Phone role ${cleaned}` : (idx === 0 ? "Primary" : `Device ${idx + 1}`);
+  }
   if (/^[a-z0-9_]+$/.test(s)) {
     return s
       .replace(/^role_/, "Device ")
@@ -475,10 +486,11 @@ function friendlyRoleLabel(roleOrId, devices = [], idx = 0, { maxSvgChars = 11 }
   const candidateHex = labelHex || (rawLabel === rawId ? idHex : "");
   if (rawLabel && !candidateHex) {
     const pretty = prettyRoleLabel(rawLabel, idx);
+    const hideRawRoleToken = /^role:/i.test(rawId);
     return {
       label: pretty,
       svgLabel: shortSvgRoleLabel(pretty, maxSvgChars),
-      title: rawId && rawId.toLowerCase() !== pretty.toLowerCase() ? `${pretty} (${rawId})` : pretty,
+      title: rawId && !hideRawRoleToken && rawId.toLowerCase() !== pretty.toLowerCase() ? `${pretty} (${rawId})` : pretty,
       isHex: false,
       badge: roleBadgeLetter(pretty, idx),
     };
