@@ -17,7 +17,7 @@ Related documents: [BASTION assurance review](../bastion/BASTION_ASSURANCE_REVIE
 | `BAS-L05` | Low | Low | `_LOCAL_PATH_RE` missing `/Volumes/`, `/Applications/`, and UNC prefixes in `server.py:61` | `CLOSED` (`6459b10`) | Remediated prior to KEYSTONE baseline `6459b10`. |
 | `BAS-L06` | Low | Low | Release-notes count (`nine` versus `eleven`), banner state clear, save policy on cancel | `CLOSED` (`6459b10` / Wave 2) | Docs count and banner clear closed in `6459b10`; save-on-cancel UI behaviour addressed in Wave 2 (pending Wave 3/4 verification). |
 | `BAS-L07(a)` | Low | **High** (KEYSTONE Wave 1 escalation) | `scheduler.py:1362` allowed `on_failure="continue"` / `on_failure` edges to bypass `best_effort_block_reason()` | `CLOSED` (Wave 2) | Remediated in Wave 2 (pending Wave 3 regression and Wave 4 independent review) so Rule 1 hard safety stops always win before authored fallback handling. |
-| `BAS-L07(b)` | Low | Low | Remaining Unicode em dashes inside `_render_journal_gtd_dossier_html()` fallback cells (`export.py`) | `CLOSED` (`1872f98`) | All 54 empty-cell `U+2014` fallbacks inside `_render_journal_gtd_dossier_html()` replaced with ASCII `-` in `1872f98` (`0` remaining). |
+| `BAS-L07(b)` | Low | Low | Remaining Unicode em dashes inside `_render_journal_gtd_dossier_html()` fallback cells (`export.py`) | `CLOSED` (`1872f98`) | All 56 empty-cell `U+2014` characters (across 54 lines) inside `_render_journal_gtd_dossier_html()` replaced with ASCII `-` in `1872f98` (`0` remaining). |
 
 ## 2. KEYSTONE policy and cache findings
 

@@ -128,3 +128,56 @@ Audited all 6 KEYSTONE documents, 4 scenario JSONs, `SECURITY.md`, `THIRD_PARTY_
 2. Update `KEY-L01` stale statuses in `docs/keystone/RESIDUAL_RISK_REGISTER.md` and populate the Wave 3/4 placeholders in `docs/keystone/FINAL_RELEASE_ASSURANCE.md` and `docs/keystone/DEPENDENCY_SECURITY_REPORT.md:86`.
 3. Optionally resolve `KEY-L02` to `KEY-L06` or retain them transparently as accepted Low items in `RESIDUAL_RISK_REGISTER.md`.
 4. Complete **Gate J (`HW-01`)** on dedicated laboratory Android, Apple Silicon Mac, and USB-connected iPhone hardware using `docs/keystone/PHYSICAL_ACCEPTANCE_PACK.md` before promoting any release beyond `preliminary_v1_candidate`.
+
+## 8. Post-remediation closure addendum (`e0a6833`)
+
+An independent post-remediation closure check was executed against commit `e0a683362c2b49c58a4f357e33154a9596a67748` (tree `75a920bce44b5e4c1e9e5f4249c7ae4e03ad756b`). Only the diff between `aef0936` and `e0a6833` (`docs/README.md`, `docs/keystone/FINAL_INDEPENDENT_REVIEW.md`, `docs/keystone/RESIDUAL_RISK_REGISTER.md`, `puma_canvas/engine/scheduler.py`, and `tests/test_keystone_policy_matrix.py`), `SUMMARY.txt` in the final regression log directory, and targeted executable closure probes were examined.
+
+### 8.1 Verified final regression summary (`e0a6833`)
+
+- `STATIC_PY_COMPILE`: `exit=0`, `checked=259`, `errors=0`
+- `STATIC_NODE_CHECK`: `exit=0`, `checked=67`, `errors=0`
+- `STATIC_SHELL_LF_BASHN`: `exit=0`, `checked=11`, `errors=0`
+- `DETACHED_FULL_SUITE`: `exit=0`, `Ran 919 tests in 288.410s`, `OK (skipped=29)` (up from `918` with the new `KEY-M01` regression test; `docs/convergence/convergence_adversarial_report.json` restored after discovery)
+- `WAVE1_SEPARATE`: `exit=0`, `Ran 7 tests in 0.831s`, `OK`
+- `WAVE10_SEPARATE`: `exit=0`, `Ran 5 tests in 0.430s`, `OK`
+- `STAGED_PARITY_AUDIT`: `exit=0`, `unresolved_entries: 0`, `allow_unresolved: false`
+- `STAGED_UNIT_SUITES`: `exit=0`, `Ran 219 tests in 100.827s`, `OK (skipped=2)` (up from `218`)
+- Browser E2E (7 suites): `7/7` `exit=0`
+- `ARCHIVE_REVIEW_ONLY`: `exit=0`, `total_files: 439`, `working_tree_clean: true`
+- `TOTAL_FAILING_STEPS: 0`, `WORKTREE_STATUS_AFTER: CLEAN`
+
+### 8.2 Independent `KEY-M01` closure probes
+
+Executed five isolated `resume_mixed_plan()` probes against `e0a683362c2b49c58a4f357e33154a9596a67748` (disposable temporary directory removed afterward):
+
+| Case | Scenario setup | Observed result | Verdict |
+| --- | --- | --- | --- |
+| `forgotten_auto_pending` | `a1='passed'`, `mc1='pending'` (`token_consumed=1`, `resuming_remaining`), `a2='passed'`, unattempted automated `a3_forgotten='pending'` omitted from `allowed_remaining` | `state='failed'`, `verification_status='failed'` | **PASS** (not excluded) |
+| `consumed_mc_only` | `a1='passed'`, `mc1='pending'` (`action_id='manual_checkpoint'`, `token_consumed=1`, `resuming_remaining`), `a2='passed'` | `state='completed'`, `verification_status='checks_passed'` | **PASS** (excluded) |
+| `unconsumed_mc` | Same as above with `token_consumed=0`, `state='post_manual_verified'` | `state='failed'`, `verification_status='failed'` | **PASS** (not excluded) |
+| `consumed_non_mc_action` | Same as `consumed_mc_only` with `mc1` `action_id='search_place'` | `state='failed'`, `verification_status='failed'` | **PASS** (not excluded) |
+| `consumed_mc_wrong_state` | Same as `consumed_mc_only` with boundary `state='post_manual_verified'` | `state='failed'`, `verification_status='failed'` | **PASS** (not excluded) |
+
+### 8.3 `KEY-L01` closure check
+
+Verified `docs/keystone/RESIDUAL_RISK_REGISTER.md` on `e0a6833`:
+
+- `BAS-L03` is now `CLOSED` (`1872f98`).
+- `BAS-L07(b)` is now `CLOSED` (`1872f98`). Minor precision note: `git diff 6459b10..e0a6833 -- export.py` removed `56` `U+2014` characters (`0` added; `0` remaining in `_render_journal_gtd_dossier_html()`), whereas the register text says `54` because two lines held two em dashes each.
+- `CE1` to `CE19` is now `CLOSED` (`3d6f25a`, `aef0936`) with a direct link to `EXECUTION_POLICY_MATRIX.md` Section 6 (placeholder removed).
+- `KEY-M01` is recorded as `CLOSED`.
+
+### 8.4 Updated closure summary and final verdict
+
+| Severity | Open count on `e0a6833` | Items |
+| --- | ---: | --- |
+| Critical | 0 | None |
+| High | 0 | None |
+| Medium | 0 | `KEY-M01` **CLOSED** (`e0a6833`) |
+| Low | 5 deferred | `KEY-L02` to `KEY-L06` (non-blocking; `KEY-L01` **CLOSED** in `e0a6833`) |
+| Hardware blocker (external) | 1 open | `HW-01` (Gate J physical acceptance remains **`BLOCKED-HARDWARE` / `PENDING`**) |
+
+**Final verdict on `e0a683362c2b49c58a4f357e33154a9596a67748`: `APPROVED-WITH-MINOR-FINDINGS`**
+
+Both `KEY-M01` and `KEY-L01` are verified closed. Five non-blocking Low items (`KEY-L02` to `KEY-L06`) remain deferred transparently. General Availability remains strictly blocked on Gate J (`HW-01`) physical hardware acceptance across dedicated laboratory Android, Apple Silicon Mac, and iPhone devices.
