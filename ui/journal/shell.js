@@ -428,6 +428,7 @@ export function renderShellSkeleton(mount) {
         <nav class="ov-pagination-bar" id="ov-pagination-bar" hidden aria-label="Journal pagination"></nav>
         <footer class="ov-status-bar" id="ov-status-bar"></footer>
       </section>
+      <div class="ov-insp-resizer" id="ov-insp-resizer" role="separator" aria-orientation="vertical" aria-label="Resize entry inspector" aria-valuemin="320" aria-valuemax="640" aria-valuenow="380" tabindex="0" hidden></div>
       <aside class="ov-inspector-pane" id="ov-inspector-pane" aria-label="Entry inspector"></aside>
     </div>
     <div class="ov-export-hub" id="ov-export-hub" hidden role="region" aria-label="Export hub"></div>

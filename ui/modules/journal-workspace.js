@@ -66,7 +66,52 @@ import {
 
 const PREFS_STORAGE_KEY = "puma.journal.workspace.prefs.v1";
 const LEGACY_SAVED_FILTERS_LS_KEY = "puma_journal_saved_filters";
+const INSP_WIDTH_STORAGE_KEY = "puma.journal.inspectorWidthPx";
+const INSP_WIDTH_MIN = 320;
+const INSP_WIDTH_MAX = 640;
+const REVIEW_NOTES_EXPANDED_KEY = "puma.journal.reviewNotesExpanded";
 const LIVE_POLL_INTERVAL_MS = 2500;
+
+function clampInspectorWidth(px) {
+  const vw = Number(globalThis.innerWidth) || 1366;
+  const dynamicMax = Math.max(INSP_WIDTH_MIN, Math.min(INSP_WIDTH_MAX, Math.floor(vw * 0.52)));
+  const n = Math.round(Number(px));
+  if (!Number.isFinite(n)) return null;
+  return Math.max(INSP_WIDTH_MIN, Math.min(dynamicMax, n));
+}
+
+function loadPersistedInspectorWidth() {
+  try {
+    const raw = globalThis.localStorage?.getItem(INSP_WIDTH_STORAGE_KEY);
+    if (raw === null || raw === "") return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? clampInspectorWidth(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedInspectorWidth(px) {
+  try {
+    if (px === null) globalThis.localStorage?.removeItem(INSP_WIDTH_STORAGE_KEY);
+    else globalThis.localStorage?.setItem(INSP_WIDTH_STORAGE_KEY, String(Math.round(px)));
+  } catch { /* ignore */ }
+}
+
+function loadReviewNotesExpandedPref() {
+  try {
+    return globalThis.localStorage?.getItem(REVIEW_NOTES_EXPANDED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveReviewNotesExpandedPref(expanded) {
+  try {
+    if (expanded) globalThis.localStorage?.setItem(REVIEW_NOTES_EXPANDED_KEY, "1");
+    else globalThis.localStorage?.removeItem(REVIEW_NOTES_EXPANDED_KEY);
+  } catch { /* ignore */ }
+}
 
 function normalizeSavedFilterRecord(item) {
   if (!item || typeof item !== "object") return null;
@@ -603,6 +648,9 @@ export function createJournalWorkspace({
     batchBusy: false,
     inspectorOpen: typeof localPrefs.inspector_open === "boolean" ? localPrefs.inspector_open : false,
     inspectorTab: String(localPrefs.inspector_tab || "record"), // "record" | "evidence" | "values" | "lineage"
+    inspectorWidthPx: loadPersistedInspectorWidth(),
+    reviewNotesExpanded: loadReviewNotesExpandedPref(),
+    reviewNotesCollapsedEntryId: "",
     prefs: {
       theme: normalizePrefTheme(localPrefs.theme),
       density: normalizePrefDensity(localPrefs.density),
@@ -2655,6 +2703,37 @@ export function createJournalWorkspace({
     return mount;
   }
 
+  function syncInspectorWidthAndResizer() {
+    const mount = getMount();
+    if (!mount) return;
+    const insp = queryOne("#ov-inspector-pane", mount);
+    const resizer = queryOne("#ov-insp-resizer", mount);
+    const isHidden = !jState.inspectorOpen || jState.subView === "environment" || Boolean(insp?.hidden);
+    if (resizer) {
+      resizer.hidden = isHidden;
+      const vw = Number(globalThis.innerWidth) || 1366;
+      const dynamicMax = Math.max(INSP_WIDTH_MIN, Math.min(INSP_WIDTH_MAX, Math.floor(vw * 0.52)));
+      resizer.setAttribute("aria-valuemin", String(INSP_WIDTH_MIN));
+      resizer.setAttribute("aria-valuemax", String(dynamicMax));
+    }
+    if (jState.inspectorWidthPx !== null) {
+      const clamped = clampInspectorWidth(jState.inspectorWidthPx);
+      if (clamped !== null) {
+        jState.inspectorWidthPx = clamped;
+        mount.style.setProperty("--ov-insp-width", `${clamped}px`);
+        if (resizer) resizer.setAttribute("aria-valuenow", String(clamped));
+      }
+    } else {
+      mount.style.removeProperty("--ov-insp-width");
+      if (resizer && insp && !isHidden) {
+        const curW = Math.round(insp.getBoundingClientRect?.().width || 380);
+        if (curW > 0) resizer.setAttribute("aria-valuenow", String(clampInspectorWidth(curW) || 380));
+      } else if (resizer) {
+        resizer.setAttribute("aria-valuenow", "380");
+      }
+    }
+  }
+
   function renderShellVisibility() {
     const mount = getMount();
     if (!mount || !shellBuilt) return;
@@ -2667,6 +2746,7 @@ export function createJournalWorkspace({
     if (exportHub) exportHub.hidden = !jState.exportOpen;
     if (tree) tree.hidden = !jState.treeOpen;
     if (insp) insp.hidden = !jState.inspectorOpen || jState.subView === "environment";
+    syncInspectorWidthAndResizer();
     const envPane = queryOne("#ov-env-pane", mount);
     const gridScroll = queryOne("#ov-grid-scroll", mount);
     const isEnv = jState.subView === "environment" && !jState.exportOpen;
@@ -3446,7 +3526,7 @@ export function createJournalWorkspace({
       parts.push(
         `<div class="ic-sim-loc-head">` +
           `<span class="ic-sim-loc-badge" title="Simulated location (not physical travel)">Simulated location</span>` +
-          `<span class="ic-sim-loc-sub">Simulated location (not physical travel)</span>` +
+          `<span class="ic-sim-loc-sub">(not physical travel)</span>` +
         `</div>`,
       );
     }
@@ -3555,9 +3635,20 @@ export function createJournalWorkspace({
     const el = mount ? queryOne("#ov-inspector-pane", mount) : null;
     if (!el) return;
     el.hidden = !jState.inspectorOpen || jState.subView === "environment";
+    syncInspectorWidthAndResizer();
     if (!jState.inspectorOpen || jState.subView === "environment") return;
     const entry = findEntryById(jState.focusedEntryId);
     const smartTab = pickSmartInspectorTab(jState.inspectorTab, entry);
+    const activeDraft = inspAutoSave?.getDraft?.() || null;
+    const draftNote = activeDraft && String(activeDraft.entryId || "") === String(entry?.id || "") && typeof activeDraft.note === "string"
+      ? activeDraft.note
+      : (entry ? effNote(entry) : "");
+    const hasNoteText = Boolean(String(draftNote || "").trim());
+    const reviewNotesExpanded = Boolean(
+      entry && jState.reviewNotesCollapsedEntryId === entry.id
+        ? false
+        : (jState.reviewNotesExpanded || hasNoteText),
+    );
     renderInspectorView({
       esc,
       el,
@@ -3580,7 +3671,8 @@ export function createJournalWorkspace({
       fileBasename,
       fileExt,
       saveStatus: inspAutoSave?.getStatus?.() || "",
-      draft: inspAutoSave?.getDraft?.() || null,
+      draft: activeDraft,
+      reviewNotesExpanded,
       onAutoLoadSnippet: (target) => {
         const key = cleanCaptureSnippetUrl(target) || String(target || "").trim();
         if (!key || jState.snippetCache.has(key) || jState.snippetLoading.has(key)) return;
@@ -4757,7 +4849,12 @@ export function createJournalWorkspace({
     jState.exportOpen = false;
     jState.inspectorOpen = true;
     jState.inspMoreOpen = false;
-    if (focusNote) jState.inspectorTab = "record";
+    if (focusNote) {
+      jState.inspectorTab = "record";
+      jState.reviewNotesExpanded = true;
+      jState.reviewNotesCollapsedEntryId = "";
+      saveReviewNotesExpandedPref(true);
+    }
     schedulePersistPrefs();
     renderShellVisibility();
     renderCtxBar();
@@ -5847,7 +5944,92 @@ export function createJournalWorkspace({
     }
   }
 
+  function bindInspectorResizer(mount) {
+    const resizer = queryOne("#ov-insp-resizer", mount);
+    if (!resizer) return;
+    let dragState = null;
+
+    const applyResizerWidth = (nextPx, persist = false) => {
+      const clamped = clampInspectorWidth(nextPx);
+      if (clamped === null) return;
+      jState.inspectorWidthPx = clamped;
+      mount.style.setProperty("--ov-insp-width", `${clamped}px`);
+      resizer.setAttribute("aria-valuenow", String(clamped));
+      if (persist) savePersistedInspectorWidth(clamped);
+    };
+
+    resizer.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      const insp = queryOne("#ov-inspector-pane", mount);
+      if (!insp || insp.hidden) return;
+      ev.preventDefault();
+      const startWidth = Math.round(insp.getBoundingClientRect().width || jState.inspectorWidthPx || 380);
+      dragState = { pointerId: ev.pointerId, startX: ev.clientX, startWidth };
+      resizer.classList.add("is-dragging");
+      mount.classList.add("is-resizing-inspector");
+      try { resizer.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    });
+
+    resizer.addEventListener("pointermove", (ev) => {
+      if (!dragState || ev.pointerId !== dragState.pointerId) return;
+      const delta = dragState.startX - ev.clientX;
+      applyResizerWidth(dragState.startWidth + delta, false);
+    });
+
+    const finishDrag = (ev) => {
+      if (!dragState || (ev && ev.pointerId !== dragState.pointerId)) return;
+      const pid = dragState.pointerId;
+      dragState = null;
+      resizer.classList.remove("is-dragging");
+      mount.classList.remove("is-resizing-inspector");
+      try {
+        if (resizer.hasPointerCapture?.(pid)) resizer.releasePointerCapture(pid);
+      } catch { /* ignore */ }
+      if (jState.inspectorWidthPx !== null) {
+        savePersistedInspectorWidth(jState.inspectorWidthPx);
+      }
+    };
+
+    resizer.addEventListener("pointerup", finishDrag);
+    resizer.addEventListener("pointercancel", finishDrag);
+
+    resizer.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      jState.inspectorWidthPx = null;
+      savePersistedInspectorWidth(null);
+      mount.style.removeProperty("--ov-insp-width");
+      syncInspectorWidthAndResizer();
+    });
+
+    resizer.addEventListener("keydown", (ev) => {
+      const insp = queryOne("#ov-inspector-pane", mount);
+      if (!insp || insp.hidden) return;
+      const step = ev.shiftKey ? 48 : 16;
+      const cur = Math.round(insp.getBoundingClientRect().width || jState.inspectorWidthPx || 380);
+      const vw = Number(globalThis.innerWidth) || 1366;
+      const maxW = Math.max(INSP_WIDTH_MIN, Math.min(INSP_WIDTH_MAX, Math.floor(vw * 0.52)));
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyResizerWidth(cur + step, true);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyResizerWidth(cur - step, true);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyResizerWidth(INSP_WIDTH_MIN, true);
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyResizerWidth(maxW, true);
+      }
+    });
+  }
+
   function bindShellEvents(mount) {
+    bindInspectorResizer(mount);
     mount.addEventListener("click", (e) => {
       const target = e.target;
       if (jState.settingsOpen && !target.closest('[data-ov-action="toggle-settings"], [data-ov-action="cycle-tz"], .ov-settings-popover')) {
@@ -6027,6 +6209,30 @@ export function createJournalWorkspace({
         } else if (act === "toggle-insp-more") {
           jState.inspMoreOpen = !jState.inspMoreOpen;
           renderInspector();
+          return;
+        } else if (act === "toggle-review-notes") {
+          const wrap = mount.querySelector("[data-ov-review-notes-wrap]");
+          const currentlyOpen = wrap ? !wrap.hidden : Boolean(jState.reviewNotesExpanded);
+          const nextOpen = !currentlyOpen;
+          const curId = mount.querySelector("#ov-insp-review-form")?.dataset?.ovEntry || jState.focusedEntryId || "";
+          jState.reviewNotesExpanded = nextOpen;
+          jState.reviewNotesCollapsedEntryId = nextOpen ? "" : curId;
+          saveReviewNotesExpandedPref(nextOpen);
+          if (wrap) {
+            wrap.hidden = !nextOpen;
+            actionBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+            const textarea = wrap.querySelector(".ov-insp-review-note");
+            const hasNote = Boolean(String(textarea?.value || "").trim());
+            actionBtn.classList.toggle("has-note", hasNote);
+            actionBtn.innerHTML = nextOpen
+              ? "Hide note"
+              : (hasNote ? '<span class="ov-insp-note-dot" aria-hidden="true"></span>Note' : "Add note");
+            if (nextOpen && textarea) {
+              requestAnimationFrame(() => textarea.focus?.());
+            }
+          } else {
+            renderInspector();
+          }
           return;
         } else if (act === "insp-save-exit" || act === "insp-save-next") {
           const form = mount.querySelector("#ov-insp-review-form");
@@ -7182,6 +7388,9 @@ export function createJournalWorkspace({
   }
 
   if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("resize", () => {
+      syncInspectorWidthAndResizer();
+    });
     globalThis.addEventListener("puma:timezone-changed", (ev) => {
       const nextTz = ev?.detail?.timezone;
       if (nextTz) jState.exportConfig.tz_name = nextTz;

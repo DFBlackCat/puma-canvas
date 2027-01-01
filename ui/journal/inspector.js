@@ -649,12 +649,6 @@ function saveStatusLabel(status) {
   return "";
 }
 
-function saveStatusColorStyle(status) {
-  if (status === "saved") return "color:var(--ov-good);";
-  if (status === "error") return "color:var(--ov-bad);";
-  return "color:var(--ov-text-muted);";
-}
-
 function fallbackEsc(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -1051,9 +1045,7 @@ export function createInspectorAutoSave({
     const text = saveStatusLabel(status);
     statusEl.setAttribute("data-status", status);
     statusEl.textContent = text;
-    statusEl.style.color = status === "saved"
-      ? "var(--ov-good)"
-      : (status === "error" ? "var(--ov-bad)" : "var(--ov-text-muted)");
+    if (statusEl.style) statusEl.style.color = "";
     statusEl.hidden = !text;
   }
 
@@ -1254,6 +1246,7 @@ export function renderInspector(opts = {}) {
     inspectorMeta = null,
     disableLazyEnrich = false,
     onAutoLoadSnippet = null,
+    reviewNotesExpanded = null,
   } = opts;
   const autoLoadQueue = [];
 
@@ -1404,12 +1397,12 @@ export function renderInspector(opts = {}) {
 
     bodyHtml = `
       ${isFailedEntry ? `
-        <div class="ov-insp-fail-banner" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 180px;">
+        <div class="ov-insp-fail-banner" role="alert">
+          <span class="ov-insp-fail-body">
             <span class="ov-insp-fail-icon" aria-hidden="true">✕</span>
             <span class="ov-insp-fail-text">${esc(failBannerText)}</span>
           </span>
-          ${mismatchEntry ? `<button type="button" class="ov-btn ov-btn-xs" data-ov-review-mismatch="${esc(entry.scenario_run_id || "")}" data-ov-review-mismatch-entry="${esc(entry.id)}" style="background:var(--puma-bg-surface);border-color:var(--puma-bad-border);color:var(--puma-bad);font-weight:600;white-space:nowrap;">Review mismatch</button>` : ""}
+          ${mismatchEntry ? `<button type="button" class="ov-btn ov-btn-xs ov-insp-mismatch-btn" data-ov-review-mismatch="${esc(entry.scenario_run_id || "")}" data-ov-review-mismatch-entry="${esc(entry.id)}">Review mismatch</button>` : ""}
         </div>
       ` : ""}
       <section class="ov-kv-section">
@@ -1436,11 +1429,13 @@ export function renderInspector(opts = {}) {
         <div class="ov-kv-row">
           <span class="ov-kv-key">Phone</span>
           <span class="ov-kv-val">
-            <span class="ov-kv-inline ov-insp-dev-row">
-              <span class="ov-dev-dot" style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${esc(devColor)};flex-shrink:0;" aria-hidden="true"></span>
-              <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
+            <span class="ov-insp-dev-row">
+              <span class="ov-insp-dev-title">
+                <span class="ov-dev-dot" style="background:${esc(devColor)};" aria-hidden="true"></span>
+                <strong class="ov-insp-dev-alias">${devAlias ? esc(devAlias) : renderNull("unknown device", esc)}</strong>
+              </span>
               ${devId ? `<button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-alias-btn" data-ov-edit-alias="${esc(devId)}" title="Rename device alias" aria-label="Rename device alias">${PENCIL_ICON_SVG} Rename</button>` : ""}
-              ${entry.device_epoch_id ? `<span class="ov-kv-muted" title="Phone state before wipe or reset">Phone baseline</span>` : ""}
+              ${entry.device_epoch_id ? `<span class="ov-kv-muted ov-insp-dev-meta" title="Phone state before wipe or reset">Phone baseline</span>` : ""}
             </span>
           </span>
         </div>
@@ -1888,33 +1883,43 @@ export function renderInspector(opts = {}) {
   const hasBuildOrigin = Boolean(
     entry?.scenario_run_id || entry?.run_id || entry?.scenario_id || entry?.node_id || entry?.step_id,
   );
-  const buildCtaHtml = hasBuildOrigin ? `
-    <div class="ov-insp-build-cta-wrap">
-      <button type="button" class="ov-btn ov-btn-primary ov-insp-build-cta" data-ov-action="jump-canvas-step" data-ov-entry="${esc(entry.id)}" data-run-id="${esc(entry.scenario_run_id || entry.run_id || "")}" data-scenario-id="${esc(entry.scenario_id || "")}" data-step-id="${esc(entry.node_id || entry.step_id || "")}" title="Open this step in Build workspace">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M9.5 2H14v4.5"/><path d="M7.5 8.5 14 2"/></svg>
-        <span>Show step in Build</span>
-      </button>
-    </div>
+  const buildHeaderBtnHtml = hasBuildOrigin ? `
+    <button type="button" class="ov-btn ov-btn-xs ov-insp-build-btn" data-ov-action="jump-canvas-step" data-ov-entry="${esc(entry.id)}" data-run-id="${esc(entry.scenario_run_id || entry.run_id || "")}" data-scenario-id="${esc(entry.scenario_id || "")}" data-step-id="${esc(entry.node_id || entry.step_id || "")}" title="Show step in Build" aria-label="Show step in Build">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M9.5 2H14v4.5"/><path d="M7.5 8.5 14 2"/></svg>
+      <span>Build</span>
+    </button>
   ` : "";
 
-  const footerHtml = retracted ? buildCtaHtml : `
-    <footer class="ov-insp-footer" style="font-family:var(--ov-font-sans);">
+  const hasDraftNote = Boolean(String(effectiveDraftNote || "").trim());
+  const notesExpanded = typeof reviewNotesExpanded === "boolean"
+    ? reviewNotesExpanded
+    : hasDraftNote;
+  const notesToggleLabel = notesExpanded ? "Hide note" : (hasDraftNote ? "Note" : "Add note");
+
+  const footerHtml = retracted ? "" : `
+    <footer class="ov-insp-footer">
       <form class="ov-insp-review-form" id="ov-insp-review-form" data-ov-entry="${esc(entry.id)}">
-        <div class="ov-insp-footer-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span class="ov-insp-footer-label" style="font-family:var(--ov-font-sans);font-size:12px;font-weight:700;line-height:1.25;">Practitioner review</span>
-          <span class="ov-insp-save-status" data-ov-insp-save-status="1" data-status="${esc(currentSaveStatus)}" style="font-family:var(--ov-font-sans);font-size:11.5px;font-weight:600;line-height:1.25;white-space:nowrap;${saveStatusColorStyle(currentSaveStatus)}"${currentSaveStatusText ? "" : " hidden"}>${esc(currentSaveStatusText)}</span>
+        <div class="ov-insp-footer-head">
+          <div class="ov-insp-footer-title-group">
+            <span class="ov-insp-footer-label">Practitioner review</span>
+            <span class="ov-insp-save-status" data-ov-insp-save-status="1" data-status="${esc(currentSaveStatus)}"${currentSaveStatusText ? "" : " hidden"}>${esc(currentSaveStatusText)}</span>
+          </div>
+          <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-notes-toggle${hasDraftNote ? " has-note" : ""}" data-ov-action="toggle-review-notes" aria-expanded="${notesExpanded ? "true" : "false"}" aria-controls="ov-insp-review-notes-wrap">${hasDraftNote && !notesExpanded ? `<span class="ov-insp-note-dot" aria-hidden="true"></span>` : ""}${esc(notesToggleLabel)}</button>
         </div>
-        <div class="ov-rev-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0;">
-          ${buttons.map((b) => `<button type="button" class="ov-act-btn" style="display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 10px;font-family:var(--ov-font-sans);font-size:12px;font-weight:600;line-height:1;white-space:nowrap;box-sizing:border-box;" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${effectiveDraftOutcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
+        <div class="ov-insp-footer-controls">
+          <div class="ov-rev-actions ov-insp-verdict-seg" role="group" aria-label="Review verdict">
+            ${buttons.map((b) => `<button type="button" class="ov-act-btn" data-ov-insp-out="${esc(b.key)}" data-tone="${esc(b.tone)}" aria-pressed="${effectiveDraftOutcome === b.key ? "true" : "false"}">${esc(b.label)}</button>`).join("")}
+          </div>
+          <div class="ov-insp-footer-btns">
+            <button type="submit" class="ov-btn ov-btn-xs">Save</button>
+            <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="insp-save-exit">Save &amp; exit</button>
+          </div>
         </div>
         <input type="hidden" name="outcome" id="ov-insp-out-val" value="${esc(effectiveDraftOutcome)}">
-        <textarea class="ov-textarea ov-insp-review-note" style="font-family:var(--ov-font-sans);font-size:12.5px;font-weight:400;line-height:1.4;min-height:44px;padding:6px 10px;box-sizing:border-box;" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(effectiveDraftNote)}</textarea>
-        <div class="ov-insp-footer-btns" style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:6px;">
-          <button type="submit" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);">Save</button>
-          <button type="button" class="ov-btn ov-btn-primary ov-btn-xs" style="font-family:var(--ov-font-sans);" data-ov-action="insp-save-exit">Save &amp; exit</button>
+        <div class="ov-insp-review-notes-wrap" id="ov-insp-review-notes-wrap" data-ov-review-notes-wrap="1"${notesExpanded ? "" : " hidden"}>
+          <textarea class="ov-textarea ov-insp-review-note" name="note" rows="2" maxlength="4000" placeholder="Review notes…">${esc(effectiveDraftNote)}</textarea>
         </div>
       </form>
-      ${buildCtaHtml}
     </footer>
   `;
 
@@ -1925,11 +1930,12 @@ export function renderInspector(opts = {}) {
         <span class="ov-pill is-violet" title="Version ${revN} of this entry">v${revN}</span>
       </span>
       <div class="ov-insp-head-actions">
+        ${buildHeaderBtnHtml}
         <div class="ov-insp-stepper" role="group" aria-label="Step between entries">
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-step-btn" data-ov-action="insp-prev" aria-label="Previous entry" title="Previous entry (k)">‹</button>
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-step-btn" data-ov-action="insp-next" aria-label="Next entry" title="Next entry (j)">›</button>
         </div>
-        <div class="ov-insp-more-wrap" style="position:relative;display:inline-flex;">
+        <div class="ov-insp-more-wrap">
           <button type="button" class="ov-btn ov-btn-ghost ov-btn-xs ov-insp-more-btn" data-ov-action="toggle-insp-more" aria-haspopup="menu" aria-expanded="${moreOpen ? "true" : "false"}" aria-label="More entry actions" title="More entry actions">⋯</button>
           <div class="ov-insp-more-menu" role="menu"${moreOpen ? "" : " hidden"}>
             <button type="button" class="ov-insp-more-item" role="menuitem" data-ov-action="open-bind-single" title="Link this entry to a recording session"${retracted ? " disabled" : ""}>Add to session…</button>

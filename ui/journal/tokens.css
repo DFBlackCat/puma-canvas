@@ -153,6 +153,7 @@ dialog.ov-modal[data-journal-theme="light"] {
   --ov-bar-1-h: 44px;
   --ov-bar-2-h: 0px;
   --ov-row-h: 32px;
+  --ov-insp-default-width: 380px;
 }
 
 /* Explicit bright surface overrides for Light theme (prevent dark bleed) */
@@ -535,22 +536,35 @@ dialog.ov-modal * {
   white-space: nowrap;
 }
 
-/* Semantic Pills */
+/* Semantic Tags (crisp 4px engineering badges) */
 .ov-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 20px;
-  padding: 0 8px;
-  border-radius: var(--ov-radius-pill);
+  padding: 0 7px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-slate-border);
   background: var(--ov-slate-pill-bg);
   color: var(--ov-slate);
   font: 600 var(--ov-text-badge)/1 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   white-space: nowrap;
   flex-shrink: 0;
   vertical-align: middle;
+}
+.ov-host-tag {
+  height: 17px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1;
+  border-radius: var(--puma-radius-badge, 4px);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.ov-host-meta {
+  margin-top: 2px;
 }
 .ov-pill.is-good {
   border-color: var(--ov-green-border);
@@ -1347,11 +1361,11 @@ dialog.ov-modal * {
   justify-content: center;
   gap: 4px;
   width: auto;
-  height: 24px;
+  height: 22px;
   flex: 0 0 auto;
-  margin-left: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  margin-left: 0;
+  padding: 0 7px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-elevated);
   color: var(--ov-text-secondary);
@@ -1444,8 +1458,8 @@ dialog.ov-modal * {
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding: 0 9px;
-  border-radius: var(--ov-radius-pill);
+  padding: 0 8px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-surface);
   color: var(--ov-text-secondary);
@@ -2224,7 +2238,7 @@ dialog.ov-modal * {
   padding: 0 7px;
   margin-inline-end: 0;
   max-width: 100%;
-  border-radius: var(--ov-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-accent-border);
   background: var(--ov-accent-pill-bg);
   color: var(--ov-accent);
@@ -2253,9 +2267,9 @@ dialog.ov-modal * {
   text-overflow: ellipsis;
   vertical-align: middle;
   height: 22px;
-  padding: 0 8px;
+  padding: 0 7px;
   margin: 0;
-  border-radius: var(--ov-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-violet-border);
   background: var(--ov-violet-pill-bg);
   color: var(--ov-violet);
@@ -2610,13 +2624,62 @@ dialog.ov-modal * {
 }
 
 /* ==========================================================================
-   Right Collapsible Forensic Inspector Pane
+   Right Resizable Collapsible Forensic Inspector Pane
    ========================================================================== */
+.ov-insp-resizer {
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid transparent;
+  position: relative;
+  z-index: 4;
+  touch-action: none;
+  user-select: none;
+  box-sizing: border-box;
+}
+.ov-insp-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.ov-insp-resizer:hover::after,
+.ov-insp-resizer.is-dragging::after,
+.ov-insp-resizer:focus-visible::after {
+  background: #1C4286;
+}
+#journal-workspace[data-journal-theme="dark"] .ov-insp-resizer:hover::after,
+#journal-workspace[data-journal-theme="dark"] .ov-insp-resizer.is-dragging::after,
+#journal-workspace[data-journal-theme="dark"] .ov-insp-resizer:focus-visible::after {
+  background: #4F8FE6;
+}
+.ov-insp-resizer:focus-visible {
+  outline: 2px solid var(--ov-focus-ring);
+  outline-offset: -2px;
+}
+.ov-insp-resizer[hidden],
+#ov-inspector-pane[hidden] + .ov-insp-resizer,
+.ov-inspector-pane[hidden] + .ov-insp-resizer,
+.ov-insp-resizer:has(+ #ov-inspector-pane[hidden]),
+.ov-insp-resizer:has(+ .ov-inspector-pane[hidden]) {
+  display: none !important;
+}
+#journal-workspace.is-resizing-inspector {
+  cursor: col-resize;
+  user-select: none;
+}
+
 #ov-inspector,
 #ov-inspector-pane,
 .ov-inspector-pane {
-  width: 320px;
-  flex: 0 0 320px;
+  width: var(--ov-insp-width, var(--ov-insp-default-width, 380px));
+  flex: 0 0 var(--ov-insp-width, var(--ov-insp-default-width, 380px));
+  max-width: min(640px, 52vw);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2632,12 +2695,12 @@ dialog.ov-modal * {
 }
 .ov-insp-head {
   flex: 0 0 auto;
-  padding: 9px 10px;
+  padding: 7px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   background: var(--ov-bg-elevated);
   border-bottom: 1px solid var(--ov-border);
   min-width: 0;
@@ -2651,13 +2714,31 @@ dialog.ov-modal * {
   min-width: 0;
   flex: 0 0 auto;
 }
+.ov-insp-build-btn {
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: var(--puma-radius-badge, 4px);
+  border: 1px solid var(--ov-border-strong);
+  background: var(--ov-bg-surface);
+  color: var(--ov-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ov-insp-build-btn:hover:not(:disabled) {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+}
 .ov-insp-id {
   font: 700 var(--ov-text-mono)/1 var(--ov-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--ov-accent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .ov-insp-actions {
   display: flex;
@@ -2674,6 +2755,7 @@ dialog.ov-modal * {
   flex: 0 0 34px;
   display: flex;
   align-items: stretch;
+  padding: 0 4px;
   background: var(--ov-bg-subtle);
   border-bottom: 1px solid var(--ov-border);
   min-width: 0;
@@ -2681,7 +2763,7 @@ dialog.ov-modal * {
 }
 .ov-insp-tab {
   appearance: none;
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2689,10 +2771,11 @@ dialog.ov-modal * {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--ov-text-secondary);
-  font: 600 var(--ov-text-xs)/1 var(--ov-font-sans);
+  font: 600 11.5px/1 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
-  padding: 0 4px;
+  padding: 0 6px;
 }
 .ov-insp-tab:hover {
   color: var(--ov-text-primary);
@@ -2764,7 +2847,11 @@ dialog.ov-modal * {
   word-break: break-word;
   white-space: pre-wrap;
 }
+.ov-ev-toolbar {
+  padding: 8px 12px 4px;
+}
 .ov-ev-card {
+  margin: 0 12px 8px;
   padding: 9px;
   border-radius: var(--ov-radius-card);
   border: 1px solid var(--ov-border);
@@ -2802,6 +2889,10 @@ dialog.ov-modal * {
   flex-direction: column;
   gap: 3px;
   font-size: var(--ov-text-sm);
+}
+.ov-kv-section > .ov-chain-item,
+.ov-kv-section [data-ov-lifecycle-slot] > .ov-chain-item {
+  margin: 0 12px 6px;
 }
 .ov-chain-item.is-tombstone {
   border-left-color: var(--ov-bad);
@@ -3388,22 +3479,11 @@ dialog.ov-modal {
     width: 186px;
     flex: 0 0 186px;
   }
-  .ov-inspector-pane {
-    width: 284px;
-    flex: 0 0 284px;
-  }
 }
 
 @media (max-width: 1220px) {
   .ov-gtd-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ov-inspector-pane {
-    position: absolute;
-    inset: 0 0 0 auto;
-    z-index: 25;
-    width: min(348px, 90vw);
-    box-shadow: var(--ov-shadow-lg);
   }
   .ov-status-hint {
     display: none;
@@ -3637,7 +3717,7 @@ dialog.ov-modal {
   max-width: 170px;
   height: 23px;
   padding: 0 8px;
-  border-radius: var(--ov-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-subtle);
   color: var(--ov-text-secondary);
@@ -3677,8 +3757,9 @@ dialog.ov-modal {
 #ov-inspector,
 #ov-inspector-pane,
 .ov-insp-pane {
-  width: 320px;
-  flex: 0 0 320px;
+  width: var(--ov-insp-width, var(--ov-insp-default-width, 380px));
+  flex: 0 0 var(--ov-insp-width, var(--ov-insp-default-width, 380px));
+  max-width: min(640px, 52vw);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -3691,17 +3772,193 @@ dialog.ov-modal {
   flex: 0 0 auto;
   position: relative;
   z-index: 2;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-top: 1px solid var(--ov-border);
-  background: var(--ov-bg-surface);
+  background: var(--ov-bg-elevated);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   box-sizing: border-box;
 }
+.ov-insp-review-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+.ov-insp-footer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ov-insp-footer-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ov-insp-save-status {
+  font: 600 11px/1.2 var(--ov-font-sans);
+  white-space: nowrap;
+  color: var(--ov-text-muted);
+}
+.ov-insp-save-status[data-status="saved"] {
+  color: var(--ov-good);
+}
+.ov-insp-save-status[data-status="error"] {
+  color: var(--ov-bad);
+}
+.ov-insp-notes-toggle {
+  height: 22px;
+  padding: 0 7px;
+  gap: 5px;
+  border-radius: var(--puma-radius-badge, 4px);
+  color: var(--ov-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ov-insp-notes-toggle.has-note {
+  color: var(--ov-accent);
+}
+.ov-insp-note-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ov-accent);
+  flex: 0 0 6px;
+}
+.ov-insp-footer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ov-insp-verdict-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: wrap;
+  border: 1px solid var(--ov-border-control);
+  border-radius: var(--puma-radius-badge, 4px);
+  background: var(--ov-bg-surface);
+  overflow: hidden;
+  max-width: 100%;
+}
+.ov-insp-verdict-seg .ov-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--ov-border);
+  background: transparent;
+  color: var(--ov-text-secondary);
+  font: 600 11.5px/1 var(--ov-font-sans);
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.ov-insp-verdict-seg .ov-act-btn:last-child {
+  border-right: 0;
+}
+.ov-insp-verdict-seg .ov-act-btn[aria-pressed="true"][data-tone="good"] {
+  background: var(--ov-green-pill-bg);
+  color: var(--ov-good);
+}
+.ov-insp-verdict-seg .ov-act-btn[aria-pressed="true"][data-tone="warn"] {
+  background: var(--ov-amber-pill-bg);
+  color: var(--ov-warn);
+}
+.ov-insp-verdict-seg .ov-act-btn[aria-pressed="true"][data-tone="bad"] {
+  background: var(--ov-red-pill-bg);
+  color: var(--ov-bad);
+}
+.ov-insp-verdict-seg .ov-act-btn[aria-pressed="true"][data-tone="muted"] {
+  background: var(--ov-slate-pill-bg);
+  color: var(--ov-slate);
+}
+.ov-insp-footer-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.ov-insp-review-notes-wrap[hidden] {
+  display: none !important;
+}
+.ov-insp-review-note {
+  min-height: 44px;
+  padding: 6px 9px;
+  border-radius: var(--puma-radius-badge, 4px);
+  font: 400 12.5px/1.4 var(--ov-font-sans);
+  box-sizing: border-box;
+}
+.ov-insp-dev-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ov-insp-dev-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 100%;
+}
+.ov-insp-dev-row .ov-dev-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+}
+.ov-insp-dev-alias {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex: 0 1 auto;
+}
+.ov-insp-dev-meta {
+  white-space: nowrap;
+}
+.ov-insp-app-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ov-insp-app-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
+  line-height: 1;
+}
+.ov-insp-app-icon > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .ov-kv-section {
-  padding: 10px 12px;
+  padding: 6px 0;
   border-bottom: 1px solid var(--ov-border);
   min-width: 0;
   max-width: 100%;
@@ -3712,8 +3969,17 @@ dialog.ov-modal {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 7px;
+  padding: 2px 12px 6px;
+  margin-bottom: 0;
   min-width: 0;
+}
+.ov-kv-section > .ov-insp-hint,
+.ov-kv-section > .ov-insp-error-text,
+.ov-kv-section > details,
+.ov-kv-section > .ov-kv-muted,
+.ov-kv-section > .ov-json-pre {
+  margin-left: 12px;
+  margin-right: 12px;
 }
 .ov-kv-section-title {
   font: 700 11px/1.2 var(--ov-font-sans);
@@ -3725,6 +3991,7 @@ dialog.ov-modal {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  padding: 0 12px;
   margin-bottom: 8px;
   min-width: 0;
   max-width: 100%;
@@ -3733,10 +4000,10 @@ dialog.ov-modal {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid var(--ov-border);
-  border-radius: var(--ov-radius-card, 8px);
-  background: var(--ov-bg-subtle);
+  border-radius: var(--puma-radius-badge, 4px);
+  background: transparent;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -3773,9 +4040,9 @@ dialog.ov-modal {
 }
 .ov-kv-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: minmax(96px, 114px) minmax(0, 1fr);
   gap: 8px;
-  padding: 5px 0;
+  padding: 6px 12px;
   align-items: baseline;
   border-bottom: 1px solid color-mix(in srgb, var(--ov-border) 55%, transparent);
   min-width: 0;
@@ -3784,19 +4051,21 @@ dialog.ov-modal {
   display: flex;
   grid-template-columns: none;
   align-items: stretch;
-  padding: 8px 0 2px;
+  padding: 6px 12px 2px;
   border-bottom: 0;
 }
 .ov-kv-row:last-child {
   border-bottom: 0;
-  padding-bottom: 0;
+  padding-bottom: 2px;
 }
 .ov-kv-key {
   font: 600 11px/1.35 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--ov-text-muted);
 }
 .ov-kv-val {
   font: 500 12.5px/1.35 var(--ov-font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--ov-text-primary);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -4010,11 +4279,6 @@ dialog.ov-modal {
     min-width: 108px;
     max-width: 240px;
   }
-  #ov-inspector-pane,
-  .ov-insp-pane {
-    width: 288px;
-    flex: 0 0 288px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4219,7 +4483,7 @@ dialog.ov-modal {
   height: 17px;
   padding: 0 6px;
   margin-top: 2px;
-  border-radius: var(--ov-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-amber-border);
   background: var(--ov-amber-pill-bg);
   color: var(--ov-warn);
@@ -4801,8 +5065,8 @@ dialog.ov-modal textarea {
   display: inline-block;
   max-width: 100%;
   height: 22px;
-  padding: 0 8px;
-  border-radius: var(--ov-radius-pill);
+  padding: 0 7px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-accent-border);
   background: var(--ov-accent-pill-bg);
   color: var(--ov-accent);
@@ -4993,8 +5257,8 @@ dialog.ov-modal textarea {
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 10px;
-  border-radius: var(--ov-radius-pill);
+  padding: 0 9px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-bad-solid, #C4321B);
   background: var(--ov-bad-solid, #C4321B);
   color: #FFFFFF;
@@ -5538,43 +5802,154 @@ dialog.ov-modal textarea {
 }
 .ov-insp-fail-banner {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin: 10px 12px 4px;
-  padding: 8px 10px;
-  border-radius: var(--ov-radius-card);
+  flex-wrap: wrap;
+  margin: 8px 12px 4px;
+  padding: 7px 10px;
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-red-border);
-  background: var(--ov-red-pill-bg);
+  border-left: 3px solid var(--puma-bad-graphic, #DD4027);
+  background: var(--ov-red-bg);
   color: var(--ov-bad);
-  font: 700 12.5px/1.35 var(--ov-font-sans);
+  font: 600 12px/1.35 var(--ov-font-sans);
+}
+.ov-insp-fail-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.ov-insp-mismatch-btn {
+  background: var(--ov-bg-surface);
+  border-color: var(--ov-red-border);
+  color: var(--ov-bad);
+  font-weight: 600;
+  white-space: nowrap;
 }
 .ov-insp-fail-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--puma-bad-solid, #C4321B);
   color: #FFFFFF;
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 800;
-  flex: 0 0 18px;
-  margin-top: 1px;
+  flex: 0 0 16px;
 }
 .ov-insp-fail-text {
   min-width: 0;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+/* Simulated location badge & inspector callout (Light + Dark mode parity) */
+#journal-workspace .ic-sim-loc-badge {
+  border-radius: var(--puma-radius-badge, 4px);
+  border: 1px solid var(--ov-accent-border);
+  background: var(--ov-accent-pill-bg);
+  color: var(--ov-accent);
+  font: 600 11px/1.2 var(--ov-font-sans);
+  padding: 2px 6px;
+}
+#journal-workspace .ic-sim-loc-badge.is-residual {
+  border-color: var(--puma-bad-graphic, #DD4027);
+  background: var(--ov-red-bg);
+  color: var(--ov-bad);
+}
+#journal-workspace .ic-sim-loc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ov-border);
+  background: var(--ov-bg-subtle);
+  color: var(--ov-text-primary);
+}
+#journal-workspace .ic-sim-loc-panel .ic-sim-loc-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#journal-workspace .ic-sim-loc-panel .ic-sim-loc-sub {
+  font: 500 11.5px/1.3 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+}
+#journal-workspace .ic-sim-loc-panel .ic-sim-loc-prov > summary {
+  font: 600 11.5px/1.3 var(--ov-font-sans);
+  color: var(--ov-text-secondary);
+  cursor: pointer;
+}
+#journal-workspace .ic-sim-loc-panel .ic-sim-loc-prov-body {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#journal-workspace .ic-sim-loc-panel .ov-kv-row {
+  padding: 4px 0;
+}
+#journal-workspace .ic-sim-loc-panel .ic-sim-loc-pre {
+  background: var(--ov-bg-input);
+  border-color: var(--ov-border);
+  color: var(--ov-text-primary);
+}
+#journal-workspace .ic-residual-loc-warn {
+  padding: 7px 10px;
+  border-radius: var(--puma-radius-badge, 4px);
+  border: 1px solid var(--ov-red-border);
+  border-left: 3px solid var(--puma-bad-graphic, #DD4027);
+  background: var(--ov-red-bg);
+  color: var(--ov-text-primary);
+  font: 500 12px/1.4 var(--ov-font-sans);
+}
+#journal-workspace[data-journal-theme="dark"] .ic-sim-loc-panel,
+.ov-journal-root[data-journal-theme="dark"] .ic-sim-loc-panel {
+  background: var(--ov-bg-elevated);
+  border-bottom-color: var(--ov-border);
+  color: var(--ov-text-primary);
+}
+#journal-workspace[data-journal-theme="dark"] .ic-sim-loc-badge,
+.ov-journal-root[data-journal-theme="dark"] .ic-sim-loc-badge {
+  background: var(--ov-accent-pill-bg);
+  border-color: var(--ov-accent-border);
+  color: var(--ov-accent);
+}
+#journal-workspace[data-journal-theme="dark"] .ic-sim-loc-badge.is-residual,
+.ov-journal-root[data-journal-theme="dark"] .ic-sim-loc-badge.is-residual {
+  background: var(--ov-red-bg);
+  border-color: var(--puma-bad-graphic, #DD4027);
+  color: var(--ov-bad);
+}
+#journal-workspace[data-journal-theme="dark"] .ic-residual-loc-warn,
+.ov-journal-root[data-journal-theme="dark"] .ic-residual-loc-warn {
+  background: var(--ov-red-bg);
+  border-color: var(--ov-red-border);
+  border-left: 3px solid var(--puma-bad-graphic, #DD4027);
+  color: var(--ov-text-primary);
+}
+#journal-workspace[data-journal-theme="dark"] .ic-sim-loc-panel .ic-sim-loc-sub,
+#journal-workspace[data-journal-theme="dark"] .ic-sim-loc-panel .ic-sim-loc-prov > summary,
+.ov-journal-root[data-journal-theme="dark"] .ic-sim-loc-panel .ic-sim-loc-sub,
+.ov-journal-root[data-journal-theme="dark"] .ic-sim-loc-panel .ic-sim-loc-prov > summary {
+  color: var(--ov-text-secondary);
 }
 .ov-insp-shot-sec {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding-left: 0;
+  padding-right: 0;
 }
 .ov-insp-shot-frame {
-  width: 100%;
+  width: calc(100% - 24px);
+  margin: 0 12px;
   padding: 6px;
-  border-radius: var(--ov-radius-card);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--ov-border);
   background: var(--ov-bg-base);
   display: flex;
@@ -5744,11 +6119,11 @@ dialog.ov-modal textarea {
     max-height: 150px;
   }
   .ov-insp-footer {
-    padding: 8px 10px;
+    padding: 7px 10px;
     gap: 5px;
   }
   .ov-insp-review-note {
-    min-height: 36px !important;
+    min-height: 36px;
   }
   .ov-export-hub {
     padding: 10px 14px;
@@ -5761,14 +6136,42 @@ dialog.ov-modal textarea {
   }
 }
 
+/* Responsive inspector default widths (never overrides persisted inline --ov-insp-width on wide screens) */
 @media (max-width: 1380px) {
-  #ov-inspector-pane,
-  .ov-inspector-pane {
-    width: 304px;
-    flex: 0 0 304px;
+  #journal-workspace,
+  .ov-journal-root {
+    --ov-insp-default-width: 360px;
   }
-  .ov-kv-row {
-    grid-template-columns: 88px minmax(0, 1fr);
-    gap: 6px;
+}
+@media (min-width: 1680px) {
+  #journal-workspace,
+  .ov-journal-root {
+    --ov-insp-default-width: 420px;
+  }
+}
+@media (min-width: 2200px) {
+  #journal-workspace,
+  .ov-journal-root {
+    --ov-insp-default-width: 460px;
+  }
+}
+
+/* Compact laptop / zoom drawer fold */
+@media (max-width: 1180px) {
+  #ov-inspector,
+  #ov-inspector-pane,
+  .ov-inspector-pane,
+  .ov-insp-pane {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 25;
+    width: min(440px, 92vw);
+    flex: 0 0 auto;
+    max-width: 92vw;
+    box-shadow: var(--ov-shadow-lg);
+  }
+  .ov-insp-resizer,
+  #ov-insp-resizer {
+    display: none !important;
   }
 }
