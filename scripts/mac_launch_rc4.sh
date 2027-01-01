@@ -223,6 +223,7 @@ fi
 add_py_candidate "${REPO_ROOT}/.venv/bin/python" "repo .venv"
 add_py_candidate "${REPO_ROOT}/puma/.venv/bin/python" "repo puma/.venv"
 if [[ -n "${HOME:-}" ]]; then
+    add_py_candidate "${HOME}/.local/share/puma-canvas-node/venv/bin/python" "managed mac-node venv"
     add_py_candidate "${HOME}/.local/share/puma-canvas-node/.venv/bin/python" "managed mac-node .venv"
 fi
 if [[ "${RESEARCH_ROOT}" != "${REPO_ROOT}" ]]; then

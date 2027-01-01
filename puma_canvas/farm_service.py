@@ -51,7 +51,8 @@ EPOCH_MINTING_EVENTS: frozenset[str] = frozenset({
 
 PROTECTED_AVD_NAMES: frozenset[str] = frozenset({"Medium_Phone_API_35"})
 _PROTECTED_AVD_NAMES_FOLDED: frozenset[str] = frozenset(name.casefold() for name in PROTECTED_AVD_NAMES)
-_CAPABILITIES_REGISTER_CACHE: dict[str, Any] = {"mtime": None, "index": {}}
+_CAPABILITIES_REGISTER_LOCK = threading.Lock()
+_CAPABILITIES_REGISTER_CACHE: tuple[str, int, int, dict[str, dict[str, Any]]] | None = None
 
 APPIUM_PORT_START = 4723
 APPIUM_PORT_END = 4799
@@ -2719,6 +2720,7 @@ _REFRESH_LOCK = threading.Lock()
 _REFRESH_INFLIGHT: dict[tuple[str, bool], dict[str, Any]] = {}
 _REFRESH_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 _REFRESH_CACHE_TTL_SECONDS = 2.5
+_MAX_REFRESH_CACHE = 64
 
 
 def _probe_helpers_patched() -> bool:
@@ -2809,7 +2811,16 @@ def refresh_inventory(
                         and wb.discover_devices is _ORIG_WB_DISCOVER
                         and wb._adb is _ORIG_WB_ADB
                     ):
-                        _REFRESH_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+                        now_mono = time.monotonic()
+                        expired_keys = [
+                            k for k, v in _REFRESH_CACHE.items()
+                            if (now_mono - v[0]) >= _REFRESH_CACHE_TTL_SECONDS
+                        ]
+                        for k in expired_keys:
+                            _REFRESH_CACHE.pop(k, None)
+                        while cache_key not in _REFRESH_CACHE and len(_REFRESH_CACHE) >= _MAX_REFRESH_CACHE:
+                            _REFRESH_CACHE.pop(next(iter(_REFRESH_CACHE)))
+                        _REFRESH_CACHE[cache_key] = (now_mono, copy.deepcopy(result))
                 return result
             finally:
                 with _REFRESH_LOCK:
@@ -4673,17 +4684,24 @@ def assign_device_role(
 
 
 def _load_capability_register_index() -> dict[str, dict[str, Any]]:
-    """Load reference versions and supported actions from docs/puma_app_capabilities.json."""
+    """Load reference versions and supported actions from the active capability register."""
+    global _CAPABILITIES_REGISTER_CACHE
     from pathlib import Path
 
-    path = Path(__file__).resolve().parent.parent / "docs" / "puma_app_capabilities.json"
+    resolved = action_catalog.resolve_capability_register(wb.RESEARCH)
+    path = resolved if resolved.is_file() else Path(__file__).resolve().parent.parent / "docs" / "puma_app_capabilities.json"
     if not path.is_file():
         return {}
     try:
-        mtime = path.stat().st_mtime
-        if _CAPABILITIES_REGISTER_CACHE["mtime"] == mtime:
-            return _CAPABILITIES_REGISTER_CACHE["index"]
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        path_str = str(path.resolve())
+        st = path.stat()
+        mtime_ns = int(st.st_mtime_ns)
+        size = int(st.st_size)
+        with _CAPABILITIES_REGISTER_LOCK:
+            cached = _CAPABILITIES_REGISTER_CACHE
+            if cached is not None and cached[0] == path_str and cached[1] == mtime_ns and cached[2] == size:
+                return copy.deepcopy(cached[3])
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         index: dict[str, dict[str, Any]] = {}
         for app in raw.get("applications") or []:
             if not isinstance(app, dict):
@@ -4718,9 +4736,9 @@ def _load_capability_register_index() -> dict[str, dict[str, Any]]:
                 "prep_requirements": prep_reqs,
                 "platform": str(app.get("platform") or ""),
             }
-        _CAPABILITIES_REGISTER_CACHE["mtime"] = mtime
-        _CAPABILITIES_REGISTER_CACHE["index"] = index
-        return index
+        with _CAPABILITIES_REGISTER_LOCK:
+            _CAPABILITIES_REGISTER_CACHE = (path_str, mtime_ns, size, index)
+        return copy.deepcopy(index)
     except (OSError, ValueError, TypeError, KeyError):
         return {}
 

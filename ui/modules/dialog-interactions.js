@@ -420,38 +420,7 @@ export function bindDialogInteractions({
         await runScenario(ids);
         return;
       }
-      if (e.target.id === "test-begin-btn") {
-        const confirmed = $("#test-confirm-real")?.checked === true;
-        if (!confirmed) {
-          toast("Confirm the physical execution artefact notice first.", true);
-          return;
-        }
-        if (dispatchState.pending || isScenarioDirty()) return;
-        dispatchState.pending = true;
-        e.target.disabled = true;
-        try {
-          const fingerprint = e.target.dataset.exploratoryFingerprint;
-          const plan = structuredClone(state.scenario);
-          const grant = fingerprint ? (await api("scenarios/exploratory-authorisation", {
-            scenario: plan, fingerprint, mode: "step", confirmed_physical_artifacts: true,
-          })).grant : "";
-          const request = {
-            scenario: plan, checked_fingerprint: e.target.dataset.checkedFingerprint,
-            mode: "step", confirmed_physical_artifacts: true,
-            recording_session_id: state.recActiveId, exploratory_grant: grant,
-          };
-          const approval = await api("scenarios/normal-approval", request);
-          if (isScenarioDirty() || state.scenario.id !== plan.id || state.scenario.revision !== plan.revision)
-            throw new Error("The plan changed after approval. Check it again.");
-          state.activeTest = await api("scenarios/execute", { ...request, normal_approval: approval.approval });
-        } finally {
-          dispatchState.pending = false;
-          e.target.disabled = false;
-        }
-        $("#aux-dialog").close();
-        renderCanvas();
-        playSound("execution", "start");
-      } else if (e.target.id === "save-defaults-btn") {
+      if (e.target.id === "save-defaults-btn") {
         if (guardMatchingRunOverlayEdit("update scenario defaults")) return;
         snapshotHistory();
         state.scenario.defaults = {

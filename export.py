@@ -6583,10 +6583,10 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                 extra_txt = _format_evidence_refs_cell(extra_refs)
                 if extra_txt:
                     parts.append(f'<div class="ev-ref muted">{esc(extra_txt)}</div>')
-        return "".join(parts) or '<span class="muted">—</span>'
+        return "".join(parts) or '<span class="muted">-</span>'
 
     def render_outcome_badge(val: object) -> str:
-        raw = str(val or "").strip() or "—"
+        raw = str(val or "").strip() or "-"
         norm = raw.lower()
         cls = "badge"
         if norm in {"confirmed", "returned", "pass", "passed"}:
@@ -6710,9 +6710,9 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     dev_rows_html = "".join(
         "<tr>"
         f"<td><strong>{esc(_scrub_text(d['device_label']))}</strong></td>"
-        f"<td><code>{esc(_scrub_text(d['device_id'] or '—'))}</code></td>"
-        f"<td>{esc(', '.join(sorted(d['epochs'])) or '—')}</td>"
-        f"<td>{esc(', '.join(sorted(d['accounts'])) or '—')}</td>"
+        f"<td><code>{esc(_scrub_text(d['device_id'] or '-'))}</code></td>"
+        f"<td>{esc(', '.join(sorted(d['epochs'])) or '-')}</td>"
+        f"<td>{esc(', '.join(sorted(d['accounts'])) or '-')}</td>"
         f"<td class=\"num\">{d['total_actions']}</td>"
         f"<td>{d['outbound']} / {d['inbound']} / {d['bidirectional']} / {d['local']} / {d['system']}</td>"
         f"<td>{fmt_ts(d['first_seen'])}{fmt_utc_sub(d['first_seen'])}</td>"
@@ -6728,7 +6728,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             f"<td>{esc(_scrub_text(d.get('source_label') or d.get('source_device_id') or 'Unassigned'))} "
             f"&rarr; {esc(_scrub_text(d.get('target_label') or d.get('target_device_id') or 'External / Local'))}</td>"
             f"<td>{esc(str(d.get('data_direction') or ''))}</td>"
-            f"<td>{esc(_scrub_text(d.get('app_name') or '—'))}</td>"
+            f"<td>{esc(_scrub_text(d.get('app_name') or '-'))}</td>"
             f"<td class=\"num\">{int(d.get('action_count') or 0)}</td>"
             f"<td class=\"num\">{int(d.get('returned') or 0)}</td>"
             f"<td class=\"num\">{int(d.get('partial') or 0)}</td>"
@@ -6788,8 +6788,8 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     app_inv_html = "".join(
         "<tr>"
         f"<td><strong>{esc(_scrub_text(g['name']))}</strong></td>"
-        f"<td><code>{esc(', '.join(sorted(g['packages'])) or '—')}</code></td>"
-        f"<td>{esc(', '.join(sorted(g['versions'])) or '—')}</td>"
+        f"<td><code>{esc(', '.join(sorted(g['packages'])) or '-')}</code></td>"
+        f"<td>{esc(', '.join(sorted(g['versions'])) or '-')}</td>"
         f"<td class=\"num\">{len(g['entries'])}</td>"
         f"<td class=\"num\">{g['returned']}</td>"
         f"<td class=\"num\">{g['partial']}</td>"
@@ -6822,9 +6822,9 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                 pm_parts.append(f'<div class="kv-block"><span class="sub-lbl">Params:</span> <code>{esc(params_txt)}</code></div>')
             if media_txt:
                 pm_parts.append(f'<div class="kv-block"><span class="sub-lbl">Media:</span> <code>{esc(media_txt)}</code></div>')
-            pm_html = "".join(pm_parts) or '<span class="muted">—</span>'
+            pm_html = "".join(pm_parts) or '<span class="muted">-</span>'
             exp_art = _entry_expected_artefact(e)
-            exp_html = f'<div class="wrap-text">{esc(exp_art)}</div>' if exp_art else '<span class="muted">—</span>'
+            exp_html = f'<div class="wrap-text">{esc(exp_art)}</div>' if exp_art else '<span class="muted">-</span>'
             ro = str(e.get("run_outcome") or "")
             po = str(e.get("effective_practitioner_outcome") or e.get("practitioner_outcome") or "unreviewed")
             note = _scrub_text(_effective_note(e))
@@ -6891,7 +6891,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                 f"<tr{row_cls}>"
                 f"<td class=\"nowrap\">{esc(d_part)}</td>"
                 f"<td class=\"nowrap\">{esc(t_part)}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
-                f"<td><strong>{esc(_format_activity_cell(e) or '—')}</strong>"
+                f"<td><strong>{esc(_format_activity_cell(e) or '-')}</strong>"
                 f"<div class=\"meta-sub\">seq {int(e.get('seq') or 0)} &middot; {esc(_scrub_text(e.get('device_label') or e.get('device_id') or ''))}"
                 f" ({esc(str(e.get('data_direction') or 'local'))})</div></td>"
                 f"<td>{pm_html}</td>"
@@ -6921,18 +6921,18 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f'<tr{" class=\"row-retracted\"" if _entry_is_retracted(e) else ""}>'
         f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
         f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '-'))}</td>"
         f"<td>{esc(str(e.get('data_direction') or 'local'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('counterparty_device_label') or e.get('counterparty_device_id') or '—'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
-        f"<td>{esc(_format_activity_cell(e) or '—')}"
+        f"<td>{esc(_scrub_text(e.get('counterparty_device_label') or e.get('counterparty_device_id') or '-'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '-'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '-')}"
         f"{'<div class=\"retract-tag\">RETRACTED</div>' if _entry_is_retracted(e) else ''}"
         f"{('<div class=\"meta-sub\"><strong>' + esc(_entry_simulated_location_fields(e)[1]) + '</strong></div>') if _entry_simulated_location_fields(e)[0] else ''}"
         f"{'<div class=\"meta-sub\" style=\"color:#9a3412;font-weight:700;\">Residual simulated location state possible</div>' if _entry_simulated_location_fields(e)[2] else ''}"
         f"{('<div class=\"meta-sub\"><strong>' + esc(_format_manual_mode_label(_entry_manual_mode(e))) + '</strong></div>') if _format_manual_mode_label(_entry_manual_mode(e)) else ''}"
         f"{('<div class=\"meta-sub\"><strong>Intervention:</strong> ' + esc(_entry_intervention_fields(e)['intervention_kind'] or _entry_intervention_fields(e)['skip_reason']) + ((' (' + esc(_entry_intervention_fields(e)['intervention_operator']) + ')') if _entry_intervention_fields(e)['intervention_operator'] else '') + ((' &middot; skipped_by=' + esc(_entry_intervention_fields(e)['skipped_by_node_id'])) if _entry_intervention_fields(e)['skipped_by_node_id'] else '') + ((' &middot; policy=' + esc(_entry_intervention_fields(e)['execution_policy'])) if _entry_intervention_fields(e)['execution_policy'] else '') + ((' &middot; related=' + esc(_entry_intervention_fields(e)['related_entry_id'])) if _entry_intervention_fields(e)['related_entry_id'] else '') + '</div>') if _has_intervention_data(_entry_intervention_fields(e)) else ''}</td>"
         f"<td class=\"num\">{round(max(0, int(e.get('duration_ms') or 0)) / 1000.0, 3):.3f}s</td>"
-        f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '—'))}</div>"
+        f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '-'))}</div>"
         f"<div class=\"meta-sub\"><code>{esc(_scrub_text(e.get('scenario_run_id') or e.get('run_id') or ''))}</code></div></td>"
         f"<td><div class=\"meta-sub\">{esc(_entry_origin_class(e))}</div>"
         f"<div class=\"meta-sub\">{esc(_entry_truth_domain(e))}</div></td>"
@@ -6948,11 +6948,11 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td class=\"num\">{int(a.get('seq') or 0)}</td>"
         f"<td><code>{esc(_scrub_text(a.get('id') or ''))}</code></td>"
         f"<td><code>{esc(_scrub_text(a.get('amends_entry_id') or ''))}</code></td>"
-        f"<td>{esc(_scrub_text(a.get('amendment_reason') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(a.get('amendment_reason') or '-'))}</td>"
         f"<td>{render_outcome_badge(a.get('practitioner_outcome') or 'unreviewed')}</td>"
-        f"<td>{esc(_scrub_text(a.get('practitioner_note') or '—'))}</td>"
+        f"<td>{esc(_scrub_text(a.get('practitioner_note') or '-'))}</td>"
         f"<td class=\"nowrap\">{fmt_ts(a.get('recorded_at'))}{fmt_utc_sub(a.get('recorded_at'))}</td>"
-        f"<td><code class=\"hash\">{esc(_scrub_text(a.get('ledger_hash') or '—'))}</code></td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(a.get('ledger_hash') or '-'))}</code></td>"
         "</tr>"
         for a in amendment_rows
     ) or '<tr><td colspan="8" class="muted">No amendments recorded for entries in this scope.</td></tr>'
@@ -6962,11 +6962,11 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
         f"<td><code>{esc(_scrub_text(e.get('id') or ''))}</code></td>"
         f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
-        f"<td>{esc(_format_activity_cell(e) or '—')}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '-'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '-'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '-')}</td>"
         f"<td>{esc(_entry_retraction_reason(e) or 'Reason not recorded')}</td>"
-        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '—'))}</code></td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '-'))}</code></td>"
         "</tr>"
         for e in retracted_entries
     ) or '<tr><td colspan="8" class="muted">No soft-tombstone retractions in this scope.</td></tr>'
@@ -6976,13 +6976,13 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td class=\"num\">{int(e.get('seq') or 0)}</td>"
         f"<td><code>{esc(_scrub_text(e.get('id') or ''))}</code></td>"
         f"<td class=\"nowrap\">{fmt_ts(e.get('started_at') or e.get('recorded_at'))}{fmt_utc_sub(e.get('started_at') or e.get('recorded_at'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '—'))}</td>"
-        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '—'))}</td>"
-        f"<td>{esc(_format_activity_cell(e) or '—')}</td>"
+        f"<td>{esc(_scrub_text(e.get('device_label') or e.get('device_id') or '-'))}</td>"
+        f"<td>{esc(_scrub_text(e.get('app_name') or e.get('app_id') or '-'))}</td>"
+        f"<td>{esc(_format_activity_cell(e) or '-')}</td>"
         f"<td>{render_outcome_badge(e.get('run_outcome'))}</td>"
         f"<td>{render_outcome_badge(e.get('effective_practitioner_outcome') or e.get('practitioner_outcome') or 'unreviewed')}</td>"
-        f"<td>{esc(_scrub_text(_effective_note(e) or '—'))}</td>"
-        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '—'))}</code></td>"
+        f"<td>{esc(_scrub_text(_effective_note(e) or '-'))}</td>"
+        f"<td><code class=\"hash\">{esc(_scrub_text(e.get('ledger_hash') or '-'))}</code></td>"
         "</tr>"
         for e in anomalous_entries
     ) or '<tr><td colspan="10" class="muted">No unsuccessful or anomalous actions in this scope.</td></tr>'
@@ -6992,11 +6992,11 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         (
             "<tr>"
             f"<td>{esc(_safe_evidence_filename(it))}</td>"
-            f"<td>{f'<a href=\"{esc(rp)}\"><code>{esc(rp)}</code></a>' if (rp := _safe_rel_evidence_path(it.get('archive_path'))) else '<span class=\"muted\">—</span>'}</td>"
+            f"<td>{f'<a href=\"{esc(rp)}\"><code>{esc(rp)}</code></a>' if (rp := _safe_rel_evidence_path(it.get('archive_path'))) else '<span class=\"muted\">-</span>'}</td>"
             f"<td>{esc(_scrub_text(it.get('kind') or 'evidence'))}</td>"
-            f"<td><code>{esc(_scrub_text(it.get('entry_id') or '—'))}</code></td>"
+            f"<td><code>{esc(_scrub_text(it.get('entry_id') or '-'))}</code></td>"
             f"<td class=\"num\">{int(it.get('bytes') or 0):,}</td>"
-            f"<td><code class=\"hash\">{esc(_scrub_text(it.get('sha256') or '—'))}</code></td>"
+            f"<td><code class=\"hash\">{esc(_scrub_text(it.get('sha256') or '-'))}</code></td>"
             "</tr>"
         )
         for it in sorted(ev_list, key=lambda x: str(x.get("archive_path") or x.get("filename") or ""))
@@ -7015,8 +7015,8 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         nums = " / ".join(x for x in (_redact_profile_scalar(pp.get("phone_number") or prof.get("phone_number")), _redact_profile_scalar(pp.get("phone_number_2") or prof.get("phone_number_2"))) if x) or "-"
         imeis = " / ".join(x for x in (_redact_profile_scalar(pp.get("imei") or prof.get("imei")), _redact_profile_scalar(pp.get("imei_2") or prof.get("imei_2"))) if x) or "-"
         prim_acct = _extract_primary_account_label(pp) or "-"
-        mk_mod = " ".join(x for x in (_scrub_text(pp.get("make") or pp.get("manufacturer") or ""), _scrub_text(pp.get("model") or "")) if x) or "—"
-        os_str = " / ".join(x for x in (_scrub_text(pp.get("os_version") or ""), _scrub_text(pp.get("os_build") or "")) if x) or "—"
+        mk_mod = " ".join(x for x in (_scrub_text(pp.get("make") or pp.get("manufacturer") or ""), _scrub_text(pp.get("model") or "")) if x) or "-"
+        os_str = " / ".join(x for x in (_scrub_text(pp.get("os_version") or ""), _scrub_text(pp.get("os_build") or "")) if x) or "-"
         pp_apps = [a for a in (pp.get("installed_apps") or []) if isinstance(a, dict)]
         pp_accts = [a for a in (pp.get("accounts") or []) if isinstance(a, dict)]
         pp_snaps = [s for s in (pp.get("state_records") or []) if isinstance(s, dict)]
@@ -7025,22 +7025,22 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
 
         acct_rows = "".join(
             "<tr>"
-            f"<td>{esc(' / '.join(x for x in (_scrub_text(a.get('app_id') or ''), _scrub_text(a.get('app_name') or '')) if x) or '—')}</td>"
-            f"<td>{esc(_scrub_text(a.get('display_name') or '—'))}</td>"
-            f"<td>{esc(_scrub_text(a.get('username') or a.get('account_alias') or a.get('handle') or a.get('email') or '—'))}</td>"
+            f"<td>{esc(' / '.join(x for x in (_scrub_text(a.get('app_id') or ''), _scrub_text(a.get('app_name') or '')) if x) or '-')}</td>"
+            f"<td>{esc(_scrub_text(a.get('display_name') or '-'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('username') or a.get('account_alias') or a.get('handle') or a.get('email') or '-'))}</td>"
             f"<td>{esc('Yes' if bool(a.get('is_primary')) or str(a.get('role') or '').strip().lower() == 'primary' else 'No')}</td>"
-            f"<td>{esc(_scrub_text(a.get('preparation_status') or a.get('status') or '—'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('preparation_status') or a.get('status') or '-'))}</td>"
             "</tr>"
             for a in pp_accts
         ) or '<tr><td colspan="5" class="muted">No linked account aliases recorded.</td></tr>'
 
         app_rows = "".join(
             "<tr>"
-            f"<td>{esc(_scrub_text(a.get('name') or a.get('app_name') or a.get('label') or a.get('package') or '—'))}</td>"
-            f"<td><code>{esc(_scrub_text(a.get('package') or a.get('package_name') or a.get('app_id') or '—'))}</code></td>"
-            f"<td>{esc(_scrub_text(a.get('app_version') or a.get('version') or a.get('version_name') or '—'))}</td>"
-            f"<td>{esc(_scrub_text(a.get('manual_install_at') or a.get('install_date') or a.get('install_time') or a.get('first_install_at') or a.get('installed_at') or '—'))}</td>"
-            f"<td>{esc(_scrub_text(' / '.join(dict.fromkeys(str(a.get(uk) or '').strip() for uk in ('account_username', 'username', 'account_display_name', 'display_name') if str(a.get(uk) or '').strip())) or '—'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('name') or a.get('app_name') or a.get('label') or a.get('package') or '-'))}</td>"
+            f"<td><code>{esc(_scrub_text(a.get('package') or a.get('package_name') or a.get('app_id') or '-'))}</code></td>"
+            f"<td>{esc(_scrub_text(a.get('app_version') or a.get('version') or a.get('version_name') or '-'))}</td>"
+            f"<td>{esc(_scrub_text(a.get('manual_install_at') or a.get('install_date') or a.get('install_time') or a.get('first_install_at') or a.get('installed_at') or '-'))}</td>"
+            f"<td>{esc(_scrub_text(' / '.join(dict.fromkeys(str(a.get(uk) or '').strip() for uk in ('account_username', 'username', 'account_display_name', 'display_name') if str(a.get(uk) or '').strip())) or '-'))}</td>"
             "</tr>"
             for a in pp_apps
         ) or '<tr><td colspan="5" class="muted">No installed app records found.</td></tr>'
@@ -7049,13 +7049,13 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         for s in pp_snaps:
             snap_obj = s.get("snapshot") if isinstance(s.get("snapshot"), dict) else {}
             s_prof = snap_obj.get("profile") if isinstance(snap_obj.get("profile"), dict) else {}
-            s_os = _scrub_text(s_prof.get("os_version") or snap_obj.get("android_version") or "—")
-            s_reason = _scrub_text(s.get("reason") or snap_obj.get("reason") or "—")
+            s_os = _scrub_text(s_prof.get("os_version") or snap_obj.get("android_version") or "-")
+            s_reason = _scrub_text(s.get("reason") or snap_obj.get("reason") or "-")
             snap_rows_list.append(
                 "<tr>"
-                f"<td><code>{esc(_scrub_text(s.get('id') or '—'))}</code></td>"
+                f"<td><code>{esc(_scrub_text(s.get('id') or '-'))}</code></td>"
                 f"<td class=\"nowrap\">{fmt_ts(s.get('captured_at'))}{fmt_utc_sub(s.get('captured_at'))}</td>"
-                f"<td><code class=\"hash\">{esc(_scrub_text(s.get('sha256') or '—'))}</code></td>"
+                f"<td><code class=\"hash\">{esc(_scrub_text(s.get('sha256') or '-'))}</code></td>"
                 f"<td>{esc(s_os)}</td>"
                 f"<td>{esc(s_reason)}</td>"
                 "</tr>"
@@ -7065,11 +7065,11 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         combined_audit = _combined_phone_audit_rows(pp)
         audit_rows = "".join(
             "<tr>"
-            f"<td><code>{esc(row['id'] or '—')}</code></td>"
+            f"<td><code>{esc(row['id'] or '-')}</code></td>"
             f"<td class=\"nowrap\">{fmt_ts(row['occurred_at'])}{fmt_utc_sub(row['occurred_at'])}</td>"
-            f"<td>{esc(row['event_type'] or '—')}</td>"
-            f"<td>{esc(row['actor'] or '—')}</td>"
-            f"<td>{esc(row['summary'] or '—')}</td>"
+            f"<td>{esc(row['event_type'] or '-')}</td>"
+            f"<td>{esc(row['actor'] or '-')}</td>"
+            f"<td>{esc(row['summary'] or '-')}</td>"
             "</tr>"
             for row in combined_audit
         ) or '<tr><td colspan="5" class="muted">No audit events or environment transitions recorded.</td></tr>'
@@ -7087,12 +7087,12 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             f'<div><dt>OS Version / Build</dt><dd>{esc(os_str)}</dd></div>'
             f'<div><dt>Hardware Serial</dt><dd><code>{esc(_redact_profile_scalar(pp.get("hardware_serial")) or "-")}</code></dd></div>'
             f'<div><dt>Wireless ADB Endpoint</dt><dd><code>{esc(_scrub_text(pp.get("adb_endpoint") or "-"))}</code></dd></div>'
-            f'<div><dt>Environment / Status</dt><dd>{esc(_scrub_text(pp.get("environment_kind") or "—"))} &middot; {esc(_scrub_text(pp.get("operational_state") or pp.get("availability") or "—"))}</dd></div>'
+            f'<div><dt>Environment / Status</dt><dd>{esc(_scrub_text(pp.get("environment_kind") or "-"))} &middot; {esc(_scrub_text(pp.get("operational_state") or pp.get("availability") or "-"))}</dd></div>'
             f'<div><dt>Phone Number(s)</dt><dd>{esc(nums)}</dd></div>'
             f'<div><dt>IMEI(s)</dt><dd>{esc(imeis)}</dd></div>'
-            f'<div><dt>Timezone / Locale</dt><dd>{esc(_scrub_text(pp.get("timezone") or "—"))} &middot; {esc(_scrub_text(pp.get("locale") or "—"))}</dd></div>'
+            f'<div><dt>Timezone / Locale</dt><dd>{esc(_scrub_text(pp.get("timezone") or "-"))} &middot; {esc(_scrub_text(pp.get("locale") or "-"))}</dd></div>'
             f'<div><dt>Primary Account</dt><dd>{esc(prim_acct)}</dd></div>'
-            f'<div><dt>Canvas Device ID</dt><dd><code>{esc(_scrub_text(pp.get("canvas_device_id") or "—"))}</code></dd></div>'
+            f'<div><dt>Canvas Device ID</dt><dd><code>{esc(_scrub_text(pp.get("canvas_device_id") or "-"))}</code></dd></div>'
             '</dl>'
             f'<h3>Linked Accounts ({len(pp_accts)})</h3>'
             '<table><thead><tr><th>App ID / Name</th><th>Display Name</th><th>Username / Handle</th><th>Primary</th><th>Status</th></tr></thead>'
@@ -7346,7 +7346,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <dl class="meta-grid">
       <div><dt>Dataset Purpose</dt><dd>{esc(purpose_display)}</dd></div>
       <div><dt>Export Scope</dt><dd>{esc(ctx.get('scope_label') or '')} (<code>{esc(ctx.get('scope') or '')}</code>)</dd></div>
-      <div><dt>Scope Detail</dt><dd>{esc(ctx.get('scope_detail') or '—')}</dd></div>
+      <div><dt>Scope Detail</dt><dd>{esc(ctx.get('scope_detail') or '-')}</dd></div>
       <div><dt>Included / Excluded</dt><dd>{int(ctx.get('included_count', len(entries)))} included &middot; {int(ctx.get('excluded_count', 0))} excluded (of {int(ctx.get('total_matching_dataset', len(entries)))} total matching dataset)</dd></div>
       <div><dt>Active Filters</dt><dd>{esc(_format_active_filters_text(ctx.get('active_filters')))}</dd></div>
       <div><dt>Selected Devices</dt><dd>{esc(_format_id_list_text(ctx.get('selected_devices'), 'All devices'))}</dd></div>

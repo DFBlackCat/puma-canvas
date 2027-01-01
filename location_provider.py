@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -29,6 +30,7 @@ _LAST_GEO_TS = 0.0
 _GEO_CACHE: dict[tuple[str, str], tuple[float, Any]] = {}
 _TILE_CACHE: dict[tuple[str, int, int, int], tuple[float, bytes]] = {}
 _CACHE_TTL_S = 600.0
+_MAX_GEO_CACHE = 256
 _MAX_TILE_CACHE = 256
 
 
@@ -186,7 +188,7 @@ def search_places(query: str, limit: int = 6) -> dict[str, Any]:
     with _LOCK:
         hit = _GEO_CACHE.get(cache_key)
         if hit and now - hit[0] < _CACHE_TTL_S:
-            return hit[1]
+            return copy.deepcopy(hit[1])
 
     try:
         base = cfg["geocoder_url"].rstrip("/")
@@ -202,7 +204,9 @@ def search_places(query: str, limit: int = 6) -> dict[str, Any]:
             "provider_id": cfg["provider_id"],
         }
         with _LOCK:
-            _GEO_CACHE[cache_key] = (time.monotonic(), payload)
+            if cache_key not in _GEO_CACHE and len(_GEO_CACHE) >= _MAX_GEO_CACHE:
+                _GEO_CACHE.pop(next(iter(_GEO_CACHE)))
+            _GEO_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(payload))
         return payload
     except (URLError, OSError, ValueError, json.JSONDecodeError) as exc:
         return {
@@ -240,7 +244,7 @@ def reverse_geocode(lat: float, lon: float) -> dict[str, Any]:
     with _LOCK:
         hit = _GEO_CACHE.get(cache_key)
         if hit and now - hit[0] < _CACHE_TTL_S:
-            return hit[1]
+            return copy.deepcopy(hit[1])
 
     try:
         base = cfg["geocoder_url"].rstrip("/")
@@ -260,7 +264,9 @@ def reverse_geocode(lat: float, lon: float) -> dict[str, Any]:
             "attribution": cfg["attribution"],
         }
         with _LOCK:
-            _GEO_CACHE[cache_key] = (time.monotonic(), payload)
+            if cache_key not in _GEO_CACHE and len(_GEO_CACHE) >= _MAX_GEO_CACHE:
+                _GEO_CACHE.pop(next(iter(_GEO_CACHE)))
+            _GEO_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(payload))
         return payload
     except (URLError, OSError, ValueError, json.JSONDecodeError):
         return {

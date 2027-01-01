@@ -380,6 +380,9 @@ if ($demoSource -match 'puma_canvas\.cli') {
         'canvas/puma_canvas/ios_discovery.py','canvas/puma_canvas/ios_readiness.py',
         'canvas/puma_canvas/version_policy.py',
         'canvas/puma_canvas/observer_store.py','canvas/puma_canvas/observer_collector.py','canvas/ui/modules/observer-panel.js',
+        'canvas/puma_canvas/engine/intervention.py','canvas/puma_canvas/engine/persistent_session_worker.py',
+        'canvas/puma_canvas/parity/__init__.py','canvas/puma_canvas/parity/audit.py','canvas/puma_canvas/parity/presets.py',
+        'canvas/ui/modules/intervention-panel.js','canvas/ui/intervention.css',
         'canvas/ui/assets/devices/android-phone.svg','canvas/ui/assets/devices/ios-phone.svg','canvas/ui/assets/devices/virtual-phone.svg')
 }
 $evidence.runtime_files = @($runtimeFiles | ForEach-Object {

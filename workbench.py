@@ -687,7 +687,13 @@ _DISCOVER_GEN = 0
 _DISCOVER_INFLIGHT: dict[str, dict] = {}
 _DISCOVER_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _DISCOVER_CACHE_TTL_SECONDS = 2.5
+_MAX_DISCOVER_CACHE = 64
 _LAST_DISCOVERY_STATUS: dict[str, dict] = {}
+
+
+def _cap_discovery_status_locked(cache_key: str) -> None:
+    while cache_key not in _LAST_DISCOVERY_STATUS and len(_LAST_DISCOVERY_STATUS) >= _MAX_DISCOVER_CACHE:
+        _LAST_DISCOVERY_STATUS.pop(next(iter(_LAST_DISCOVERY_STATUS)))
 
 
 def last_discovery_status() -> dict:
@@ -1040,6 +1046,7 @@ def _installed(serial: str, package: str = "org.mozilla.firefox") -> dict:
 
 PACKAGE_LIST_ROW = re.compile(r"(?m)^package:([A-Za-z0-9_.]+)(?:[ \t]+versionCode:(\d+))?[ \t]*$")
 
+_ICON_REGISTRY_LOCK = threading.Lock()
 _ICON_REGISTRY_CACHE: dict[str, str] | None = None
 
 _WELL_KNOWN_APP_NAMES: dict[str, str] = {
@@ -1098,8 +1105,9 @@ _PKG_STRIP_SUFFIXES = {"android", "mobile", "app", "client"}
 
 def _icon_registry_names() -> dict[str, str]:
     global _ICON_REGISTRY_CACHE
-    if _ICON_REGISTRY_CACHE is not None:
-        return _ICON_REGISTRY_CACHE
+    with _ICON_REGISTRY_LOCK:
+        if _ICON_REGISTRY_CACHE is not None:
+            return dict(_ICON_REGISTRY_CACHE)
     mapping: dict[str, str] = {}
     reg_path = PROJECT / "ui" / "assets" / "app-icons" / "registry.json"
     try:
@@ -1109,8 +1117,9 @@ def _icon_registry_names() -> dict[str, str]:
                 mapping[str(pkg)] = str(info["name"]).strip()
     except (OSError, ValueError, TypeError):
         pass
-    _ICON_REGISTRY_CACHE = mapping
-    return mapping
+    with _ICON_REGISTRY_LOCK:
+        _ICON_REGISTRY_CACHE = dict(mapping)
+    return dict(mapping)
 
 
 def _humanize_package_name(package: str) -> str:
@@ -1371,6 +1380,7 @@ def _discover_devices_impl(*, generation: int | None = None) -> list[dict]:
     if not adb_ok and ios_status == "not_applicable" and adb_err is not None:
         with _DISCOVER_LOCK:
             if my_gen >= _DISCOVER_GEN:
+                _cap_discovery_status_locked(cache_key)
                 _LAST_DISCOVERY_STATUS[cache_key] = {
                     "adb": {"status": "error", "error": str(adb_err), "checked_utc": now()},
                     "ios": {"status": "not_applicable", "source": "none", "error": "", "excluded_count": 0, "checked_utc": ios_result["checked_utc"]},
@@ -1731,6 +1741,7 @@ def _discover_devices_impl(*, generation: int | None = None) -> list[dict]:
                 stale = True
             else:
                 stale = False
+                _cap_discovery_status_locked(cache_key)
                 _LAST_DISCOVERY_STATUS[cache_key] = {
                     "adb": {"status": "ok" if adb_ok else "error", "error": str(adb_err) if adb_err else "", "checked_utc": ts},
                     "ios": {
@@ -1852,7 +1863,16 @@ def discover_devices(*, force: bool = False) -> list[dict]:
                 my_slot["done"] = True
                 with _DISCOVER_LOCK:
                     if _adb is _ORIG_ADB and my_gen == _DISCOVER_GEN:
-                        _DISCOVER_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+                        now_mono = time.monotonic()
+                        expired_keys = [
+                            k for k, v in _DISCOVER_CACHE.items()
+                            if (now_mono - v[0]) >= _DISCOVER_CACHE_TTL_SECONDS
+                        ]
+                        for k in expired_keys:
+                            _DISCOVER_CACHE.pop(k, None)
+                        while cache_key not in _DISCOVER_CACHE and len(_DISCOVER_CACHE) >= _MAX_DISCOVER_CACHE:
+                            _DISCOVER_CACHE.pop(next(iter(_DISCOVER_CACHE)))
+                        _DISCOVER_CACHE[cache_key] = (now_mono, copy.deepcopy(result))
                 return result
             finally:
                 with _DISCOVER_LOCK:

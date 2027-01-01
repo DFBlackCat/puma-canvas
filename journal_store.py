@@ -425,7 +425,24 @@ def ensure_schema(db: sqlite3.Connection) -> None:
                     if cached_sess or "canvas_recording_sessions" not in tbl_names:
                         ws_cols = {r[1] for r in db.execute("PRAGMA table_info(journal_workspace_state)").fetchall()}
                         if "column_order_json" in ws_cols:
-                            return
+                            je_cols = {r[1] for r in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
+                            req_je_cols = {name for name, _ in (*_V13_JOURNAL_COLUMNS, *_V14_DISTRIBUTED_COLUMNS)}
+                            if req_je_cols.issubset(je_cols):
+                                trg_names = {
+                                    row[0]
+                                    for row in db.execute(
+                                        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN "
+                                        "('trg_journal_entries_no_update', 'trg_journal_entries_no_delete', "
+                                        "'trg_env_lifecycle_no_update', 'trg_env_lifecycle_no_delete')"
+                                    ).fetchall()
+                                }
+                                if {
+                                    "trg_journal_entries_no_update",
+                                    "trg_journal_entries_no_delete",
+                                    "trg_env_lifecycle_no_update",
+                                    "trg_env_lifecycle_no_delete",
+                                }.issubset(trg_names):
+                                    return
             except sqlite3.Error:
                 pass
             with _SCHEMA_CACHE_LOCK:
@@ -5954,7 +5971,20 @@ _ALLOWED_LIST_SORT_COLS: dict[str, str] = {
 _KNOWN_APPS_CACHE: dict[tuple[str, int, int], list[dict[str, str]]] = {}
 
 
-_DATASET_META_CACHE: dict[tuple[str, int, int, str], dict[str, Any]] = {}
+_DATASET_META_LOCK = threading.Lock()
+_DATASET_META_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def _copy_dataset_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "sup_ids": set(meta["sup_ids"]),
+        "raw_total": meta["raw_total"],
+        "eff_total": meta["eff_total"],
+        "snapshot_max_seq": meta["snapshot_max_seq"],
+        "known_apps": [dict(a) for a in meta["known_apps"]],
+        "sess_counts": dict(meta["sess_counts"]),
+        "run_counts": dict(meta["run_counts"]),
+    }
 
 
 def _dataset_snapshot_key(db: sqlite3.Connection, *, max_seq: int | None = None) -> tuple[tuple[str, int, int, str], int, int]:
@@ -5977,11 +6007,16 @@ def _get_dataset_meta_cached(
     sup_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Return cached append-only metadata (sup_ids, raw_total, eff_total, known_apps, sess_counts, run_counts)."""
+    schema_key = _schema_cache_key(db)
+    use_cache = (sup_ids is None) and (schema_key is not None)
     ckey, cnt_val, seq_val = _dataset_snapshot_key(db, max_seq=max_seq)
-    cached = _DATASET_META_CACHE.get(ckey)
-    if cached is not None:
-        return cached
-    eff_sup = sup_ids if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
+    full_key = (schema_key, ckey)
+    if use_cache:
+        with _DATASET_META_LOCK:
+            cached = _DATASET_META_CACHE.get(full_key)
+            if cached is not None:
+                return _copy_dataset_meta(cached)
+    eff_sup = set(sup_ids) if sup_ids is not None else journal_query._superseded_id_set(db, max_seq=max_seq)
     seq_where = "WHERE seq <= ?" if max_seq is not None else ""
     seq_binds = (int(max_seq),) if max_seq is not None else ()
     # Single compact GROUP BY pass gathers known_apps AND session entry counts simultaneously!
@@ -6038,10 +6073,12 @@ def _get_dataset_meta_cached(
         "sess_counts": sess_counts,
         "run_counts": run_counts,
     }
-    if len(_DATASET_META_CACHE) > 12:
-        _DATASET_META_CACHE.clear()
-    _DATASET_META_CACHE[ckey] = meta
-    return meta
+    if use_cache:
+        with _DATASET_META_LOCK:
+            if full_key not in _DATASET_META_CACHE and len(_DATASET_META_CACHE) >= 12:
+                _DATASET_META_CACHE.pop(next(iter(_DATASET_META_CACHE)))
+            _DATASET_META_CACHE[full_key] = _copy_dataset_meta(meta)
+    return _copy_dataset_meta(meta)
 
 
 def _sessions_from_meta(db: sqlite3.Connection, meta: dict[str, Any]) -> list[dict[str, Any]]:

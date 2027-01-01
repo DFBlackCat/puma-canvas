@@ -22,7 +22,7 @@ const EXECUTION_POLICIES = [
     id: "strict",
     label: "Strict",
     badge: "",
-    help: "Stops immediately on the first failed step without pausing for recovery.",
+    help: "Stops that phone immediately on the first failed step without pausing for recovery (hard safety stops still apply; cross-device halt runs when halt_all_phones is enabled).",
   },
   {
     id: "best_effort",
@@ -87,7 +87,7 @@ function renderExecutionPolicySelectorHtml(selectedPolicy = loadExecutionPolicy(
   </fieldset>`;
 }
 
-function bindExecutionPolicySelector(container, idPrefix, onChange = null) {
+function bindExecutionPolicySelector(container, idPrefix, onChange = null, { persistOnChange = false } = {}) {
   if (!container || typeof container.querySelectorAll !== "function") {
     return { getPolicy: () => loadExecutionPolicy() };
   }
@@ -110,7 +110,7 @@ function bindExecutionPolicySelector(container, idPrefix, onChange = null) {
   };
   for (const r of radios) {
     r.addEventListener("change", () => {
-      const next = saveExecutionPolicy(r.value);
+      const next = persistOnChange ? saveExecutionPolicy(r.value) : normalizeExecutionPolicy(r.value);
       syncVisuals();
       if (typeof onChange === "function") onChange(next);
     });
@@ -513,7 +513,7 @@ export function createRunControls({
       ${scopedPhoneList(phones)}
       ${planReview}
       ${driftInfo ? renderActiveRememberedExceptionsBannerHtml(driftInfo) : ""}
-      <p>You choose when to dispatch each checked step.</p>
+      <p>You choose when to dispatch each checked step. Step-through mode pauses between every step under your control; this selection is recorded as run metadata only.</p>
       ${renderExecutionPolicySelectorHtml(initialPolicy, "step-exec-policy")}
       ${effectsHtml}
       ${exploratoryFingerprint ? "<p><strong>Exploratory version mismatch:</strong> the original scenario runs once without promoting compatibility verification.</p>" : ""}
@@ -523,7 +523,7 @@ export function createRunControls({
         <button type="button" id="test-begin-btn" data-checked-fingerprint="${esc(checkedFingerprint)}" class="ic-pill ic-pill-run" data-exploratory-fingerprint="${esc(exploratoryFingerprint)}">Start step-through run</button>
       </div>
     `;
-    const stepPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "step-exec-policy", () => playSound("ui", "tick"));
+    const stepPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "step-exec-policy", () => playSound("ui", "tick"), { persistOnChange: false });
     if (driftInfo) bindForgetActiveExceptions($("#aux-dialog-body"), onForgetReload || (() => { $("#aux-dialog").close(); void runScenario(null); }));
     const cancelBtn = $("#test-cancel-btn");
     if (cancelBtn) cancelBtn.onclick = () => $("#aux-dialog").close();
@@ -1452,12 +1452,12 @@ export function createRunControls({
         <button type="button" id="cancel-live-btn" class="ic-pill">Cancel</button>
         <button type="button" id="confirm-live-btn" class="ic-pill ic-pill-run">Run on real phones</button>
       </div>`;
-    const confirmPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "confirm-exec-policy", () => playSound("ui", "tick"));
+    const confirmPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "confirm-exec-policy", () => playSound("ui", "tick"), { persistOnChange: false });
     return new Promise(resolve => {
       let accepted = false;
       dlg.addEventListener("close", () => resolve({
         accepted,
-        executionPolicy: saveExecutionPolicy(confirmPolicyCtl.getPolicy()),
+        executionPolicy: accepted ? saveExecutionPolicy(confirmPolicyCtl.getPolicy()) : normalizeExecutionPolicy(confirmPolicyCtl.getPolicy()),
       }), { once: true });
       bindForgetActiveExceptions($("#aux-dialog-body"), () => { dlg.close(); });
       $("#cancel-live-btn").onclick = () => dlg.close();
@@ -1911,7 +1911,6 @@ export function createRunControls({
     `;
     const statusEl = $("#qr-blockers-status");
     const rerunScope = () => planContext?.selectedIds?.length ? planContext.selectedIds : null;
-    const qrPolicyCtl = bindExecutionPolicySelector(body, "qr-exec-policy", () => playSound("ui", "tick"));
     bindForgetActiveExceptions(body, () => {
       dlg.close();
       void runScenario(rerunScope());
@@ -2124,7 +2123,7 @@ export function createRunControls({
         <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run"${nonApprovableDrift ? " disabled" : ""}>${esc(primaryLabel)}</button>
       </div>
     `;
-    const qrPolicyCtl = bindExecutionPolicySelector(body, "qr-exec-policy", () => playSound("ui", "tick"));
+    const qrPolicyCtl = bindExecutionPolicySelector(body, "qr-exec-policy", () => playSound("ui", "tick"), { persistOnChange: false });
     bindForgetActiveExceptions(body, () => {
       dlg.close();
       void runScenario(mode === "selected" ? selectedIds : null, "", { parentScenarioRunId });

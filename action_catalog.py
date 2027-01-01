@@ -1,6 +1,7 @@
 """Read public PUMA action signatures from the capability register and local Git objects."""
 
 import ast
+import copy
 import importlib
 import json
 import math
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import threading
 import zipfile
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -130,18 +131,30 @@ DRIVER_TRANSPORT_MODE_CHOICES = [
 _MAPS_SESSION_STATEFUL_ACTIONS = frozenset({"start_navigation", "end_navigation", "start_route", "stop_route"})
 _MAPS_SIMULATED_LOCATION_ACTIONS = frozenset({"start_route", "stop_route"})
 
-_DEF_CACHE: dict[tuple[str, float], dict[str, dict]] = {}
-_REG_CACHE: dict[tuple[str, float], list[dict]] = {}
-_STATE_CACHE: dict[tuple[str, float], dict[str, dict]] = {}
+_MAX_CACHE_ENTRIES = 16
+_DEF_CACHE: OrderedDict[tuple, dict[str, dict]] = OrderedDict()
+_REG_CACHE: OrderedDict[tuple, list[dict]] = OrderedDict()
+_STATE_CACHE: OrderedDict[tuple, dict[str, dict]] = OrderedDict()
+_REGISTER_NATIVE_CACHE: tuple[str, int, int, bool] | None = None
 _CACHE_LOCK = threading.RLock()
+
+
+def _cache_put(cache: OrderedDict, key: tuple, value: object) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    elif len(cache) >= _MAX_CACHE_ENTRIES:
+        cache.popitem(last=False)
+    cache[key] = value
 
 
 def clear_cache() -> None:
     """Clear cached capability definitions and registry metadata."""
+    global _REGISTER_NATIVE_CACHE
     with _CACHE_LOCK:
         _DEF_CACHE.clear()
         _REG_CACHE.clear()
         _STATE_CACHE.clear()
+        _REGISTER_NATIVE_CACHE = None
 
 
 _GIT_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
@@ -254,6 +267,33 @@ def native_distribution(research: Path) -> dict:
     return json.loads(register.read_text(encoding="utf-8-sig")).get("native_distribution") or {}
 
 
+def _file_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+    except OSError:
+        return (0, 0)
+    return (int(st.st_mtime_ns), int(st.st_size))
+
+
+def _is_native_register(register: Path, reg_sig: tuple[int, int]) -> bool:
+    global _REGISTER_NATIVE_CACHE
+    if reg_sig == (0, 0):
+        return False
+    reg_str = str(register.resolve())
+    with _CACHE_LOCK:
+        cached = _REGISTER_NATIVE_CACHE
+        if cached is not None and cached[0] == reg_str and cached[1] == reg_sig[0] and cached[2] == reg_sig[1]:
+            return cached[3]
+    try:
+        raw = json.loads(register.read_text(encoding="utf-8-sig"))
+        is_native = bool(raw.get("native_distribution"))
+    except (OSError, ValueError, TypeError):
+        is_native = False
+    with _CACHE_LOCK:
+        _REGISTER_NATIVE_CACHE = (reg_str, reg_sig[0], reg_sig[1], is_native)
+    return is_native
+
+
 def catalog_cache_key(research: Path) -> tuple:
     """Cache identity for definitions, the registry, and state models.
 
@@ -261,15 +301,37 @@ def catalog_cache_key(research: Path) -> tuple:
     even when the Android capability register is unchanged.
     """
     register = resolve_capability_register(research)
-    mtime = register.stat().st_mtime if register.is_file() else 0.0
+    reg_sig = _file_sig(register) if register.is_file() else (0, 0)
     bundles = _bundles_root_str()
-    bundle_mtime = Path(bundles).stat().st_mtime_ns if bundles and Path(bundles).is_dir() else 0
+    bundles_dir = Path(bundles) if bundles else None
+    bundle_mtime = bundles_dir.stat().st_mtime_ns if bundles_dir and bundles_dir.is_dir() else 0
+    disabled_sig: tuple[int, int] = (0, 0)
+    manifest_sigs: tuple[tuple[str, str, int, int], ...] = ()
+    if not _is_native_register(register, reg_sig) and bundles_dir is not None and bundles_dir.is_dir():
+        disabled_path = bundles_dir / "_disabled_builtins.json"
+        if disabled_path.is_file():
+            disabled_sig = _file_sig(disabled_path)
+        sigs: list[tuple[str, str, int, int]] = []
+        try:
+            for child in sorted(bundles_dir.iterdir(), key=lambda p: p.name):
+                if not child.is_dir():
+                    continue
+                for rel in ("manifest.json", "active/manifest.json"):
+                    mf = child / rel
+                    if mf.is_file():
+                        ms = _file_sig(mf)
+                        sigs.append((child.name, rel, ms[0], ms[1]))
+        except OSError:
+            pass
+        manifest_sigs = tuple(sigs)
     return (
         str(Path(research).resolve()),
         str(register.resolve()),
-        mtime,
+        reg_sig,
         bundles,
         bundle_mtime,
+        disabled_sig,
+        manifest_sigs,
         _repo_head(Path(research) / "puma"),
         sys.platform,
     )
@@ -695,7 +757,7 @@ def definitions(research: Path) -> dict[str, dict]:
     cache_key = catalog_cache_key(research)
     with _CACHE_LOCK:
         if cache_key in _DEF_CACHE:
-            return _DEF_CACHE[cache_key]
+            return copy.deepcopy(_DEF_CACHE[cache_key])
 
     repo = Path(research) / "puma"
     explicit_register = (Path(research) / _REGISTER_REL).is_file()
@@ -706,7 +768,7 @@ def definitions(research: Path) -> dict[str, dict]:
         not explicit_register or Path(research).resolve() == _PROJECT_ROOT.resolve()
     ):
         with _CACHE_LOCK:
-            _DEF_CACHE[cache_key] = {}
+            _cache_put(_DEF_CACHE, cache_key, {})
         return {}
     for row in raw["applications"]:
         if native and not row.get("native_capability", {}).get("executable_on_host"):
@@ -791,14 +853,15 @@ def definitions(research: Path) -> dict[str, dict]:
         apps.update(driver_defs)
     if native:
         with _CACHE_LOCK:
-            _DEF_CACHE[cache_key] = apps
+            _cache_put(_DEF_CACHE, cache_key, copy.deepcopy(apps))
         return apps
     defs = {k: v for k, v in apps.items() if k not in _disabled_apps()}
     import integration_hub
     for app_id, brec in integration_hub.load_bundle_records().items():
         if brec["definition"].get("platform") == "android":
             defs[app_id] = brec["definition"]
-    _DEF_CACHE[cache_key] = defs
+    with _CACHE_LOCK:
+        _cache_put(_DEF_CACHE, cache_key, copy.deepcopy(defs))
     return defs
 
 
@@ -1185,7 +1248,7 @@ def full_registry(research: Path) -> list[dict]:
     cache_key = catalog_cache_key(research)
     with _CACHE_LOCK:
         if cache_key in _REG_CACHE:
-            return _REG_CACHE[cache_key]
+            return copy.deepcopy(_REG_CACHE[cache_key])
 
     raw = json.loads(register.read_text(encoding="utf-8-sig"))
     defs = definitions(research)
@@ -1311,7 +1374,7 @@ def full_registry(research: Path) -> list[dict]:
             definition for definition in defs.values() if definition.get("driver_capability")
         ))
         with _CACHE_LOCK:
-            _REG_CACHE[cache_key] = entries
+            _cache_put(_REG_CACHE, cache_key, copy.deepcopy(entries))
         return entries
 
     seen_reg = {e["id"] for e in entries}
@@ -1361,7 +1424,7 @@ def full_registry(research: Path) -> list[dict]:
     entries.extend(_driver_registry_rows(d for d in defs.values() if d.get("driver_capability")))
     entries.sort(key=lambda item: (item["platform"] != "android", item["availability"] == "not_implemented", item["name"].casefold()))
     with _CACHE_LOCK:
-        _REG_CACHE[cache_key] = entries
+        _cache_put(_REG_CACHE, cache_key, copy.deepcopy(entries))
     return entries
 
 
@@ -2155,7 +2218,7 @@ def _app_state_models_locked(research: Path) -> dict[str, dict]:
         return {}
     cache_key = catalog_cache_key(research)
     if cache_key in _STATE_CACHE:
-        return _STATE_CACHE[cache_key]
+        return copy.deepcopy(_STATE_CACHE[cache_key])
 
     defs = definitions(research)
     repo = research / "puma"
@@ -2268,7 +2331,7 @@ def _app_state_models_locked(research: Path) -> dict[str, dict]:
         sys.path[:] = base_path
 
     if native_distribution(research):
-        _STATE_CACHE[cache_key] = models
+        _cache_put(_STATE_CACHE, cache_key, copy.deepcopy(models))
         return models
 
     import integration_hub
@@ -2278,5 +2341,5 @@ def _app_state_models_locked(research: Path) -> dict[str, dict]:
         if brec["definition"].get("platform") == "android":
             models[app_id] = brec["state_model"]
 
-    _STATE_CACHE[cache_key] = models
+    _cache_put(_STATE_CACHE, cache_key, copy.deepcopy(models))
     return models

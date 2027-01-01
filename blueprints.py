@@ -7,7 +7,9 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
+import threading
 import uuid
 import zlib
 from contextlib import nullcontext
@@ -758,12 +760,15 @@ def _builtin_blueprint_specs() -> list[dict[str, Any]]:
     return specs
 
 
+_BUILTIN_SEEDED_LOCK = threading.Lock()
+_MAX_BUILTIN_SEEDED_CACHE = 256
 _BUILTIN_SEEDED_CACHE: dict[str, tuple[tuple[int, int], tuple]] = {}
 
 
 def clear_builtin_seed_cache() -> None:
     """Clear the process-local built-in blueprint seeding cache."""
-    _BUILTIN_SEEDED_CACHE.clear()
+    with _BUILTIN_SEEDED_LOCK:
+        _BUILTIN_SEEDED_CACHE.clear()
 
 
 def ensure_builtin_books_and_blueprints() -> None:
@@ -771,20 +776,36 @@ def ensure_builtin_books_and_blueprints() -> None:
     import migrations
 
     db_file = wb.DATA / "workbench.sqlite3"
+    db_key = os.path.normcase(os.path.abspath(str(db_file)))
     cat_key = action_catalog.catalog_cache_key(wb.RESEARCH)
     if db_file.is_file():
         st = db_file.stat()
-        if _BUILTIN_SEEDED_CACHE.get(str(db_file)) == ((st.st_ino, st.st_ctime_ns), cat_key):
-            return
+        with _BUILTIN_SEEDED_LOCK:
+            cached = _BUILTIN_SEEDED_CACHE.get(db_key)
+        if cached == ((st.st_ino, st.st_ctime_ns), cat_key):
+            with wb.transaction() as db:
+                tbls = {
+                    row[0]
+                    for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('blueprint_books', 'blueprints')"
+                    ).fetchall()
+                }
+            if {"blueprint_books", "blueprints"}.issubset(tbls):
+                return
+            with _BUILTIN_SEEDED_LOCK:
+                _BUILTIN_SEEDED_CACHE.pop(db_key, None)
 
     ts = wb.now()
     defs = action_catalog.definitions(wb.RESEARCH)
     state_models = action_catalog.app_state_models(wb.RESEARCH)
     with wb.transaction() as db:
-        has_tbl = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='blueprint_books'"
-        ).fetchone()
-        if not has_tbl:
+        tbls = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('blueprint_books', 'blueprints')"
+            ).fetchall()
+        }
+        if not {"blueprint_books", "blueprints"}.issubset(tbls):
             migrations.apply_migrations(db)
         for book in BUILTIN_BOOKS:
             bk_icons = json.dumps(normalize_icons(book.get("icons"), default_icon="book"))
@@ -823,7 +844,10 @@ def ensure_builtin_books_and_blueprints() -> None:
             )
     if db_file.is_file():
         st = db_file.stat()
-        _BUILTIN_SEEDED_CACHE[str(db_file)] = ((st.st_ino, st.st_ctime_ns), cat_key)
+        with _BUILTIN_SEEDED_LOCK:
+            if db_key not in _BUILTIN_SEEDED_CACHE and len(_BUILTIN_SEEDED_CACHE) >= _MAX_BUILTIN_SEEDED_CACHE:
+                _BUILTIN_SEEDED_CACHE.pop(next(iter(_BUILTIN_SEEDED_CACHE)))
+            _BUILTIN_SEEDED_CACHE[db_key] = ((st.st_ino, st.st_ctime_ns), cat_key)
 
 
 def list_books_and_blueprints(*, search: str = "", book_id: str = "", category: str = "") -> dict[str, Any]:
