@@ -98,10 +98,11 @@
   --lib-font-sans: var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
   --lib-font-mono: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   --lib-radius-pill: var(--puma-radius-pill, 999px);
-  --lib-radius-panel: var(--puma-radius-panel, 10px);
-  --lib-radius-card: var(--puma-radius-card, 8px);
-  --lib-radius-sm: var(--puma-radius-sm, 6px);
-  --lib-radius-xs: var(--puma-radius-xs, 4px);
+  --lib-radius-badge: var(--puma-radius-badge, 4px);
+  --lib-radius-panel: var(--puma-radius-panel, 8px);
+  --lib-radius-card: var(--puma-radius-card, 6px);
+  --lib-radius-sm: var(--puma-radius-sm, 4px);
+  --lib-radius-xs: var(--puma-radius-xs, 3px);
 
   /* Popovers & Modals only (resting cards use none) */
   --lib-shadow-sm: var(--puma-shadow-sm, 0 1px 2px rgba(20, 36, 59, 0.05));
@@ -330,7 +331,7 @@
   gap: 6px;
   height: 30px;
   padding: 0 13px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border-strong);
   background: var(--lib-bg-surface);
   color: var(--lib-text);
@@ -488,7 +489,7 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border);
   background: var(--lib-bg-surface);
   color: var(--lib-text-secondary);
@@ -521,7 +522,7 @@
   gap: 5px;
   min-height: 21px;
   padding: 2px 8px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-badge);
   border: 1px solid var(--lib-slate-border);
   background: var(--lib-slate-bg);
   color: var(--lib-slate);
@@ -621,7 +622,7 @@
 .lib-select-pill {
   height: 30px;
   padding: 0 26px 0 12px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border-strong);
   background-color: var(--lib-bg-surface);
   color: var(--lib-text);
@@ -796,7 +797,7 @@
   width: 100%;
   height: 29px;
   padding: 0 10px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border-strong);
   background: var(--lib-bg-input);
   color: var(--lib-text);
@@ -1084,7 +1085,7 @@
   width: 100%;
   height: 30px;
   padding: 0 12px 0 30px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border-strong);
   background: var(--lib-bg-input);
   color: var(--lib-text);
@@ -1526,9 +1527,9 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  padding: 4px 5px;
+  padding: 6px 6px;
   border-radius: var(--lib-radius-card);
-  border: 1px solid var(--lib-border);
+  border: 0;
   background: var(--lib-bg-elevated);
 }
 
@@ -1772,7 +1773,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 4px 10px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-badge);
   border: 1px solid var(--lib-slate-border);
   background: var(--lib-slate-bg);
   color: var(--lib-slate);
@@ -1841,10 +1842,11 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: var(--lib-radius-panel);
-  border: 1px solid var(--lib-border);
-  background: var(--lib-bg-surface);
+  padding: 4px 0 10px;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--lib-border);
+  background: transparent;
 }
 
 .lib-toolbar-group {
@@ -1857,7 +1859,7 @@
 .lib-segmented {
   display: inline-flex;
   align-items: center;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border);
   background: var(--lib-bg-subtle);
   padding: 2px;
@@ -1869,7 +1871,7 @@
   height: 24px;
   padding: 0 11px;
   border: none;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-xs);
   background: transparent;
   color: var(--lib-text-secondary);
   font: 600 11.5px/1 var(--lib-font-sans);
@@ -2018,7 +2020,7 @@
   align-items: center;
   min-height: 21px;
   padding: 2px 8px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-badge);
   background: rgba(255, 255, 255, 0.14);
   border: 1px solid rgba(255, 255, 255, 0.3);
   color: #FFFFFF;
@@ -2260,8 +2262,9 @@
 
 .lib-callout {
   padding: 10px 12px;
-  border-radius: var(--lib-radius-card);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-border);
+  border-left: 3px solid var(--lib-border-strong);
   background: var(--lib-bg-elevated);
   font-size: 12px;
   line-height: 1.45;
@@ -2269,24 +2272,28 @@
 
 .lib-callout.is-warn {
   border-color: var(--lib-warn-border);
+  border-left-color: var(--puma-warn-graphic, #F3A257);
   background: var(--lib-warn-bg);
   color: var(--lib-warn);
 }
 
 .lib-callout.is-bad {
   border-color: var(--lib-bad-border);
+  border-left-color: var(--lib-bad-graphic);
   background: var(--lib-bad-bg);
   color: var(--lib-bad);
 }
 
 .lib-callout.is-good {
   border-color: var(--lib-good-border);
+  border-left-color: var(--lib-good);
   background: var(--lib-good-bg);
   color: var(--lib-good);
 }
 
 .lib-callout.is-accent {
   border-color: var(--lib-accent-border);
+  border-left-color: var(--lib-accent);
   background: var(--lib-accent-bg);
   color: var(--lib-accent);
 }
@@ -2317,7 +2324,7 @@
   align-items: center;
   gap: 6px;
   padding: 2px 8px 2px 10px;
-  border-radius: var(--lib-radius-pill);
+  border-radius: var(--lib-radius-badge);
   border: 1px solid var(--lib-bad-border);
   background: var(--lib-bad-bg);
   color: var(--lib-bad);
@@ -2650,8 +2657,9 @@
 
 /* Generated Feedback Card */
 .lib-gen-result {
-  border-radius: var(--lib-radius-card);
+  border-radius: var(--lib-radius-sm);
   border: 1px solid var(--lib-good-border);
+  border-left: 3px solid var(--lib-good);
   background: var(--lib-bg-elevated);
   padding: 14px;
   display: flex;
@@ -2686,7 +2694,7 @@
   padding: 7px 10px;
   border-radius: var(--lib-radius-xs);
   border: 1px solid var(--lib-border);
-  border-left: 3px solid var(--lib-accent-btn);
+  border-left: 3px solid var(--lib-accent);
   background: var(--lib-bg-surface);
   font-size: 12px;
 }

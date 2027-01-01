@@ -1434,21 +1434,35 @@ function playSound(category, event) {
   }
 }
 
-function toast(msg, error = false) {
+function toast(msg, errorOrOpts = false) {
   const el = $("#toast");
+  if (!el) return;
+  const opts = (errorOrOpts && typeof errorOrOpts === "object")
+    ? errorOrOpts
+    : { tone: errorOrOpts ? "error" : "info" };
+  const rawTone = String(opts.tone || "info").toLowerCase();
+  const tone = (rawTone === "success" || rawTone === "warn" || rawTone === "error")
+    ? rawTone
+    : "info";
+  const isError = tone === "error";
+  const defaultMs = isError ? 7000 : (tone === "warn" ? 5000 : 3200);
+  const durationMs = Number.isFinite(opts.durationMs) && opts.durationMs > 0
+    ? opts.durationMs
+    : defaultMs;
   el.textContent = msg;
-  el.classList.toggle("ic-toast-error", error);
+  el.dataset.tone = tone;
+  el.classList.toggle("ic-toast-error", isError);
   el.hidden = false;
   try {
     if (el.matches?.(":popover-open")) el.hidePopover();
     el.showPopover?.();
   } catch { /* popover unsupported or already closed */ }
-  if (error) playSound("alerts", "error");
+  if (isError) playSound("alerts", "error");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     try { el.hidePopover?.(); } catch { /* ignore */ }
     el.hidden = true;
-  }, error ? 7000 : 3200);
+  }, durationMs);
 }
 
 async function api(route, data) {

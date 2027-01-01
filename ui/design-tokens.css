@@ -196,12 +196,13 @@
   --puma-sp-5: 20px;
   --puma-sp-6: 24px;
 
-  --puma-radius-xs: 4px;
-  --puma-radius-sm: 6px;
-  --puma-radius-card: 8px;
-  --puma-radius-md: 9px;
-  --puma-radius-panel: 10px;
-  --puma-radius-lg: 12px;
+  --puma-radius-xs: 3px;
+  --puma-radius-sm: 4px;
+  --puma-radius-badge: 4px;
+  --puma-radius-md: 6px;
+  --puma-radius-card: 6px;
+  --puma-radius-panel: 8px;
+  --puma-radius-lg: 8px;
   --puma-radius-pill: 999px;
   --puma-switcher-h: 42px;
 }
@@ -668,7 +669,7 @@ pre,
   gap: 4px;
   min-height: 20px;
   padding: 2px 8px;
-  border-radius: var(--puma-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--puma-slate-border);
   background: var(--puma-slate-pill-bg);
   color: var(--puma-slate);
@@ -964,7 +965,7 @@ pre,
   gap: 4px;
   min-height: 20px;
   padding: 2px 8px;
-  border-radius: var(--puma-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--puma-slate-border);
   background: var(--puma-slate-pill-bg);
   color: var(--puma-slate);
@@ -1019,7 +1020,7 @@ pre,
   gap: 4px;
   min-height: 20px;
   padding: 2px 8px;
-  border-radius: var(--puma-radius-pill);
+  border-radius: var(--puma-radius-badge, 4px);
   border: 1px solid var(--puma-wada-golden-border);
   background: var(--puma-bg-selected-strong);
   color: var(--puma-text-primary);
@@ -1276,14 +1277,14 @@ dialog.puma-dialog::backdrop,
   color: var(--puma-text-primary);
   border: 1px solid var(--puma-border-strong);
   border-left: 3px solid var(--puma-accent-btn-bg);
-  border-radius: var(--puma-radius-card);
+  border-radius: var(--puma-radius-md, 6px);
   box-shadow: var(--puma-shadow-md);
   padding: 9px 14px;
   font: 500 var(--puma-text-sm)/1.4 var(--puma-font-sans);
 }
 
 .puma-toast.is-good {
-  border-left-color: var(--puma-good-solid);
+  border-left-color: var(--puma-good);
 }
 
 .puma-toast.is-warn {
@@ -1291,11 +1292,22 @@ dialog.puma-dialog::backdrop,
 }
 
 .puma-toast.is-bad {
-  border-left-color: var(--puma-bad-graphic);
-  background: var(--puma-bad-pill-bg);
-  color: var(--puma-bad);
-  border-color: var(--puma-bad-border);
-  border-left-width: 3px;
+  background: var(--puma-bg-surface);
+  color: var(--puma-text-primary);
+  border-color: var(--puma-border-strong);
+  border-left: 3px solid var(--puma-bad-graphic);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .puma-toast:not(.is-good):not(.is-warn):not(.is-bad),
+  :root:not([data-theme="light"]) .puma-banner:not(.is-good):not(.is-warn):not(.is-bad) {
+    border-left-color: var(--puma-accent-strong);
+  }
+}
+
+[data-theme="dark"] .puma-toast:not(.is-good):not(.is-warn):not(.is-bad),
+[data-theme="dark"] .puma-banner:not(.is-good):not(.is-warn):not(.is-bad) {
+  border-left-color: var(--puma-accent-strong);
 }
 
 /* Contextual Callout & Alert Banners */
@@ -1305,7 +1317,7 @@ dialog.puma-dialog::backdrop,
   justify-content: space-between;
   gap: var(--puma-sp-3);
   padding: 9px 12px;
-  border-radius: var(--puma-radius-card);
+  border-radius: var(--puma-radius-md, 6px);
   border: 1px solid var(--puma-accent-border);
   border-left: 3px solid var(--puma-accent-btn-bg);
   background: var(--puma-accent-pill-bg);
@@ -1315,7 +1327,7 @@ dialog.puma-dialog::backdrop,
 
 .puma-banner.is-good {
   border-color: var(--puma-good-border);
-  border-left-color: var(--puma-good-solid);
+  border-left-color: var(--puma-good);
   background: var(--puma-good-pill-bg);
   color: var(--puma-good);
 }

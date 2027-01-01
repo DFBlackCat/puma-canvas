@@ -66,10 +66,11 @@
   --hm-shadow-pop: var(--puma-shadow-md, 0 6px 18px rgba(20, 36, 59, 0.10));
   --hm-font-sans: var(--puma-font-sans, "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
   --hm-font-mono: var(--puma-font-mono, "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  --hm-radius-xs: var(--puma-radius-xs, 4px);
-  --hm-radius-sm: var(--puma-radius-sm, 6px);
-  --hm-radius-card: var(--puma-radius-card, 8px);
-  --hm-radius-panel: var(--puma-radius-panel, 10px);
+  --hm-radius-xs: var(--puma-radius-xs, 3px);
+  --hm-radius-sm: var(--puma-radius-sm, 4px);
+  --hm-radius-badge: var(--puma-radius-badge, 4px);
+  --hm-radius-card: var(--puma-radius-card, 6px);
+  --hm-radius-panel: var(--puma-radius-panel, 8px);
   --hm-radius-pill: var(--puma-radius-pill, 999px);
   --hm-switcher-h: var(--puma-switcher-h, 42px);
 }
@@ -311,7 +312,7 @@
   gap: 5px;
   height: 26px;
   padding: 0 10px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-badge);
   border: 1px solid var(--hm-border);
   background: var(--hm-surface);
   color: var(--hm-text-secondary);
@@ -334,7 +335,7 @@
   gap: 7px;
   height: 28px;
   padding: 0 11px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-sm);
   border: 1px solid var(--hm-border-strong);
   background: var(--hm-surface);
   color: var(--hm-text-secondary);
@@ -431,7 +432,7 @@
   gap: 5px;
   min-height: 22px;
   padding: 2px 9px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-badge);
   border: 1px solid var(--hm-slate-border);
   background: var(--hm-slate-soft);
   color: var(--hm-slate);
@@ -489,7 +490,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-sm);
   border: 1px solid var(--hm-border-strong);
   background: var(--hm-surface);
   color: var(--hm-text);
@@ -627,7 +628,7 @@
   gap: 5px;
   min-height: 23px;
   padding: 2px 10px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-badge);
   border: 1px solid var(--hm-slate-border);
   background: var(--hm-slate-soft);
   color: var(--hm-slate);
@@ -674,7 +675,7 @@
   align-items: center;
   justify-content: center;
   background: var(--hm-surface-elevated);
-  border: 1px solid var(--hm-border);
+  border: 0;
   border-radius: var(--hm-radius-card);
   padding: 8px 10px;
   min-height: 114px;
@@ -1189,10 +1190,15 @@
   position: relative;
   display: flex;
   align-items: center;
-  border-radius: var(--hm-radius-card);
-  border: 1px solid var(--hm-border);
+  border-radius: var(--hm-radius-sm);
+  border: 1px solid transparent;
+  border-bottom-color: var(--hm-border);
   background: var(--hm-surface);
   transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.hm-quick-item:last-child {
+  border-bottom-color: transparent;
 }
 
 .hm-quick-item:hover {
@@ -1295,7 +1301,7 @@
   width: 20px;
   height: 20px;
   padding: 0;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-sm);
   border: 1px solid var(--hm-border);
   background: var(--hm-surface-subtle);
   color: var(--hm-text-muted);
@@ -1374,10 +1380,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 12px;
-  border-radius: var(--hm-radius-card);
-  border: 1px solid var(--hm-border);
-  background: var(--hm-surface);
+  padding: 10px 2px 2px;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--hm-border);
+  background: transparent;
   font-size: 12px;
   color: var(--hm-text-muted);
   flex-wrap: wrap;
@@ -1404,7 +1411,7 @@
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-sm);
   border: 1px solid var(--hm-border-strong);
   background: var(--hm-surface-subtle);
   color: var(--hm-text-secondary);
@@ -1535,7 +1542,7 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--hm-radius-pill);
+  border-radius: var(--hm-radius-badge);
   border: 1px solid var(--hm-border-strong);
   background: var(--hm-surface);
   color: var(--hm-text-secondary);
