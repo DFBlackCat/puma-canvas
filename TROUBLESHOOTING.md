@@ -95,6 +95,16 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
   - **Quick Run:** Verify the handset screen is idle, then open **Settings** > **Runtime & about** > **Strict bench cleanup checks** and select **Mark phone idle & clear check**.
   - **Strict reviewed bench profile:** Complete the interactive cleanup review documented in [Strict bench Windows eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md). Do not edit or delete quarantine markers manually.
 
+### Interrupted `awaiting_intervention` run after listener restart
+
+- **Explanation:** The Canvas server restarted while a run was paused in `awaiting_intervention` waiting for an operator decision, so the in-process waiter no longer exists.
+- **Response:** On startup, Canvas expires orphaned pending interventions safely and transitions the run to `completed_with_review` with zero automatic replay. Open **Journal** to review the recorded failure and expired intervention event, inspect the handset directly to confirm its real state, and launch a new run intentionally only if repeat execution is appropriate. See [INTERVENTION design and audit](docs/intervention/INTERVENTION_DESIGN_AND_AUDIT.md).
+
+### Apple Maps `SearchCell` missing-element fast failure
+
+- **Explanation:** In pinned `pumapy==7.1.0` (`puma/apps/ios/apple_maps/locators.py:8`), Apple Maps category search clicks `(//XCUIElementTypeTable[@name="ResultsViewTable"]//XCUIElementTypeButton[@name="SearchCell"])[1]`. Newer iOS Maps layouts can fail quickly with `NoSuchElementException`.
+- **Response:** Do not blind-retry uncertain actions. In **Assisted** mode, use the Operation INTERVENTION recovery panel to confirm the fast missing-element classification, preview dependent blast-radius steps before skipping, or record a manual substitution (marked operator-reported in **Journal**). If you leave for **Journal**, use **Return to intervention** to come back. See [iOS setup quick guide](docs/ios-setup.md), [macOS and physical iPhone setup guide](docs/IOS_MACOS_SETUP.md), and [INTERVENTION design and audit](docs/intervention/INTERVENTION_DESIGN_AND_AUDIT.md).
+
 ### `Unknown state, cannot recover` on an app screen
 
 - **Explanation:** The app opened on a screen outside NFI PUMA `7.1.0`'s modelled `StateGraph` (for example, a profile page or unexpected onboarding sheet).
@@ -146,8 +156,8 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
 
 ### `ios_apple_maps.start_route` rejects `TRANSIT` or decimal speed
 
-- **Explanation:** Upstream `AppleMaps.ROUTE_TRANSPORT_MODES` excludes `TRANSIT` from simulated routes and annotates `speed` as an integer (`minimum=0`).
-- **Response:** Choose `CAR`, `WALK`, or `BIKE`, and enter a whole-number speed in km/h (`0` pauses the simulated route at the start location).
+- **Explanation:** Upstream `AppleMaps.ROUTE_TRANSPORT_MODES` excludes `TRANSIT` from simulated routes and annotates `speed` as an integer (`minimum=0`). Note also that `ios_apple_maps.stop_route()` accepts no `reset_location` parameter, and `search_place` (for example `Enderby`) does not set the origin for a later `get_directions` call (for example `Warwick`).
+- **Response:** Choose `CAR`, `WALK`, or `BIKE`, and enter a whole-number speed in km/h (`0` pauses the simulated route at the start location). For full Apple Maps and iOS details, see [iOS setup quick guide](docs/ios-setup.md) and [macOS and physical iPhone setup guide](docs/IOS_MACOS_SETUP.md).
 
 ### `snapchat.send_snap` validation fails on empty target or conflicting stories
 
@@ -180,3 +190,14 @@ This guide uses a symptom-first format to diagnose and resolve installation, sta
 
 - **Explanation:** `Medium_Phone_API_35` is listed in `PROTECTED_AVD_NAMES` inside `puma_canvas/avd_manager.py`.
 - **Response:** Create a new disposable AVD from **Device Manager** > **Virtual phones** rather than modifying or deleting the protected AVD.
+
+## macOS and physical iOS setup issues
+
+Start with the [iOS setup quick guide](docs/ios-setup.md) and full troubleshooting matrix in [macOS and physical iPhone setup guide](docs/IOS_MACOS_SETUP.md) for:
+
+- **`pyexpat` / `plistlib` import failure (`FG-018`):** Certain Homebrew Python `3.12` builds fail on `_XML_SetReparseDeferralEnabled`. Switch to a `uv`-managed CPython `3.12` interpreter and verify `plistlib` plus `pumapy==7.1.0`.
+- **Empty `platform.mac_ver()`:** Confirm `SYSTEM_VERSION_COMPAT` is unset, check `sw_vers`, and run under a healthy `uv`-managed CPython `3.12` interpreter without spoofing OS metadata.
+- **Wrong Python interpreter path:** Ensure `PUMA_PYTHON` and shell commands point to this checkout's `.venv/bin/python` rather than system Python, Homebrew Python, or an older release virtual environment.
+- **Offline iPhone (`== Devices Offline ==`):** Connect directly over a USB data cable, unlock and trust the Mac, confirm **Developer Mode** and **UI Automation**, verify `xcrun devicectl list devices`, and select **Find connected phones** in **Device Manager**.
+- **Missing `adb` on an iOS-only Mac:** Expected when Android Platform-Tools are absent; run `puma-canvas doctor --full --platform ios` to restrict diagnostics to iOS.
+- **Late version mismatch (`approval_version_changed`):** Observed iOS or app version shifted after Run review approval; re-run discovery and approve or cancel intentionally in **Version mismatch review**.

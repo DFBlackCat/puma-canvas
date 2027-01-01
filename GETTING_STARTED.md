@@ -14,6 +14,10 @@ This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.9.0
 
 For offline or air-gapped installation, follow [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md).
 
+## macOS and physical iPhone quick start
+
+If you are setting up a physical iPhone on Apple Silicon macOS (Xcode, Appium with `xcuitest`, WebDriverAgent signing, `uv`-managed CPython `3.12`, and `devicectl` / `xctrace` discovery), start with the concise [iOS setup quick guide](docs/ios-setup.md) and consult the full [macOS and physical iPhone setup manual](docs/IOS_MACOS_SETUP.md) for deep diagnostics and troubleshooting. Physical Gate J acceptance remains pending (`BLOCKED-HARDWARE`).
+
 ## 1. Installing and launching
 
 From the extracted PUMA Canvas source folder, install into a new empty directory and launch **Normal** mode:
@@ -42,10 +46,10 @@ Demo mode uses an isolated `demo-data` database and blocks ADB discovery, APK in
 2. Open **Library** to browse saved scenarios, reusable blueprints, and **Datasets & Packs**. To create synthetic offline data, select **Generate**, choose a preset (**Two-person chat**, **Web & media pack**, or **Quick smoke pack**), and generate a reproducible seeded pack.
 3. Open **Build**. From the left inventory panel, drag actions from the **Actions** tab or a blueprint from the **Blueprints** tab onto **Canvas** (or double-click empty space to open quick search).
 4. For a multi-phone blueprint such as **Two-phone multi-app workflow (18 stages)**, select the card and select **Auto-assign connected phones**. Switch between **Canvas**, **Step stack**, and **Phone lanes** from the top view switcher.
-5. Select **Save** (or press **Ctrl**+**S**), then select **Run** to open **Review run**. Confirm the target device (and acknowledge any one-time app-version drift prompt if shown), then start the run.
-6. Monitor progress via the live execution overlay, elapsed timers, and status borders. Select **Stop** at any time to request cancellation. If a run stops or requires review, select **View failure & logs** to jump directly to the corresponding **Journal** entry.
+5. Select **Save** (or press **Ctrl**+**S**), then select **Run** to open **Review run**. Choose the **Execution policy** (**Strict** fails closed without pausing, **Assisted** opens the Operation INTERVENTION recovery panel on unexpected failure, and **Best effort** continues eligible independent work while flagging failures for review), confirm the target device (and acknowledge any one-time app-version drift prompt if shown), then start the run.
+6. Monitor progress via the live execution overlay, elapsed timers, and status borders. Select **Stop** at any time to request cancellation. If a run pauses for intervention and you switch to **Journal**, select **Return to intervention** to come straight back. If a run stops or requires review, select **View failure & logs** to jump directly to the corresponding **Journal** entry.
 7. Open **Journal**. Inspect rows in **Clean** view, point to an evidence chip for a quick preview, or select it to open the inline **Lightbox** / **Split view** with `.gtl` log rendering and SHA-256 verification. Record notes and select a practitioner verdict (**Confirmed**, **Partial**, **Failed**, or **Unable**); edits save automatically.
-8. Select **Export** in **Journal** to export filtered, selected, page, session, run, or all-phone records as **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **GTD Dossier (`.html`)**, **CASE / UCO Provenance (`.jsonld`)**, or a **Full package (`.zip`)** containing `OPEN-FIRST.html` and `SHA256SUMS.txt`.
+8. Select **Export** in **Journal** to export filtered, selected, page, session, run, or all-phone records as **Excel-free GTD Dossier (`gtd-dossier.html`)** (viewable in any browser including Safari and printable to PDF), **CSV (`.csv`)** (opens directly in Apple Numbers), **JSONL (`.jsonl`)**, **Manifest (`.json`)**, **CASE / UCO Provenance (`.jsonld`)**, **Full package (`.zip`)** containing `OPEN-FIRST.html` and `SHA256SUMS.txt`, or **Excel (`.xlsx`)** (using automatic `XlsxWriter` fallback when `openpyxl` is absent).
 
 ## Next steps
 

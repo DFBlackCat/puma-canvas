@@ -22,6 +22,8 @@ Local visual scenario workbench, device manager, synthetic dataset generator, an
 
 PUMA Canvas runs on loopback (`127.0.0.1`) with an offline-default architecture (`PUMA_MAP_OFFLINE=1`), an append-only SQLite `v13` backend, and a zero-build ES-module browser interface organised across five workspaces: **Home**, **Library**, **Build**, **Journal**, and **Device Manager**.
 
+**Setup quick links:** [Quick start on Windows x64](#quick-start-on-windows-x64) · **Set up an iPhone on a Mac:** [iOS setup quick guide](docs/ios-setup.md) (full manual: [macOS and physical iPhone setup](docs/IOS_MACOS_SETUP.md))
+
 <p align="center">
   <img src="docs/media/08_home_launchpad_light.png" alt="PUMA Home launchpad displaying live counts for Device Manager, Library, Build, and Journal alongside an optional four-step setup strip" width="900" />
 </p>
@@ -226,6 +228,8 @@ powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas-Demo.ps1" -Port 0
 
 For offline/air-gapped archive verification, `-ReviewOnly`, and rollback, see [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md).
 
+**Set up an iPhone on a Mac:** On Apple Silicon macOS with a physical iPhone over USB, start with the concise [iOS setup quick guide](docs/ios-setup.md) or read the full [macOS and physical iPhone setup manual](docs/IOS_MACOS_SETUP.md).
+
 ## Configuration and CLI summary
 
 - **Ports and profiles:** Normal mode defaults to `http://127.0.0.1:8642/` (`native-data`); Demo mode defaults to `http://127.0.0.1:8643/` (`demo-data`). Pass `-Port 0` for an OS-assigned port.
@@ -251,7 +255,7 @@ Key boundaries in `0.9.0-rc.7` (full list in [Known limitations](KNOWN_LIMITATIO
 
 | Category | Documents |
 | --- | --- |
-| Getting started | [Getting started](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation and configuration](docs/installation-and-configuration.md) · [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md) · [macOS and physical iPhone setup](docs/IOS_MACOS_SETUP.md) |
+| Getting started | [Getting started](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation and configuration](docs/installation-and-configuration.md) · [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md) · [Set up an iPhone on a Mac](docs/ios-setup.md) · [macOS and physical iPhone setup](docs/IOS_MACOS_SETUP.md) |
 | Workspace guides | [Scenario authoring](docs/scenario-authoring.md) · [Execution and recovery](docs/execution-and-recovery.md) · [Device management](docs/device-management.md) · [PUMA Journal](docs/journal.md) · [Library and Datasets & Packs](docs/library.md) · [Blueprint development](docs/blueprint-development.md) |
 | Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [INTERVENTION design and audit](docs/intervention/INTERVENTION_DESIGN_AND_AUDIT.md) · [PARITY and INTERVENTION reconciliation](docs/intervention/PARITY_AND_INTERVENTION_RECONCILIATION.md) · [CLARITY design and audit](docs/clarity/CLARITY_DESIGN_AND_AUDIT.md) · [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md) · [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
 | Engineering and governance | [Technical architecture](docs/technical-architecture.md) · [Development and contribution](docs/development-and-contribution.md) · [Contributing](CONTRIBUTING.md) · [Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md) · [Full docs index](docs/README.md) |
