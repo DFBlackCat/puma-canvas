@@ -55,7 +55,8 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.7` by topic t
 | [Performance and correctness](keystone/PERFORMANCE_CORRECTNESS.md) | Engineering audit | Full 19-cache inventory, baseline `6459b10` cold/warm benchmarks with honest root-cause attribution, cache hazard audit, and Wave 2 fixes |
 | [Residual risk register](keystone/RESIDUAL_RISK_REGISTER.md) | Governance | Consolidated BASTION (`BAS-L01` to `BAS-L07`), KEYSTONE (`CE1` to `CE19`, cache defects), and deployment findings (`F-01` to `F-07`) with `CLOSED` versus `DEFERRED` rationale |
 | [Physical acceptance pack](keystone/PHYSICAL_ACCEPTANCE_PACK.md) | Task | Practical Tier 1 to Tier 4 lab runbook linking four schema-validated JSON scenarios under `docs/keystone/acceptance_scenarios/`, preflight checks, pass/fail criteria, evidence retention, and rollback |
-| [Final release assurance](keystone/FINAL_RELEASE_ASSURANCE.md) | Assurance | Consolidated `0.9.0-rc.7` assurance report with five separate readiness verdicts and Wave 3/4 update placeholders |
+| [Final independent review](keystone/FINAL_INDEPENDENT_REVIEW.md) | Assurance | Zero-authoring adversarial review of Operation KEYSTONE fixes, executable probes, `KEY-M01` and `KEY-L01` to `KEY-L06`, and closure record |
+| [Final release assurance](keystone/FINAL_RELEASE_ASSURANCE.md) | Assurance | Consolidated `0.9.0-rc.7` assurance report with five separate readiness verdicts, final regression evidence, and release identity |
 
 ## Operation INTERVENTION (`0.9.0-rc.7`)
 

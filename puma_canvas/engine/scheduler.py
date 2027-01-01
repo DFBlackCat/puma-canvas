@@ -2450,6 +2450,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     )
             existing_fit_pre: dict[str, Any] = {}
             persisted_node_states: dict[str, str] = {}
+            consumed_manual_ids: set[str] = set()
             with wb.transaction() as db:
                 r_pre = db.execute(
                     "SELECT fitness_json FROM scenario_runs WHERE id=?", (srun_id,)
@@ -2463,14 +2464,36 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     (srun_id,),
                 ).fetchall():
                     persisted_node_states[str(nr_row["node_id"])] = str(nr_row["state"] or "")
+                has_boundaries_tbl = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='canvas_manual_boundaries'"
+                ).fetchone()
+                if has_boundaries_tbl:
+                    for b_row in db.execute(
+                        "SELECT node_id FROM canvas_manual_boundaries "
+                        "WHERE scenario_run_id=? AND token_consumed=1 AND state='resuming_remaining'",
+                        (srun_id,),
+                    ).fetchall():
+                        consumed_manual_ids.add(str(b_row["node_id"]))
             merged_halted_reasons = dict(existing_fit_pre.get("best_effort_halted_reasons") or {})
             if isinstance(best_effort_halted_reasons, dict):
                 merged_halted_reasons.update(best_effort_halted_reasons)
+            all_node_actions = {
+                str(n.get("id") or ""): str(n.get("action_id") or "")
+                for n in (scn.get("nodes") or [])
+                if isinstance(n, dict)
+            }
             states = {nr["state"] for nr in node_results.values()}
             for p_nid, p_st in persisted_node_states.items():
-                # Exclude non-terminal rows (such as a consumed manual_checkpoint still marked 'pending').
-                if p_nid not in node_results and p_st in {"failed", "inconclusive", "skipped", "cancelled", "passed"}:
-                    states.add(p_st)
+                # Exclude only verified, consumed manual_checkpoint boundary rows still marked 'pending'.
+                if p_nid in node_results or not p_st:
+                    continue
+                if (
+                    p_st == "pending"
+                    and p_nid in consumed_manual_ids
+                    and all_node_actions.get(p_nid) == "manual_checkpoint"
+                ):
+                    continue
+                states.add(p_st)
             latest_iter_states: dict[tuple[str, int, int], str] = {}
             for entry in attempt_history:
                 ikey = (

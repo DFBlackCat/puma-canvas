@@ -737,6 +737,103 @@ class TestKeystoneSchedulerPolicyMatrix(unittest.TestCase, _KeystoneHarnessMixin
         self.assertEqual(captured["execution_policy"], "assisted")
         self.assertIs(captured["interactive_recovery"], True)
 
+    def test_key_m01_resumed_run_only_excludes_consumed_manual_checkpoint_pending(self) -> None:
+        from puma_canvas.engine import manual_checkpoint as mc
+
+        scn = _make_scenario(
+            "scn-key-m01",
+            [
+                _make_node("a1", "phone-a", on_failure="stop"),
+                _make_node("mc1", "phone-a", action_id="manual_checkpoint", on_failure="stop"),
+                _make_node("a2", "phone-a", on_failure="stop"),
+                _make_node("a3_forgotten", "phone-a", on_failure="stop"),
+            ],
+            [
+                {"id": "e1", "from": "a1", "to": "mc1", "condition": "always"},
+                {"id": "e2", "from": "mc1", "to": "a2", "condition": "always"},
+                {"id": "e3", "from": "a2", "to": "a3_forgotten", "condition": "always"},
+            ],
+        )
+        srun_id = "srun-keym01a"
+        self._insert_run_shell(srun_id, scn, execution_policy="strict")
+        with wb.transaction() as db:
+            mc.ensure_schema(db)
+            db.execute(
+                "UPDATE scenario_node_runs SET state='passed', ended_at=? WHERE scenario_run_id=? AND node_id='a1'",
+                (wb.now(), srun_id),
+            )
+            db.execute(
+                """INSERT INTO canvas_manual_boundaries (
+                       scenario_run_id, node_id, device_id, epoch_id,
+                       completed_node_ids_json, remaining_node_ids_json,
+                       session_released, session_absence_sha256, boundary_digest,
+                       state, paused_at, verification_digest, verified_at,
+                       resume_token_sha256, token_consumed, resumed_at
+                   ) VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)""",
+                (
+                    srun_id, "mc1", "phone-a", "ep-1",
+                    json.dumps(["a1"]), json.dumps(["a2", "a3_forgotten"]),
+                    "a" * 64, "b" * 64,
+                    "resuming_remaining", wb.now(), "c" * 64, wb.now(),
+                    "d" * 64, 1, wb.now(),
+                ),
+            )
+        run = self._run_worker(
+            srun_id, scn, self.devs,
+            lambda *_a, **_k: (0, "ok"),
+            mode="selected", selected_node_ids=["a2"],
+            execution_policy="strict", insert_shell=False,
+        )
+        # a3_forgotten stayed 'pending', so the resumed run must NOT report completed/checks_passed.
+        self.assertNotEqual(run["state"], "completed")
+        self.assertNotEqual(run["fitness"]["verification_status"], "checks_passed")
+
+        # When every automated node is passed and only the consumed manual_checkpoint is 'pending', it completes.
+        srun_ok = "srun-keym01b"
+        scn_ok = _make_scenario(
+            "scn-key-m01b",
+            [
+                _make_node("a1", "phone-a", on_failure="stop"),
+                _make_node("mc1", "phone-a", action_id="manual_checkpoint", on_failure="stop"),
+                _make_node("a2", "phone-a", on_failure="stop"),
+            ],
+            [
+                {"id": "e1", "from": "a1", "to": "mc1", "condition": "always"},
+                {"id": "e2", "from": "mc1", "to": "a2", "condition": "always"},
+            ],
+        )
+        self._insert_run_shell(srun_ok, scn_ok, execution_policy="strict")
+        with wb.transaction() as db:
+            mc.ensure_schema(db)
+            db.execute(
+                "UPDATE scenario_node_runs SET state='passed', ended_at=? WHERE scenario_run_id=? AND node_id='a1'",
+                (wb.now(), srun_ok),
+            )
+            db.execute(
+                """INSERT INTO canvas_manual_boundaries (
+                       scenario_run_id, node_id, device_id, epoch_id,
+                       completed_node_ids_json, remaining_node_ids_json,
+                       session_released, session_absence_sha256, boundary_digest,
+                       state, paused_at, verification_digest, verified_at,
+                       resume_token_sha256, token_consumed, resumed_at
+                   ) VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)""",
+                (
+                    srun_ok, "mc1", "phone-a", "ep-1",
+                    json.dumps(["a1"]), json.dumps(["a2"]),
+                    "a" * 64, "b" * 64,
+                    "resuming_remaining", wb.now(), "c" * 64, wb.now(),
+                    "d" * 64, 1, wb.now(),
+                ),
+            )
+        run_ok = self._run_worker(
+            srun_ok, scn_ok, self.devs,
+            lambda *_a, **_k: (0, "ok"),
+            mode="selected", selected_node_ids=["a2"],
+            execution_policy="strict", insert_shell=False,
+        )
+        self.assertEqual(run_ok["state"], "completed")
+        self.assertEqual(run_ok["fitness"]["verification_status"], "checks_passed")
+
 
 class TestKeystoneStepExecutionAndSchemaCache(unittest.TestCase, _KeystoneHarnessMixin):
     def setUp(self) -> None:
