@@ -45,7 +45,7 @@ VALID_DECISIONS = frozenset({
 })
 VALID_MANUAL_OUTCOMES = frozenset({"observed", "unresolved"})
 
-_UNCERTAIN_OUTCOME_STATUSES = frozenset({
+UNCERTAIN_OUTCOME_STATUSES = frozenset({
     "uncertain_outcome",
     "partial_completion",
     "digest_mismatch",
@@ -54,6 +54,7 @@ _UNCERTAIN_OUTCOME_STATUSES = frozenset({
     "host_timeout",
     "execution_interrupted",
 })
+_UNCERTAIN_OUTCOME_STATUSES = UNCERTAIN_OUTCOME_STATUSES
 _UNCERTAIN_STAGES = frozenset({
     "activity_observed_completed",
     "post_activity",
@@ -164,6 +165,71 @@ _REQUIRED_NODE_RUN_COLS: tuple[str, ...] = (
     "skipped_by_node_id",
     "intervention_id",
 )
+_REQUIRED_TRIGGERS: frozenset[str] = frozenset({
+    "trg_scenario_run_interventions_no_delete",
+    "trg_scenario_run_interventions_monotonic",
+})
+_SCHEMA_READY_CACHE_CAP = 256
+
+
+def parse_execution_policy_request(
+    payload: dict[str, Any],
+    defaults: dict[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Strictly validate and resolve execution policy settings from a request payload.
+
+    Returns ``(effective_policy, effective_interactive_recovery_bool)``.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("Request payload must be a JSON object.")
+
+    raw_ep: str | None = None
+    if "execution_policy" in payload and payload["execution_policy"] is not None:
+        ep_val = payload["execution_policy"]
+        if not isinstance(ep_val, str):
+            raise ValueError(
+                f"Invalid execution_policy type {type(ep_val).__name__}. Expected a non-empty string."
+            )
+        ep_norm = ep_val.strip().lower()
+        if not ep_norm:
+            raise ValueError(
+                "execution_policy cannot be empty or whitespace-only. "
+                f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+            )
+        if ep_norm not in VALID_EXECUTION_POLICIES:
+            raise ValueError(
+                f"Invalid execution_policy {ep_val!r}. "
+                f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+            )
+        raw_ep = ep_norm
+
+    raw_ir: bool | None = None
+    if "interactive_recovery" in payload and payload["interactive_recovery"] is not None:
+        ir_val = payload["interactive_recovery"]
+        if not isinstance(ir_val, bool):
+            raise ValueError(
+                f"Invalid interactive_recovery value {ir_val!r}. Expected a boolean (true or false)."
+            )
+        raw_ir = ir_val
+
+    if raw_ep is not None and raw_ir is not None:
+        if raw_ep in ("strict", "best_effort") and raw_ir is True:
+            raise ValueError(
+                f"Contradictory execution policy request: execution_policy={raw_ep!r} "
+                "cannot be combined with interactive_recovery=true."
+            )
+        if raw_ep == "assisted" and raw_ir is False:
+            raise ValueError(
+                "Contradictory execution policy request: execution_policy='assisted' "
+                "cannot be combined with interactive_recovery=false."
+            )
+
+    effective_policy = resolve_execution_policy(
+        execution_policy=raw_ep,
+        interactive_recovery=raw_ir,
+        scenario_defaults=defaults,
+    )
+    return effective_policy, (effective_policy == "assisted")
 
 
 def resolve_execution_policy(
@@ -335,7 +401,16 @@ def ensure_schema(db: sqlite3.Connection, *, force: bool = False) -> None:
             try:
                 if _table_exists(db, "scenario_run_interventions"):
                     node_cols = {r[1] for r in db.execute("PRAGMA table_info(scenario_node_runs)").fetchall()}
-                    if "intervention_id" in node_cols:
+                    triggers = {
+                        r[0]
+                        for r in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='scenario_run_interventions'"
+                        ).fetchall()
+                    }
+                    if (
+                        set(_REQUIRED_NODE_RUN_COLS).issubset(node_cols)
+                        and _REQUIRED_TRIGGERS.issubset(triggers)
+                    ):
                         return
             except sqlite3.Error:
                 pass
@@ -450,11 +525,15 @@ def ensure_schema(db: sqlite3.Connection, *, force: bool = False) -> None:
         node_runs_ready = True
     if cache_key is not None and node_runs_ready:
         with _SCHEMA_LOCK:
+            if len(_SCHEMA_READY_KEYS) >= _SCHEMA_READY_CACHE_CAP:
+                _SCHEMA_READY_KEYS.clear()
             _SCHEMA_READY_KEYS.add(cache_key)
     elif force:
         refresh_key = _db_schema_cache_key(db)
         if refresh_key is not None and node_runs_ready:
             with _SCHEMA_LOCK:
+                if len(_SCHEMA_READY_KEYS) >= _SCHEMA_READY_CACHE_CAP:
+                    _SCHEMA_READY_KEYS.clear()
                 _SCHEMA_READY_KEYS.add(refresh_key)
 
 

@@ -274,14 +274,28 @@ class TestParityContracts(unittest.TestCase):
         cls.staging_root = _find_staging_root()
         assert cls.staging_root is not None
         cls._orig_wb_research = wb.RESEARCH
+        cls._orig_wb_data = wb.DATA
+        cls._tmpdir = tempfile.TemporaryDirectory(prefix="puma-parity-gen-")
         wb.RESEARCH = cls.staging_root
+        wb.DATA = Path(cls._tmpdir.name)
+        from puma_canvas.engine import intervention as _int_mod
+        import journal_store as _js_mod
+        _int_mod.reset_schema_cache()
+        _js_mod._reset_schema_cache()
+        wb.setup()
         action_catalog.clear_cache()
         cls.defs = action_catalog.definitions(cls.staging_root)
 
     @classmethod
     def tearDownClass(cls) -> None:
         wb.RESEARCH = cls._orig_wb_research
+        wb.DATA = cls._orig_wb_data
+        from puma_canvas.engine import intervention as _int_mod
+        import journal_store as _js_mod
+        _int_mod.reset_schema_cache()
+        _js_mod._reset_schema_cache()
         action_catalog.clear_cache()
+        cls._tmpdir.cleanup()
 
     def test_01_ios_undecorated_public_methods_present(self) -> None:
         known_apps = sorted(self.defs)
@@ -654,14 +668,28 @@ class TestParityGeneratedContracts(unittest.TestCase):
         cls.staging_root = _find_staging_root()
         assert cls.staging_root is not None
         cls._orig_wb_research = wb.RESEARCH
+        cls._orig_wb_data = wb.DATA
+        cls._tmpdir = tempfile.TemporaryDirectory(prefix="puma-parity-gen-")
         wb.RESEARCH = cls.staging_root
+        wb.DATA = Path(cls._tmpdir.name)
+        from puma_canvas.engine import intervention as _int_mod
+        import journal_store as _js_mod
+        _int_mod.reset_schema_cache()
+        _js_mod._reset_schema_cache()
+        wb.setup()
         action_catalog.clear_cache()
         cls.defs = action_catalog.definitions(cls.staging_root)
 
     @classmethod
     def tearDownClass(cls) -> None:
         wb.RESEARCH = cls._orig_wb_research
+        wb.DATA = cls._orig_wb_data
+        from puma_canvas.engine import intervention as _int_mod
+        import journal_store as _js_mod
+        _int_mod.reset_schema_cache()
+        _js_mod._reset_schema_cache()
         action_catalog.clear_cache()
+        cls._tmpdir.cleanup()
 
     def test_09_all_operations_parameters_and_enums_contract_matrix(self) -> None:
         # Cross-check against committed inventory so all 207 eligible operations are covered.

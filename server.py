@@ -2843,9 +2843,13 @@ class Handler(BaseHTTPRequestHandler):
             ), 200)
         elif route == "/api/scenarios/normal-approval":
             self._require_live("Confirm an exact physical scenario")
-            if body.get("execution_policy") is not None and str(body.get("execution_policy")).strip():
-                from puma_canvas.engine import intervention as _int_mod
-                _int_mod.resolve_execution_policy(execution_policy=body.get("execution_policy"))
+            from puma_canvas.engine import intervention as _int_mod
+            req_defaults = (
+                body["scenario"].get("defaults")
+                if isinstance(body.get("scenario"), dict) and isinstance(body["scenario"].get("defaults"), dict)
+                else (body.get("defaults") if isinstance(body.get("defaults"), dict) else None)
+            )
+            _int_mod.parse_execution_policy_request(body, defaults=req_defaults)
             from puma_canvas.normal_admission import issue
             approval_req = {**body}
             if body.get("parent_scenario_run_id"):
@@ -2867,14 +2871,16 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/scenarios/test/start":
             self._require_live("Physical device test")
             from puma_canvas.engine import intervention as _int_mod
-            req_policy = body.get("execution_policy") if "execution_policy" in body else None
-            if req_policy is not None and str(req_policy).strip():
-                _int_mod.resolve_execution_policy(execution_policy=req_policy)
-            req_interactive = (
-                bool(body["interactive_recovery"])
-                if "interactive_recovery" in body and body["interactive_recovery"] is not None
-                else None
+            req_defaults = (
+                body["scenario"].get("defaults")
+                if isinstance(body.get("scenario"), dict) and isinstance(body["scenario"].get("defaults"), dict)
+                else (body.get("defaults") if isinstance(body.get("defaults"), dict) else None)
             )
+            has_ep = "execution_policy" in body and body["execution_policy"] is not None
+            has_ir = "interactive_recovery" in body and body["interactive_recovery"] is not None
+            parsed_policy, parsed_interactive = _int_mod.parse_execution_policy_request(body, defaults=req_defaults)
+            req_policy = parsed_policy if (has_ep or has_ir) else None
+            req_interactive = parsed_interactive if (has_ep or has_ir) else None
             from puma_canvas.normal_admission import consume
             consume({**body, "mode": "step"})
             self._json(scenario_engine.start_scenario_test(
@@ -2899,14 +2905,16 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/scenarios/execute":
             self._require_live("Execute scenario")
             from puma_canvas.engine import intervention as _int_mod
-            req_policy = body.get("execution_policy") if "execution_policy" in body else None
-            if req_policy is not None and str(req_policy).strip():
-                _int_mod.resolve_execution_policy(execution_policy=req_policy)
-            req_interactive = (
-                bool(body["interactive_recovery"])
-                if "interactive_recovery" in body and body["interactive_recovery"] is not None
-                else None
+            req_defaults = (
+                body["scenario"].get("defaults")
+                if isinstance(body.get("scenario"), dict) and isinstance(body["scenario"].get("defaults"), dict)
+                else (body.get("defaults") if isinstance(body.get("defaults"), dict) else None)
             )
+            has_ep = "execution_policy" in body and body["execution_policy"] is not None
+            has_ir = "interactive_recovery" in body and body["interactive_recovery"] is not None
+            parsed_policy, parsed_interactive = _int_mod.parse_execution_policy_request(body, defaults=req_defaults)
+            req_policy = parsed_policy if (has_ep or has_ir) else None
+            req_interactive = parsed_interactive if (has_ep or has_ir) else None
             from puma_canvas.normal_admission import consume_execution_scope_v2
             bench_approval, owned_digest, scoped_permissions, direct_local_run = consume_execution_scope_v2(body)
             scn_payload = body.get("scenario") if isinstance(body.get("scenario"), dict) else body

@@ -2243,10 +2243,12 @@ def _predecessor_completed_without_error(predecessor: dict) -> bool:
 
 
 def _edge_is_eligible(edge: dict, predecessor: dict) -> bool:
+    if predecessor.get("hard_blocked_reason") or predecessor.get("best_effort_blocked_reason"):
+        return False
     state = predecessor.get("state", "")
     if state not in {"passed", "inconclusive", "failed"}:
         return False
-    if state == "failed" and predecessor.get("on_failure") == "skip_dependents":
+    if state == "failed" and predecessor.get("on_failure") == "skip_dependents" and edge.get("condition") != "on_failure":
         return False
     condition = edge["condition"]
     return (
@@ -3512,6 +3514,8 @@ def resume_mixed_plan(
         cancel_ev = ExecutionStop()
         with _SCENARIO_LOCK:
             _ACTIVE_SCENARIO_RUNS[srun_id] = {"cancel": cancel_ev}
+        from puma_canvas.engine import intervention as _int_mod
+        resumed_policy = _int_mod._policy_from_fitness(fit)
         normal_bench_sha256 = str(val.get("normal_bench_sha256") or fit.get("normal_bench_sha256") or "")
         normal_plan_digest = str((val.get("owned_plan") or {}).get("digest") or "")
         direct_local_run = bool(val.get("direct_local_run") or fit.get("direct_local_run"))
@@ -3528,6 +3532,8 @@ def resume_mixed_plan(
             "normal_bench_sha256": normal_bench_sha256,
             "normal_plan_digest": normal_plan_digest,
             "direct_local_run": direct_local_run,
+            "execution_policy": resumed_policy,
+            "interactive_recovery": (resumed_policy == "assisted"),
             "synthetic_provenance": (
                 copy.deepcopy(fit["synthetic_provenance"])
                 if isinstance(fit.get("synthetic_provenance"), dict) and fit["synthetic_provenance"].get("is_synthetic") is True
@@ -3720,8 +3726,13 @@ def get_scenario_run(srun_id: str) -> dict:
         meta_m = int_node_meta.get(nid) if isinstance(int_node_meta.get(nid), dict) else {}
         node_ints = by_node_history.get(nid) or []
         latest_int = node_ints[-1] if node_ints else None
-        skip_reason = str(node.get("skip_reason") or meta_m.get("skip_reason") or "")
-        skipped_by = str(node.get("skipped_by_node_id") or meta_m.get("skipped_by_node_id") or "")
+        node_state = str(node.get("state") or "")
+        if node_state == "passed":
+            skip_reason = ""
+            skipped_by = ""
+        else:
+            skip_reason = str(node.get("skip_reason") or meta_m.get("skip_reason") or "")
+            skipped_by = str(node.get("skipped_by_node_id") or meta_m.get("skipped_by_node_id") or "")
         int_id = str(node.get("intervention_id") or meta_m.get("intervention_id") or (latest_int.get("intervention_id") if latest_int else "") or "")
         node["skip_reason"] = skip_reason
         node["skipped_by_node_id"] = skipped_by

@@ -17,6 +17,7 @@ import evidence
 import observations
 import workbench as wb
 from . import test_markers
+from .intervention import UNCERTAIN_OUTCOME_STATUSES
 
 
 def _hydrate_test_row(row, current_fingerprint: str = "") -> dict:
@@ -326,93 +327,105 @@ def _step_scenario_test(test_id: str, *, node_executor=None, skip_live_check: bo
     receipt_id = ""
     step_outputs = {r["node_id"]: r.get("returned") for r in test["step_results"] if r.get("status") == "passed"}
     step_states = {r["node_id"]: r.get("status", "failed") for r in test["step_results"]}
+    cfg, prov, pol = {}, {}, {}
+    bound, dispatch_id, out_log, rc = "", "", "", None
     if _step_branch_selected(scn, nid, test["step_results"]):
         with wb.transaction() as db:
             marker_map = test_markers.lookup(test_markers.retained(db, f"srun-{test_id}"))
-        cfg = compile_node_config(
-            node, scn, devs, idx + 1,
-            runtime_outputs=step_outputs, runtime_states=step_states, strict_runtime=True, planned_markers=marker_map,
-        )
-        _apply_exploratory_policy(cfg, nid, bindings, enforce_pin=node_executor is None)
-        prov = cfg.get("provenance") or {}
-        pol = cfg.get("policies") or {}
-        node_out = wb.DATA / "executions" / f"{test_id}_s{idx+1}_{nid}"
-        import session_recorder
-
-        bound = session_recorder.bound_session("scenario_test", test_id)
-        dispatch_id = ""
         try:
-            with cancel_ev.dispatch_lock:
-                cancel_ev.check_dispatch()
-                with wb.transaction() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    changed = db.execute(
-                        "UPDATE scenario_tests SET status='in_progress' WHERE id=? AND status='paused' AND current_step_index=?",
-                        (test_id, idx),
-                    ).rowcount
-                    if changed != 1:
-                        raise PermissionError("The step changed before admission. No action was started.")
-                    db.execute("UPDATE scenario_runs SET state='running' WHERE id=?", (f"srun-{test_id}",))
-                    _write_node_db(db, f"srun-{test_id}", nid, node["device_id"], 1, "running", "", "",
-                                   "Host admission pending an action result.")
-                    from .recovery import prepare
-                    target_did = str(node.get("target_device_id") or "")
-                    receipt = prepare(
-                        db, srun_id=f"srun-{test_id}", node_id=nid, iteration=1, repetition=1, attempt=1,
-                        actor_device_id=node["device_id"], target_device_id=target_did, admitted_at=wb.now(),
-                        execution_channel=step_cls["execution_channel"], sequence=idx + 1,
-                        actor_epoch_id=str(dev.get("active_epoch_id") or ""),
-                        target_epoch_id=str((devs.get(target_did) or {}).get("active_epoch_id") or ""),
-                        output_key=node_out.name,
-                    )
-                    if not receipt.created:
-                        raise PermissionError("This exact step was already admitted. No action was restarted.")
-                receipt_id = receipt.receipt_id
-            dispatch_id = _reserve_recording_attempt(bound, f"srun-{test_id}", nid, 1, 1)
-            completion = exec_fn(cfg, serial, node_out, int(pol.get("timeout_s", 120)), cancel_ev)
-            rc, out_log = completion
-        except DispatchPrevented:
-            rc, out_log = None, ""
-            result = _ExecutionResult("cancelled", "pre_activity_not_started", "Stopped before dispatch.",
-                                      _extract_step_diagnostics(None, cfg, prov, "", 0))
-        except Exception as err:
-            rc, out_log = None, f"{type(err).__name__}: {err}"
-            p_run_id = ""
-            if node_out.is_dir():
-                try:
-                    (
-                        p_run_id,
-                        p_shot_path,
-                        _p_arts,
-                        p_diag,
-                        p_att_id,
-                        p_step_id,
-                        p_subj,
-                    ) = _persist_partial_evidence_on_exception(
-                        node_out, node, cfg, dev, serial, prov, out_log, started_at, wb.now(),
-                    )
-                except Exception:
-                    p_run_id = ""
-            if p_run_id:
-                result = _ExecutionResult(
-                    "inconclusive",
-                    "uncertain_outcome",
-                    "Activity may have occurred. Review the device evidence.",
-                    p_diag,
-                    run_id=p_run_id,
-                    attempt_id=p_att_id,
-                    verification_step_id=p_step_id,
-                    verification_subject_sha256=p_subj,
-                    screenshot_path=p_shot_path,
-                )
-            else:
-                result = _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, out_log,
-                                               int((time.monotonic() - t0) * 1000), cancelled=cancel_ev.is_set())
-        else:
-            result = _result_for_execution(
-                node_out, node, cfg, dev, serial, prov, rc, out_log, int((time.monotonic() - t0) * 1000),
-                cancelled=cancel_ev.is_set(), termination_reason=getattr(completion, "termination_reason", ""),
+            cfg = compile_node_config(
+                node, scn, devs, idx + 1,
+                runtime_outputs=step_outputs, runtime_states=step_states, strict_runtime=True, planned_markers=marker_map,
             )
+            _apply_exploratory_policy(cfg, nid, bindings, enforce_pin=node_executor is None)
+            prov = cfg.get("provenance") or {}
+            pol = cfg.get("policies") or {}
+        except Exception as compile_err:
+            rc, out_log = None, f"{type(compile_err).__name__}: {compile_err}"
+            result = _ExecutionResult(
+                "failed",
+                "pre_activity_not_started",
+                f"Step could not start: {compile_err}",
+                _extract_step_diagnostics(None, cfg, prov, out_log, 0),
+            )
+        else:
+            node_out = wb.DATA / "executions" / f"{test_id}_s{idx+1}_{nid}"
+            import session_recorder
+
+            bound = session_recorder.bound_session("scenario_test", test_id)
+            dispatch_id = ""
+            try:
+                with cancel_ev.dispatch_lock:
+                    cancel_ev.check_dispatch()
+                    with wb.transaction() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        changed = db.execute(
+                            "UPDATE scenario_tests SET status='in_progress' WHERE id=? AND status='paused' AND current_step_index=?",
+                            (test_id, idx),
+                        ).rowcount
+                        if changed != 1:
+                            raise PermissionError("The step changed before admission. No action was started.")
+                        db.execute("UPDATE scenario_runs SET state='running' WHERE id=?", (f"srun-{test_id}",))
+                        _write_node_db(db, f"srun-{test_id}", nid, node["device_id"], 1, "running", "", "",
+                                       "Host admission pending an action result.")
+                        from .recovery import prepare
+                        target_did = str(node.get("target_device_id") or "")
+                        receipt = prepare(
+                            db, srun_id=f"srun-{test_id}", node_id=nid, iteration=1, repetition=1, attempt=1,
+                            actor_device_id=node["device_id"], target_device_id=target_did, admitted_at=wb.now(),
+                            execution_channel=step_cls["execution_channel"], sequence=idx + 1,
+                            actor_epoch_id=str(dev.get("active_epoch_id") or ""),
+                            target_epoch_id=str((devs.get(target_did) or {}).get("active_epoch_id") or ""),
+                            output_key=node_out.name,
+                        )
+                        if not receipt.created:
+                            raise PermissionError("This exact step was already admitted. No action was restarted.")
+                    receipt_id = receipt.receipt_id
+                dispatch_id = _reserve_recording_attempt(bound, f"srun-{test_id}", nid, 1, 1)
+                completion = exec_fn(cfg, serial, node_out, int(pol.get("timeout_s", 120)), cancel_ev)
+                rc, out_log = completion
+            except DispatchPrevented:
+                rc, out_log = None, ""
+                result = _ExecutionResult("cancelled", "pre_activity_not_started", "Stopped before dispatch.",
+                                          _extract_step_diagnostics(None, cfg, prov, "", 0))
+            except Exception as err:
+                rc, out_log = None, f"{type(err).__name__}: {err}"
+                p_run_id = ""
+                if node_out.is_dir():
+                    try:
+                        (
+                            p_run_id,
+                            p_shot_path,
+                            _p_arts,
+                            p_diag,
+                            p_att_id,
+                            p_step_id,
+                            p_subj,
+                        ) = _persist_partial_evidence_on_exception(
+                            node_out, node, cfg, dev, serial, prov, out_log, started_at, wb.now(),
+                        )
+                    except Exception:
+                        p_run_id = ""
+                if p_run_id:
+                    result = _ExecutionResult(
+                        "inconclusive",
+                        "uncertain_outcome",
+                        "Activity may have occurred. Review the device evidence.",
+                        p_diag,
+                        run_id=p_run_id,
+                        attempt_id=p_att_id,
+                        verification_step_id=p_step_id,
+                        verification_subject_sha256=p_subj,
+                        screenshot_path=p_shot_path,
+                    )
+                else:
+                    result = _result_for_execution(node_out, node, cfg, dev, serial, prov, rc, out_log,
+                                                   int((time.monotonic() - t0) * 1000), cancelled=cancel_ev.is_set())
+            else:
+                result = _result_for_execution(
+                    node_out, node, cfg, dev, serial, prov, rc, out_log, int((time.monotonic() - t0) * 1000),
+                    cancelled=cancel_ev.is_set(), termination_reason=getattr(completion, "termination_reason", ""),
+                )
     else:
         cfg, prov, pol = {}, {}, {}
         bound, dispatch_id, out_log = "", "", ""
@@ -477,11 +490,9 @@ def _step_scenario_test(test_id: str, *, node_executor=None, skip_live_check: bo
 
     next_idx = idx + 1
     if verdict == "cancelled" or cancel_ev.is_set():
-        new_status = "needs_review" if resolution in {"uncertain_outcome", "partial_completion"} else "aborted"
+        new_status = "needs_review" if resolution in UNCERTAIN_OUTCOME_STATUSES else "aborted"
         ended_at = wb.now()
-    elif diag.get("transport_failure") or (
-        resolution in {"uncertain_outcome", "partial_completion"} and pol.get("on_failure", "stop") == "stop"
-    ):
+    elif diag.get("transport_failure") or resolution in UNCERTAIN_OUTCOME_STATUSES:
         new_status = "needs_review"
         ended_at = wb.now()
     elif (verdict == "failed" and pol.get("on_failure", "stop") == "stop") or (
@@ -551,14 +562,19 @@ def _step_scenario_test(test_id: str, *, node_executor=None, skip_live_check: bo
         db.execute("BEGIN IMMEDIATE")
         if receipt_id:
             from .recovery import finish
-            finish(db, receipt_id, disposition=out_st or verdict, finished_at=results[-1]["ended_at"],
+            receipt_disp = (
+                "uncertain_outcome"
+                if (out_st or verdict) == "outcome_unknown"
+                else (out_st or verdict)
+            )
+            finish(db, receipt_id, disposition=receipt_disp, finished_at=results[-1]["ended_at"],
                    run_id=run_id, native_attempt_id=result.attempt_id if run_id else "",
                    runner_duration_ms=int((time.monotonic() - t0) * 1000),
                    stage=diag.get("execution_stage") or "", termination_reason=diag.get("termination_reason") or "",
-                   outcome_unknown=verdict == "inconclusive")
+                   outcome_unknown=(verdict == "inconclusive" or out_st in UNCERTAIN_OUTCOME_STATUSES))
         if cancel_ev.is_set() and new_status == "paused":
             ended_at = wb.now()
-            if resolution in {"uncertain_outcome", "partial_completion"}:
+            if resolution in UNCERTAIN_OUTCOME_STATUSES:
                 new_status, run_state = "needs_review", "completed_with_review"
             else:
                 new_status, run_state = "aborted", "cancelled"

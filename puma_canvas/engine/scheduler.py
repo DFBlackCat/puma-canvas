@@ -13,6 +13,7 @@ from typing import Any
 import action_catalog
 import workbench as wb
 from .blueprint_compiler import expand_scenario_blueprints
+from .intervention import DEFAULT_MAX_RETRIES, UNCERTAIN_OUTCOME_STATUSES, best_effort_block_reason, classify_step_failure
 from .validator import _topological_waves
 from .recovery import prepare
 
@@ -20,13 +21,76 @@ _LOG = logging.getLogger(__name__)
 
 
 _CONTROL_KINDS = frozenset({"group", "loop", "condition", "parallel"})
-_UNCERTAIN_OUTCOME_STATUSES = frozenset({
-    "uncertain_outcome", "partial_completion", "transport_unavailable", "cancelled",
-})
+_EDGE_BLOCKED_OUTCOME_STATUSES = UNCERTAIN_OUTCOME_STATUSES | {"cancelled"}
+
+
+def _evaluate_step_policy_outcome(
+    *,
+    node: dict[str, Any],
+    diag: dict[str, Any] | None,
+    error: str,
+    outcome: str,
+    outcome_status: str,
+    state: str,
+    pol: dict[str, Any],
+    has_failure_fallback: bool,
+    cancel_requested: bool,
+    dispatched: bool = True,
+    elapsed_ms: int | None = None,
+    app_name: str = "",
+    action_label: str = "",
+    retry_count: int = 0,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+) -> tuple[str, bool, dict[str, Any] | None]:
+    """Evaluate hard safety stops BEFORE authored on_failure or fallback routing.
+
+    Returns ``(block_reason, failure_eligible_for_policy, classification)``.
+    """
+    if cancel_requested:
+        return "", False, None
+    is_failure_or_uncertain = (
+        state == "failed"
+        or (state == "inconclusive" and outcome_status in UNCERTAIN_OUTCOME_STATUSES)
+        or outcome_status in UNCERTAIN_OUTCOME_STATUSES
+    )
+    if not is_failure_or_uncertain:
+        return "", False, None
+    classification = classify_step_failure(
+        node=node,
+        diag=diag,
+        error=error,
+        outcome=outcome,
+        outcome_status=outcome_status,
+        state=state,
+        elapsed_ms=elapsed_ms,
+        app_name=app_name,
+        action_label=action_label,
+        retry_count=retry_count,
+        max_retries=max_retries,
+    )
+    block_reason = best_effort_block_reason(
+        node=node,
+        diag=diag,
+        error=error,
+        outcome=outcome,
+        outcome_status=outcome_status,
+        state=state,
+        classification=classification,
+        dispatched=dispatched,
+    )
+    if block_reason:
+        return block_reason, True, classification
+    eligible = (
+        (state == "failed" and pol.get("on_failure") != "continue" and not has_failure_fallback)
+        or (state == "inconclusive" and outcome_status in UNCERTAIN_OUTCOME_STATUSES)
+    )
+    return "", eligible, classification
 
 
 def _required_edge_eligible(edge: dict, predecessor: dict, edge_is_eligible,
                             predecessor_completed_without_error) -> bool:
+    if predecessor.get("hard_blocked_reason") or predecessor.get("best_effort_blocked_reason"):
+        return False
     cond = str(edge.get("condition") or "always")
     state = str(predecessor.get("state") or "")
     out_st = str(predecessor.get("outcome_status") or "")
@@ -41,7 +105,7 @@ def _required_edge_eligible(edge: dict, predecessor: dict, edge_is_eligible,
             return False
         if state == "inconclusive" and not predecessor_completed_without_error(predecessor):
             return False
-        if out_st in _UNCERTAIN_OUTCOME_STATUSES:
+        if out_st in _EDGE_BLOCKED_OUTCOME_STATUSES:
             return False
         return bool(edge_is_eligible(edge, predecessor))
     # Default/explicit "always": block hard stop/skip_dependents failures and uncertain outcomes,
@@ -50,7 +114,7 @@ def _required_edge_eligible(edge: dict, predecessor: dict, edge_is_eligible,
         return False
     if state == "inconclusive" and not predecessor_completed_without_error(predecessor):
         return False
-    if out_st in _UNCERTAIN_OUTCOME_STATUSES:
+    if out_st in _EDGE_BLOCKED_OUTCOME_STATUSES:
         return False
     return bool(edge_is_eligible(edge, predecessor))
 
@@ -868,7 +932,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             err_msg = f"{err_msg} — {diag['exception_type']}: {diag['exception_message']}" if err_msg else f"{diag['exception_type']}: {diag['exception_message']}"
                         retry_prevented = bool(
                             not diag.get("retry_eligible", False)
-                            and (out_st in {"uncertain_outcome", "partial_completion", "interruption_blocked", "cancelled"}
+                            and (out_st in (UNCERTAIN_OUTCOME_STATUSES | {"interruption_blocked", "cancelled"})
                                  or (final_state == "failed" and diag.get("execution_stage") == "activity_observed_completed"))
                         )
                         result_entry = {
@@ -898,43 +962,46 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             for e in active_edges
                             if str(e.get("from") or "") == nid
                         )
-                        will_pause_intervention = (
-                            effective_policy == "assisted"
-                            and not will_retry
-                            and not cancel_event.is_set()
-                            and (
-                                (final_state == "failed" and pol["on_failure"] != "continue" and not has_failure_fallback)
-                                or (final_state == "inconclusive" and out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable"})
-                            )
+                        site_a_block_reason, _site_a_eligible, _site_a_cls = _evaluate_step_policy_outcome(
+                            node=node,
+                            diag=diag,
+                            error=err_msg,
+                            outcome=outcome_msg,
+                            outcome_status=out_st,
+                            state=final_state,
+                            pol=pol,
+                            has_failure_fallback=has_failure_fallback,
+                            cancel_requested=cancel_event.is_set(),
+                            dispatched=dispatched,
+                            elapsed_ms=elapsed_ms,
+                            action_label=str(node.get("label") or node.get("action_id") or nid),
+                            retry_count=intervention_retry_count,
+                            max_retries=_int_mod.DEFAULT_MAX_RETRIES,
                         )
-                        will_best_effort_handle = (
-                            effective_policy == "best_effort"
-                            and not will_retry
-                            and not cancel_event.is_set()
-                            and (
-                                (final_state == "failed" and pol["on_failure"] != "continue" and not has_failure_fallback)
-                                or (final_state == "inconclusive" and out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable"})
-                            )
-                        )
-                        if not will_retry and not will_pause_intervention and not will_best_effort_handle:
-                            if out_st in {"uncertain_outcome", "partial_completion"}:
-                                _mark_device_halted(did, out_st)
-                            elif final_state == "failed" and (
-                                pol["on_failure"] == "stop"
-                                or out_st == "approval_version_changed"
-                                or diag.get("exception_type") == "VersionMismatchError"
+                        if not will_retry and effective_policy != "assisted":
+                            if site_a_block_reason:
+                                halt_tag = (
+                                    out_st
+                                    if site_a_block_reason == "uncertain_physical_effect" and out_st in UNCERTAIN_OUTCOME_STATUSES
+                                    else site_a_block_reason
+                                )
+                                _mark_device_halted(did, halt_tag)
+                            elif (
+                                effective_policy == "strict"
+                                and final_state == "failed"
+                                and pol["on_failure"] == "stop"
                             ):
                                 _mark_device_halted(did, "node_failed")
                         ended_at = wb.now()
                         _update_node_db(srun_id, nid, did, attempt, final_state, started_at, ended_at,
                                         outcome_msg, err_msg, run_id, out_log[-4000:], shot_path,
                                         receipt=(receipt_id, {
-                                            "disposition": out_st or final_state,
+                                            "disposition": "uncertain_outcome" if (out_st or final_state) == "outcome_unknown" else (out_st or final_state),
                                             "finished_at": ended_at, "run_id": run_id,
                                             "native_attempt_id": result.attempt_id if run_id else "",
                                             "runner_duration_ms": elapsed_ms, "stage": diag.get("execution_stage") or "",
                                             "termination_reason": diag.get("termination_reason") or "",
-                                            "outcome_unknown": final_state == "inconclusive",
+                                            "outcome_unknown": (final_state == "inconclusive" or out_st in UNCERTAIN_OUTCOME_STATUSES),
                                         }))
                         receipt_id = ""
                         att_entry = {
@@ -1356,50 +1423,48 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         for e in active_edges
                         if str(e.get("from") or "") == nid
                     )
-                    failure_eligible_for_policy = (
-                        not cancel_event.is_set()
-                        and (
-                            (step_final_state == "failed" and pol["on_failure"] != "continue" and not has_failure_fallback)
-                            or (step_final_state == "inconclusive" and step_out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable"})
-                        )
+                    app_meta_disp = defs.get(node.get("app_id") or "") if isinstance(defs, dict) else None
+                    app_disp_name = str(
+                        (app_meta_disp.get("name") if isinstance(app_meta_disp, dict) else "")
+                        or (cfg or {}).get("name")
+                        or node.get("app_id")
+                        or ""
+                    )
+                    node_label = str(node.get("label") or node.get("action_id") or nid)
+                    block_reason, failure_eligible_for_policy, classification = _evaluate_step_policy_outcome(
+                        node=node,
+                        diag=step_diag,
+                        error=step_err_msg,
+                        outcome=step_outcome_msg,
+                        outcome_status=step_out_st,
+                        state=step_final_state,
+                        pol=pol,
+                        has_failure_fallback=has_failure_fallback,
+                        cancel_requested=cancel_event.is_set(),
+                        dispatched=step_dispatched,
+                        elapsed_ms=elapsed_ms,
+                        app_name=app_disp_name,
+                        action_label=node_label,
+                        retry_count=intervention_retry_count,
+                        max_retries=_int_mod.DEFAULT_MAX_RETRIES,
                     )
 
-                    if effective_policy == "best_effort" and failure_eligible_for_policy:
-                        if not orig_failed_journal_id and step_journal_id:
-                            orig_failed_journal_id = step_journal_id
-                        app_meta_disp = defs.get(node.get("app_id") or "") if isinstance(defs, dict) else None
-                        app_disp_name = str(
-                            (app_meta_disp.get("name") if isinstance(app_meta_disp, dict) else "")
-                            or (cfg or {}).get("name")
-                            or node.get("app_id")
-                            or ""
+                    if block_reason and not cancel_event.is_set():
+                        halt_tag = (
+                            step_out_st
+                            if block_reason == "uncertain_physical_effect" and step_out_st in UNCERTAIN_OUTCOME_STATUSES
+                            else block_reason
                         )
-                        node_label = str(node.get("label") or node.get("action_id") or nid)
-                        classification = _int_mod.classify_step_failure(
-                            node=node,
-                            diag=step_diag,
-                            error=step_err_msg,
-                            outcome=step_outcome_msg,
-                            outcome_status=step_out_st,
-                            state=step_final_state,
-                            elapsed_ms=elapsed_ms,
-                            app_name=app_disp_name,
-                            action_label=node_label,
-                            retry_count=intervention_retry_count,
-                            max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                        is_hard_uncertain_state = (
+                            block_reason == "uncertain_physical_effect"
+                            and (
+                                step_final_state == "inconclusive"
+                                or step_out_st in UNCERTAIN_OUTCOME_STATUSES
+                                or (classification or {}).get("failure_category") == "forensic_interpretation"
+                            )
                         )
-                        block_reason = _int_mod.best_effort_block_reason(
-                            node=node,
-                            diag=step_diag,
-                            error=step_err_msg,
-                            outcome=step_outcome_msg,
-                            outcome_status=step_out_st,
-                            state=step_final_state,
-                            classification=classification,
-                            dispatched=step_dispatched,
-                        )
-                        if block_reason:
-                            _mark_device_halted(did, block_reason)
+                        if effective_policy == "best_effort":
+                            _mark_device_halted(did, halt_tag)
                             now_ts = wb.now()
                             blocked_msg = (
                                 f"best_effort halted device track ({block_reason}): "
@@ -1416,6 +1481,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "run_id": step_run_id,
                                     "diagnostics": step_diag,
                                     "best_effort_blocked_reason": block_reason,
+                                    "hard_blocked_reason": block_reason,
                                     "execution_policy": "best_effort",
                                 }
                                 attempt_history.append({
@@ -1444,6 +1510,49 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             )
                             _append_log(f"[{nid}] best_effort refused auto-skip ({block_reason}); halted device track.", did)
                             break
+                        if effective_policy == "strict":
+                            _mark_device_halted(did, halt_tag)
+                            hard_state = "inconclusive" if is_hard_uncertain_state else (step_final_state or "failed")
+                            now_ts = wb.now()
+                            with state_lock:
+                                node_results[nid] = {
+                                    **dict(node_results.get(nid) or {}),
+                                    "state": hard_state,
+                                    "outcome_status": step_out_st or hard_state,
+                                    "error": step_err_msg,
+                                    "run_id": step_run_id,
+                                    "diagnostics": step_diag,
+                                    "hard_blocked_reason": block_reason,
+                                    "execution_policy": "strict",
+                                }
+                                if hard_state == "inconclusive" and step_final_state != "inconclusive":
+                                    attempt_history.append({
+                                        "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                        "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                        "action_iteration_id": action_iter_id,
+                                        "attempt": attempt, "state": "inconclusive", "attempted": bool(step_dispatched),
+                                        "outcome_status": step_out_st or "needs_review",
+                                        "stage": "safety_blocked",
+                                        "termination_reason": block_reason,
+                                        "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                        "run_id": step_run_id, "evidence_persisted": bool(step_run_id),
+                                        "hard_blocked_reason": block_reason,
+                                        "execution_policy": "strict",
+                                    })
+                            if hard_state == "inconclusive" and step_final_state != "inconclusive":
+                                _update_node_db(
+                                    srun_id, nid, did, attempt, "inconclusive", started_at, now_ts,
+                                    step_outcome_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
+                                )
+                            _append_log(f"[{nid}] Hard safety stop ({block_reason}); halted device track under strict policy.", did)
+                            break
+                        with state_lock:
+                            node_results[nid]["hard_blocked_reason"] = block_reason
+
+                    if effective_policy == "best_effort" and failure_eligible_for_policy:
+                        if not orig_failed_journal_id and step_journal_id:
+                            orig_failed_journal_id = step_journal_id
+                        assert classification is not None
 
                         with state_lock:
                             completed_ids = {
@@ -1545,6 +1654,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "run_id": step_run_id,
                                     "diagnostics": step_diag,
                                     "best_effort_blocked_reason": "provenance_write_failed",
+                                    "hard_blocked_reason": "provenance_write_failed",
                                     "execution_policy": "best_effort",
                                 }
                                 attempt_history.append({
@@ -1558,6 +1668,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
                                     "run_id": step_run_id, "evidence_persisted": bool(step_run_id),
                                     "best_effort_blocked_reason": "provenance_write_failed",
+                                    "hard_blocked_reason": "provenance_write_failed",
                                     "execution_policy": "best_effort",
                                 })
                             _update_node_db(
@@ -1698,26 +1809,20 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         already_terminal_ids=already_terminal_ids,
                     )
                     param_specs = _int_mod.build_parameter_specs(node, defs=defs)
-                    app_meta_disp = defs.get(node.get("app_id") or "") if isinstance(defs, dict) else None
-                    app_disp_name = str(
-                        (app_meta_disp.get("name") if isinstance(app_meta_disp, dict) else "")
-                        or (cfg or {}).get("name")
-                        or node.get("app_id")
-                        or ""
-                    )
-                    classification = _int_mod.classify_step_failure(
-                        node=node,
-                        diag=step_diag,
-                        error=step_err_msg,
-                        outcome=step_outcome_msg,
-                        outcome_status=step_out_st,
-                        state=step_final_state,
-                        elapsed_ms=elapsed_ms,
-                        app_name=app_disp_name,
-                        action_label=str(node.get("label") or node.get("action_id") or nid),
-                        retry_count=intervention_retry_count,
-                        max_retries=_int_mod.DEFAULT_MAX_RETRIES,
-                    )
+                    if classification is None:
+                        classification = _int_mod.classify_step_failure(
+                            node=node,
+                            diag=step_diag,
+                            error=step_err_msg,
+                            outcome=step_outcome_msg,
+                            outcome_status=step_out_st,
+                            state=step_final_state,
+                            elapsed_ms=elapsed_ms,
+                            app_name=app_disp_name,
+                            action_label=node_label,
+                            retry_count=intervention_retry_count,
+                            max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                        )
                     int_rec = _int_mod.create_intervention(
                         scenario_run_id=srun_id,
                         node=node,
@@ -1764,9 +1869,23 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
 
                     if cancel_event.is_set() or decision_payload is None or dec_kind == "stop_run":
                         cancel_event.set()
+                        stop_state = (
+                            "inconclusive"
+                            if (
+                                block_reason == "uncertain_physical_effect"
+                                and (
+                                    step_final_state == "inconclusive"
+                                    or step_out_st in UNCERTAIN_OUTCOME_STATUSES
+                                    or (classification or {}).get("failure_category") == "forensic_interpretation"
+                                )
+                            )
+                            else (step_final_state or "failed")
+                        )
                         with state_lock:
-                            node_results[nid]["state"] = step_final_state or "failed"
+                            node_results[nid]["state"] = stop_state
                             node_results[nid]["intervention_id"] = int_id
+                            if block_reason:
+                                node_results[nid]["hard_blocked_reason"] = block_reason
                             intervention_node_meta[nid] = {
                                 "intervention_id": int_id,
                                 "intervention_kind": "stop_run",
@@ -1777,7 +1896,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 "independently_verified": False,
                             }
                         _update_node_db(
-                            srun_id, nid, did, attempt, step_final_state or "failed", started_at, wb.now(),
+                            srun_id, nid, did, attempt, stop_state, started_at, wb.now(),
                             step_outcome_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
                         )
                         _update_node_intervention_cols(nid, intervention_id=int_id)
@@ -2085,9 +2204,10 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     or _global_transport_failed()
                     or g_halted
                     or dev_stopped
+                    or bool(res_snap.get("hard_blocked_reason"))
                     or iter_state in {"cancelled", "skipped"}
                     or (iter_state == "inconclusive" and not _predecessor_completed_without_error(res_snap))
-                    or iter_out_st in _UNCERTAIN_OUTCOME_STATUSES
+                    or iter_out_st in _EDGE_BLOCKED_OUTCOME_STATUSES
                     or (iter_state == "failed" and pol["on_failure"] != "continue")
                 ):
                     break
@@ -2095,7 +2215,9 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 final_res = dict(node_results[nid])
             final_st = final_res.get("state", "")
             final_out_st = final_res.get("outcome_status", "")
-            if final_out_st in {"uncertain_outcome", "partial_completion"}:
+            if final_res.get("hard_blocked_reason"):
+                _mark_device_halted(did, str(final_res["hard_blocked_reason"]))
+            elif final_out_st in UNCERTAIN_OUTCOME_STATUSES:
                 _mark_device_halted(did, final_out_st)
             elif final_st == "failed" and pol["on_failure"] == "stop":
                 _mark_device_halted(did, "node_failed")
@@ -2119,17 +2241,29 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             if it_idx > 1:
                 # The node rows project the current iteration. Earlier evidence remains in attempt history.
                 with wb.transaction() as db:
-                    db.execute(
-                        """UPDATE scenario_node_runs SET state='pending', attempt=1, started_at='', ended_at='',
-                           outcome='', error='', run_id='', gtl_log='', screenshot_path=''
-                           WHERE scenario_run_id=?""",
-                        (srun_id,),
-                    )
+                    node_cols = {r[1] for r in db.execute("PRAGMA table_info(scenario_node_runs)").fetchall()}
+                    if {"skip_reason", "skipped_by_node_id", "intervention_id"}.issubset(node_cols):
+                        db.execute(
+                            """UPDATE scenario_node_runs SET state='pending', attempt=1, started_at='', ended_at='',
+                               outcome='', error='', run_id='', gtl_log='', screenshot_path='',
+                               skip_reason='', skipped_by_node_id='', intervention_id=''
+                               WHERE scenario_run_id=?""",
+                            (srun_id,),
+                        )
+                    else:
+                        db.execute(
+                            """UPDATE scenario_node_runs SET state='pending', attempt=1, started_at='', ended_at='',
+                               outcome='', error='', run_id='', gtl_log='', screenshot_path=''
+                               WHERE scenario_run_id=?""",
+                            (srun_id,),
+                        )
             with state_lock:
                 for nid in node_results:
                     node_results[nid] = {"state": "pending", "outcome": "", "error": "", "run_id": ""}
                 runtime_outputs.clear()
                 provenance_map.clear()
+                if it_idx > 1:
+                    dependency_skipped.clear()
 
             pending = set(ordered_ids)
             settled: set[str] = set()
@@ -2310,7 +2444,28 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         max(1, completed_iters), seq_counter, nid, "cancelled", "Stopped before dispatch",
                         stage="pre_dispatch", termination_reason="cancelled",
                     )
+            existing_fit_pre: dict[str, Any] = {}
+            persisted_node_states: dict[str, str] = {}
+            with wb.transaction() as db:
+                r_pre = db.execute(
+                    "SELECT fitness_json FROM scenario_runs WHERE id=?", (srun_id,)
+                ).fetchone()
+                if r_pre and r_pre["fitness_json"]:
+                    parsed_fit = json.loads(r_pre["fitness_json"] or "{}")
+                    if isinstance(parsed_fit, dict):
+                        existing_fit_pre = parsed_fit
+                for nr_row in db.execute(
+                    "SELECT node_id, state FROM scenario_node_runs WHERE scenario_run_id=?",
+                    (srun_id,),
+                ).fetchall():
+                    persisted_node_states[str(nr_row["node_id"])] = str(nr_row["state"] or "")
+            merged_halted_reasons = dict(existing_fit_pre.get("best_effort_halted_reasons") or {})
+            if isinstance(best_effort_halted_reasons, dict):
+                merged_halted_reasons.update(best_effort_halted_reasons)
             states = {nr["state"] for nr in node_results.values()}
+            for p_nid, p_st in persisted_node_states.items():
+                if p_nid not in node_results and p_st:
+                    states.add(p_st)
             latest_iter_states: dict[tuple[str, int, int], str] = {}
             for entry in attempt_history:
                 ikey = (
@@ -2323,15 +2478,15 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             any_rep_inconclusive = "inconclusive" in latest_iter_states.values()
             any_rep_cancelled = "cancelled" in latest_iter_states.values()
             if cancel_event.is_set() and any(
-                entry["outcome_status"] in {"uncertain_outcome", "partial_completion"} for entry in attempt_history
+                entry["outcome_status"] in UNCERTAIN_OUTCOME_STATUSES for entry in attempt_history
             ):
                 overall = "completed_with_review"
             elif cancel_event.is_set() or "cancelled" in states or any_rep_cancelled:
                 overall = "cancelled"
-            elif best_effort_halted_reasons and "failed" not in states and not any_rep_failed:
+            elif merged_halted_reasons and "failed" not in states and not any_rep_failed:
                 overall = "completed_with_review"
             elif "failed" in states or any_rep_failed or any(
-                result.get("outcome_status") == "uncertain_outcome"
+                result.get("outcome_status") in UNCERTAIN_OUTCOME_STATUSES
                 and (result.get("diagnostics") or {}).get("exception_type") == "InterruptionError"
                 for result in node_results.values()
             ):
@@ -2346,7 +2501,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             else:
                 overall = "failed"
             verif_status = (
-                "needs_review" if best_effort_halted_reasons else
+                "needs_review" if merged_halted_reasons else
                 "failed" if overall == "failed" else
                 "needs_review" if overall in {"completed_with_review", "cancelled"} else
                 "checks_passed"
@@ -2423,7 +2578,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 **({"direct_local_run": True} if direct_local_run else {}),
                 "execution_policy": effective_policy,
                 "interactive_recovery": bool(interactive_recovery),
-                **({"best_effort_halted_reasons": best_effort_halted_reasons} if best_effort_halted_reasons else {}),
+                **({"best_effort_halted_reasons": merged_halted_reasons} if merged_halted_reasons else {}),
                 **({"intervention_node_meta": intervention_node_meta} if intervention_node_meta else {}),
             }
             if independent_reviewed_pair:

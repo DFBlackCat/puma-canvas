@@ -225,6 +225,11 @@ def describe_request(payload):
     if parent_srun_raw is not None and not isinstance(parent_srun_raw, str):
         raise ValueError("parent_scenario_run_id must be a string.")
     parent_srun_id = str(parent_srun_raw or "").strip()
+    from puma_canvas.engine import intervention as _int_mod
+    effective_policy, _effective_ir = _int_mod.parse_execution_policy_request(
+        payload,
+        defaults=saved.get("defaults") if isinstance(saved.get("defaults"), dict) else None,
+    )
     binding, _ = engine._grant_binding(
         saved, check, mode=mode, iterations=iterations, selected_node_ids=selected,
         direct_local_run=direct_local_run,
@@ -233,6 +238,7 @@ def describe_request(payload):
                 recording, payload.get("exploratory_grant") or ""]
     if rem_exc_ids or parent_srun_id:
         material.append({"remembered_exception_ids": rem_exc_ids, "parent_scenario_run_id": parent_srun_id})
+    material.append({"execution_policy": effective_policy})
     bench_sha = bench["profile_sha256"] if bench else ""
     binding = hashlib.sha256(json.dumps([material, bench_sha, owned, direct_local_run], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return binding, bench_sha, owned, permissions, direct_local_run

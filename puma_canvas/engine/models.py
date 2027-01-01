@@ -48,6 +48,21 @@ def normalize_scenario(raw: dict) -> dict:
         "writes_authorized": bool(raw_def.get("writes_authorized", False)),
         "interruption_policy": interruption_policy,
     }
+    raw_ep = raw_def.get("execution_policy")
+    if raw_ep is not None:
+        if not isinstance(raw_ep, str):
+            raise ValueError(
+                f"Invalid defaults.execution_policy type {type(raw_ep).__name__}. Expected a string."
+            )
+        ep_norm = raw_ep.strip().lower()
+        if ep_norm:
+            from .intervention import VALID_EXECUTION_POLICIES
+            if ep_norm not in VALID_EXECUTION_POLICIES:
+                raise ValueError(
+                    f"Invalid defaults.execution_policy {raw_ep!r}. "
+                    f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+                )
+            defaults["execution_policy"] = ep_norm
 
     nodes = []
     seen_ids = set()
@@ -283,6 +298,8 @@ def normalize_scenario(raw: dict) -> dict:
     }
     if syn_prov is not None:
         out_scn["synthetic_provenance"] = copy.deepcopy(syn_prov)
+    if raw.get("halt_all_phones") is True:
+        out_scn["halt_all_phones"] = True
     if isinstance(raw.get("defaults_overrides"), list):
         out_scn["defaults_overrides"] = [str(k) for k in raw["defaults_overrides"] if k]
     if "phone_roles" in raw:
