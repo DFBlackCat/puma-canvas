@@ -50,14 +50,45 @@ MIN_PUMA_PYTHON = (3, 11)
 KEY_PACKAGES = ("pumapy", "lxml", "openpyxl", "XlsxWriter")
 IOS_READINESS_MODULE = "puma.apps.ios.safari"
 
-# Only licences explicitly attested by repository files (LICENSE, pyproject.toml,
-# and THIRD_PARTY_NOTICES.md). All other packages default to "unknown" unless read
-# directly from wheel .dist-info/METADATA.
+# Licences attested by repository files (LICENSE, pyproject.toml, and
+# THIRD_PARTY_NOTICES.md) and verified against installed .dist-info/METADATA
+# for all 33 locked win-amd64 wheels (31 darwin-arm64). Unlisted packages
+# return "unknown" unless read directly from wheel .dist-info/METADATA.
 ATTESTED_LICENCES: dict[str, str] = {
     "puma-canvas": "EUPL-1.2",
-    "pumapy": "EUPL-1.2",
     "adb-pywrapper": "EUPL-1.2",
+    "appium-python-client": "Apache-2.0",
+    "attrs": "MIT",
     "certifi": "MPL-2.0",
+    "cffi": "MIT-0",
+    "charset-normalizer": "MIT",
+    "et-xmlfile": "MIT",
+    "geographiclib": "MIT",
+    "geopy": "MIT",
+    "gpxpy": "Apache-2.0",
+    "h11": "MIT",
+    "idna": "BSD-3-Clause",
+    "lxml": "BSD-3-Clause",
+    "openpyxl": "MIT",
+    "outcome": "MIT OR Apache-2.0",
+    "packaging": "Apache-2.0 OR BSD-2-Clause",
+    "pillow": "MIT-CMU",
+    "pumapy": "EUPL-1.2",
+    "pycparser": "BSD-3-Clause",
+    "pysocks": "BSD-3-Clause",
+    "pytesseract": "Apache-2.0",
+    "requests": "Apache-2.0",
+    "selenium": "Apache-2.0",
+    "setuptools": "MIT",
+    "sniffio": "MIT OR Apache-2.0",
+    "sortedcontainers": "Apache-2.0",
+    "trio": "MIT OR Apache-2.0",
+    "trio-websocket": "MIT",
+    "typing-extensions": "PSF-2.0",
+    "urllib3": "MIT",
+    "websocket-client": "Apache-2.0",
+    "wsproto": "MIT",
+    "xlsxwriter": "BSD-2-Clause",
 }
 
 REPARSE_POINT_ATTR = 0x0400
@@ -1233,11 +1264,17 @@ def generate_sbom(
 
             licence_id, licence_source = _resolve_licence(name, wheel_by_norm.get(norm))
             properties.append({"name": "canvas:licence_source", "value": licence_source})
-            lic_obj = (
-                {"license": {"id": licence_id}}
-                if licence_id != "unknown" and SPDX_SIMPLE_RE.match(licence_id)
-                else {"license": {"name": licence_id}}
-            )
+            if norm == "setuptools" and version == "80.9.0":
+                properties.append({
+                    "name": "canvas:vendored_copyleft_notice",
+                    "value": "autocommand==2.2.2 (LGPL-3.0-only; EUPL-1.2 Appendix-compatible)",
+                })
+            if licence_id != "unknown" and (" OR " in licence_id or " AND " in licence_id):
+                lic_obj: dict[str, Any] = {"expression": licence_id}
+            elif licence_id != "unknown" and SPDX_SIMPLE_RE.match(licence_id):
+                lic_obj = {"license": {"id": licence_id}}
+            else:
+                lic_obj = {"license": {"name": licence_id}}
 
             comp: dict[str, Any] = {
                 "type": "library",

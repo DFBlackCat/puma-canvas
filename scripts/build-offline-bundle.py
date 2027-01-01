@@ -68,8 +68,12 @@ def _format_licence_register(
         lic_entries = comp.get("licenses") or []
         lic_val = "unknown"
         if lic_entries and isinstance(lic_entries[0], dict):
-            lic_obj = lic_entries[0].get("license") or {}
-            lic_val = str(lic_obj.get("id") or lic_obj.get("name") or "unknown")
+            expr = str(lic_entries[0].get("expression") or "").strip()
+            if expr:
+                lic_val = expr
+            else:
+                lic_obj = lic_entries[0].get("license") or {}
+                lic_val = str(lic_obj.get("id") or lic_obj.get("name") or "unknown")
         source = "unverified"
         for prop in comp.get("properties") or []:
             if isinstance(prop, dict) and prop.get("name") == "canvas:licence_source":

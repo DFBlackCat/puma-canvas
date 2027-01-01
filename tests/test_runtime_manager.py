@@ -451,16 +451,79 @@ class TestOfflineBundleAndSbom(unittest.TestCase):
             self.assertIn("escape_link.txt", res_sym["symlink_violations"])
 
     def test_generate_sbom_on_repo_lock_file(self) -> None:
-        sbom = rm.generate_sbom(REPO_ROOT)
-        self.assertEqual(sbom["bomFormat"], "CycloneDX")
-        self.assertEqual(sbom["specVersion"], "1.5")
-        self.assertEqual(len(sbom["components"]), 33)
-        by_name = {c["name"]: c for c in sbom["components"]}
-        self.assertEqual(by_name["pumapy"]["licenses"][0]["license"]["id"], "EUPL-1.2")
-        self.assertEqual(by_name["adb-pywrapper"]["licenses"][0]["license"]["id"], "EUPL-1.2")
-        self.assertEqual(by_name["certifi"]["licenses"][0]["license"]["id"], "MPL-2.0")
-        self.assertEqual(by_name["attrs"]["licenses"][0]["license"]["name"], "unknown")
-        self.assertTrue(all(len(c.get("hashes") or []) >= 1 for c in sbom["components"]))
+        win_sbom = rm.generate_sbom(REPO_ROOT)
+        dar_lock = REPO_ROOT / "requirements-canvas-native-darwin-arm64-py312.lock"
+        dar_sbom = rm.generate_sbom(REPO_ROOT, lock_file=dar_lock)
+
+        for label, sbom, expected_count in (
+            ("win", win_sbom, 33),
+            ("darwin", dar_sbom, 31),
+        ):
+            with self.subTest(lock=label):
+                self.assertEqual(sbom["bomFormat"], "CycloneDX")
+                self.assertEqual(sbom["specVersion"], "1.5")
+                comps = sbom["components"]
+                self.assertEqual(len(comps), expected_count)
+
+                bom_refs = [c["bom-ref"] for c in comps]
+                purls = [c["purl"] for c in comps]
+                self.assertEqual(len(bom_refs), len(set(bom_refs)))
+                self.assertEqual(len(purls), len(set(purls)))
+
+                unknowns = []
+                for c in comps:
+                    lic_entry = c["licenses"][0]
+                    if "expression" in lic_entry:
+                        expr = lic_entry["expression"]
+                        self.assertTrue(" OR " in expr or " AND " in expr, f"Unexpected expression: {expr}")
+                    else:
+                        lic_id = lic_entry["license"].get("id")
+                        if not lic_id or lic_entry["license"].get("name") == "unknown":
+                            unknowns.append(c["name"])
+                        else:
+                            self.assertRegex(lic_id, rm.SPDX_SIMPLE_RE)
+                    props = {p["name"]: p["value"] for p in c.get("properties") or []}
+                    self.assertEqual(props.get("canvas:licence_source"), "repository_attested")
+                    hashes = c.get("hashes") or []
+                    self.assertGreaterEqual(len(hashes), 1)
+                    for h in hashes:
+                        self.assertEqual(h["alg"], "SHA-256")
+                        self.assertRegex(h["content"], rm.SHA256_RE)
+                self.assertEqual(unknowns, [], f"Unexpected unknown licences in {label}: {unknowns}")
+
+                by_name = {c["name"]: c for c in comps}
+                self.assertEqual(by_name["pumapy"]["licenses"][0]["license"]["id"], "EUPL-1.2")
+                self.assertEqual(by_name["adb-pywrapper"]["licenses"][0]["license"]["id"], "EUPL-1.2")
+                self.assertEqual(by_name["certifi"]["licenses"][0]["license"]["id"], "MPL-2.0")
+                self.assertEqual(by_name["attrs"]["licenses"][0]["license"]["id"], "MIT")
+                self.assertEqual(by_name["pysocks"]["licenses"][0]["license"]["id"], "BSD-3-Clause")
+                self.assertEqual(by_name["outcome"]["licenses"][0]["expression"], "MIT OR Apache-2.0")
+                self.assertEqual(by_name["sniffio"]["licenses"][0]["expression"], "MIT OR Apache-2.0")
+                self.assertEqual(by_name["trio"]["licenses"][0]["expression"], "MIT OR Apache-2.0")
+                self.assertEqual(by_name["packaging"]["licenses"][0]["expression"], "Apache-2.0 OR BSD-2-Clause")
+                st_props = {p["name"]: p["value"] for p in by_name["setuptools"]["properties"]}
+                self.assertEqual(
+                    st_props.get("canvas:vendored_copyleft_notice"),
+                    "autocommand==2.2.2 (LGPL-3.0-only; EUPL-1.2 Appendix-compatible)",
+                )
+
+        win_by_name = {c["name"]: c for c in win_sbom["components"]}
+        dar_by_name = {c["name"]: c for c in dar_sbom["components"]}
+        self.assertEqual(win_by_name["cffi"]["licenses"][0]["license"]["id"], "MIT-0")
+        self.assertEqual(win_by_name["pycparser"]["licenses"][0]["license"]["id"], "BSD-3-Clause")
+        self.assertNotIn("cffi", dar_by_name)
+        self.assertNotIn("pycparser", dar_by_name)
+        self.assertEqual(rm._resolve_licence("mystery-pkg"), ("unknown", "unverified"))
+        mod = _load_bundle_builder()
+        win_reg = mod._format_licence_register(
+            sbom=win_sbom,
+            canvas_version="0.9.0-rc.7",
+            lock_name="requirements-canvas-native-win-amd64-py312.lock",
+            created_iso="2027-01-01T00:00:00Z",
+        )
+        self.assertIn("`outcome` | `1.3.0.post0` | `MIT OR Apache-2.0`", win_reg)
+        self.assertIn("`packaging` | `26.4` | `Apache-2.0 OR BSD-2-Clause`", win_reg)
+        self.assertNotIn("| `unknown` |", win_reg)
 
 
 class TestStagedLifecycle(unittest.TestCase):
