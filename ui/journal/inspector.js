@@ -136,6 +136,182 @@ const LIFECYCLE_EVENT_LABELS = {
   readiness_refreshed: "Readiness refreshed",
 };
 
+const INTERVENTION_KIND_META = {
+  automated: { label: "Automated", tone: "accent", epistemic: "succeeded" },
+  retry_attempt: { label: "Retry attempt", tone: "accent", epistemic: "succeeded" },
+  assisted_recovery: { label: "Assisted recovery", tone: "warn", epistemic: "partial" },
+  manual_substitution: { label: "Manual substitution (operator-reported)", tone: "violet", epistemic: "manual_user" },
+  operator_skipped: { label: "Operator skipped", tone: "slate", epistemic: "not_attempted" },
+  dependency_skipped: { label: "Skipped (dependency)", tone: "slate", epistemic: "not_attempted" },
+  operator_unresolved: { label: "Manual substitution (unresolved)", tone: "warn", epistemic: "inconclusive" },
+};
+
+function parseMetadataObject(rawMeta) {
+  if (!rawMeta) return null;
+  if (typeof rawMeta === "object" && !Array.isArray(rawMeta)) return rawMeta;
+  if (typeof rawMeta === "string") {
+    const trimmed = rawMeta.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function extractInterventionProvenance(entry, enrichedMeta = null) {
+  if (!entry || typeof entry !== "object") return null;
+  const metaObj = parseMetadataObject(entry.metadata) || parseMetadataObject(entry.metadata_json) || null;
+  const enrichedMetaObj = parseMetadataObject(enrichedMeta?.metadata) || parseMetadataObject(enrichedMeta?.metadata_json) || null;
+
+  const rawInt = (
+    (enrichedMeta?.intervention && typeof enrichedMeta.intervention === "object" ? enrichedMeta.intervention : null)
+    || (enrichedMetaObj?.intervention && typeof enrichedMetaObj.intervention === "object" ? enrichedMetaObj.intervention : null)
+    || (entry.intervention && typeof entry.intervention === "object" ? entry.intervention : null)
+    || (metaObj?.intervention && typeof metaObj.intervention === "object" ? metaObj.intervention : null)
+  );
+
+  const skipReason = String(
+    rawInt?.skip_reason
+    || entry.skip_reason
+    || metaObj?.skip_reason
+    || ""
+  ).trim().toLowerCase();
+
+  const rawKind = String(
+    rawInt?.intervention_kind
+    || entry.intervention_kind
+    || metaObj?.intervention_kind
+    || ""
+  ).trim().toLowerCase();
+
+  const interventionId = String(
+    rawInt?.intervention_id
+    || entry.intervention_id
+    || metaObj?.intervention_id
+    || ""
+  ).trim();
+
+  const hasExplicitIntervention = Boolean(
+    rawInt
+    || rawKind
+    || interventionId
+    || ["operator_skipped", "dependency_skipped", "operator_unresolved"].includes(skipReason)
+  );
+  if (!hasExplicitIntervention) return null;
+
+  let kind = rawKind;
+  if (!kind) {
+    if (skipReason === "dependency_skipped") kind = "dependency_skipped";
+    else if (skipReason === "operator_skipped") kind = "operator_skipped";
+    else if (skipReason === "operator_unresolved") kind = "operator_unresolved";
+    else if (entry.entry_kind === "manual_activity") kind = "manual_substitution";
+    else kind = "automated";
+  }
+
+  const meta = Object.prototype.hasOwnProperty.call(INTERVENTION_KIND_META, kind)
+    ? INTERVENTION_KIND_META[kind]
+    : {
+      label: kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
+      tone: "slate",
+      epistemic: "unreviewed",
+    };
+
+  const operatorReported = rawInt?.operator_reported === true
+    || entry.operator_reported === true
+    || kind === "manual_substitution"
+    || kind === "operator_unresolved";
+
+  const independentlyVerified = rawInt?.independently_verified === true
+    ? true
+    : (rawInt?.independently_verified === false || operatorReported || kind === "assisted_recovery" ? false : null);
+
+  return {
+    kind,
+    label: meta.label,
+    tone: meta.tone,
+    epistemic: meta.epistemic,
+    intervention_id: interventionId,
+    recovery_of_node_id: String(rawInt?.recovery_of_node_id || entry.recovery_of_node_id || metaObj?.recovery_of_node_id || "").trim(),
+    related_entry_id: String(rawInt?.related_entry_id || entry.related_entry_id || metaObj?.related_entry_id || "").trim(),
+    skipped_by_node_id: String(rawInt?.skipped_by_node_id || entry.skipped_by_node_id || metaObj?.skipped_by_node_id || "").trim(),
+    operator: String(rawInt?.operator || entry.operator || metaObj?.operator || "").trim(),
+    note: String(rawInt?.note || metaObj?.intervention_note || "").trim(),
+    reason: String(rawInt?.reason || metaObj?.intervention_reason || "").trim(),
+    operator_reported: operatorReported,
+    independently_verified: independentlyVerified,
+  };
+}
+
+export function renderInterventionProvenanceHtml({ entry, enrichedMeta = null, entriesById = null, eff = null, esc = fallbackEsc } = {}) {
+  const prov = extractInterventionProvenance(entry, enrichedMeta);
+  if (!prov) return "";
+
+  const relatedEntry = prov.related_entry_id ? lookupMapOrObject(entriesById, prov.related_entry_id) : null;
+  const relatedDisplayId = relatedEntry
+    ? (typeof eff?.displayId === "function" ? String(eff.displayId(relatedEntry)) : defaultDisplayId(relatedEntry))
+    : prov.related_entry_id;
+
+  const epistemicBannerHtml = prov.operator_reported
+    ? `<div class="ov-int-epistemic-note" role="note">Recorded as operator-reported manual activity. Not independently verified by Canvas.</div>`
+    : (prov.independently_verified === false
+      ? `<div class="ov-int-epistemic-note is-warn" role="note">Not independently verified.</div>`
+      : "");
+
+  return `
+    <section class="ov-kv-section ov-int-prov-card" data-ov-intervention-provenance="1">
+      <div class="ov-kv-section-head">
+        <span class="ov-kv-section-title">Intervention provenance</span>
+        <span class="ov-pill puma-ep-badge ov-int-prov-badge is-${esc(prov.tone)}" data-epistemic="${esc(prov.epistemic)}" data-ov-intervention-kind="${esc(prov.kind)}">${esc(prov.label)}</span>
+      </div>
+      ${epistemicBannerHtml}
+      ${prov.operator ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Operator</span>
+        <span class="ov-kv-val">${esc(prov.operator)}</span>
+      </div>` : ""}
+      ${prov.reason ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Reason</span>
+        <span class="ov-kv-val">${esc(prov.reason)}</span>
+      </div>` : ""}
+      ${prov.note ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Note</span>
+        <span class="ov-kv-val">${esc(prov.note)}</span>
+      </div>` : ""}
+      ${prov.recovery_of_node_id ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Original failed step</span>
+        <span class="ov-kv-val ov-hash-mono">${esc(prov.recovery_of_node_id)}</span>
+      </div>` : ""}
+      ${prov.skipped_by_node_id ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Skipped by step</span>
+        <span class="ov-kv-val ov-hash-mono">${esc(prov.skipped_by_node_id)}</span>
+      </div>` : ""}
+      ${prov.related_entry_id ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Recovery link</span>
+        <span class="ov-kv-val">
+          <button type="button" class="ov-rel-link" data-ov-jump-entry="${esc(prov.related_entry_id)}" title="Jump to linked entry ${esc(relatedDisplayId)}">
+            <span class="ov-rel-arrow" aria-hidden="true">→</span>
+            <span class="ov-rel-id">${esc(relatedDisplayId)}</span>
+          </button>
+        </span>
+      </div>` : ""}
+      ${prov.intervention_id ? `
+      <div class="ov-kv-row">
+        <span class="ov-kv-key">Intervention ID</span>
+        <span class="ov-kv-val ov-hash-mono" title="${esc(prov.intervention_id)}">${esc(prov.intervention_id)}</span>
+      </div>` : ""}
+    </section>
+  `;
+}
+
 const INSPECTOR_META_CACHE_MAX = 64;
 const inspectorMetaCache = new Map();
 const inspectorBoundEls = new WeakSet();
@@ -510,6 +686,10 @@ function maybeLazyEnrichInspector(el, entry, esc, formatTs) {
     })
     .then((data) => {
       if (!data || inspectorActiveEntryByEl.get(el) !== cacheKey || typeof el.querySelector !== "function") return;
+      const intProvSlot = el.querySelector("[data-ov-int-prov-slot]");
+      if (intProvSlot) {
+        intProvSlot.innerHTML = renderInterventionProvenanceHtml({ entry, enrichedMeta: data, esc });
+      }
       const provSlot = el.querySelector("[data-ov-prov-slot]");
       if (provSlot) {
         provSlot.innerHTML = renderProvenanceSectionHtml({ entry, enrichedMeta: data, esc, formatTs });
@@ -789,6 +969,13 @@ function executionOutcomeBadge(entry, retracted, outcome = "") {
     if (po === "unable_to_confirm") return { label: "Ran · unable to confirm", tone: "slate", epistemic: "inconclusive" };
     return null;
   };
+  const intProv = extractInterventionProvenance(entry);
+  if (intProv?.kind === "dependency_skipped") {
+    return { label: "Skipped (dependency)", tone: "slate", epistemic: "not_attempted" };
+  }
+  if (intProv?.kind === "operator_skipped") {
+    return { label: "Operator skipped", tone: "slate", epistemic: "not_attempted" };
+  }
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
     return { label: "Not run (skipped)", tone: "slate", epistemic: "not_attempted" };
   }
@@ -1535,14 +1722,14 @@ export function renderInspector(opts = {}) {
         </div>` : ""}
         <div class="ov-kv-row">
           <span class="ov-kv-key">Session</span>
-          <span class="ov-kv-val">${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : `<span class="ov-kv-muted">Not in a session</span>`}</span>
+          <span class="ov-kv-val">${e.sessionId ? `<button type="button" class="ov-pill is-clickable is-accent" data-ov-filter-session="${esc(e.sessionId)}" title="${esc(e.sessionName || e.sessionId)}">${esc(e.sessionName || e.sessionId)}</button>` : `<span class="ov-kv-muted">Not in a session</span>`}</span>
         </div>
         ${entry.scenario_run_id ? `
         <div class="ov-kv-row">
           <span class="ov-kv-key">Run</span>
           <span class="ov-kv-val">
-            <span class="ov-kv-inline" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>
+            <span class="ov-kv-inline" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;">
+              <button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="${esc(entry.scenario_name || entry.scenario_run_id)}">${esc(entry.scenario_name || entry.scenario_run_id)}</button>
             </span>
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px;">
               ${mismatchEntry ? `<button type="button" class="ov-btn ov-btn-xs" style="font-family:var(--ov-font-sans);border-color:var(--puma-warn-border);color:var(--puma-warn);" data-ov-review-mismatch="${esc(entry.scenario_run_id)}" data-ov-review-mismatch-entry="${esc(entry.id)}" title="Review version mismatch and choose safe retry scope">Review mismatch</button>` : ""}
@@ -1594,6 +1781,7 @@ export function renderInspector(opts = {}) {
         </div>`}
       </section>
       ${inlineShotHtml}
+      <div data-ov-int-prov-slot="1">${renderInterventionProvenanceHtml({ entry, enrichedMeta: effectiveInspectorMeta, entriesById, eff, esc })}</div>
       <div data-ov-prov-slot="1">${renderProvenanceSectionHtml({ entry, enrichedMeta: effectiveInspectorMeta, esc, formatTs })}</div>
     `;
   } else if (activeTab === "evidence") {
@@ -1702,6 +1890,7 @@ export function renderInspector(opts = {}) {
   } else if (activeTab === "values") {
     const params = e.params;
     const keys = Object.keys(params);
+    const intProvValues = extractInterventionProvenance(entry, effectiveInspectorMeta);
     const prettyJson = JSON.stringify({
       id: e.displayId,
       entry_id: entry.id,
@@ -1716,6 +1905,7 @@ export function renderInspector(opts = {}) {
       parent_scenario_run_id: entry.parent_scenario_run_id || "",
       exploratory_exception_scope: entry.exploratory_exception_scope || "",
       data_direction: entry.data_direction,
+      ...(intProvValues ? { intervention: intProvValues } : {}),
       parameters: params,
     }, null, 2);
 

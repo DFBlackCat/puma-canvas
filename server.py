@@ -244,7 +244,9 @@ SERVE = {
     "/modules/prepared-file-chain.js": ("modules/prepared-file-chain.js", "text/javascript"),
     "/modules/manual-activity.js": ("modules/manual-activity.js", "text/javascript"),
     "/modules/observer-panel.js": ("modules/observer-panel.js", "text/javascript"),
+    "/modules/intervention-panel.js": ("modules/intervention-panel.js", "text/javascript"),
     "/modules/synthetic-drawer.js": ("modules/synthetic-drawer.js", "text/javascript"),
+    "/intervention.css": ("intervention.css", "text/css"),
     "/modules/journal-workspace.js": ("modules/journal-workspace.js", "text/javascript"),
     "/modules/journal-where.js": ("modules/journal-where.js", "text/javascript"),
     "/modules/journal-evidence.js": ("modules/journal-evidence.js", "text/javascript"),
@@ -1721,6 +1723,8 @@ class Handler(BaseHTTPRequestHandler):
                             })
                 run_obj["operator_notes"] = notes
                 self._json(run_obj)
+            elif len(parts) == 5 and parts[4] == "intervention":
+                self._json(scenario_engine.get_run_intervention_state(parts[3]))
             elif len(parts) == 5 and parts[4] == "export.csv":
                 tz_name = str(query.get("tz") or "UTC")
                 fname, data = export.make_scenario_run_csv(parts[3], tz_name=tz_name)
@@ -2837,6 +2841,7 @@ class Handler(BaseHTTPRequestHandler):
                 marker_replay=body.get("marker_replay"),
                 parent_scenario_run_id=str(body.get("parent_scenario_run_id") or ""),
                 remembered_exception_ids=list(body.get("remembered_exception_ids") or []) or None,
+                interactive_recovery=bool(body.get("interactive_recovery", False)),
             )
             self._json(res, 202)
         elif route == "/api/scenarios/validate-subset":
@@ -3384,6 +3389,11 @@ class Handler(BaseHTTPRequestHandler):
                 device_epoch_id=raw_epoch_id,
             )
             self._json(res, 202)
+        elif route.startswith("/api/scenario-runs/") and route.endswith("/intervention/decide"):
+            parts = route.split("/")
+            if len(parts) != 6 or not isinstance(body, dict):
+                raise ValueError("Invalid intervention decision request.")
+            self._json(scenario_engine.decide_run_intervention(parts[3], body))
         elif route.startswith("/api/scenario-runs/") and route.endswith("/cancel"):
             self._json(scenario_engine.cancel_scenario_run(route.split("/")[3]))
         elif route.startswith("/api/scenario-runs/") and route.endswith("/untouched-draft"):
@@ -4015,6 +4025,12 @@ def main() -> None:
                 stack.callback(scheduled_stop.set)
         else:
             wb.setup()
+            try:
+                from puma_canvas.engine import intervention as _int_mod
+                with wb.transaction() as _int_db:
+                    _int_mod.expire_orphaned_interventions(_int_db)
+            except Exception:
+                pass
         active_provider = configure_device_provider(
             preview=args.preview,
             disable_farm_provider=args.standalone_provider,

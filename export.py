@@ -558,8 +558,8 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
         "needs review", "review here or in journal", "needs_review", "inconclusive", "review required",
         "completed_with_review", "interrupted · review required", "interrupted",
         "degraded", "partial", "blocked", "warning", "mismatch",
-        "uncertain_outcome", "awaiting review",
-    } or "review" in raw or "degraded" in raw or "inconclusive" in raw:
+        "uncertain_outcome", "awaiting review", "awaiting_intervention", "awaiting intervention",
+    } or "review" in raw or "degraded" in raw or "inconclusive" in raw or "intervention" in raw:
         return ("FFFFEDD5", "FFC2410C")
     if raw in {
         "failed", "fail", "failed checks", "rejected", "contradicted", "error",
@@ -571,6 +571,7 @@ def _status_badge_palette(value: object) -> tuple[str, str] | None:
     if raw in {
         "skipped", "cancelled", "not attempted", "not checked", "not applicable",
         "not reviewed", "not recorded", "pending", "queued", "unreported",
+        "operator_skipped", "dependency_skipped", "operator_unresolved",
     }:
         return ("FFF1F5F9", "FF475569")
     return None
@@ -1580,6 +1581,15 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
                     "native_run_id": rep_rid,
                     "native_attempt_id": str((rep_robj or {}).get("attempt_id") or ""),
                     "observation_or_error": _scrub_text(rep.get("outcome") or rep.get("error") or ""),
+                    "intervention_kind": str(rep.get("intervention_kind") or ""),
+                    "intervention_id": str(rep.get("intervention_id") or ""),
+                    "skip_reason": str(rep.get("skip_reason") or ""),
+                    "skipped_by_node_id": str(rep.get("skipped_by_node_id") or ""),
+                    "intervention_operator": _scrub_text(rep.get("intervention_operator") or ""),
+                    "intervention_note": _scrub_text(rep.get("intervention_note") or ""),
+                    "recovery_of_node_id": str(rep.get("recovery_of_node_id") or ""),
+                    "operator_reported": bool(rep.get("operator_reported", False)),
+                    "independently_verified": bool(rep.get("independently_verified", indep_ver)),
                 })
         else:
             st = str(nr.get("state") or "")
@@ -1822,11 +1832,44 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
             fit_syn_prov = rs_sp
     fit_dev_snaps = fit.get("device_snapshots") if isinstance(fit.get("device_snapshots"), dict) else {}
     fit_dev_epochs = fit.get("device_epochs") if isinstance(fit.get("device_epochs"), dict) else {}
+    fit_int_meta = fit.get("intervention_node_meta") if isinstance(fit.get("intervention_node_meta"), dict) else {}
+    raw_interventions = [
+        _scrub_json_value(item)
+        for item in (srun.get("interventions") or [])
+        if isinstance(item, dict)
+    ]
     for row in activity_rows:
-        row_did = str((nodes_map.get(row.get("node_id") or "") or {}).get("device_id") or (node_meta.get(row.get("node_id") or "") or {}).get("device_id") or "")
+        row_nid = str(row.get("node_id") or "")
+        row_nr = nodes_map.get(row_nid) if isinstance(nodes_map.get(row_nid), dict) else {}
+        row_did = str(row_nr.get("device_id") or (node_meta.get(row_nid) or {}).get("device_id") or "")
         row.setdefault("device_epoch_id", str(fit_dev_epochs.get(row_did) or ""))
         row.setdefault("device_snapshot", _format_device_snapshot_cell(fit_dev_snaps.get(row_did)))
         row.setdefault("synthetic_provenance", _format_synthetic_provenance_cell(fit_syn_prov))
+        node_int_sum = row_nr.get("intervention_summary") if isinstance(row_nr.get("intervention_summary"), dict) else {}
+        node_int_m = fit_int_meta.get(row_nid) if isinstance(fit_int_meta.get(row_nid), dict) else {}
+        if not row.get("intervention_kind"):
+            row["intervention_kind"] = str(node_int_m.get("intervention_kind") or node_int_sum.get("intervention_kind") or "")
+        if not row.get("intervention_id"):
+            row["intervention_id"] = str(row_nr.get("intervention_id") or node_int_m.get("intervention_id") or node_int_sum.get("latest_intervention_id") or "")
+        if not row.get("skip_reason"):
+            row["skip_reason"] = str(row_nr.get("skip_reason") or node_int_m.get("skip_reason") or node_int_sum.get("skip_reason") or "")
+        if not row.get("skipped_by_node_id"):
+            row["skipped_by_node_id"] = str(row_nr.get("skipped_by_node_id") or node_int_m.get("skipped_by_node_id") or node_int_sum.get("skipped_by_node_id") or "")
+        if not row.get("intervention_operator"):
+            row["intervention_operator"] = _scrub_text(node_int_m.get("intervention_operator") or node_int_sum.get("operator") or "")
+        if not row.get("intervention_note"):
+            row["intervention_note"] = _scrub_text(node_int_m.get("intervention_note") or node_int_sum.get("note") or "")
+        if not row.get("recovery_of_node_id"):
+            row["recovery_of_node_id"] = str(node_int_m.get("recovery_of_node_id") or node_int_sum.get("recovery_of_node_id") or "")
+        has_int = bool(row.get("intervention_id") or row.get("intervention_kind") or row.get("skip_reason"))
+        if "operator_reported" not in row:
+            row["operator_reported"] = bool(node_int_m.get("operator_reported", has_int))
+        if "independently_verified" not in row:
+            row["independently_verified"] = (
+                False
+                if has_int and not node_int_m.get("independently_verified")
+                else (str(row.get("independent_verification") or "").lower() == "independently verified")
+            )
     return {
         "srun_id": sid,
         "srun": srun,
@@ -1837,6 +1880,7 @@ def _collect_scenario_run_export_context(srun_id: str) -> dict:
         "synthetic_provenance": _scrub_json_value(fit_syn_prov) if fit_syn_prov is not None else None,
         "device_snapshots": _scrub_json_value(fit_dev_snaps) if fit_dev_snaps else {},
         "device_epochs": _scrub_json_value(fit_dev_epochs) if fit_dev_epochs else {},
+        "interventions": raw_interventions,
         "channel": channel,
         "channel_label": channel_label,
         "rev_snapshot": rev_snapshot,
@@ -1893,11 +1937,20 @@ _SCENARIO_CSV_HEADERS = [
     ("device_epoch_id", "Device epoch ID"),
     ("device_snapshot", "Device snapshot"),
     ("synthetic_provenance", "Synthetic provenance"),
+    ("intervention_kind", "Intervention kind"),
+    ("intervention_id", "Intervention ID"),
+    ("skip_reason", "Skip reason"),
+    ("skipped_by_node_id", "Skipped by step ID"),
+    ("intervention_operator", "Intervention operator"),
+    ("intervention_note", "Intervention note"),
+    ("recovery_of_node_id", "Recovery of step ID"),
+    ("operator_reported", "Operator reported"),
+    ("independently_verified", "Independently verified"),
     ("observation_or_error", "Observation / error"),
     ("planned_test_markers", "Planned test markers"),
 ]
 
-# Excel workbook places the most important operational columns directly in Columns A–K,
+# Excel workbook places the most important operational columns directly in Columns A-K,
 # keeping "Planned test markers" last for consistent cross-format indexing.
 _SCENARIO_XLSX_HEADERS = [
     ("sequence", "Sequence"),
@@ -1942,6 +1995,15 @@ _SCENARIO_XLSX_HEADERS = [
     ("device_epoch_id", "Device epoch ID"),
     ("device_snapshot", "Device snapshot"),
     ("synthetic_provenance", "Synthetic provenance"),
+    ("intervention_kind", "Intervention kind"),
+    ("intervention_id", "Intervention ID"),
+    ("skip_reason", "Skip reason"),
+    ("skipped_by_node_id", "Skipped by step ID"),
+    ("intervention_operator", "Intervention operator"),
+    ("intervention_note", "Intervention note"),
+    ("recovery_of_node_id", "Recovery of step ID"),
+    ("operator_reported", "Operator reported"),
+    ("independently_verified", "Independently verified"),
     ("planned_test_markers", "Planned test markers"),
 ]
 
@@ -2097,6 +2159,7 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
         ("Missing artefacts", int(integ["missing_count"])),
         ("Corrupted / mismatched artefacts", int(integ["hash_mismatch_count"])),
         ("Integrity exceptions", "; ".join(integ.get("issues", [])) or "None reported"),
+        *([("Interventions", len(ctx.get("interventions") or []))] if ctx.get("interventions") else []),
         *([("Planned test markers", len(marker_entries))] if planned_markers else []),
         ("Execution ID", ctx["srun_id"]),
         ("Scenario revision", f"r{ctx['scenario_revision']}"),
@@ -2185,6 +2248,54 @@ def _scenario_xlsx_bytes_from_ctx(ctx: dict, tz_name: str = "UTC") -> bytes:
                 for m in marker_entries
             ],
         })
+    if ctx.get("interventions"):
+        int_rows = []
+        for iv in ctx["interventions"]:
+            if not isinstance(iv, dict):
+                continue
+            int_rows.append([
+                _sanitize_formula_text(str(iv.get("intervention_id") or "")),
+                _sanitize_formula_text(str(iv.get("node_id") or "")),
+                _sanitize_formula_text(str(iv.get("status") or "")),
+                _sanitize_formula_text(str(iv.get("decision") or "")),
+                _sanitize_formula_text(str(iv.get("failure_category") or "")),
+                "Yes" if iv.get("fast_missing_element") else "No",
+                "Yes" if iv.get("uncertain_physical_effect") else "No",
+                _sanitize_formula_text(_scrub_text(iv.get("headline") or "")),
+                _sanitize_formula_text(_scrub_text(iv.get("operator") or "")),
+                _sanitize_formula_text(_scrub_text(iv.get("note") or "")),
+                _sanitize_formula_text(str(iv.get("outcome") or "")),
+                _sanitize_formula_text(", ".join(str(x) for x in (iv.get("skipped_node_ids") or []))),
+                _sanitize_formula_text(", ".join(str(x) for x in (iv.get("dependency_skipped_node_ids") or []))),
+                _sanitize_formula_text(str(iv.get("journal_entry_id") or "")),
+                str(iv.get("created_at") or ""),
+                str(iv.get("resolved_at") or ""),
+            ])
+        sheets.append({
+            "name": "Interventions",
+            "subtitle": f"Interactive failure interventions and operator recovery decisions ({tz_caption}).",
+            "columns": [
+                "Intervention ID",
+                "Step ID",
+                "Status",
+                "Decision",
+                "Failure category",
+                "Fast missing element",
+                "Uncertain physical effect",
+                "Headline",
+                "Intervention operator",
+                "Intervention note",
+                "Manual outcome",
+                "Skipped step IDs",
+                "Dependency-skipped step IDs",
+                "Journal entry ID",
+                "Created UTC",
+                "Resolved UTC",
+            ],
+            "widths": [160, 140, 110, 140, 150, 110, 120, 280, 140, 260, 120, 180, 220, 160, 190, 190],
+            "dateColumns": ["Created UTC", "Resolved UTC"],
+            "rows": int_rows,
+        })
     if ctx["native_runs"]:
         sheets.extend(sheets_for(ctx["native_runs"], tz_name=canonical_tz))
     return _render_sheets_to_xlsx(sheets, tz_name=canonical_tz)
@@ -2246,10 +2357,12 @@ def _scenario_manifest_dict_from_ctx(ctx: dict) -> dict:
             "summary": _scrub_text(srun.get("summary") or ""),
             "excluded_node_ids": srun.get("excluded_node_ids") or [],
             "unattempted_node_ids": srun.get("unattempted_node_ids") or [],
+            "interactive_recovery": bool(srun.get("interactive_recovery", False)),
         },
         "effective_configuration": ctx["effective_configs"],
         "scenario_definition_snapshot": ctx["rev_snapshot"],
         "activities": ctx["activity_rows"],
+        "interventions": ctx.get("interventions") or [],
         "phone_observations": _phone_observation_rows(srun),
         **({"interruption_review": _scrub_json_value(srun["interruption_review"])} if srun.get("interruption_review") else {}),
         "host_attempt_receipts": _host_attempt_receipts(srun),
@@ -3072,6 +3185,9 @@ def _scrub_journal_entry(entry: dict) -> dict:
     if "provenance_dimensions" not in clean:
         clean["provenance_dimensions"] = _scrub_json_value(_resolve_entry_provenance_dimensions(entry))
     clean["epistemic_stages"] = _scrub_json_value(_entry_epistemic_stages(entry))
+    int_fields = _entry_intervention_fields(entry)
+    for ikey, ival in int_fields.items():
+        clean.setdefault(ikey, ival)
     return clean
 
 
@@ -4287,6 +4403,44 @@ def _format_location_provenance_cell(entry: dict) -> str:
     return _scrub_text(" | ".join(parts))
 
 
+def _entry_intervention_fields(entry: dict) -> dict:
+    """Return scrubbed intervention provenance fields for a journal entry."""
+    if not isinstance(entry, dict):
+        return {
+            "intervention_kind": "",
+            "intervention_id": "",
+            "skip_reason": "",
+            "skipped_by_node_id": "",
+            "intervention_operator": "",
+            "intervention_note": "",
+            "recovery_of_node_id": "",
+            "operator_reported": False,
+            "independently_verified": False,
+        }
+    iv = entry.get("intervention") if isinstance(entry.get("intervention"), dict) else {}
+    kind = str(entry.get("intervention_kind") or iv.get("intervention_kind") or "").strip()
+    int_id = str(entry.get("intervention_id") or iv.get("intervention_id") or "").strip()
+    skip_reason = str(entry.get("skip_reason") or iv.get("skip_reason") or "").strip()
+    skipped_by = str(entry.get("skipped_by_node_id") or iv.get("skipped_by_node_id") or "").strip()
+    operator = _scrub_text(entry.get("intervention_operator") or iv.get("operator") or "")
+    note = _scrub_text(entry.get("intervention_note") or iv.get("note") or "")
+    rec_of = str(entry.get("recovery_of_node_id") or iv.get("recovery_of_node_id") or "").strip()
+    has_iv = bool(kind or int_id or skip_reason or iv)
+    op_rep = bool(entry.get("operator_reported")) if "operator_reported" in entry else bool(iv.get("operator_reported", has_iv))
+    indep_ver = bool(entry.get("independently_verified")) if "independently_verified" in entry else bool(iv.get("independently_verified", False))
+    return {
+        "intervention_kind": kind,
+        "intervention_id": int_id,
+        "skip_reason": skip_reason,
+        "skipped_by_node_id": skipped_by,
+        "intervention_operator": operator,
+        "intervention_note": note,
+        "recovery_of_node_id": rec_of,
+        "operator_reported": op_rep,
+        "independently_verified": indep_ver,
+    }
+
+
 def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
     canonical_tz = ctx["tz_name"]
     finished_hdr = "Finished UTC" if canonical_tz == "UTC" else f"Finished ({canonical_tz})"
@@ -4311,6 +4465,9 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
         "Simulated Location", "Simulated Location Label",
         "Residual Location State Possible", "Location Provenance",
+        "Intervention Kind", "Intervention ID", "Skip Reason",
+        "Skipped By Step ID", "Intervention Operator", "Intervention Note",
+        "Recovery Of Step ID", "Operator Reported", "Independently Verified",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     buf = io.StringIO()
@@ -4322,6 +4479,7 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
         phone_dt_str, phone_tz_str = _format_phone_time_columns(entry)
         finished_str = _format_csv_timestamp(entry.get("finished_at") or "", canonical_tz)
         sim_loc, sim_loc_label, residual_loc, _ = _entry_simulated_location_fields(entry)
+        ivf = _entry_intervention_fields(entry)
         writer.writerow([
             int(entry.get("seq") or 0),
             _clean_csv_text(entry.get("id") or ""),
@@ -4376,6 +4534,15 @@ def _journal_csv_bytes_from_ctx(ctx: dict) -> bytes:
             _clean_csv_text(sim_loc_label),
             _clean_csv_text("Yes" if residual_loc else "No"),
             _clean_csv_text(_format_location_provenance_cell(entry)),
+            _clean_csv_text(ivf["intervention_kind"]),
+            _clean_csv_text(ivf["intervention_id"]),
+            _clean_csv_text(ivf["skip_reason"]),
+            _clean_csv_text(ivf["skipped_by_node_id"]),
+            _clean_csv_text(ivf["intervention_operator"]),
+            _clean_csv_text(ivf["intervention_note"]),
+            _clean_csv_text(ivf["recovery_of_node_id"]),
+            _clean_csv_text("Yes" if ivf["operator_reported"] else "No"),
+            _clean_csv_text("Yes" if ivf["independently_verified"] else "No"),
             _clean_csv_text(_entry_origin_class(entry)),
             _clean_csv_text(_entry_truth_domain(entry)),
             _clean_csv_text(_entry_expected_artefact(entry)),
@@ -4564,6 +4731,15 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
             str(entry.get("payload_sha256") or ""),
             _entry_mission_sha256(entry),
             _format_epistemic_summary(entry),
+            (ivf := _entry_intervention_fields(entry))["intervention_kind"],
+            ivf["intervention_id"],
+            ivf["skip_reason"],
+            ivf["skipped_by_node_id"],
+            ivf["intervention_operator"],
+            ivf["intervention_note"],
+            ivf["recovery_of_node_id"],
+            "Yes" if ivf["operator_reported"] else "No",
+            "Yes" if ivf["independently_verified"] else "No",
             _entry_origin_class(entry),
             _entry_truth_domain(entry),
             _entry_expected_artefact(entry),
@@ -4592,6 +4768,9 @@ def _journal_xlsx_bytes_from_ctx(ctx: dict) -> bytes:
         "Source Time (UTC)", "Controller Receipt (UTC)", "Node Seq",
         "Clock Offset (ms)", "Clock Uncertainty (ms)",
         "Payload SHA-256", "Mission SHA-256", "Epistemic Summary",
+        "Intervention Kind", "Intervention ID", "Skip Reason",
+        "Skipped By Step ID", "Intervention Operator", "Intervention Note",
+        "Recovery Of Step ID", "Operator Reported", "Independently Verified",
         "Origin", "Truth Domain", "Expected Artefact", "Media Descriptor", "Retracted",
     ]
     ja_date_cols = {2, 5}
@@ -5683,6 +5862,29 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
             f'Affected entries: {res_refs}.</div>'
         )
     sim_loc_banner_html = "".join(sim_loc_banner_parts)
+    int_dossier_entries = [
+        e for e in entries
+        if _entry_intervention_fields(e)["intervention_kind"] or _entry_intervention_fields(e)["intervention_id"]
+    ]
+    int_banner_html = ""
+    if int_dossier_entries:
+        int_items_html = "".join(
+            f"<li><code>{esc(iv['intervention_kind'] or 'intervention')}</code> "
+            f"(ID: <code>{esc(iv['intervention_id'] or 'unrecorded')}</code>, "
+            f"operator: {esc(iv['intervention_operator'] or 'operator')}, "
+            f"operator_reported={'Yes' if iv['operator_reported'] else 'No'}, "
+            f"independently_verified={'Yes' if iv['independently_verified'] else 'No'}"
+            f"{(', skip_reason=' + esc(iv['skip_reason'])) if iv['skip_reason'] else ''}"
+            f"{(', skipped_by=' + esc(iv['skipped_by_node_id'])) if iv['skipped_by_node_id'] else ''}"
+            f"{(', note: ' + esc(iv['intervention_note'])) if iv['intervention_note'] else ''})</li>"
+            for iv in (_entry_intervention_fields(e) for e in int_dossier_entries)
+        )
+        int_banner_html = (
+            '<div class="chain-box" style="border-left:4px solid #7c3aed;background:#f5f3ff;margin-top:10px;">'
+            f'<strong>Interactive intervention provenance ({len(int_dossier_entries)} entr{"y" if len(int_dossier_entries) == 1 else "ies"}):</strong> '
+            'Operator recovery decisions, manual substitutions, and skipped branches are recorded separately from automated pass results and independent forensic verification.'
+            f'<ul>{int_items_html}</ul></div>'
+        )
 
     ev_by_entry: dict[str, list[dict]] = {}
     for item in ev_list:
@@ -6008,6 +6210,24 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
                 )
             if isinstance(e.get("device_snapshot"), dict) and e["device_snapshot"]:
                 review_bits.append(f'<div class="meta-sub">Snapshot: {esc(_format_device_snapshot_cell(e["device_snapshot"]))}</div>')
+            ivf_app = _entry_intervention_fields(e)
+            if ivf_app["intervention_kind"] or ivf_app["intervention_id"] or ivf_app["skip_reason"]:
+                iv_parts = [
+                    f'<span class="badge badge-warn">{esc(ivf_app["intervention_kind"] or ivf_app["skip_reason"] or "intervention")}</span>'
+                ]
+                if ivf_app["intervention_id"]:
+                    iv_parts.append(f'<code>{esc(ivf_app["intervention_id"])}</code>')
+                if ivf_app["intervention_operator"]:
+                    iv_parts.append(f'operator={esc(ivf_app["intervention_operator"])}')
+                if ivf_app["skipped_by_node_id"]:
+                    iv_parts.append(f'skipped_by={esc(ivf_app["skipped_by_node_id"])}')
+                if ivf_app["recovery_of_node_id"]:
+                    iv_parts.append(f'recovery_of={esc(ivf_app["recovery_of_node_id"])}')
+                iv_parts.append(f'operator_reported={"Yes" if ivf_app["operator_reported"] else "No"}')
+                iv_parts.append(f'independently_verified={"Yes" if ivf_app["independently_verified"] else "No"}')
+                review_bits.append(f'<div class="meta-sub">{" &middot; ".join(iv_parts)}</div>')
+                if ivf_app["intervention_note"]:
+                    review_bits.append(f'<div class="note-sub">Intervention note: {esc(ivf_app["intervention_note"])}</div>')
             if note:
                 review_bits.append(f'<div class="note-sub">{esc(note)}</div>')
             if retracted:
@@ -6054,7 +6274,8 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
         f"<td>{esc(_format_activity_cell(e) or '—')}"
         f"{'<div class=\"retract-tag\">RETRACTED</div>' if _entry_is_retracted(e) else ''}"
         f"{('<div class=\"meta-sub\"><strong>' + esc(_entry_simulated_location_fields(e)[1]) + '</strong></div>') if _entry_simulated_location_fields(e)[0] else ''}"
-        f"{'<div class=\"meta-sub\" style=\"color:#9a3412;font-weight:700;\">Residual simulated location state possible</div>' if _entry_simulated_location_fields(e)[2] else ''}</td>"
+        f"{'<div class=\"meta-sub\" style=\"color:#9a3412;font-weight:700;\">Residual simulated location state possible</div>' if _entry_simulated_location_fields(e)[2] else ''}"
+        f"{('<div class=\"meta-sub\"><strong>Intervention:</strong> ' + esc(_entry_intervention_fields(e)['intervention_kind'] or _entry_intervention_fields(e)['skip_reason']) + ((' (' + esc(_entry_intervention_fields(e)['intervention_operator']) + ')') if _entry_intervention_fields(e)['intervention_operator'] else '') + ((' &middot; skipped_by=' + esc(_entry_intervention_fields(e)['skipped_by_node_id'])) if _entry_intervention_fields(e)['skipped_by_node_id'] else '') + '</div>') if (_entry_intervention_fields(e)['intervention_kind'] or _entry_intervention_fields(e)['skip_reason']) else ''}</td>"
         f"<td class=\"num\">{round(max(0, int(e.get('duration_ms') or 0)) / 1000.0, 3):.3f}s</td>"
         f"<td><div class=\"meta-sub\">{esc(_scrub_text(e.get('session_name') or e.get('session_id') or '—'))}</div>"
         f"<div class=\"meta-sub\"><code>{esc(_scrub_text(e.get('scenario_run_id') or e.get('run_id') or ''))}</code></div></td>"
@@ -6473,6 +6694,7 @@ def _render_journal_gtd_dossier_html(ctx: dict, evidence_items: list[dict]) -> b
     <div class="chain-box"><strong>SHA-256 ledger chain summary:</strong> {chain_html}</div>
     {syn_dossier_banner_html}
     {sim_loc_banner_html}
+    {int_banner_html}
   </section>
 
   <section id="epistemic-notice">

@@ -1523,8 +1523,9 @@ function restoreSnapshot(rawJson) {
 
 function isRunActiveOrDispatching() {
   if (typeof dispatchState !== "undefined" && dispatchState?.pending) return true;
+  if (state.activeRun?.pending_intervention) return true;
   const st = String(state.activeRun?.state || "").toLowerCase();
-  return ["running", "cancelling", "paused", "starting", "dispatching", "queued"].includes(st);
+  return ["running", "cancelling", "awaiting_intervention", "paused", "starting", "dispatching", "queued"].includes(st);
 }
 
 function isMatchingRunOverlayActive() {
@@ -1533,7 +1534,8 @@ function isMatchingRunOverlayActive() {
 
 function guardMatchingRunOverlayEdit(actionName = "edit the scenario") {
   if (!isMatchingRunOverlayActive()) return false;
-  const live = state.activeRun?.state === "running" || state.activeRun?.state === "cancelling";
+  const st = String(state.activeRun?.state || "").toLowerCase();
+  const live = st === "running" || st === "cancelling" || st === "awaiting_intervention" || Boolean(state.activeRun?.pending_intervention);
   toast(live
     ? `Run in progress. You can scroll between stages, or wait for it to finish to ${actionName}.`
     : `Viewing run results. Select Edit canvas to ${actionName}.`);
@@ -3473,7 +3475,7 @@ async function jumpToCanvasStep(payload = {}) {
       state.activeRun = srun;
       state.activeRunId = srun.id;
       state.lastRunId = srun.id;
-      const isActive = ["running", "cancelling"].includes(String(srun.state || "").toLowerCase());
+      const isActive = ["running", "cancelling", "awaiting_intervention"].includes(String(srun.state || "").toLowerCase()) || Boolean(srun.pending_intervention);
       if ($("#run-btn")) $("#run-btn").hidden = isActive;
       if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
       if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;
@@ -3919,7 +3921,7 @@ function startRunPolling() {
           playSound("execution", "blueprint_complete");
         }
       }
-      if (!["running", "cancelling"].includes(srun.state)) {
+      if (!["running", "cancelling", "awaiting_intervention"].includes(srun.state) && !srun.pending_intervention) {
         keepPolling = false;
         stopRunPolling();
         invalidateWorkspaceCaches();
@@ -4764,6 +4766,10 @@ function setupEvents() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    const interventionRoot = $("#intervention-panel-root");
+    if (interventionRoot && !interventionRoot.hidden && interventionRoot.querySelector(".ic-int-panel")) {
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
       if (state.workspaceMode === "journal") return;
       if ($("#aux-dialog")?.open || $("#export-run-dialog")?.open || $("#picker-dialog")?.open || $("#device-config-modal")?.open) return;
@@ -5475,7 +5481,7 @@ async function boot() {
         state.activeRunId = srun.id;
         state.lastRunId = srun.id;
         markScenarioClean();
-        const isActive = ["running", "cancelling"].includes(srun.state);
+        const isActive = ["running", "cancelling", "awaiting_intervention"].includes(srun.state) || Boolean(srun.pending_intervention);
         if ($("#run-btn")) $("#run-btn").hidden = isActive;
         if ($("#run-mode-btn")) $("#run-mode-btn").hidden = isActive;
         if ($("#cancel-btn")) $("#cancel-btn").hidden = !isActive;

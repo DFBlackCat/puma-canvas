@@ -1,5 +1,8 @@
 import { esc } from "/modules/text.js";
 import { appLogo } from "/icons.js";
+import { isRunAwaitingIntervention, isRunActiveOrPaused } from "/modules/intervention-panel.js";
+
+const _statusPillInterventionBound = new WeakSet();
 
 // A toolbar cue describes checks of this draft, not an approval or a driver session.
 // Forget the result visually if a plan, launch or inventory refresh supersedes it.
@@ -73,13 +76,32 @@ export function createRunStatus({
     return { targets, synCount, phyCount, isMixed };
   }
 
+  function bindStatusPillInterventionClick() {
+    const pill = $("#status-pill");
+    if (!pill || typeof pill.addEventListener !== "function" || _statusPillInterventionBound.has(pill)) return;
+    _statusPillInterventionBound.add(pill);
+    pill.addEventListener("click", (ev) => {
+      if (!isRunAwaitingIntervention(state.activeRun)) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      window.dispatchEvent(new CustomEvent("puma:open-intervention-panel", {
+        detail: {
+          runId: state.activeRun?.id || state.activeRunId || "",
+          nodeId: state.activeRun?.pending_intervention?.node_id || "",
+        },
+      }));
+    }, true);
+  }
+  bindStatusPillInterventionClick();
+
   function renderRunModeControl() {
     const runBtn = $("#run-btn");
     if (!runBtn) return;
     const selCount = state.selectedNodes.size;
     $("#edit-selected-node").disabled = selCount !== 1;
     const activeSt = state.activeRun?.state || "";
-    const isBusyRunning = ["running", "cancelling"].includes(activeSt);
+    const awaitingInt = isRunAwaitingIntervention(state.activeRun);
+    const isBusyRunning = ["running", "cancelling"].includes(activeSt) || awaitingInt;
     const isChecking = readDispatchPending();
     const baseLabel = "Run";
     let label = baseLabel;
@@ -93,14 +115,16 @@ export function createRunStatus({
     const isMixed = !state.config?.preview && mix.isMixed;
     const demo = state.config?.rehearsal_available;
     if (isChecking) label = "Checking…";
+    else if (awaitingInt) label = "Paused";
     else if (isBusyRunning) label = "Running…";
     else if (demo) label = "Rehearse";
     else if (state.config?.preview) label = "Check plan";
     runBtn.textContent = label;
     runBtn.disabled = isMixed || isChecking || isBusyRunning || !state.scenario.nodes.length;
     runBtn.setAttribute("aria-disabled", String(runBtn.disabled));
-    runBtn.setAttribute("aria-busy", String(isChecking || isBusyRunning));
+    runBtn.setAttribute("aria-busy", String(isChecking || (isBusyRunning && !awaitingInt)));
     runBtn.setAttribute("aria-label", isChecking ? "Checking plan before running"
+      : awaitingInt ? "Run paused awaiting operator intervention"
       : isBusyRunning ? "Run in progress"
       : demo ? "Rehearse plan with offline fixtures"
       : state.config?.preview ? "Check plan without running on phones"
@@ -115,7 +139,7 @@ export function createRunStatus({
       : "Run the current plan on connected phones (opens review before starting).";
     if (!state.config?.preview && state.scenario.nodes.length) runBtn.setAttribute("aria-describedby", "status-pill");
     else runBtn.removeAttribute("aria-describedby");
-    if (!state.config?.preview && !state.validationUnavailable && !["running", "cancelling"].includes(state.activeRun?.state)) {
+    if (!state.config?.preview && !state.validationUnavailable && !isBusyRunning) {
       const cue = $("#status-pill");
       const text = normalRunStatus(state.lastValidation);
       if (cue.textContent !== text) cue.textContent = text;
@@ -151,7 +175,7 @@ export function createRunStatus({
     const cancelBtn = $("#cancel-btn");
     if (!cancelBtn) return;
     const activeSt = state.activeRun?.state || "";
-    const isActivelyRunning = Boolean(state.activeRunId && ["running", "cancelling"].includes(activeSt));
+    const isActivelyRunning = Boolean((state.activeRunId || state.activeRun?.id) && isRunActiveOrPaused(state.activeRun));
     cancelBtn.textContent = activeSt === "cancelling" ? "Stopping…" : "Stop";
     cancelBtn.disabled = activeSt === "cancelling";
     cancelBtn.hidden = !isActivelyRunning;
@@ -186,22 +210,34 @@ export function createRunStatus({
   }
 
   function renderStatusIndicators() {
+    bindStatusPillInterventionClick();
     renderRunModeControl();
     syncStopButtonVisibility();
     const pill = $("#status-pill");
     const v = state.lastValidation;
     const lt = state.activeTest || v?.latest_test || state.scenario.latest_test;
     const activeRunSt = state.activeRun?.state || "";
-    const isRunningScenario = Boolean(state.activeRun && ["running", "cancelling"].includes(activeRunSt));
+    const awaitingInt = isRunAwaitingIntervention(state.activeRun);
+    const isRunningScenario = Boolean(state.activeRun && (["running", "cancelling"].includes(activeRunSt) || awaitingInt));
     const isHistoricalRun = isRunHistoricalAgainstCanvas(state.activeRun);
     const runRejected = Boolean(state.activeRun && !isHistoricalRun && (state.activeRun.review_status === "contradicted" || Number(state.activeRun.review_counts?.contradicted || 0) > 0));
-    if (!state.scenario.nodes.length) {
+    if (!state.scenario.nodes.length && !awaitingInt) {
       pill.hidden = true;
       renderSuggestionBar();
       renderTestStepper();
       return;
     }
     pill.hidden = false;
+    if (awaitingInt) {
+      pill.textContent = "Intervention required";
+      pill.title = "Scenario run is paused awaiting an operator decision. Click to open the intervention recovery panel.";
+      pill.className = "ic-pill ic-status-pill ic-st-intervention";
+      pill.dataset.interventionRequired = "1";
+      renderSuggestionBar();
+      renderTestStepper();
+      return;
+    }
+    delete pill.dataset.interventionRequired;
     if (!state.config?.preview && !isRunningScenario && !state.validationUnavailable) {
       renderSuggestionBar();
       renderTestStepper();

@@ -82,7 +82,8 @@ from puma_canvas.engine.result_recording import (
     _resolve_runner_outcome, _result_for_execution as _base_result_for_execution,
 )
 from puma_canvas.engine.run_history import (
-    _recorded_execution_channel, duplicate_historical_scenario, get_scenario_run, list_all_scenario_runs,
+    _recorded_execution_channel, duplicate_historical_scenario, get_scenario_run as _base_get_scenario_run,
+    list_all_scenario_runs,
 )
 from puma_canvas.engine.scheduler import _execute_scenario_worker
 from puma_canvas.engine.step_execution import (
@@ -2060,12 +2061,17 @@ def _run_with_device_ownership(srun_id: str, scn: dict, cancel_event: ExecutionS
         message = str(err) if isinstance(err, (DeviceBusy, OwnedPlanChanged)) else "Execution ended unexpectedly. Inspect the run log and device."
         with wb.transaction() as db:
             db.execute("""UPDATE scenario_runs SET state='failed', ended_at=?, summary=?, log_text=?
-                          WHERE id=? AND state IN ('running', 'cancelling')""", (wb.now(), message, str(err), srun_id))
+                          WHERE id=? AND state IN ('running', 'cancelling', 'awaiting_intervention')""", (wb.now(), message, str(err), srun_id))
             db.execute("""UPDATE scenario_node_runs SET state='skipped', outcome=?
                           WHERE scenario_run_id=? AND state='pending'""", (message, srun_id))
             db.execute("""UPDATE scenario_node_runs SET state='inconclusive', ended_at=?, outcome=?
-                          WHERE scenario_run_id=? AND state='running'""", (wb.now(), message, srun_id))
+                          WHERE scenario_run_id=? AND state IN ('running', 'awaiting_intervention')""", (wb.now(), message, srun_id))
     finally:
+        try:
+            from puma_canvas.engine import intervention as _int_mod
+            _int_mod.wake_run_waiters(srun_id, reason="cancelled" if cancel_event.is_set() else "expired")
+        except Exception:
+            pass
         if persistent_dispatcher is not None:
             try:
                 cleanup_by_device = persistent_dispatcher.cleanup_all()
@@ -3157,7 +3163,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
                              environment_transition: Any = None,
                              provisioning_manifest: dict | None = None,
                              parent_scenario_run_id: str = "",
-                             remembered_exception_ids: list[str] | None = None) -> dict:
+                             remembered_exception_ids: list[str] | None = None,
+                             interactive_recovery: bool = False) -> dict:
     """Native physical execution and bounded, opt-in demonstration rehearsal."""
     if normal_bench_sha256 and direct_local_run:
         raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
@@ -3325,6 +3332,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             })
         } if any(b.get("remembered_exception_id") for b in bindings.values()) else {}),
         **({"direct_local_run": True} if direct_local_run else {}),
+        "interactive_recovery": bool(interactive_recovery),
     }
     with ExitStack() as owner:
         owner.enter_context(claim_scenario_owner(wb.DATA, srun_id))
@@ -3390,6 +3398,7 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "environment_transition": environment_transition,
             "provisioning_manifest": provisioning_manifest,
             "parent_scenario_run_id": str(parent_scenario_run_id or ""),
+            "interactive_recovery": bool(interactive_recovery),
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -3668,8 +3677,82 @@ def list_scenario_runs(scenario_id: str) -> list[dict]:
     return out
 
 
+def get_scenario_run(srun_id: str) -> dict:
+    """Return persisted scenario run projection enriched with interactive intervention state."""
+    res = _base_get_scenario_run(srun_id)
+    fit = res.get("fitness") if isinstance(res.get("fitness"), dict) else {}
+    int_node_meta = fit.get("intervention_node_meta") if isinstance(fit.get("intervention_node_meta"), dict) else {}
+    history: list[dict[str, Any]] = []
+    try:
+        from puma_canvas.engine import intervention as _int_mod
+        with wb.transaction() as db:
+            history = _int_mod.list_interventions(db, srun_id, include_live_token=True)
+    except Exception:
+        history = []
+
+    pending = next((item for item in reversed(history) if item.get("status") == "pending"), None)
+    by_node_history: dict[str, list[dict[str, Any]]] = {}
+    for item in history:
+        nid = str(item.get("node_id") or "")
+        if nid:
+            by_node_history.setdefault(nid, []).append(item)
+        for dep_nid in item.get("dependency_skipped_node_ids") or []:
+            dn = str(dep_nid or "")
+            if dn:
+                by_node_history.setdefault(dn, []).append(item)
+
+    nodes_map = res.get("nodes") if isinstance(res.get("nodes"), dict) else {}
+    for nid, node in nodes_map.items():
+        if not isinstance(node, dict):
+            continue
+        meta_m = int_node_meta.get(nid) if isinstance(int_node_meta.get(nid), dict) else {}
+        node_ints = by_node_history.get(nid) or []
+        latest_int = node_ints[-1] if node_ints else None
+        skip_reason = str(node.get("skip_reason") or meta_m.get("skip_reason") or "")
+        skipped_by = str(node.get("skipped_by_node_id") or meta_m.get("skipped_by_node_id") or "")
+        int_id = str(node.get("intervention_id") or meta_m.get("intervention_id") or (latest_int.get("intervention_id") if latest_int else "") or "")
+        node["skip_reason"] = skip_reason
+        node["skipped_by_node_id"] = skipped_by
+        node["intervention_id"] = int_id
+        if node_ints or meta_m:
+            node["intervention_summary"] = {
+                "count": len(node_ints),
+                "latest_intervention_id": int_id,
+                "latest_status": str((latest_int or {}).get("status") or ""),
+                "latest_decision": str((latest_int or {}).get("decision") or ""),
+                "intervention_kind": str(meta_m.get("intervention_kind") or ""),
+                "operator": str(meta_m.get("intervention_operator") or (latest_int or {}).get("operator") or ""),
+                "note": str(meta_m.get("intervention_note") or (latest_int or {}).get("note") or ""),
+                "skip_reason": skip_reason,
+                "skipped_by_node_id": skipped_by,
+                "recovery_of_node_id": str(meta_m.get("recovery_of_node_id") or (latest_int or {}).get("node_id") or ""),
+                "operator_reported": bool(meta_m.get("operator_reported", True)),
+                "independently_verified": bool(meta_m.get("independently_verified", False)),
+            }
+        else:
+            node["intervention_summary"] = None
+
+    res["pending_intervention"] = pending
+    res["interventions"] = history
+    res["interactive_recovery"] = bool(fit.get("interactive_recovery", False))
+    res["run_state"] = "awaiting_intervention" if pending is not None else str(res.get("state") or "")
+    return res
+
+
+def get_run_intervention_state(srun_id: str) -> dict:
+    """Return current pending intervention and full decision history for a scenario run."""
+    from puma_canvas.engine import intervention as _int_mod
+    return _int_mod.get_run_intervention_state(srun_id)
+
+
+def decide_run_intervention(srun_id: str, payload: dict) -> dict:
+    """Validate and apply an operator intervention decision for a paused scenario run."""
+    from puma_canvas.engine import intervention as _int_mod
+    return _int_mod.decide_intervention(srun_id, payload)
+
+
 def list_active_scenario_runs() -> list[dict]:
-    """Return actively running or cancelling scenario runs tracked in memory."""
+    """Return actively running, awaiting_intervention, or cancelling scenario runs tracked in memory."""
     with _SCENARIO_LOCK:
         active_ids = list(_ACTIVE_SCENARIO_RUNS.keys())
     if not active_ids:
@@ -3681,7 +3764,7 @@ def list_active_scenario_runs() -> list[dict]:
                 "SELECT id, scenario_id, scenario_revision, state, started_at, summary FROM scenario_runs WHERE id = ?",
                 (srun_id,),
             ).fetchone()
-            if row and row["state"] in {"running", "cancelling"}:
+            if row and row["state"] in {"running", "cancelling", "awaiting_intervention"}:
                 out.append(dict(row))
     return out
 
@@ -3691,9 +3774,17 @@ def cancel_scenario_run(srun_id: str) -> dict:
         entry = _ACTIVE_SCENARIO_RUNS.get(srun_id)
     if entry:
         entry["cancel"].set()
+        try:
+            from puma_canvas.engine import intervention as _int_mod
+            _int_mod.wake_run_waiters(srun_id, reason="cancelled")
+        except Exception:
+            pass
         with wb.transaction() as db:
-            db.execute("UPDATE scenario_runs SET state = 'cancelling' WHERE id = ? AND state = 'running'", (srun_id,))
-    elif get_scenario_run(srun_id)["state"] in {"running", "cancelling"}:
+            db.execute(
+                "UPDATE scenario_runs SET state = 'cancelling' WHERE id = ? AND state IN ('running', 'awaiting_intervention')",
+                (srun_id,),
+            )
+    elif get_scenario_run(srun_id)["state"] in {"running", "cancelling", "awaiting_intervention"}:
         raise PermissionError("This listener does not own the run. Reconcile the execution owner before stopping it.")
     return get_scenario_run(srun_id)
 

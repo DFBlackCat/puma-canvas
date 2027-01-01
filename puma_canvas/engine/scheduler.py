@@ -92,7 +92,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                device_snapshots: dict[str, dict] | None = None,
                                device_epochs: dict[str, str] | None = None,
                                synthetic_provenance: dict | None = None,
-                               parent_scenario_run_id: str = "") -> None:
+                               parent_scenario_run_id: str = "",
+                               interactive_recovery: bool = False) -> None:
     from scenario_engine import (
         DispatchPrevented, _ACTIVE_SCENARIO_RUNS, _REAL_PHYSICAL_NODE_EXECUTOR, _SCENARIO_LOCK,
         _admit_dispatch, _apply_exploratory_policy, _assert_admitted_recipient, _capture_recording,
@@ -200,6 +201,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
     recorded_unattempted: set[tuple[int, str]] = set()
     per_device_run_ids: dict[str, list[str]] = {}
     per_device_receipt_ids: dict[str, list[str]] = {}
+    dependency_skipped: dict[str, dict[str, Any]] = {}
+    intervention_node_meta: dict[str, dict[str, Any]] = {}
     total_iters = max(1, min(50, int(iterations or 1))) if mode == "repeat" else 1
     logs: list[str] = [
         f"[{wb.now()}] Starting scenario '{scn['name']}' (r{scn.get('revision', 1)}, mode={mode}, iterations={total_iters}, seed={scn['seed']})"
@@ -369,6 +372,33 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 parent_scenario_run_id=str(parent_scenario_run_id or ""),
                 exploratory_exception_scope=nb_scope,
             )
+        except Exception:
+            pass
+
+    def _update_node_intervention_cols(
+        target_nid: str,
+        *,
+        skip_reason: str = "",
+        skipped_by_node_id: str = "",
+        intervention_id: str = "",
+    ) -> None:
+        try:
+            from . import intervention as _int_mod
+            with wb.transaction() as db:
+                _int_mod.ensure_schema(db)
+                db.execute(
+                    """UPDATE scenario_node_runs
+                          SET skip_reason = CASE WHEN ? != '' THEN ? ELSE skip_reason END,
+                              skipped_by_node_id = CASE WHEN ? != '' THEN ? ELSE skipped_by_node_id END,
+                              intervention_id = CASE WHEN ? != '' THEN ? ELSE intervention_id END
+                        WHERE scenario_run_id = ? AND node_id = ?""",
+                    (
+                        skip_reason, skip_reason,
+                        skipped_by_node_id, skipped_by_node_id,
+                        intervention_id, intervention_id,
+                        srun_id, target_nid,
+                    ),
+                )
         except Exception:
             pass
 
@@ -573,7 +603,13 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "evidence_persisted": False, "exit_code": None,
                         })
                         return
-                for attempt in range(1, max_att + 1):
+                attempt = 1
+                intervention_retry_count = 0
+                active_input_overrides: dict[str, Any] | None = None
+                active_intervention_meta: dict[str, Any] | None = None
+                active_execution_method = ""
+                orig_failed_journal_id = ""
+                while True:
                     with state_lock:
                         cancel_now = cancel_event.is_set()
                         global_tr_fail = _global_transport_failed()
@@ -595,7 +631,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     started_at = wb.now()
                     _update_node_db(
                         srun_id, nid, did, attempt, "running", started_at, "",
-                        f"Executing iter {it_idx}/{total_iters}, action rep {action_iter}/{repeat_count}, attempt {attempt}/{max_att}",
+                        f"Executing iter {it_idx}/{total_iters}, action rep {action_iter}/{repeat_count}, attempt {attempt}/{max(max_att, attempt)}",
                     )
                     dispatched = False
                     receipt_id = ""
@@ -605,6 +641,20 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                     cfg = None
                     node_out = None
                     prov: dict = {}
+                    step_final_state = ""
+                    step_out_st = ""
+                    step_outcome_msg = ""
+                    step_err_msg = ""
+                    step_run_id = ""
+                    step_shot_path = ""
+                    step_diag: dict = {}
+                    step_journal_id = ""
+                    exec_node = node
+                    if active_input_overrides:
+                        exec_node = copy.deepcopy(node)
+                        merged_inputs = dict(exec_node.get("inputs") or {})
+                        merged_inputs.update(active_input_overrides)
+                        exec_node["inputs"] = merged_inputs
                     try:
                         with state_lock:
                             out_snap = dict(runtime_outputs)
@@ -612,7 +662,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             receipts_snap = copy.deepcopy(produced_file_receipts_by_node)
                         iter_seq = seq if repeat_count == 1 else (seq * 100 + action_iter)
                         cfg = compile_node_config(
-                            node, scn, devs, iter_seq,
+                            exec_node, scn, devs, iter_seq,
                             runtime_outputs=out_snap, runtime_states=st_snap, strict_runtime=True,
                             produced_file_receipts=receipts_snap,
                             planned_markers=planned_markers, marker_iteration=it_idx, marker_repetition=action_iter,
@@ -823,12 +873,27 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                         with state_lock:
                             node_results[nid] = result_entry
                         will_retry = (
-                            attempt < max_att
+                            active_intervention_meta is None
+                            and attempt < max_att
                             and final_state == "failed"
                             and out_st == "pre_activity_not_started"
                             and bool(diag.get("retry_eligible"))
                         )
-                        if not will_retry:
+                        has_failure_fallback = any(
+                            str(e.get("condition") or "") == "on_failure"
+                            for e in active_edges
+                            if str(e.get("from") or "") == nid
+                        )
+                        will_pause_intervention = (
+                            interactive_recovery
+                            and not will_retry
+                            and not cancel_event.is_set()
+                            and (
+                                (final_state == "failed" and pol["on_failure"] != "continue" and not has_failure_fallback)
+                                or (final_state == "inconclusive" and out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable"})
+                            )
+                        )
+                        if not will_retry and not will_pause_intervention:
                             if out_st in {"uncertain_outcome", "partial_completion"}:
                                 _mark_device_halted(did, out_st)
                             elif final_state == "failed" and (
@@ -858,6 +923,18 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "termination_reason": diag["termination_reason"],
                             "started_at": started_at, "ended_at": ended_at, "exit_code": rc, "run_id": run_id,
                             "evidence_persisted": bool(run_id),
+                            **(
+                                {
+                                    "intervention_id": str(active_intervention_meta.get("intervention_id") or ""),
+                                    "intervention_kind": str(active_intervention_meta.get("intervention_kind") or ""),
+                                    "intervention_operator": str(active_intervention_meta.get("operator") or ""),
+                                    "intervention_note": str(active_intervention_meta.get("note") or ""),
+                                    "recovery_of_node_id": str(active_intervention_meta.get("recovery_of_node_id") or nid),
+                                    "operator_reported": bool(active_intervention_meta.get("operator_reported", True)),
+                                    "independently_verified": bool(active_intervention_meta.get("independently_verified", False)),
+                                }
+                                if isinstance(active_intervention_meta, dict) else {}
+                            ),
                         }
                         with state_lock:
                             attempt_history.append(att_entry)
@@ -870,6 +947,18 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                             "started_at": started_at, "ended_at": ended_at,
                             "evidence_persisted": bool(run_id), "exit_code": rc,
                             "intended_activity": copy.deepcopy(prov.get("intended_activity")) if isinstance(prov.get("intended_activity"), dict) else None,
+                            **(
+                                {
+                                    "intervention_id": str(active_intervention_meta.get("intervention_id") or ""),
+                                    "intervention_kind": str(active_intervention_meta.get("intervention_kind") or ""),
+                                    "intervention_operator": str(active_intervention_meta.get("operator") or ""),
+                                    "intervention_note": str(active_intervention_meta.get("note") or ""),
+                                    "recovery_of_node_id": str(active_intervention_meta.get("recovery_of_node_id") or nid),
+                                    "operator_reported": bool(active_intervention_meta.get("operator_reported", True)),
+                                    "independently_verified": bool(active_intervention_meta.get("independently_verified", False)),
+                                }
+                                if isinstance(active_intervention_meta, dict) else {}
+                            ),
                         })
                         evidence_refs, detail, app_version, supported_version = _recording_evidence(diag, shot_path, run_id)
                         for rec_item in step_produced_receipts:
@@ -970,7 +1059,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 _nb.get("exploratory_exception_scope")
                                 or ("remembered" if _rem_id else ("once" if _vd_mode == "exploratory_once" else ""))
                             ).strip()
-                            journal_store.record_automated_action(
+                            _je_rec = journal_store.record_automated_action(
                                 scenario_run_id=srun_id,
                                 run_id=run_id,
                                 node_id=nid,
@@ -1016,13 +1105,25 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 remembered_exception_id=_rem_id,
                                 parent_scenario_run_id=_par_srun,
                                 exploratory_exception_scope=_exp_scope,
+                                **({"provenance_dimensions": {"execution_method": active_execution_method}} if active_execution_method else {}),
+                                **({"intervention": copy.deepcopy(active_intervention_meta)} if active_intervention_meta else {}),
                             )
+                            if isinstance(_je_rec, dict) and _je_rec.get("id"):
+                                step_journal_id = str(_je_rec["id"])
                         except Exception:
                             pass
-                        if final_state != "failed" or out_st != "pre_activity_not_started" or not diag.get("retry_eligible"):
-                            break
-                        if attempt < max_att and pol["backoff_ms"] > 0:
-                            cancel_event.wait(pol["backoff_ms"] / 1000.0)
+                        step_final_state = final_state
+                        step_out_st = out_st
+                        step_outcome_msg = outcome_msg
+                        step_err_msg = err_msg
+                        step_run_id = run_id
+                        step_shot_path = shot_path
+                        step_diag = diag
+                        if will_retry:
+                            if pol["backoff_ms"] > 0:
+                                cancel_event.wait(pol["backoff_ms"] / 1000.0)
+                            attempt += 1
+                            continue
                     except DispatchPrevented:
                         with state_lock:
                             cancel_now = cancel_event.is_set()
@@ -1160,7 +1261,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 _params.setdefault("pinned_version", _pin_ver_err)
                             _vd_mode_err = str(partial_diag.get("version_decision_mode") or _nb_err.get("version_decision_mode") or "").strip()
                             _rem_id_err = str(partial_diag.get("remembered_exception_id") or _nb_err.get("remembered_exception_id") or "").strip()
-                            journal_store.record_automated_action(
+                            _je_err = journal_store.record_automated_action(
                                 scenario_run_id=srun_id,
                                 run_id=partial_run_id,
                                 node_id=nid,
@@ -1204,10 +1305,448 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                     _nb_err.get("exploratory_exception_scope")
                                     or ("remembered" if _rem_id_err else ("once" if _vd_mode_err == "exploratory_once" else ""))
                                 ),
+                                **({"provenance_dimensions": {"execution_method": active_execution_method}} if active_execution_method else {}),
+                                **({"intervention": copy.deepcopy(active_intervention_meta)} if active_intervention_meta else {}),
                             )
+                            if isinstance(_je_err, dict) and _je_err.get("id"):
+                                step_journal_id = str(_je_err["id"])
                         except Exception:
                             pass
+                        step_final_state = final_state
+                        step_out_st = outcome_status
+                        step_outcome_msg = outcome
+                        step_err_msg = err_msg
+                        step_run_id = partial_run_id
+                        step_shot_path = partial_shot_path
+                        step_diag = partial_diag
+
+                    has_failure_fallback = any(
+                        str(e.get("condition") or "") == "on_failure"
+                        for e in active_edges
+                        if str(e.get("from") or "") == nid
+                    )
+                    should_pause = (
+                        interactive_recovery
+                        and not cancel_event.is_set()
+                        and (
+                            (step_final_state == "failed" and pol["on_failure"] != "continue" and not has_failure_fallback)
+                            or (step_final_state == "inconclusive" and step_out_st in {"uncertain_outcome", "partial_completion", "transport_unavailable"})
+                        )
+                    )
+                    if not should_pause:
                         break
+
+                    if not orig_failed_journal_id and step_journal_id:
+                        orig_failed_journal_id = step_journal_id
+
+                    from . import intervention as _int_mod
+                    with state_lock:
+                        completed_ids = {
+                            k for k, v in node_results.items()
+                            if k != nid and (
+                                v.get("state") == "passed"
+                                or (v.get("state") == "inconclusive" and _predecessor_completed_without_error(v))
+                            )
+                        }
+                        already_terminal_ids = {
+                            k for k, v in node_results.items()
+                            if k != nid and (
+                                v.get("state") in {"failed", "skipped", "cancelled"}
+                                or k in dependency_skipped
+                            )
+                        }
+                        progress_snap = {
+                            "total": len(ordered_ids),
+                            "completed": len(completed_ids),
+                            "failed": sum(1 for v in node_results.values() if v.get("state") == "failed"),
+                            "skipped": sum(1 for v in node_results.values() if v.get("state") == "skipped"),
+                            "pending": sum(1 for v in node_results.values() if v.get("state") == "pending"),
+                            "current_node_id": nid,
+                            "current_step_index": order_rank.get(nid, 0) + 1,
+                        }
+                    blast_radius = _int_mod.compute_dependency_blast_radius(
+                        run_scn,
+                        nid,
+                        completed_ids=completed_ids,
+                        already_terminal_ids=already_terminal_ids,
+                    )
+                    param_specs = _int_mod.build_parameter_specs(node, defs=defs)
+                    app_meta_disp = defs.get(node.get("app_id") or "") if isinstance(defs, dict) else None
+                    app_disp_name = str(
+                        (app_meta_disp.get("name") if isinstance(app_meta_disp, dict) else "")
+                        or (cfg or {}).get("name")
+                        or node.get("app_id")
+                        or ""
+                    )
+                    classification = _int_mod.classify_step_failure(
+                        node=node,
+                        diag=step_diag,
+                        error=step_err_msg,
+                        outcome=step_outcome_msg,
+                        outcome_status=step_out_st,
+                        state=step_final_state,
+                        elapsed_ms=elapsed_ms,
+                        app_name=app_disp_name,
+                        action_label=str(node.get("label") or node.get("action_id") or nid),
+                        retry_count=intervention_retry_count,
+                        max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                    )
+                    int_rec = _int_mod.create_intervention(
+                        scenario_run_id=srun_id,
+                        node=node,
+                        device_id=did,
+                        attempt_number=attempt,
+                        retry_count=intervention_retry_count,
+                        max_retries=_int_mod.DEFAULT_MAX_RETRIES,
+                        classification=classification,
+                        screenshot_path=step_shot_path,
+                        progress=progress_snap,
+                        blast_radius=blast_radius,
+                        parameter_specs=param_specs,
+                        related_journal_entry_id=orig_failed_journal_id,
+                        app_name=app_disp_name,
+                    )
+                    int_id = int_rec["intervention_id"]
+                    with state_lock:
+                        node_results[nid]["state"] = "awaiting_intervention"
+                        node_results[nid]["intervention_id"] = int_id
+                    _append_log(f"[{nid}] Paused awaiting operator intervention ({int_id}): {classification['headline']}", did)
+                    try:
+                        import journal_store
+                        journal_store.append_environment_lifecycle_event(
+                            event_type="manual_intervention",
+                            run_id=srun_id,
+                            device_id=did,
+                            details={
+                                "phase": "paused",
+                                "intervention_id": int_id,
+                                "node_id": nid,
+                                "failure_category": classification["failure_category"],
+                                "fast_missing_element": classification["fast_missing_element"],
+                                "uncertain_physical_effect": classification["uncertain_physical_effect"],
+                                "headline": classification["headline"],
+                            },
+                        )
+                    except Exception:
+                        pass
+
+                    decision_payload = _int_mod.wait_for_decision(srun_id, int_id, cancel_event)
+                    dec_kind = str((decision_payload or {}).get("decision") or "")
+                    dec_op = str((decision_payload or {}).get("operator") or "operator")
+                    dec_note = str((decision_payload or {}).get("note") or "")
+
+                    if cancel_event.is_set() or decision_payload is None or dec_kind == "stop_run":
+                        cancel_event.set()
+                        with state_lock:
+                            node_results[nid]["state"] = step_final_state or "failed"
+                            node_results[nid]["intervention_id"] = int_id
+                            intervention_node_meta[nid] = {
+                                "intervention_id": int_id,
+                                "intervention_kind": "stop_run",
+                                "recovery_of_node_id": nid,
+                                "intervention_operator": dec_op,
+                                "intervention_note": dec_note,
+                                "operator_reported": True,
+                                "independently_verified": False,
+                            }
+                        _update_node_db(
+                            srun_id, nid, did, attempt, step_final_state or "failed", started_at, wb.now(),
+                            step_outcome_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
+                        )
+                        _update_node_intervention_cols(nid, intervention_id=int_id)
+                        break
+
+                    if dec_kind == "retry_step":
+                        intervention_retry_count += 1
+                        attempt += 1
+                        active_input_overrides = None
+                        active_execution_method = "puma_behavioural"
+                        active_intervention_meta = {
+                            "intervention_id": int_id,
+                            "intervention_kind": "retry_attempt",
+                            "recovery_of_node_id": nid,
+                            "related_entry_id": orig_failed_journal_id,
+                            "operator": dec_op,
+                            "note": dec_note,
+                            "operator_reported": True,
+                            "independently_verified": False,
+                        }
+                        with state_lock:
+                            intervention_node_meta[nid] = {
+                                "intervention_id": int_id,
+                                "intervention_kind": "retry_attempt",
+                                "recovery_of_node_id": nid,
+                                "intervention_operator": dec_op,
+                                "intervention_note": dec_note,
+                                "operator_reported": True,
+                                "independently_verified": False,
+                            }
+                        _append_log(f"[{nid}] Operator chose retry_step ({intervention_retry_count}/{_int_mod.DEFAULT_MAX_RETRIES})", did)
+                        continue
+
+                    if dec_kind == "assisted_execute":
+                        attempt += 1
+                        active_input_overrides = dict(decision_payload.get("input_overrides") or {})
+                        active_execution_method = "assisted_hybrid"
+                        active_intervention_meta = {
+                            "intervention_id": int_id,
+                            "intervention_kind": "assisted_recovery",
+                            "recovery_of_node_id": nid,
+                            "related_entry_id": orig_failed_journal_id,
+                            "operator": dec_op,
+                            "note": dec_note,
+                            "input_overrides": copy.deepcopy(active_input_overrides),
+                            "operator_reported": True,
+                            "independently_verified": False,
+                        }
+                        with state_lock:
+                            intervention_node_meta[nid] = {
+                                "intervention_id": int_id,
+                                "intervention_kind": "assisted_recovery",
+                                "recovery_of_node_id": nid,
+                                "intervention_operator": dec_op,
+                                "intervention_note": dec_note,
+                                "operator_reported": True,
+                                "independently_verified": False,
+                            }
+                        _append_log(f"[{nid}] Operator chose assisted_execute (operator={dec_op})", did)
+                        continue
+
+                    if dec_kind == "manual_substitute":
+                        sub_outcome = str(decision_payload.get("outcome") or "").strip().lower()
+                        now_ts = wb.now()
+                        if sub_outcome == "observed":
+                            sub_msg = f"Manual substitution (operator-reported by {dec_op}): {dec_note}"
+                            with state_lock:
+                                node_results[nid] = {
+                                    "state": "inconclusive",
+                                    "outcome_status": "reported_result",
+                                    "retry_prevented": False,
+                                    "outcome": sub_msg,
+                                    "error": step_err_msg,
+                                    "run_id": step_run_id,
+                                    "diagnostics": step_diag,
+                                    "on_failure": pol["on_failure"],
+                                    "action_iteration": action_iter,
+                                    "action_iteration_total": repeat_count,
+                                    "action_iteration_id": action_iter_id,
+                                    "intervention_id": int_id,
+                                    "intervention_kind": "manual_substitution",
+                                    "operator_reported": True,
+                                    "independently_verified": False,
+                                }
+                                attempt_history.append({
+                                    "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                    "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                    "action_iteration_id": action_iter_id,
+                                    "attempt": attempt, "state": "inconclusive", "attempted": True,
+                                    "outcome_status": "reported_result", "stage": "manual_substitution",
+                                    "termination_reason": "manual_substitution",
+                                    "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                    "run_id": step_run_id, "evidence_persisted": bool(step_run_id),
+                                    "intervention_id": int_id, "intervention_kind": "manual_substitution",
+                                    "intervention_operator": dec_op, "intervention_note": dec_note,
+                                    "recovery_of_node_id": nid, "operator_reported": True,
+                                    "independently_verified": False,
+                                })
+                                intervention_node_meta[nid] = {
+                                    "intervention_id": int_id,
+                                    "intervention_kind": "manual_substitution",
+                                    "recovery_of_node_id": nid,
+                                    "intervention_operator": dec_op,
+                                    "intervention_note": dec_note,
+                                    "operator_reported": True,
+                                    "independently_verified": False,
+                                }
+                            _record_rep_outcome(nid, {
+                                "iteration": it_idx, "action_iteration": action_iter,
+                                "action_iteration_total": repeat_count, "action_iteration_id": action_iter_id,
+                                "attempt": attempt, "state": "inconclusive",
+                                "outcome_status": "reported_result",
+                                "outcome": sub_msg, "error": step_err_msg, "run_id": step_run_id,
+                                "started_at": now_ts, "ended_at": now_ts,
+                                "evidence_persisted": bool(step_run_id), "exit_code": None,
+                                "intervention_id": int_id, "intervention_kind": "manual_substitution",
+                                "intervention_operator": dec_op, "intervention_note": dec_note,
+                                "recovery_of_node_id": nid, "operator_reported": True,
+                                "independently_verified": False,
+                            })
+                            _update_node_db(
+                                srun_id, nid, did, attempt, "inconclusive", started_at, now_ts,
+                                sub_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
+                            )
+                            _update_node_intervention_cols(nid, intervention_id=int_id)
+                            _append_log(f"[{nid}] Operator recorded manual substitution (observed, operator-reported)", did)
+                        else:
+                            sub_msg = f"Manual substitution unresolved (operator-reported by {dec_op}): {dec_note}"
+                            dep_ids = list(decision_payload.get("dependency_skipped_node_ids") or [])
+                            with state_lock:
+                                node_results[nid] = {
+                                    "state": "skipped",
+                                    "outcome_status": "operator_unresolved",
+                                    "skip_reason": "operator_unresolved",
+                                    "outcome": sub_msg,
+                                    "error": step_err_msg,
+                                    "run_id": step_run_id,
+                                    "diagnostics": step_diag,
+                                    "on_failure": pol["on_failure"],
+                                    "action_iteration": action_iter,
+                                    "action_iteration_total": repeat_count,
+                                    "action_iteration_id": action_iter_id,
+                                    "intervention_id": int_id,
+                                }
+                                attempt_history.append({
+                                    "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                    "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                    "action_iteration_id": action_iter_id,
+                                    "attempt": attempt, "state": "skipped", "attempted": True,
+                                    "outcome_status": "operator_unresolved", "stage": "manual_substitution",
+                                    "termination_reason": "operator_unresolved",
+                                    "skip_reason": "operator_unresolved",
+                                    "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                    "run_id": step_run_id, "evidence_persisted": bool(step_run_id),
+                                    "intervention_id": int_id, "intervention_kind": "manual_substitution",
+                                    "intervention_operator": dec_op, "intervention_note": dec_note,
+                                    "recovery_of_node_id": nid, "operator_reported": True,
+                                    "independently_verified": False,
+                                })
+                                intervention_node_meta[nid] = {
+                                    "intervention_id": int_id,
+                                    "intervention_kind": "manual_substitution",
+                                    "skip_reason": "operator_unresolved",
+                                    "recovery_of_node_id": nid,
+                                    "intervention_operator": dec_op,
+                                    "intervention_note": dec_note,
+                                    "operator_reported": True,
+                                    "independently_verified": False,
+                                }
+                                for dep_nid in dep_ids:
+                                    dependency_skipped[dep_nid] = {
+                                        "skipped_by_node_id": nid,
+                                        "intervention_id": int_id,
+                                        "skip_reason": "dependency_skipped",
+                                        "operator": dec_op,
+                                        "note": dec_note,
+                                    }
+                                    intervention_node_meta[dep_nid] = {
+                                        "intervention_id": int_id,
+                                        "intervention_kind": "dependency_skipped",
+                                        "skip_reason": "dependency_skipped",
+                                        "skipped_by_node_id": nid,
+                                        "recovery_of_node_id": nid,
+                                        "intervention_operator": dec_op,
+                                        "intervention_note": dec_note,
+                                        "operator_reported": True,
+                                        "independently_verified": False,
+                                    }
+                            _record_rep_outcome(nid, {
+                                "iteration": it_idx, "action_iteration": action_iter,
+                                "action_iteration_total": repeat_count, "action_iteration_id": action_iter_id,
+                                "attempt": attempt, "state": "skipped",
+                                "outcome_status": "operator_unresolved",
+                                "skip_reason": "operator_unresolved",
+                                "outcome": sub_msg, "error": step_err_msg, "run_id": step_run_id,
+                                "started_at": now_ts, "ended_at": now_ts,
+                                "evidence_persisted": bool(step_run_id), "exit_code": None,
+                                "intervention_id": int_id, "intervention_kind": "manual_substitution",
+                                "intervention_operator": dec_op, "intervention_note": dec_note,
+                                "recovery_of_node_id": nid, "operator_reported": True,
+                                "independently_verified": False,
+                            })
+                            _update_node_db(
+                                srun_id, nid, did, attempt, "skipped", started_at, now_ts,
+                                sub_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
+                            )
+                            _update_node_intervention_cols(nid, skip_reason="operator_unresolved", intervention_id=int_id)
+                            _append_log(f"[{nid}] Manual substitution unresolved; {len(dep_ids)} dependent step(s) marked dependency_skipped", did)
+                        break
+
+                    if dec_kind == "skip_with_dependents":
+                        now_ts = wb.now()
+                        dep_ids = list(decision_payload.get("dependency_skipped_node_ids") or [])
+                        sk_msg = f"Skipped by operator ({dec_op})" + (f": {dec_note}" if dec_note else "")
+                        with state_lock:
+                            node_results[nid] = {
+                                "state": "skipped",
+                                "outcome_status": "operator_skipped",
+                                "skip_reason": "operator_skipped",
+                                "outcome": sk_msg,
+                                "error": step_err_msg,
+                                "run_id": step_run_id,
+                                "diagnostics": step_diag,
+                                "on_failure": pol["on_failure"],
+                                "action_iteration": action_iter,
+                                "action_iteration_total": repeat_count,
+                                "action_iteration_id": action_iter_id,
+                                "intervention_id": int_id,
+                            }
+                            attempt_history.append({
+                                "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq,
+                                "action_iteration": action_iter, "action_iteration_total": repeat_count,
+                                "action_iteration_id": action_iter_id,
+                                "attempt": attempt, "state": "skipped", "attempted": True,
+                                "outcome_status": "operator_skipped", "stage": "operator_intervention",
+                                "termination_reason": "operator_skipped",
+                                "skip_reason": "operator_skipped",
+                                "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                "run_id": step_run_id, "evidence_persisted": bool(step_run_id),
+                                "intervention_id": int_id, "intervention_kind": "operator_skipped",
+                                "intervention_operator": dec_op, "intervention_note": dec_note,
+                                "recovery_of_node_id": nid, "operator_reported": True,
+                                "independently_verified": False,
+                            })
+                            intervention_node_meta[nid] = {
+                                "intervention_id": int_id,
+                                "intervention_kind": "operator_skipped",
+                                "skip_reason": "operator_skipped",
+                                "recovery_of_node_id": nid,
+                                "intervention_operator": dec_op,
+                                "intervention_note": dec_note,
+                                "operator_reported": True,
+                                "independently_verified": False,
+                            }
+                            for dep_nid in dep_ids:
+                                dependency_skipped[dep_nid] = {
+                                    "skipped_by_node_id": nid,
+                                    "intervention_id": int_id,
+                                    "skip_reason": "dependency_skipped",
+                                    "operator": dec_op,
+                                    "note": dec_note,
+                                }
+                                intervention_node_meta[dep_nid] = {
+                                    "intervention_id": int_id,
+                                    "intervention_kind": "dependency_skipped",
+                                    "skip_reason": "dependency_skipped",
+                                    "skipped_by_node_id": nid,
+                                    "recovery_of_node_id": nid,
+                                    "intervention_operator": dec_op,
+                                    "intervention_note": dec_note,
+                                    "operator_reported": True,
+                                    "independently_verified": False,
+                                }
+                        _record_rep_outcome(nid, {
+                            "iteration": it_idx, "action_iteration": action_iter,
+                            "action_iteration_total": repeat_count, "action_iteration_id": action_iter_id,
+                            "attempt": attempt, "state": "skipped",
+                            "outcome_status": "operator_skipped",
+                            "skip_reason": "operator_skipped",
+                            "outcome": sk_msg, "error": step_err_msg, "run_id": step_run_id,
+                            "started_at": now_ts, "ended_at": now_ts,
+                            "evidence_persisted": bool(step_run_id), "exit_code": None,
+                            "intervention_id": int_id, "intervention_kind": "operator_skipped",
+                            "intervention_operator": dec_op, "intervention_note": dec_note,
+                            "recovery_of_node_id": nid, "operator_reported": True,
+                            "independently_verified": False,
+                        })
+                        _update_node_db(
+                            srun_id, nid, did, attempt, "skipped", started_at, now_ts,
+                            sk_msg, step_err_msg, step_run_id, shot_path=step_shot_path,
+                        )
+                        _update_node_intervention_cols(nid, skip_reason="operator_skipped", intervention_id=int_id)
+                        _append_log(f"[{nid}] Operator skipped failed step and {len(dep_ids)} dependent step(s)", did)
+                        break
+
+                    break
                 with state_lock:
                     res_snap = dict(node_results[nid])
                     dev_stopped = bool(_device_halt_reason_locked(did))
@@ -1286,6 +1825,7 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 global_tr_fail = _global_transport_failed()
                                 g_halted = global_halted
                                 dev_halt_reason = _device_halt_reason_locked(did)
+                                dep_skip_info = dependency_skipped.get(nid)
                                 results_snap = {k: dict(v) for k, v in node_results.items()}
                             if cancel_now:
                                 seq_counter += 1
@@ -1293,6 +1833,55 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                                 _settle_unstarted(
                                     it_idx, seq_counter, nid, "cancelled", "Stopped before dispatch",
                                     stage="pre_dispatch", termination_reason="cancelled",
+                                )
+                                settled.add(nid)
+                                made_progress = True
+                                continue
+                            if dep_skip_info is not None:
+                                seq_counter += 1
+                                pending.remove(nid)
+                                by_nid = str(dep_skip_info.get("skipped_by_node_id") or "")
+                                by_lbl = str((node_map.get(by_nid) or {}).get("label") or by_nid)
+                                dep_msg = f"Skipped because prerequisite '{by_lbl}' was skipped."
+                                dep_int_id = str(dep_skip_info.get("intervention_id") or "")
+                                now_ts = wb.now()
+                                with state_lock:
+                                    node_results[nid] = {
+                                        "state": "skipped",
+                                        "outcome_status": "dependency_skipped",
+                                        "skip_reason": "dependency_skipped",
+                                        "skipped_by_node_id": by_nid,
+                                        "intervention_id": dep_int_id,
+                                        "outcome": dep_msg,
+                                        "error": "",
+                                        "run_id": "",
+                                    }
+                                    attempt_history.append({
+                                        "node_id": nid, "device_id": did, "iteration": it_idx, "sequence": seq_counter,
+                                        "action_iteration": 1, "action_iteration_total": max(1, int((node_map[nid].get("repeat") or {}).get("count") or 1)),
+                                        "action_iteration_id": f"{nid}:iter-1",
+                                        "attempt": 0, "state": "skipped", "attempted": False,
+                                        "outcome_status": "dependency_skipped", "stage": "dependency_skip",
+                                        "termination_reason": "dependency_skipped",
+                                        "skip_reason": "dependency_skipped",
+                                        "skipped_by_node_id": by_nid,
+                                        "intervention_id": dep_int_id,
+                                        "intervention_kind": "dependency_skipped",
+                                        "intervention_operator": str(dep_skip_info.get("operator") or "operator"),
+                                        "intervention_note": str(dep_skip_info.get("note") or ""),
+                                        "recovery_of_node_id": by_nid,
+                                        "operator_reported": True,
+                                        "independently_verified": False,
+                                        "reason": dep_msg,
+                                        "started_at": now_ts, "ended_at": now_ts, "exit_code": None,
+                                        "run_id": "", "evidence_persisted": False,
+                                    })
+                                _update_node_db(srun_id, nid, did, 1, "skipped", "", now_ts, dep_msg)
+                                _update_node_intervention_cols(
+                                    nid,
+                                    skip_reason="dependency_skipped",
+                                    skipped_by_node_id=by_nid,
+                                    intervention_id=dep_int_id,
                                 )
                                 settled.add(nid)
                                 made_progress = True
@@ -1373,6 +1962,12 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
             if first_error is not None:
                 raise first_error
     finally:
+        if interactive_recovery:
+            try:
+                from . import intervention as _int_mod
+                _int_mod.wake_run_waiters(srun_id, reason="cancelled" if cancel_event.is_set() else "expired")
+            except Exception:
+                pass
         try:
             for nid, result in node_results.items():
                 if cancel_event.is_set() and result["state"] == "pending":
@@ -1491,6 +2086,8 @@ def _execute_scenario_worker(srun_id: str, scn: dict, cancel_event: threading.Ev
                 **({"synthetic_provenance": eff_syn_prov} if eff_syn_prov is not None else {}),
                 **({"produced_file_receipts": produced_file_receipts_by_node} if produced_file_receipts_by_node else {}),
                 **({"direct_local_run": True} if direct_local_run else {}),
+                "interactive_recovery": bool(interactive_recovery),
+                **({"intervention_node_meta": intervention_node_meta} if intervention_node_meta else {}),
             }
             if independent_reviewed_pair:
                 from .parallel_timing import compare_intervals

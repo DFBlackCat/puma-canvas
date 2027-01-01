@@ -1744,6 +1744,11 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
             default_node_id=str(row.get("execution_host_id") or "").strip(),
             fill_local_defaults=False,
         )
+    raw_int = row.get("intervention")
+    if isinstance(raw_int, dict) and raw_int:
+        params_to_store["intervention"] = _scrub_ios_signing_params(dict(raw_int))
+    elif isinstance(params_to_store.get("intervention"), dict) and params_to_store["intervention"]:
+        params_to_store["intervention"] = _scrub_ios_signing_params(dict(params_to_store["intervention"]))
     raw_pd = row.get("provenance_dimensions")
     if isinstance(raw_pd, dict) or row.get("device_environment") or row.get("device_serial"):
         prov_probe = {
@@ -1900,6 +1905,8 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     if params_to_store.get("simulated_location") or params_to_store.get("residual_location_state_possible"):
         payload_for_hash["simulated_location"] = bool(params_to_store.get("simulated_location"))
         payload_for_hash["residual_location_state_possible"] = bool(params_to_store.get("residual_location_state_possible"))
+    if isinstance(params_to_store.get("intervention"), dict) and params_to_store["intervention"]:
+        payload_for_hash["intervention"] = params_to_store["intervention"]
     ledger_hash = str(row.get("ledger_hash") or "")
     # Append to SHA-256 ledger BEFORE INSERT so journal_entries never needs a post-insert UPDATE.
     if not ledger_hash and not row.get("_skip_ledger"):
@@ -2081,6 +2088,17 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["simulated_location_label"] = SIMULATED_LOCATION_LABEL if sim_loc else ""
         d["location_provenance"] = loc_prov
         d["residual_location_state_possible"] = residual_poss
+        d["intervention"] = None
+        d["intervention_id"] = ""
+        d["intervention_kind"] = ""
+        d["recovery_of_node_id"] = ""
+        d["related_entry_id"] = ""
+        d["skip_reason"] = ""
+        d["skipped_by_node_id"] = ""
+        d["intervention_operator"] = ""
+        d["intervention_note"] = ""
+        d["operator_reported"] = False
+        d["independently_verified"] = False
         d["parameters"] = {}
     else:
         raw_params = _safe_json_loads(params_text, {})
@@ -2093,6 +2111,19 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             )
             pd_cand = raw_params.pop("provenance_dimensions", None)
             pd_raw = dict(pd_cand) if isinstance(pd_cand, dict) else None
+            int_raw = raw_params.pop("intervention", None)
+            int_obj = dict(int_raw) if isinstance(int_raw, dict) and int_raw else None
+            d["intervention"] = int_obj
+            d["intervention_id"] = str((int_obj or {}).get("intervention_id") or "").strip()
+            d["intervention_kind"] = str((int_obj or {}).get("intervention_kind") or "").strip()
+            d["recovery_of_node_id"] = str((int_obj or {}).get("recovery_of_node_id") or "").strip()
+            d["related_entry_id"] = str((int_obj or {}).get("related_entry_id") or "").strip()
+            d["skip_reason"] = str((int_obj or {}).get("skip_reason") or "").strip()
+            d["skipped_by_node_id"] = str((int_obj or {}).get("skipped_by_node_id") or "").strip()
+            d["intervention_operator"] = str((int_obj or {}).get("operator") or "").strip()
+            d["intervention_note"] = str((int_obj or {}).get("note") or "").strip()
+            d["operator_reported"] = bool((int_obj or {}).get("operator_reported", False))
+            d["independently_verified"] = bool((int_obj or {}).get("independently_verified", False))
             sim_raw = raw_params.pop("simulated_location", None)
             lp_raw = raw_params.pop("location_provenance", None)
             res_raw = raw_params.pop("residual_location_state_possible", None)
@@ -2187,6 +2218,17 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["simulated_location_label"] = SIMULATED_LOCATION_LABEL if sim_loc else ""
             d["location_provenance"] = loc_prov
             d["residual_location_state_possible"] = residual_poss
+            d["intervention"] = None
+            d["intervention_id"] = ""
+            d["intervention_kind"] = ""
+            d["recovery_of_node_id"] = ""
+            d["related_entry_id"] = ""
+            d["skip_reason"] = ""
+            d["skipped_by_node_id"] = ""
+            d["intervention_operator"] = ""
+            d["intervention_note"] = ""
+            d["operator_reported"] = False
+            d["independently_verified"] = False
             d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
     ev_text = d.pop("evidence_refs_json", "[]")
@@ -3279,6 +3321,7 @@ def record_automated_action(
     residual_location_state_possible: bool | None = None,
     diagnostics: dict[str, Any] | None = None,
     observed: dict[str, Any] | None = None,
+    intervention: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Always append an automated action entry to the Run Journal."""
     params = _scrub_ios_signing_params(dict(parameters) if isinstance(parameters, dict) else {})
@@ -3429,7 +3472,236 @@ def record_automated_action(
             **({"residual_location_state_possible": bool(residual_location_state_possible)} if residual_location_state_possible is not None else {}),
             **({"diagnostics": dict(diagnostics)} if isinstance(diagnostics, dict) else {}),
             **({"observed": dict(observed)} if isinstance(observed, dict) else {}),
+            **({"intervention": dict(intervention)} if isinstance(intervention, dict) and intervention else {}),
         })
+
+
+VALID_INTERVENTION_KINDS = frozenset({
+    "assisted_recovery",
+    "manual_substitution",
+    "operator_skipped",
+    "dependency_skipped",
+    "retry_attempt",
+    "stop_run",
+})
+
+
+def record_intervention_event(
+    *,
+    scenario_run_id: str,
+    node_id: str,
+    intervention_id: str,
+    intervention_kind: str,
+    device_id: str = "",
+    device_label: str = "",
+    device_epoch_id: str = "",
+    scenario_id: str = "",
+    scenario_name: str = "",
+    scenario_revision: int = 0,
+    session_id: str = "",
+    session_name: str = "",
+    app_id: str = "",
+    app_name: str = "",
+    action_id: str = "",
+    action_label: str = "",
+    recovery_of_node_id: str = "",
+    related_entry_id: str = "",
+    operator: str = "",
+    note: str = "",
+    reason: str = "",
+    outcome: str = "",
+    evidence_ref: str = "",
+    skip_reason: str = "",
+    skipped_by_node_id: str = "",
+    input_overrides: dict[str, Any] | None = None,
+    independently_verified: bool = False,
+    operator_reported: bool = True,
+    source_key: str = "",
+    db: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Append an immutable intervention provenance entry without overwriting prior rows."""
+    kind = str(intervention_kind or "").strip().lower()
+    if kind not in VALID_INTERVENTION_KINDS:
+        raise ValueError(
+            f"Unsupported intervention_kind {intervention_kind!r}. "
+            f"Choose one of: {', '.join(sorted(VALID_INTERVENTION_KINDS))}."
+        )
+    srun_id = str(scenario_run_id or "").strip()
+    nid = str(node_id or "").strip()
+    int_id = str(intervention_id or "").strip()
+    if not srun_id or not nid or not int_id:
+        raise ValueError("scenario_run_id, node_id, and intervention_id are required.")
+
+    if kind == "manual_substitution":
+        entry_kind = "manual_activity"
+        origin_class = "manual_observation"
+        truth_domain = "observed"
+        exec_method = "manual_user"
+        run_outcome = "manual" if str(outcome or "").strip().lower() != "unresolved" else "skipped"
+    elif kind == "assisted_recovery":
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "execution_reported"
+        exec_method = "assisted_hybrid"
+        run_outcome = "pending"
+    elif kind == "retry_attempt":
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "execution_reported"
+        exec_method = "puma_behavioural"
+        run_outcome = "pending"
+    elif kind in {"operator_skipped", "dependency_skipped"}:
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "observed"
+        exec_method = "not_executed"
+        run_outcome = "skipped"
+    else:
+        entry_kind = "lifecycle_event"
+        origin_class = "system_audit"
+        truth_domain = "observed"
+        exec_method = "not_executed"
+        run_outcome = "cancelled"
+
+    clean_operator = str(operator or "operator").strip()[:120]
+    clean_note = str(note or "").strip()[:2000]
+    clean_reason = str(reason or kind).strip()[:240]
+    clean_skip_reason = str(skip_reason or (kind if kind in {"operator_skipped", "dependency_skipped"} else "")).strip()[:80]
+    clean_skipped_by = str(skipped_by_node_id or "").strip()[:120]
+    clean_recovery_of = str(recovery_of_node_id or nid).strip()[:120]
+    clean_related = str(related_entry_id or "").strip()[:120]
+    clean_evidence_ref = str(evidence_ref or "").strip()[:500]
+    clean_overrides = _scrub_ios_signing_params(dict(input_overrides)) if isinstance(input_overrides, dict) and input_overrides else {}
+
+    intervention_meta: dict[str, Any] = {
+        "intervention_id": int_id,
+        "intervention_kind": kind,
+        "recovery_of_node_id": clean_recovery_of,
+        "related_entry_id": clean_related,
+        "operator": clean_operator,
+        "note": clean_note,
+        "reason": clean_reason,
+        "skip_reason": clean_skip_reason,
+        "skipped_by_node_id": clean_skipped_by,
+        "independently_verified": bool(independently_verified),
+        "operator_reported": bool(operator_reported),
+    }
+    if outcome:
+        intervention_meta["outcome"] = str(outcome).strip().lower()
+    if clean_evidence_ref:
+        intervention_meta["evidence_ref"] = clean_evidence_ref
+    if clean_overrides:
+        intervention_meta["input_overrides"] = clean_overrides
+
+    evidence_refs: list[dict[str, Any]] = []
+    if clean_evidence_ref:
+        evidence_refs.append({
+            "kind": "operator_evidence_ref",
+            "label": clean_evidence_ref[:160],
+            "reference": clean_evidence_ref,
+            "source": "manual_observation" if kind == "manual_substitution" else "system_audit",
+            "operator_reported": bool(operator_reported),
+            "independently_verified": bool(independently_verified),
+        })
+
+    ts = _now()
+    eff_source_key = str(source_key or f"int:{srun_id}:{int_id}:{kind}:{nid}").strip()
+    intended_text = str(action_label or action_id or nid).strip()
+    if kind == "manual_substitution":
+        intended_text = f"Manual substitution for {intended_text} ({outcome or 'observed'})"
+    elif kind == "assisted_recovery":
+        intended_text = f"Assisted recovery requested for {intended_text}"
+    elif kind == "operator_skipped":
+        intended_text = f"Operator skipped {intended_text}"
+    elif kind == "dependency_skipped":
+        intended_text = f"Dependency-skipped {intended_text} (after {clean_skipped_by or clean_recovery_of})"
+    elif kind == "retry_attempt":
+        intended_text = f"Operator retry requested for {intended_text}"
+    elif kind == "stop_run":
+        intended_text = f"Operator stopped run at {intended_text}"
+
+    def _do_insert(conn: sqlite3.Connection) -> dict[str, Any]:
+        s_id, s_name, s_rev = scenario_id, scenario_name, scenario_revision
+        if not s_name and srun_id:
+            meta = _lookup_scenario_meta(conn, srun_id)
+            s_id = s_id or meta.get("scenario_id", "")
+            s_name = s_name or meta.get("scenario_name", "")
+            s_rev = s_rev or int(meta.get("scenario_revision") or 0)
+        d_lbl = device_label or (_lookup_device_label(conn, device_id) if device_id else "")
+        d_ep = device_epoch_id or (_lookup_active_epoch(conn, device_id) if device_id else "")
+        sess_id, sess_name = session_id, session_name
+        if not sess_id:
+            sess_id, sess_name = _active_session_info(conn)
+        elif not sess_name:
+            sess_name = _lookup_session_name(conn, sess_id)
+        entry = _insert_entry_row(conn, {
+            "entry_kind": entry_kind,
+            "device_id": device_id,
+            "device_label": d_lbl,
+            "device_epoch_id": d_ep,
+            "scenario_id": s_id,
+            "scenario_name": s_name,
+            "scenario_revision": int(s_rev or 0),
+            "scenario_run_id": srun_id,
+            "run_id": "",
+            "node_id": nid,
+            "attempt_index": 0,
+            "session_id": sess_id,
+            "session_name": sess_name,
+            "app_id": infer_app_id(app_name, app_id),
+            "app_name": app_name or app_id,
+            "action_id": action_id or kind,
+            "action_label": action_label or intended_text,
+            "intended_activity": intended_text,
+            "parameters": {
+                "intervention_operator": clean_operator,
+                "intervention_reason": clean_reason,
+                **({"input_overrides": clean_overrides} if clean_overrides else {}),
+            },
+            "intervention": intervention_meta,
+            "started_at": ts,
+            "finished_at": ts,
+            "run_outcome": run_outcome,
+            "practitioner_outcome": "unreviewed",
+            "practitioner_note": clean_note,
+            "evidence_refs": evidence_refs,
+            "source_key": eff_source_key,
+            "origin_class": origin_class,
+            "truth_domain": truth_domain,
+            "provenance_dimensions": {
+                "execution_method": exec_method,
+            },
+        })
+        # Link to the original failed Journal entry via journal_relationships when available.
+        if clean_related and entry.get("id") and clean_related != entry["id"]:
+            try:
+                has_rel = conn.execute(
+                    "SELECT 1 FROM journal_entries WHERE id = ?",
+                    (clean_related,),
+                ).fetchone()
+                if has_rel:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO journal_relationships
+                           (id, from_entry_id, to_entry_id, relation_type, note, created_by, created_at)
+                           VALUES (?, ?, ?, 'caused_by', ?, ?, ?)""",
+                        (
+                            f"jrel-{uuid.uuid4().hex[:12]}",
+                            str(entry["id"]),
+                            clean_related,
+                            f"{kind} ({int_id})",
+                            clean_operator,
+                            ts,
+                        ),
+                    )
+            except sqlite3.Error:
+                pass
+        return entry
+
+    if db is not None:
+        return _do_insert(db)
+    with wb.transaction() as conn:
+        ensure_schema(conn)
+        return _do_insert(conn)
 
 
 _REMOTE_OUTCOME_MAP: dict[str, str] = {

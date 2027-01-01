@@ -1,5 +1,6 @@
 import { esc } from "/modules/text.js";
 import { appLogo } from "/icons.js";
+import { isRunAwaitingIntervention } from "/modules/intervention-panel.js";
 
 export const LONG_RUNNING_WARN_MS = 60_000;
 export const LONG_RUNNING_CRITICAL_MS = 120_000;
@@ -8,6 +9,7 @@ export function formatStepStopReason(runNode) {
   if (!runNode || typeof runNode !== "object") return "";
   const diag = runNode.diagnostic_summary || {};
   const st = String(runNode.state || "").toLowerCase();
+  const skipReason = String(runNode.skip_reason || "").trim().toLowerCase();
   const rawHeadline = String(diag.headline || runNode.error || runNode.outcome || "")
     .replace(/\s+/g, " ")
     .trim();
@@ -16,7 +18,15 @@ export function formatStepStopReason(runNode) {
   const exitSuffix = hasExit && !/\bexit\s*-?\d+/i.test(rawHeadline) ? ` (exit ${exitCode})` : "";
 
   let text = "";
-  if (/plan\s+changed|blueprint\s+changed/i.test(rawHeadline) && /stop|before|pre[- ]driver|reconcil/i.test(rawHeadline)) {
+  if (st === "awaiting_intervention") {
+    text = rawHeadline || "Paused for operator intervention";
+  } else if (skipReason === "dependency_skipped") {
+    text = "Skipped (dependency)";
+  } else if (skipReason === "operator_skipped") {
+    text = "Skipped (operator)";
+  } else if (skipReason === "operator_unresolved") {
+    text = "Unresolved (operator)";
+  } else if (/plan\s+changed|blueprint\s+changed/i.test(rawHeadline) && /stop|before|pre[- ]driver|reconcil/i.test(rawHeadline)) {
     text = "Stopped before start: plan changed";
   } else if (/stopped before (?:the )?(?:driver )?start|pre[- ]driver/i.test(rawHeadline) || diag.execution_stage === "pre_driver") {
     const cleaned = rawHeadline.replace(/^stopped before (?:the )?(?:driver )?start[:\s—-]*/i, "").trim();
@@ -106,6 +116,7 @@ export function syncLongRunFloat(card, { nodeId, promptKey, elapsedText, isCriti
 }
 
 let _journalJumpHandler = null;
+const _interventionClickBound = new WeakSet();
 
 export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility, onOpenStepInJournal = null }) {
   if (typeof window !== "undefined" && typeof onOpenStepInJournal === "function") {
@@ -117,6 +128,36 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       onOpenStepInJournal(detail);
     };
     window.addEventListener("puma:open-step-in-journal", _journalJumpHandler);
+  }
+
+  function bindInterventionCardClick(container) {
+    if (!container || typeof container.addEventListener !== "function" || _interventionClickBound.has(container)) return;
+    _interventionClickBound.add(container);
+    container.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const card = target.closest(".ic-node, .ic-projection-card");
+      if (!card) return;
+      const nid = card.dataset?.nodeId || card.dataset?.projNodeId || "";
+      if (!nid || !state.activeRun) return;
+      const pendingNodeId = state.activeRun?.pending_intervention?.node_id || "";
+      const rn = state.activeRun?.nodes?.[nid] || null;
+      const isInterventionCard = Boolean(
+        card.classList.contains("ic-exec-intervention")
+        || (pendingNodeId && nid === pendingNodeId)
+        || rn?.state === "awaiting_intervention"
+      );
+      if (!isInterventionCard) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.dispatchEvent(new CustomEvent("puma:open-intervention-panel", {
+        detail: { runId: state.activeRun?.id || state.activeRunId || "", nodeId: nid },
+      }));
+    }, true);
+  }
+  if (typeof document !== "undefined") {
+    bindInterventionCardClick($("#node-layer"));
+    bindInterventionCardClick($("#plan-projection"));
   }
   let overlayElapsedTimer = null;
   let lastTrackedRunId = "";
@@ -147,6 +188,9 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
   function execBadgeIconSvg(key) {
     if (key === "running") {
       return `<svg class="ic-exec-st-svg ic-exec-spin-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.25"/><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+    }
+    if (key === "intervention") {
+      return `<svg class="ic-exec-st-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M6.4 5.5v5M9.6 5.5v5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
     }
     if (key === "verified") {
       return `<svg class="ic-exec-st-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.8 13 4v3.8c0 3.2-2.1 5.6-5 6.4-2.9-.8-5-3.2-5-6.4V4l5-2.2Z" stroke="currentColor" stroke-width="1.4"/><path d="M5.4 8.1 7.2 9.9 10.7 6.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -219,6 +263,26 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       return {key: returned ? "returned" : "needs_review", label: runNode.recovery_label,
         pillCls: returned ? "ic-st-returned" : "ic-st-inconclusive", accentCls: "ic-exec-review",
         tooltip: "See the host receipts in the interruption review.", durationText: "", liveStartedAt: "", needsConfirmDot: false};
+    }
+    const pendingInt = state.activeRun?.pending_intervention || null;
+    const isPendingInterventionNode = Boolean(
+      st === "awaiting_intervention"
+      || (pendingInt && runNode && (
+        (runNode.node_id && runNode.node_id === pendingInt.node_id)
+        || (pendingInt.node_id && state.activeRun?.nodes?.[pendingInt.node_id] === runNode)
+      ))
+    );
+    if (isPendingInterventionNode) {
+      return {
+        key: "intervention",
+        label: "Intervention needed",
+        pillCls: "ic-st-intervention",
+        accentCls: "ic-exec-intervention",
+        tooltip: pendingInt?.headline || "Paused awaiting operator intervention. Click to resolve.",
+        durationText,
+        liveStartedAt: "",
+        needsConfirmDot: false,
+      };
     }
     if (st === "running") {
       return {
@@ -315,6 +379,44 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       };
     }
     if (st === "skipped" || st === "not_attempted") {
+      const skipReason = String(runNode?.skip_reason || "").trim().toLowerCase();
+      if (skipReason === "dependency_skipped") {
+        const blocker = runNode?.skipped_by_node_id ? ` after ${runNode.skipped_by_node_id}` : "";
+        return {
+          key: "skipped",
+          label: "Skipped (dependency)",
+          pillCls: "ic-st-skipped ic-st-skipped-dep",
+          accentCls: "ic-exec-muted",
+          tooltip: runNode?.diagnostic_summary?.headline || `Skipped due to skipped dependency${blocker}.`,
+          durationText: "",
+          liveStartedAt: "",
+          needsConfirmDot: false,
+        };
+      }
+      if (skipReason === "operator_skipped") {
+        return {
+          key: "skipped",
+          label: "Skipped (operator)",
+          pillCls: "ic-st-skipped ic-st-skipped-op",
+          accentCls: "ic-exec-muted",
+          tooltip: runNode?.diagnostic_summary?.headline || "Skipped by operator decision.",
+          durationText: "",
+          liveStartedAt: "",
+          needsConfirmDot: false,
+        };
+      }
+      if (skipReason === "operator_unresolved") {
+        return {
+          key: "needs_review",
+          label: "Unresolved (operator)",
+          pillCls: "ic-st-needs-review",
+          accentCls: "ic-exec-amber",
+          tooltip: runNode?.diagnostic_summary?.headline || "Recorded as unresolved manual activity by operator.",
+          durationText: "",
+          liveStartedAt: "",
+          needsConfirmDot: false,
+        };
+      }
       return {
         key: "skipped",
         label: st === "not_attempted" ? "Not attempted" : "Skipped",
@@ -381,7 +483,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
 
   function computeRunElapsedText(srun) {
     if (!srun || srun.interruption_review) return "";
-    const isRunning = ["running", "cancelling"].includes(srun.state);
+    const isRunning = ["running", "cancelling"].includes(srun.state) || isRunAwaitingIntervention(srun);
     if (!isRunning && srun.total_elapsed_ms != null) {
       return formatExecDuration(srun.total_elapsed_ms);
     }
@@ -430,7 +532,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     const curDraftRev = state.scenario.revision != null
       ? Number(state.scenario.revision)
       : (srun.scenario_current_revision != null ? Number(srun.scenario_current_revision) : null);
-    if (srun.id && srun.id === state.activeRunId && ["running", "cancelling"].includes(srun.state)) {
+    if (srun.id && srun.id === state.activeRunId && (["running", "cancelling"].includes(srun.state) || isRunAwaitingIntervention(srun))) {
       return isScenarioDirty();
     }
     if (runRev != null && curDraftRev != null && runRev !== curDraftRev) {
@@ -471,7 +573,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
   function dismissExecutionOverlay() {
     clearInterval(overlayElapsedTimer);
     overlayElapsedTimer = null;
-    const wasRunning = ["running", "cancelling"].includes(state.activeRun?.state || "");
+    const wasRunning = ["running", "cancelling"].includes(state.activeRun?.state || "") || isRunAwaitingIntervention(state.activeRun);
     if (state.activeRun?.id) state.lastRunId = state.activeRun.id;
     state.activeRun = null;
     state.bpActiveRep = {};
@@ -503,6 +605,13 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     clearInterval(overlayElapsedTimer);
     overlayElapsedTimer = null;
     const srun = state.activeRun;
+    if (typeof document !== "undefined") {
+      bindInterventionCardClick($("#node-layer"));
+      bindInterventionCardClick($("#plan-projection"));
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("puma:active-run-updated", { detail: { run: srun || null } }));
+    }
     if (!srun) {
       pill.hidden = true;
       pill.innerHTML = "";
@@ -513,7 +622,8 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     syncStopButtonVisibility();
     const st = srun.state || "running";
     const interrupted = Boolean(srun.interruption_review);
-    const isRunning = !interrupted && ["running", "cancelling"].includes(st);
+    const isPausedIntervention = !interrupted && isRunAwaitingIntervention(srun);
+    const isRunning = !interrupted && (["running", "cancelling"].includes(st) || isPausedIntervention);
 
     const elapsedTxt = computeRunElapsedText(srun);
     const devChipsHtml = (Array.isArray(srun.participating_devices) && srun.participating_devices.length)
@@ -554,6 +664,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     let confirmedCnt = 0;
     let rejectedCnt = 0;
     let reviewCnt = 0;
+    let interventionCnt = 0;
     let failedCnt = 0;
     let skippedCnt = 0;
     let cancelledCnt = 0;
@@ -572,6 +683,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       else if (ex.key === "confirmed") confirmedCnt += 1;
       else if (ex.key === "rejected") rejectedCnt += 1;
       else if (ex.key === "failed") failedCnt += 1;
+      else if (ex.key === "intervention") interventionCnt += 1;
       else if (ex.key === "needs_review") reviewCnt += 1;
       else if (ex.key === "returned" || ex.key === "passed") returnedCnt += 1;
       else if (ex.key === "cancelled") cancelledCnt += 1;
@@ -586,7 +698,8 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       ));
     const allVerified = srun.execution_channel === "physical" && !isRunning && st === "completed" && !hasRejected && plannedTotal > 0 && verifiedCnt === plannedTotal;
     const allConfirmed = srun.execution_channel === "physical" && !isRunning && st === "completed" && !hasRejected && plannedTotal > 0 && (confirmedCnt + verifiedCnt) === plannedTotal;
-    const dotCls = isRunning ? "ic-run-dot-running"
+    const dotCls = isPausedIntervention ? "ic-run-dot-intervention"
+      : isRunning ? "ic-run-dot-running"
       : (st === "failed" || hasRejected) ? "ic-run-dot-failed"
       : allVerified ? "ic-run-dot-verified"
       : allConfirmed ? "ic-run-dot-passed"
@@ -597,7 +710,9 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     const reviewHeadline = haltedOrSkippedCnt > 0
       ? "Stopped · review required"
       : "Finished · review required";
-    const headline = interrupted ? "Interrupted · review required" : srun.fitness?.rehearsal_fixture
+    const headline = interrupted ? "Interrupted · review required"
+      : isPausedIntervention ? "Paused · intervention required"
+      : srun.fitness?.rehearsal_fixture
       ? (isRunning ? "Rehearsing…" : st === "failed" ? "Rehearsal failed" : st === "cancelled" ? "Rehearsal stopped" : "Review rehearsal")
       : st === "running" ? "Execution running…"
       : st === "cancelling" ? "Stopping execution…"
@@ -628,6 +743,9 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       countPills.push('<span class="ic-run-cnt ic-run-cnt-review">Inspect saved attempts by phone</span>');
     } else if (isRunning) {
       countPills.push(`<span class="ic-run-cnt">${doneCnt}/${plannedTotal} · ${remainingCnt} remaining</span>`);
+      if (isPausedIntervention || interventionCnt) {
+        countPills.push(`<span class="ic-run-cnt ic-run-cnt-intervention">Intervention required</span>`);
+      }
       if (returnedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-returned" title="Runner returned without error; awaiting practitioner confirmation">${returnedCnt} returned</span>`);
       if (verifiedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-verified" title="Independently verified">${verifiedCnt} verified</span>`);
       if (confirmedCnt) countPills.push(`<span class="ic-run-cnt ic-run-cnt-confirmed" title="Practitioner confirmed">${confirmedCnt} confirmed</span>`);
@@ -693,6 +811,9 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     const recordObsBtnHtml = canRecordObs
       ? `<button type="button" id="run-overlay-record-obs-btn" class="ic-pill" style="border-color:var(--puma-warn-border,#DF9A4E);color:var(--puma-warn,#8A4F08);background:var(--puma-warn-soft,#FEF4E2);" title="Log an out-of-scenario external observation (temporal context only)">Record observation</button>`
       : "";
+    const resolveInterventionBtnHtml = isPausedIntervention
+      ? `<button type="button" id="run-overlay-intervention-btn" class="ic-pill ic-pill-intervention" title="Open the operator intervention recovery panel">Resolve intervention</button>`
+      : "";
     pill.innerHTML =
       `<div class="ic-run-overlay-row">` +
         `<div class="ic-run-overlay-main">` +
@@ -704,9 +825,10 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
         `<div class="ic-run-counts">${countPills.join(" ")}</div>` +
         `<div class="ic-run-overlay-actions">` +
+          resolveInterventionBtnHtml +
           recordObsBtnHtml +
           viewFailureBtnHtml +
-          `<button type="button" id="run-overlay-inspect-btn" class="ic-pill ic-pill-run">Inspect run</button>` +
+          `<button type="button" id="run-overlay-inspect-btn" class="ic-pill${isPausedIntervention ? "" : " ic-pill-run"}">Inspect run</button>` +
           (isRunning
             ? `<button type="button" id="run-overlay-stop-btn" class="ic-pill ic-pill-danger"${st === "cancelling" ? " disabled" : ""}>${st === "cancelling" ? "Stopping…" : "Stop"}</button>`
             : `<button type="button" id="run-overlay-edit-btn" class="ic-pill ic-run-edit-btn" title="Dismiss execution overlay and return to authoring canvas">Edit canvas</button>` +
@@ -714,6 +836,19 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         `</div>` +
       `</div>` +
       trackHtml;
+
+    const resolveIntBtn = $("#run-overlay-intervention-btn", pill);
+    if (resolveIntBtn) {
+      resolveIntBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        window.dispatchEvent(new CustomEvent("puma:open-intervention-panel", {
+          detail: {
+            runId: srun.id || state.activeRunId || "",
+            nodeId: srun.pending_intervention?.node_id || "",
+          },
+        }));
+      });
+    }
 
     const recObsBtn = $("#run-overlay-record-obs-btn", pill);
     if (recObsBtn) {
@@ -774,6 +909,11 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
           const lr = evaluateLongRunningState(startedIso, now);
           const card = span.closest?.(".ic-node, .ic-projection-card");
           if (!card) continue;
+          if (card.classList.contains("ic-exec-intervention") || isRunAwaitingIntervention(state.activeRun)) {
+            card.classList.remove("ic-exec-long-running", "ic-exec-long-critical");
+            card.querySelector?.(".ic-long-run-float")?.remove();
+            continue;
+          }
           card.classList.toggle("ic-exec-long-running", lr.isLong);
           card.classList.toggle("ic-exec-long-critical", lr.isCritical);
           if (!lr.isLong) continue;

@@ -4,6 +4,10 @@ import { renderBlueprintPlanReview, renderCleanAppVersionSection, renderRunCheck
 import { appLogo } from "/icons.js";
 import { captureRunStatusScope, hasStrictBenchProfile, isExplicitFixtureScope, normalModeNeedsComplete, rememberRunStatusCheck } from "/modules/run-status.js";
 import { renderRunPlanReview } from "/modules/run-review.js";
+import { createInterventionPanel, isRunAwaitingIntervention } from "/modules/intervention-panel.js";
+
+let _activeRunUpdateHandler = null;
+let _openInterventionHandler = null;
 
 export function createRunControls({
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
@@ -13,6 +17,131 @@ export function createRunControls({
   syncAuthoringCheck = null,
 }) {
   let lastQuickRunDiscoverAt = 0;
+  let interventionPollTimer = null;
+  let interventionPollRunId = "";
+
+  function stopInterventionWatcher() {
+    if (interventionPollTimer !== null) {
+      clearTimeout(interventionPollTimer);
+      interventionPollTimer = null;
+    }
+    interventionPollRunId = "";
+  }
+
+  function keepPausedRunControlsVisible(srun) {
+    if (!isRunAwaitingIntervention(srun)) return;
+    const enforce = () => {
+      if (!isRunAwaitingIntervention(state.activeRun)) return;
+      const runBtn = $("#run-btn");
+      const modeBtn = $("#run-mode-btn");
+      const cancelBtn = $("#cancel-btn");
+      if (runBtn) runBtn.hidden = true;
+      if (modeBtn) modeBtn.hidden = true;
+      if (cancelBtn) {
+        cancelBtn.hidden = false;
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "Stop";
+      }
+    };
+    enforce();
+    queueMicrotask(enforce);
+  }
+
+  const interventionPanel = createInterventionPanel({
+    $,
+    state,
+    api,
+    playSound,
+    renderCanvas,
+    startRunPolling,
+    toast,
+    onDecisionApplied: (res, decision, runId) => {
+      stopInterventionWatcher();
+      renderCanvas();
+      if (decision !== "stop_run" && res?.run_state !== "cancelled" && res?.run_state !== "completed" && res?.run_state !== "failed") {
+        if (runId && !state.activeRunId) state.activeRunId = runId;
+        startRunPolling?.();
+      } else {
+        void refreshRunsSummaryBadge?.();
+      }
+    },
+  });
+
+  async function pollInterventionStatus(runId) {
+    if (!runId || interventionPollRunId !== runId) return;
+    if (!state.activeRun || (state.activeRun.id && state.activeRun.id !== runId)) {
+      stopInterventionWatcher();
+      return;
+    }
+    try {
+      const res = await api(`scenario-runs/${encodeURIComponent(runId)}/intervention`);
+      if (interventionPollRunId !== runId) return;
+      if (res?.pending) {
+        state.activeRun.pending_intervention = res.pending;
+        if (res.run_state) state.activeRun.run_state = res.run_state;
+        interventionPanel.sync(state.activeRun, res.pending);
+        keepPausedRunControlsVisible(state.activeRun);
+      } else {
+        state.activeRun.pending_intervention = null;
+        if (res?.run_state) state.activeRun.run_state = res.run_state;
+        interventionPanel.sync(state.activeRun, null);
+        stopInterventionWatcher();
+        const latest = await api(`scenario-runs/${encodeURIComponent(runId)}`).catch(() => null);
+        if (latest && (!state.activeRun?.id || state.activeRun.id === runId)) {
+          state.activeRun = latest;
+        }
+        renderCanvas();
+        if (state.activeRun && ["running", "cancelling"].includes(state.activeRun.state)) {
+          startRunPolling?.();
+        }
+        return;
+      }
+    } catch {
+      // Keep waiting gently while paused; transient network error should not drop the pause state.
+    }
+    if (interventionPollRunId === runId && isRunAwaitingIntervention(state.activeRun)) {
+      interventionPollTimer = setTimeout(() => { void pollInterventionStatus(runId); }, 1500);
+    }
+  }
+
+  function syncInterventionFromRun(srun) {
+    if (!srun || !isRunAwaitingIntervention(srun)) {
+      stopInterventionWatcher();
+      interventionPanel.sync(null);
+      return;
+    }
+    keepPausedRunControlsVisible(srun);
+    const runId = String(srun.id || state.activeRunId || "").trim();
+    if (srun.pending_intervention) {
+      interventionPanel.sync(srun, srun.pending_intervention);
+    }
+    if (runId && (!srun.pending_intervention || srun.state === "awaiting_intervention")) {
+      if (interventionPollRunId !== runId) {
+        stopInterventionWatcher();
+        interventionPollRunId = runId;
+        interventionPollTimer = setTimeout(() => { void pollInterventionStatus(runId); }, srun.pending_intervention ? 1500 : 50);
+      }
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    if (_activeRunUpdateHandler) {
+      window.removeEventListener("puma:active-run-updated", _activeRunUpdateHandler);
+    }
+    _activeRunUpdateHandler = (ev) => {
+      syncInterventionFromRun(ev?.detail?.run ?? state.activeRun ?? null);
+    };
+    window.addEventListener("puma:active-run-updated", _activeRunUpdateHandler);
+
+    if (_openInterventionHandler) {
+      window.removeEventListener("puma:open-intervention-panel", _openInterventionHandler);
+    }
+    _openInterventionHandler = (ev) => {
+      const detail = ev?.detail || {};
+      void interventionPanel.open({ runId: detail.runId || state.activeRun?.id || state.activeRunId || "" });
+    };
+    window.addEventListener("puma:open-intervention-panel", _openInterventionHandler);
+  }
   function syncCheckState(val, snapshot, exactComplete) {
     if (typeof syncAuthoringCheck !== "function") return;
     const phones = val?.layers?.operational?.devices || [];
@@ -300,6 +429,7 @@ export function createRunControls({
             checked_fingerprint: checkedFingerprint,
             mode: "step",
             confirmed_physical_artifacts: true,
+            interactive_recovery: true,
             recording_session_id: state.recActiveId,
             exploratory_grant: grant,
             ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
@@ -1508,8 +1638,9 @@ export function createRunControls({
     $("#run-btn").hidden = true;
     $("#run-mode-btn").hidden = true;
     $("#logs-btn").hidden = false;
-    $("#cancel-btn").hidden = !["running", "cancelling"].includes(srun.state);
+    $("#cancel-btn").hidden = !(["running", "cancelling", "awaiting_intervention"].includes(srun.state) || isRunAwaitingIntervention(srun));
     renderCanvas();
+    syncInterventionFromRun(srun);
     playSound("execution", "start");
     startRunPolling();
   }
@@ -2038,6 +2169,7 @@ export function createRunControls({
           iterations,
           selected_node_ids: selectedIds,
           confirmed_physical_artifacts: true,
+          interactive_recovery: true,
           recording_session_id: state.recActiveId,
           exploratory_grant: grant,
           direct_local_run: true,
@@ -2494,7 +2626,7 @@ export function createRunControls({
       const request = {
         scenario: plan, checked_fingerprint: val.fingerprint, mode, iterations,
         selected_node_ids: selectedIds,
-        confirmed_physical_artifacts: true, recording_session_id: state.recActiveId,
+        confirmed_physical_artifacts: true, interactive_recovery: true, recording_session_id: state.recActiveId,
         exploratory_grant: grant,
         owned_plan_digest: reviewedDigest,
         ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
@@ -2513,5 +2645,5 @@ export function createRunControls({
   }
 
   return { openStepInspectDialog, openDefaultsModal, loadProfileIntoModal, registerReviewedBundle,
-    watchCompatibility, dispatchState, runScenario, openMismatchRecoveryModal };
+    watchCompatibility, dispatchState, runScenario, openMismatchRecoveryModal, interventionPanel };
 }
