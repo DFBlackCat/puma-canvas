@@ -246,7 +246,10 @@ export function createRecorderControls({ $, state, api, closePopovers, toast }) 
       method: "POST",
       headers: { "Content-Type": "application/json", "X-PUMA-Token": state.config?.token || "" },
       body: JSON.stringify({ mode: "synthetic", authorised: true, timezone: tz }),
-    } : undefined;
+    } : {
+      method: "GET",
+      headers: { "X-PUMA-Token": state.config?.token || "" },
+    };
     const qs = synthetic ? "" : `?tz=${encodeURIComponent(tz)}`;
     const resp = await fetch(`/api/recording-sessions/${encodeURIComponent(state.recording.id)}/export.${format}${qs}`, options);
     if (!resp.ok) {

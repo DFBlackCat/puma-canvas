@@ -212,6 +212,7 @@ const OUTCOME_LABELS = {
   inconclusive: "Ran · awaiting review",
   cancelled: "Not run (skipped)",
   skipped: "Not run (skipped)",
+  best_effort_skipped: "Best-effort skipped",
   not_executed: "Not run (skipped)",
   "not executed": "Not run (skipped)",
   passed: "Ran · passed",
@@ -304,15 +305,46 @@ const EXPORT_SCOPES = [
   { id: "all_phones", title: "All participating phones & data directions", desc: "Full cross-phone history plus Source → Target matrix." },
 ];
 
+function isMacOsViewer() {
+  try {
+    const plat = String(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || "");
+    const ua = String(globalThis.navigator?.userAgent || "");
+    return /mac|iphone|ipad|ipod/i.test(plat) || /mac os x|macintosh/i.test(ua);
+  } catch {
+    return false;
+  }
+}
+
 const EXPORT_FORMATS = [
   { id: "xlsx", label: "Excel workbook (.xlsx)", desc: "Multi-sheet report with directions, timings, and amendments", defaultChecked: true },
   { id: "csv", label: "CSV (.csv)", desc: "Flat spreadsheet table formatted in chosen timezone", defaultChecked: false },
   { id: "jsonl", label: "JSONL (.jsonl)", desc: "Machine-readable append-only lines with canonical UTC", defaultChecked: false },
   { id: "manifest", label: "Manifest (.json)", desc: "Scope metadata, summary counts, phones, and SHA-256 chain info", defaultChecked: false },
-  { id: "html_dossier", label: "GTD Dossier (.html)", desc: "Standalone printable ground-truth review dossier with provenance", defaultChecked: false },
+  { id: "html_dossier", label: "GTD Dossier (.html)", desc: "Standalone printable ground-truth review dossier with provenance (HTML report requires no Excel)", defaultChecked: false },
   { id: "jsonld", label: "CASE / UCO Provenance (.jsonld)", desc: "Graph-linked forensic provenance JSON-LD bundle", defaultChecked: false },
   { id: "package", label: "Full package (.zip)", desc: "Bundled workbook, CSV, JSONL, manifest, dossier, and provenance", defaultChecked: false },
 ];
+
+function getOrderedExportFormats() {
+  if (!isMacOsViewer()) return EXPORT_FORMATS;
+  const macOrder = ["html_dossier", "csv", "xlsx", "jsonl", "manifest", "jsonld", "package"];
+  const byId = new Map(EXPORT_FORMATS.map((f) => [f.id, f]));
+  return macOrder.map((id) => {
+    const base = byId.get(id);
+    if (!base) return null;
+    if (id === "html_dossier") {
+      return { ...base, label: "HTML report (Safari / Print PDF)", desc: "Standalone report requiring no Excel. Open in Safari and choose Print to save PDF." };
+    }
+    if (id === "csv") {
+      return { ...base, label: "CSV for Numbers (.csv)", desc: "Flat spreadsheet table formatted in chosen timezone, ready for Apple Numbers." };
+    }
+    return base;
+  }).filter(Boolean);
+}
+
+function getDefaultExportFormats() {
+  return isMacOsViewer() ? new Set(["html_dossier", "csv"]) : new Set(["xlsx"]);
+}
 
 const TRIAGE_ITEMS = [
   { key: "total", label: "All", tone: "" },
@@ -464,6 +496,10 @@ function statePillInfo(entry) {
   const expNote = expLabel ? (entry?.observation_label ? ` (${entry.observation_label})` : " (exploratory version approval)") : "";
   const withExp = (pill) => expLabel ? { ...pill, expLabel, expMode, title: `${pill.title}${expNote}` } : pill;
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
+    const skipReason = String(entry?.skip_reason || entry?.intervention_kind || "").trim().toLowerCase();
+    if (skipReason === "best_effort_skipped") {
+      return withExp({ label: "Best-effort skipped", tone: "warn", epistemic: "not_attempted", title: "Failed step skipped automatically under Best effort execution policy" });
+    }
     return withExp({ label: "Not run (skipped)", tone: "slate", title: "Never dispatched to the phone" });
   }
   if (ro === "failed" || ro === "error") {
@@ -700,6 +736,7 @@ export function createJournalWorkspace({
     rawTotalRows: 0,
     snapshotMaxSeq: null,
     pendingNewEntries: 0,
+    pendingIntervention: null,
     liveRunActive: false,
     refreshing: false,
     hasMore: false,
@@ -729,7 +766,7 @@ export function createJournalWorkspace({
     snippetLoading: new Set(),
     exportConfig: {
       scope: "all_phones",
-      formats: new Set(["xlsx"]),
+      formats: getDefaultExportFormats(),
       tz_name: getDisplayTimezone(),
       tz_filter: "",
       save_default: true,
@@ -1365,7 +1402,7 @@ export function createJournalWorkspace({
     if (ro === "passed" || ro === "completed" || ro === "ok" || ro === "success") return "passed";
     if (ro === "failed" || ro === "error") return "failed";
     if (ro === "partial") return "partial";
-    if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") return "skipped";
+    if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled" || ro === "best_effort_skipped") return "skipped";
     if (ro === "running" || ro === "pending") return "running";
     if (ro) return ro;
     return "inconclusive";
@@ -1851,8 +1888,9 @@ export function createJournalWorkspace({
 
   function isRunObjActive(runObj) {
     if (!runObj || typeof runObj !== "object") return false;
-    const st = String(runObj.status || runObj.state || "").trim().toLowerCase();
-    return st === "running" || st === "cancelling";
+    if (runObj.pending_intervention) return true;
+    const st = String(runObj.status || runObj.state || runObj.run_state || "").trim().toLowerCase();
+    return st === "running" || st === "cancelling" || st === "awaiting_intervention";
   }
 
   function isCanvasRunActive() {
@@ -1884,12 +1922,12 @@ export function createJournalWorkspace({
       pill.className = "ov-live-pill";
       pill.setAttribute("role", "status");
       pill.setAttribute("aria-live", "polite");
-      pill.style.cssText = "position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:9200;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--puma-bg-surface,#FFFFFF);color:var(--puma-text-primary,#14243B);border:1px solid var(--puma-accent,#1C4286);font:600 12px/1.2 var(--puma-font-sans,system-ui,sans-serif);box-shadow:var(--puma-shadow-md,0 6px 18px rgba(20,36,59,0.12));";
+      pill.style.cssText = "position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:9200;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:var(--puma-radius-badge, 4px);background:var(--puma-bg-surface,#FFFFFF);color:var(--puma-text-primary,#14243B);border:1px solid var(--puma-accent,#1C4286);font:600 12px/1.2 var(--puma-font-sans,system-ui,sans-serif);box-shadow:var(--puma-shadow-md,0 6px 18px rgba(20,36,59,0.12));";
       const anchor = mount.querySelector("#ov-shell") || mount;
       anchor.append(pill);
     }
-    const label = count > 1 ? `New entries available (${count}) — Refresh` : "New entries available — Refresh";
-    pill.innerHTML = `<button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="refresh-latest" style="border-radius:999px;">${esc(label)}</button><button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="dismiss-live-pill" aria-label="Dismiss notification">×</button>`;
+    const label = count > 1 ? `New entries available (${count}): Refresh` : "New entries available: Refresh";
+    pill.innerHTML = `<button type="button" class="ov-btn ov-btn-primary ov-btn-xs" data-ov-action="refresh-latest" style="border-radius:var(--puma-radius-badge, 4px);">${esc(label)}</button><button type="button" class="ov-btn ov-btn-ghost ov-btn-xs" data-ov-action="dismiss-live-pill" aria-label="Dismiss notification">×</button>`;
   }
 
   function syncRefreshButtons() {
@@ -2766,6 +2804,8 @@ export function createJournalWorkspace({
     if (qrEl) qrEl.hidden = !jState.quickRecordOpen || jState.exportOpen;
     const clockEl = queryOne("#ov-clock-banner", mount);
     if (clockEl) clockEl.hidden = !jState.clockDiscrepancies.length || jState.exportOpen;
+    const pendingIntEl = queryOne("#ov-pending-intervention-banner", mount);
+    if (pendingIntEl) pendingIntEl.hidden = !resolvePendingInterventionInfo() || jState.exportOpen;
   }
 
   function focusQuickRecordActivity() {
@@ -3043,6 +3083,7 @@ export function createJournalWorkspace({
     renderGtdPanel();
     renderQuickRecord();
     renderWhereDrawer();
+    renderPendingInterventionBanner();
     renderClockBanner();
     syncRefreshButtons();
     renderLiveNewEntriesPill();
@@ -3198,6 +3239,94 @@ export function createJournalWorkspace({
     });
   }
 
+  let pendingIntFetchInFlight = false;
+
+  function resolvePendingInterventionInfo() {
+    const activePend = state?.activeRun?.pending_intervention;
+    if (activePend && typeof activePend === "object") {
+      return {
+        runId: String(activePend.scenario_run_id || state?.activeRun?.id || state?.activeRunId || "").trim(),
+        nodeId: String(activePend.node_id || "").trim(),
+        stepLabel: String(activePend.node_label || activePend.node_id || "current step").trim(),
+        headline: String(activePend.headline || "").trim(),
+      };
+    }
+    if (jState.pendingIntervention && typeof jState.pendingIntervention === "object") {
+      return jState.pendingIntervention;
+    }
+    return null;
+  }
+
+  function renderPendingInterventionBanner() {
+    const mount = getMount();
+    const el = mount ? queryOne("#ov-pending-intervention-banner", mount) : null;
+    if (!el) return;
+    const info = resolvePendingInterventionInfo();
+    el.hidden = !info || jState.exportOpen;
+    if (!info) {
+      el.innerHTML = "";
+      return;
+    }
+    const stepText = info.stepLabel || info.nodeId || "current step";
+    el.innerHTML = `
+      <span class="ov-pending-intervention-copy">
+        <span class="ov-pill is-warn ov-pending-intervention-badge">Intervention required</span>
+        <span>Run paused: operator decision required on <strong>${esc(stepText)}</strong></span>
+      </span>
+      <button type="button" class="ov-btn ov-btn-primary ov-btn-xs ov-pending-intervention-btn" data-ov-action="return-to-intervention" data-run-id="${esc(info.runId)}" data-node-id="${esc(info.nodeId)}">Return to intervention</button>
+    `;
+  }
+
+  async function refreshPendingIntervention() {
+    if (state?.activeRun?.pending_intervention) {
+      const p = state.activeRun.pending_intervention;
+      jState.pendingIntervention = {
+        runId: String(p.scenario_run_id || state.activeRun?.id || state.activeRunId || "").trim(),
+        nodeId: String(p.node_id || "").trim(),
+        stepLabel: String(p.node_label || p.node_id || "current step").trim(),
+        headline: String(p.headline || "").trim(),
+      };
+      renderPendingInterventionBanner();
+      return;
+    }
+    const awaitingRun = (state?.activeRun && (String(state.activeRun.state || "").toLowerCase() === "awaiting_intervention" || String(state.activeRun.run_state || "").toLowerCase() === "awaiting_intervention"))
+      ? state.activeRun
+      : (Array.isArray(jState.runs) ? jState.runs.find((r) => String(r?.state || r?.run_state || "").toLowerCase() === "awaiting_intervention") : null);
+    const candidateId = String(awaitingRun?.id || state?.activeRunId || "").trim();
+    const shouldFetch = Boolean(awaitingRun && candidateId);
+    if (!shouldFetch) {
+      if (jState.pendingIntervention) {
+        jState.pendingIntervention = null;
+        renderPendingInterventionBanner();
+      }
+      return;
+    }
+    if (pendingIntFetchInFlight) return;
+    pendingIntFetchInFlight = true;
+    try {
+      const res = await api(`scenario-runs/${encodeURIComponent(candidateId)}/intervention`);
+      if (res?.pending) {
+        if (state?.activeRun && (!state.activeRun.id || state.activeRun.id === candidateId)) {
+          state.activeRun.pending_intervention = res.pending;
+          if (res.run_state) state.activeRun.run_state = res.run_state;
+        }
+        jState.pendingIntervention = {
+          runId: String(res.pending.scenario_run_id || candidateId).trim(),
+          nodeId: String(res.pending.node_id || "").trim(),
+          stepLabel: String(res.pending.node_label || res.pending.node_id || "current step").trim(),
+          headline: String(res.pending.headline || "").trim(),
+        };
+      } else {
+        jState.pendingIntervention = null;
+      }
+      renderPendingInterventionBanner();
+    } catch {
+      // Leave existing state untouched on transient poll error.
+    } finally {
+      pendingIntFetchInFlight = false;
+    }
+  }
+
   function renderClockBanner() {
     const mount = getMount();
     const el = mount ? queryOne("#ov-clock-banner", mount) : null;
@@ -3206,7 +3335,7 @@ export function createJournalWorkspace({
     el.hidden = !count || jState.exportOpen;
     if (!count) return;
     el.innerHTML = `
-      <span>⚠ Uncalibrated clock discrepancy detected across ${count} causal ${count === 1 ? "link" : "links"} — raw timestamps preserved, zero auto-subtraction.</span>
+      <span>⚠ Uncalibrated clock discrepancy detected across ${count} causal ${count === 1 ? "link" : "links"}: raw timestamps preserved, zero auto-subtraction.</span>
       <button type="button" class="ov-btn ov-btn-xs" data-ov-action="filter-skew">${jState.filters.clockSkewOnly ? "Show all" : "Inspect conflicts"}</button>
     `;
   }
@@ -3725,7 +3854,9 @@ export function createJournalWorkspace({
         <div class="ov-export-head">
           <div class="ov-export-head-titles">
             <h2 class="ov-export-title">Export Hub</h2>
-            <div class="ov-muted-cell">Export secret-scrubbed ground-truth reports, standalone HTML dossiers, and CASE/UCO JSON-LD provenance bundles.</div>
+            <div class="ov-muted-cell">${isMacOsViewer()
+              ? "Mac-ready exports: HTML report (Safari / Print PDF) and CSV for Numbers selected by default. HTML report requires no Excel."
+              : "Export secret-scrubbed ground-truth reports, standalone HTML dossiers, and CASE/UCO JSON-LD provenance bundles. HTML report requires no Excel."}</div>
           </div>
           <div class="ov-export-head-actions">
             <span id="ov-export-count" class="ov-pill is-accent puma-num">${ec.counting ? "Counting…" : `${ec.matchingCount ?? 0} matching entries`}</span>
@@ -3779,7 +3910,7 @@ export function createJournalWorkspace({
               ` : ec.scope === "filtered" ? `
                 <div class="ov-form-field">
                   <label>Active filters applied</label>
-                  <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active — exports all entries in current record scope.")}</div>
+                  <div class="ov-muted-cell">${esc(Object.entries(buildActiveFiltersSummaryObj()).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" · ") || "No narrowing filters active: exports all entries in current record scope.")}</div>
                 </div>
               ` : ec.scope === "date_range" ? `
                 <div class="ov-form-grid">
@@ -3798,7 +3929,7 @@ export function createJournalWorkspace({
               <div class="ov-settings-sec">
                 <div class="ov-settings-title">2 · Formats</div>
                 <div class="ic-j-formats">
-                  ${EXPORT_FORMATS.map((fmt) => `
+                  ${getOrderedExportFormats().map((fmt) => `
                     <label class="ic-j-format-opt">
                       <input type="checkbox" data-ov-exp-fmt="${esc(fmt.id)}"${ec.formats.has(fmt.id) ? " checked" : ""}>
                       <span><strong>${esc(fmt.label)}</strong><br><span class="ov-muted-cell ov-export-card-desc">${esc(fmt.desc)}</span></span>
@@ -6183,6 +6314,17 @@ export function createJournalWorkspace({
           const rid = actionBtn.dataset.entryId || actionBtn.dataset.ovEntry || actionBtn.closest?.("[data-ov-row]")?.dataset?.ovRow || jState.focusedEntryId;
           if (rid) inspectEntryById(rid);
           return;
+        } else if (act === "return-to-intervention") {
+          const info = resolvePendingInterventionInfo();
+          const runId = actionBtn.dataset.runId || info?.runId || state?.activeRun?.id || state?.activeRunId || "";
+          const nodeId = actionBtn.dataset.nodeId || info?.nodeId || "";
+          if (typeof onSwitchMode === "function") onSwitchMode("build");
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("puma:open-intervention-panel", {
+              detail: { runId, nodeId },
+            }));
+          }
+          return;
         } else if (act === "jump-canvas-step") {
           e.stopPropagation();
           const rowId = actionBtn.dataset.ovEntry || actionBtn.closest?.("[data-ov-row]")?.dataset?.ovRow || jState.focusedEntryId;
@@ -7106,7 +7248,7 @@ export function createJournalWorkspace({
       }
     });
     unbindShortcuts = bindJournalShortcuts({
-      isActive: isVisible,
+      isActive: () => isVisible() && !(typeof document !== "undefined" && document.querySelector("#intervention-panel-root .ic-int-panel")),
       onClosePopovers: closeFilterPopovers,
       onReorderColumn: ({ colId, delta }) => reorderColumnByDelta(colId, delta),
       isHoverOpen: () => Boolean(hoverPeek?.isOpen?.()),
@@ -7291,7 +7433,7 @@ export function createJournalWorkspace({
       jState.whereError = null;
       if (targetRunId) jState.filters.scenario_run_id = targetRunId;
     }
-    await Promise.all([refresh(), loadFilterMetadata()]);
+    await Promise.all([refresh(), loadFilterMetadata(), refreshPendingIntervention()]);
     ensureLivePolling();
 
     const findJumpTarget = (pool) => {
@@ -7374,6 +7516,7 @@ export function createJournalWorkspace({
     void srunId;
     if (!isVisible()) return;
     ensureLivePolling();
+    void refreshPendingIntervention();
     if (jState.page !== 1 || jState.exportOpen || isUserEditingJournal()) {
       jState.pendingNewEntries = Math.max(jState.pendingNewEntries || 0, 1);
       renderLiveNewEntriesPill();
@@ -7386,6 +7529,8 @@ export function createJournalWorkspace({
     if (srunId && (!jState.selectedRunId || !isVisible())) {
       jState.selectedRunId = srunId;
     }
+    jState.pendingIntervention = null;
+    renderPendingInterventionBanner();
     if (!isVisible()) return;
     stopLivePolling();
     if (jState.page !== 1 || isUserEditingJournal()) {
@@ -7406,6 +7551,9 @@ export function createJournalWorkspace({
       const nextTz = ev?.detail?.timezone;
       if (nextTz) jState.exportConfig.tz_name = nextTz;
       if (isVisible()) renderAll();
+    });
+    globalThis.addEventListener("puma:active-run-updated", () => {
+      if (isVisible()) void refreshPendingIntervention();
     });
     try {
       globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {

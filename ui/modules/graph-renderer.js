@@ -345,11 +345,17 @@ export function createGraphRenderer({
       if (runningCnt > 0 && firstStartIso) {
         const liveElapsed = formatExecDuration(Math.max(0, Date.now() - Date.parse(firstStartIso)));
         bpDurHtml = `<span class="ic-node-exec-dur" data-live-started-at="${esc(firstStartIso)}">${esc(liveElapsed)}</span>`;
-        const lr = evaluateLongRunningState(firstStartIso, Date.now());
+        const bpTimeout = Number(n.timing?.timeout_s ?? n.timeout_s ?? state.scenario?.defaults?.timeout_s);
+        const bpSuppressed = state.activeRun?.state === "awaiting_intervention"
+          || Boolean(state.activeRun?.pending_intervention)
+          || orderedDerived.some(([, v]) => v?.fast_missing_element === true || v?.diagnostic_summary?.fast_missing_element === true || v?.diagnostic_summary?.failure_classification === "fast_missing_element");
+        const lr = bpSuppressed
+          ? { isLong: false, isCritical: false }
+          : evaluateLongRunningState(firstStartIso, Date.now(), Number.isFinite(bpTimeout) && bpTimeout > 0 ? bpTimeout : null);
         if (lr.isLong) {
           bpLongCls = lr.isCritical ? " ic-exec-long-running ic-exec-long-critical" : " ic-exec-long-running";
           const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${firstStartIso}`;
-          bpSlowChip = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
+          bpSlowChip = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual: click to check">? Slow</button>`;
           if (!isLongRunPromptDismissed(promptKey) && wantedLongRuns) {
             wantedLongRuns.set(n.id, { nodeId: n.id, promptKey, elapsedText: liveElapsed, isCritical: lr.isCritical });
           }
@@ -2240,11 +2246,18 @@ export function createGraphRenderer({
       if (manualActivity(n)) {
         const guidance = n.inputs?.instruction;
         const manualApp = String(n.inputs?.application || "").trim();
-        const manualMetaLabel = manualApp ? `Manual · ${manualApp}` : "Manual activity";
+        const isPlannedCheckpoint = n.kind === "manual_checkpoint" || n.app_id === "manual_checkpoint";
+        const manualBadgeLabel = isPlannedCheckpoint ? "Planned checkpoint" : "Manual activity";
+        const manualMetaLabel = manualApp ? `${manualBadgeLabel} · ${manualApp}` : manualBadgeLabel;
+        const manualRunBadge = runNode && runNode.state === "awaiting_intervention"
+          ? `<span class="ic-badge-pill ic-st-intervention" data-node-kind-badge="manual_intervention" style="border-radius:var(--puma-radius-badge, 4px);">Manual intervention</span>`
+          : (isPlannedCheckpoint
+            ? `<span class="ic-badge-pill" data-node-kind-badge="planned_checkpoint" style="border-radius:var(--puma-radius-badge, 4px);">Planned checkpoint</span>`
+            : "");
         return `<div class="ic-node ic-node-manual${densityCls}${selCls}${snapCls}${trackCls}" tabindex="0"
           data-node-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px;--dev-color:${esc(devColor)}${appColorStyle}">` +
           `<div class="ic-port ic-port-in" data-port="in" data-node="${esc(n.id)}" title="Connect in"></div>` +
-          `<div class="ic-node-head">${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div></div>` +
+          `<div class="ic-node-head">${stagePillHtml}<div class="ic-node-title">${esc(n.label)}</div>${manualRunBadge}</div>` +
           `<div class="ic-node-meta"><span>${esc(manualMetaLabel)}</span><button type="button" class="ic-node-phone ic-node-phone-picker" data-quick-device="${esc(n.id)}"${roleColor ? ` data-role-color="${esc(roleColor)}"` : ""}${rolePillStyle} aria-haspopup="menu" title="${esc(phoneLabel)} · Click to select phone"><span class="ic-dot" style="background-color:${esc(devColor)}"></span><span class="ic-node-phone-label">${esc(dev || planRole ? phoneLabel : "Select phone")}</span><span class="ic-node-phone-caret" aria-hidden="true">▾</span></button></div>` +
           (density === "compact" ? "" : `<p class="ic-manual-card-note">${esc(guidance || "Open to add instructions.")}</p>`) +
           trackBadgeHtml +
@@ -2268,11 +2281,20 @@ export function createGraphRenderer({
           : "";
         let slowChipHtml = "";
         if (ex.liveStartedAt) {
-          const lr = evaluateLongRunningState(ex.liveStartedAt, Date.now());
+          const nodeTimeout = Number(runNode?.timeout_s ?? n.timing?.timeout_s ?? n.timeout_s ?? state.scenario?.defaults?.timeout_s);
+          const suppressed = state.activeRun?.state === "awaiting_intervention"
+            || Boolean(state.activeRun?.pending_intervention)
+            || runNode?.fast_missing_element === true
+            || runNode?.diagnostic_summary?.fast_missing_element === true
+            || runNode?.diagnostic_summary?.failure_classification === "fast_missing_element"
+            || (runNode?.state && runNode.state !== "running");
+          const lr = suppressed
+            ? { isLong: false, isCritical: false }
+            : evaluateLongRunningState(ex.liveStartedAt, Date.now(), Number.isFinite(nodeTimeout) && nodeTimeout > 0 ? nodeTimeout : null);
           if (lr.isLong) {
             execAccentCls += lr.isCritical ? " ic-exec-long-running ic-exec-long-critical" : " ic-exec-long-running";
             const promptKey = `${state.activeRun?.id || "run"}:${n.id}:${ex.liveStartedAt}`;
-            slowChipHtml = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual — click to check">? Slow</button>`;
+            slowChipHtml = `<button type="button" class="ic-long-run-chip" data-long-run-reopen="${esc(promptKey)}" title="Taking longer than usual: click to check">? Slow</button>`;
             if (!isLongRunPromptDismissed(promptKey)) {
               wantedLongRuns.set(n.id, { nodeId: n.id, promptKey, elapsedText: ex.durationText, isCritical: lr.isCritical });
             }

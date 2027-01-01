@@ -526,6 +526,10 @@ function fallbackStatePill(entry, retracted, outcome) {
   const ro = String(entry?.run_outcome || "").trim().toLowerCase();
   const po = String(outcome || "unreviewed").trim().toLowerCase();
   if (ro === "skipped" || ro === "not executed" || ro === "not_executed" || ro === "cancelled") {
+    const skipReason = String(entry?.skip_reason || entry?.intervention_kind || "").trim().toLowerCase();
+    if (skipReason === "best_effort_skipped") {
+      return { label: "Best-effort skipped", tone: "warn", epistemic: "not_attempted", title: "Failed step skipped automatically under Best effort execution policy" };
+    }
     return { label: "Not run (skipped)", tone: "slate", epistemic: "not_attempted", title: "Never dispatched to the phone" };
   }
   if (ro === "failed" || ro === "error") {
@@ -806,10 +810,26 @@ function buildActivityCellHtml(entry, {
   retractionReason,
 }) {
   const retroPill = entry?.retrospective
-    ? '<span class="ov-pill is-warn" title="Retrospective manual entry — Occurred at differs from Recorded at">Retrospective</span>'
+    ? '<span class="ov-pill is-warn" title="Retrospective manual entry: Occurred at differs from Recorded at">Retrospective</span>'
+    : "";
+  const rawIntKind = String(entry?.intervention_kind || entry?.metadata?.intervention?.intervention_kind || entry?.intervention?.intervention_kind || "").trim().toLowerCase();
+  const isPlannedCheckpoint = entry?.entry_kind === "manual_checkpoint"
+    || entry?.action_id === "manual_checkpoint"
+    || entry?.event_type === "manual_checkpoint"
+    || entry?.manual_mode === "planned_manual_checkpoint"
+    || rawIntKind === "manual_checkpoint"
+    || rawIntKind === "planned_manual_checkpoint";
+  const isManualIntervention = !isPlannedCheckpoint && ["manual_intervention", "manual_substitution", "assisted_recovery", "operator_unresolved"].includes(rawIntKind);
+  const manualKindPill = isPlannedCheckpoint
+    ? '<span class="ov-pill is-accent" data-ov-kind-badge="planned_checkpoint" title="Planned checkpoint authored inside the scenario">Planned checkpoint</span>'
+    : (isManualIntervention
+      ? '<span class="ov-pill is-violet" data-ov-kind-badge="manual_intervention" title="Manual intervention recorded during execution recovery">Manual intervention</span>'
+      : "");
+  const bestEffortPill = String(entry?.skip_reason || rawIntKind || "").trim().toLowerCase() === "best_effort_skipped"
+    ? '<span class="ov-pill is-warn" data-ov-kind-badge="best_effort_skipped" title="Skipped automatically under Best effort policy">Best-effort skipped</span>'
     : "";
   if (density === "clean") {
-    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span>${retroPill}</div>`;
+    const cleanLine1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span>${manualKindPill}${bestEffortPill}${retroPill}</div>`;
     if (errMsg) {
       return `${cleanLine1}<div class="ov-activity-sub"><span class="ov-activity-err" title="${esc(errMsg)}">Error: ${esc(truncateText(errMsg, 84))}</span></div>`;
     }
@@ -831,7 +851,7 @@ function buildActivityCellHtml(entry, {
   const runPill = entry?.scenario_run_id
     ? `<button type="button" class="ov-pill is-clickable" data-ov-filter-run="${esc(entry.scenario_run_id)}" title="Filter to run: ${esc(entry.scenario_name || entry.scenario_run_id)}">${esc(entry.scenario_name || String(entry.scenario_run_id).slice(0, 12))}</button>`
     : "";
-  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${retroPill}${sessionPill}${runPill}</div>`;
+  const line1 = `<div class="ov-activity-line"><span class="ov-activity-title">${esc(plainLabel(activityTitle))}</span><span class="ov-pill is-${esc(origin.tone)}" title="${esc(plainLabel(origin.title))}">${esc(plainLabel(origin.label))}</span>${manualKindPill}${bestEffortPill}${retroPill}${sessionPill}${runPill}</div>`;
 
   if (density === "compact") {
     return line1;

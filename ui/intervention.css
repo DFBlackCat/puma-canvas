@@ -403,6 +403,12 @@
   outline-offset: 2px;
 }
 
+.ic-int-tab.is-disabled,
+.ic-int-tab[aria-disabled="true"] {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
 /* ---- Decision Sub-View Pane ---- */
 
 .ic-int-pane {
@@ -871,4 +877,8 @@
   .ic-int-body {
     padding: 12px 14px 14px;
   }
+}
+
+body[data-workspace-mode="journal"] #intervention-panel-root .ic-int-minimised-dock {
+  display: none;
 }

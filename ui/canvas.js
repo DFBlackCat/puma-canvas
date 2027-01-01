@@ -2086,6 +2086,12 @@ function setWorkspaceMode(mode) {
   const isFarm = target === "farm";
   state.workspaceMode = target;
   closePopovers();
+  if (!isBuild && typeof window !== "undefined") {
+    const intRoot = $("#intervention-panel-root");
+    if (intRoot && !intRoot.hidden && intRoot.querySelector(".ic-int-panel")) {
+      window.dispatchEvent(new CustomEvent("puma:minimise-intervention-panel"));
+    }
+  }
   const buildWorkspace = $(".ic-workspace");
   const scenarioBar = $("#scenario-top-controls") || $(".ic-top-controls");
   const boardTools = $("#board-tools") || $(".ic-board-tools");
@@ -2113,6 +2119,9 @@ function setWorkspaceMode(mode) {
     if (!isJournal) journalWorkspace?.close?.();
     journalMount.hidden = !isJournal;
     if (isJournal) syncJournalThemeAttributes(state.effectiveTheme || resolveEffectiveTheme());
+  }
+  if (document?.body?.dataset) {
+    document.body.dataset.workspaceMode = target;
   }
   if (farmMount) {
     if (!isFarm) farmWorkspace?.close?.();
@@ -4299,7 +4308,7 @@ function buildGlobalPaletteItems(rawQuery) {
     },
   ];
 
-  if (state.activeRun && ["running", "cancelling", "paused"].includes(String(state.activeRun.state || "").toLowerCase())) {
+  if (state.activeRun && (["running", "cancelling", "awaiting_intervention", "paused"].includes(String(state.activeRun.state || "").toLowerCase()) || Boolean(state.activeRun.pending_intervention))) {
     workspaces.unshift({
       section: "Active run",
       label: state.activeRun.scenario_name || state.scenario?.name || "Active scenario run",

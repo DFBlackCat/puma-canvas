@@ -1511,6 +1511,38 @@ dialog.ov-modal * {
   flex-wrap: wrap;
 }
 
+.ov-pending-intervention-banner {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--ov-amber-pill-bg);
+  border-bottom: 1px solid var(--ov-amber-border);
+  border-left: 3px solid var(--puma-warn-graphic, #b4650e);
+  color: var(--ov-text-primary);
+  font: 600 var(--ov-text-sm)/1.35 var(--ov-font-sans);
+}
+.ov-pending-intervention-banner[hidden] {
+  display: none !important;
+}
+.ov-pending-intervention-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ov-pending-intervention-badge {
+  border-radius: var(--puma-radius-badge, 4px);
+}
+.ov-pending-intervention-btn {
+  border-radius: var(--puma-radius-badge, 4px);
+  flex: 0 0 auto;
+}
+
 .ov-clock-banner {
   flex: 0 0 auto;
   padding: 6px 12px;
@@ -4049,7 +4081,7 @@ dialog.ov-modal {
 }
 .ov-kv-row {
   display: grid;
-  grid-template-columns: minmax(96px, 114px) minmax(0, 1fr);
+  grid-template-columns: minmax(108px, 128px) minmax(0, 1fr);
   gap: 8px;
   padding: 6px 12px;
   align-items: baseline;
@@ -4071,6 +4103,9 @@ dialog.ov-modal {
   font: 600 11px/1.35 var(--ov-font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--ov-text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ov-kv-val {
   font: 500 12.5px/1.35 var(--ov-font-sans);
@@ -4078,6 +4113,11 @@ dialog.ov-modal {
   color: var(--ov-text-primary);
   min-width: 0;
   overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ov-kv-val code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ov-kv-val.is-ts {
   display: flex;

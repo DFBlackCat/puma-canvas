@@ -139,12 +139,33 @@ const LIFECYCLE_EVENT_LABELS = {
 const INTERVENTION_KIND_META = {
   automated: { label: "Automated", tone: "accent", epistemic: "succeeded" },
   retry_attempt: { label: "Retry attempt", tone: "accent", epistemic: "succeeded" },
-  assisted_recovery: { label: "Assisted recovery", tone: "warn", epistemic: "partial" },
+  assisted_recovery: { label: "Assisted recovery (manual intervention)", tone: "warn", epistemic: "partial" },
+  manual_checkpoint: { label: "Planned checkpoint", tone: "accent", epistemic: "manual_user" },
+  planned_manual_checkpoint: { label: "Planned checkpoint", tone: "accent", epistemic: "manual_user" },
+  manual_intervention: { label: "Manual intervention", tone: "violet", epistemic: "manual_user" },
   manual_substitution: { label: "Manual substitution (operator-reported)", tone: "violet", epistemic: "manual_user" },
+  best_effort_skipped: { label: "Best-effort skipped", tone: "warn", epistemic: "not_attempted" },
   operator_skipped: { label: "Operator skipped", tone: "slate", epistemic: "not_attempted" },
   dependency_skipped: { label: "Skipped (dependency)", tone: "slate", epistemic: "not_attempted" },
-  operator_unresolved: { label: "Manual substitution (unresolved)", tone: "warn", epistemic: "inconclusive" },
+  operator_unresolved: { label: "Manual intervention (unresolved)", tone: "warn", epistemic: "inconclusive" },
 };
+
+const DETAILS_KEY_LABELS = {
+  version_decision_mode: "Version decision mode",
+  exploratory_exception_scope: "Exception scope",
+  remembered_exception_id: "Remembered exception",
+  parent_scenario_run_id: "Prior run ID",
+  observation_label: "Observation source",
+  is_os_derived: "OS-derived version",
+};
+
+function formatDetailKeyLabel(rawKey) {
+  const clean = String(rawKey || "").trim();
+  if (Object.prototype.hasOwnProperty.call(DETAILS_KEY_LABELS, clean)) {
+    return DETAILS_KEY_LABELS[clean];
+  }
+  return clean;
+}
 
 function parseMetadataObject(rawMeta) {
   if (!rawMeta) return null;
@@ -195,17 +216,24 @@ export function extractInterventionProvenance(entry, enrichedMeta = null) {
     || ""
   ).trim();
 
+  const isPlannedCheckpoint = entry.entry_kind === "manual_checkpoint"
+    || entry.action_id === "manual_checkpoint"
+    || entry.event_type === "manual_checkpoint"
+    || entry.manual_mode === "planned_manual_checkpoint";
   const hasExplicitIntervention = Boolean(
     rawInt
     || rawKind
     || interventionId
-    || ["operator_skipped", "dependency_skipped", "operator_unresolved"].includes(skipReason)
+    || isPlannedCheckpoint
+    || ["operator_skipped", "dependency_skipped", "operator_unresolved", "best_effort_skipped"].includes(skipReason)
   );
   if (!hasExplicitIntervention) return null;
 
   let kind = rawKind;
   if (!kind) {
-    if (skipReason === "dependency_skipped") kind = "dependency_skipped";
+    if (isPlannedCheckpoint) kind = "manual_checkpoint";
+    else if (skipReason === "dependency_skipped") kind = "dependency_skipped";
+    else if (skipReason === "best_effort_skipped") kind = "best_effort_skipped";
     else if (skipReason === "operator_skipped") kind = "operator_skipped";
     else if (skipReason === "operator_unresolved") kind = "operator_unresolved";
     else if (entry.entry_kind === "manual_activity") kind = "manual_substitution";
@@ -1916,8 +1944,16 @@ export function renderInspector(opts = {}) {
         </div>
         ${keys.length ? keys.map((k) => {
           const valHtml = formatInspectorParamValue(params[k], esc);
-          return `<div class="ov-kv-row"><span class="ov-kv-key">${esc(k)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
+          const displayKey = formatDetailKeyLabel(k);
+          return `<div class="ov-kv-row"><span class="ov-kv-key" title="${esc(k)}">${esc(displayKey)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
         }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`}
+      </section>
+      <section class="ov-kv-section">
+        <div class="ov-kv-section-head">
+          <span class="ov-kv-section-title">Decision &amp; provenance fields</span>
+        </div>
+        <div class="ov-kv-row"><span class="ov-kv-key" title="version_decision_mode">${esc(formatDetailKeyLabel("version_decision_mode"))}</span><span class="ov-kv-val">${entry.version_decision_mode ? esc(entry.version_decision_mode) : renderNull("standard", esc)}</span></div>
+        <div class="ov-kv-row"><span class="ov-kv-key" title="exploratory_exception_scope">${esc(formatDetailKeyLabel("exploratory_exception_scope"))}</span><span class="ov-kv-val">${entry.exploratory_exception_scope ? esc(entry.exploratory_exception_scope) : renderNull("none", esc)}</span></div>
       </section>
       <section class="ov-kv-section" data-ov-value-viewer="1">
         <div class="ov-kv-section-head">

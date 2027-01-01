@@ -8,6 +8,116 @@ import { createInterventionPanel, isRunAwaitingIntervention } from "/modules/int
 
 let _activeRunUpdateHandler = null;
 let _openInterventionHandler = null;
+let _minimiseInterventionHandler = null;
+
+const EXECUTION_POLICY_STORAGE_KEY = "puma.execution_policy.v1";
+const EXECUTION_POLICIES = [
+  {
+    id: "assisted",
+    label: "Assisted",
+    badge: "Default",
+    help: "Pauses on failure so you can retry, adjust inputs, substitute manually, skip, or stop.",
+  },
+  {
+    id: "strict",
+    label: "Strict",
+    badge: "",
+    help: "Stops immediately on the first failed step without pausing for recovery.",
+  },
+  {
+    id: "best_effort",
+    label: "Best effort",
+    badge: "",
+    help: "Records non-uncertain failed steps as Best-effort skipped and continues. Version-drift consent and uncertain-effect guards remain enforced.",
+  },
+];
+
+function normalizeExecutionPolicy(value) {
+  const clean = String(value || "").trim().toLowerCase();
+  if (clean === "strict" || clean === "assisted" || clean === "best_effort") return clean;
+  return "assisted";
+}
+
+function loadExecutionPolicy() {
+  try {
+    return normalizeExecutionPolicy(globalThis.localStorage?.getItem(EXECUTION_POLICY_STORAGE_KEY));
+  } catch {
+    return "assisted";
+  }
+}
+
+function saveExecutionPolicy(policy) {
+  const norm = normalizeExecutionPolicy(policy);
+  try {
+    globalThis.localStorage?.setItem(EXECUTION_POLICY_STORAGE_KEY, norm);
+  } catch { /* ignore storage errors */ }
+  return norm;
+}
+
+function executionPolicyMeta(policy) {
+  const norm = normalizeExecutionPolicy(policy);
+  return EXECUTION_POLICIES.find((p) => p.id === norm) || EXECUTION_POLICIES[0];
+}
+
+function executionPolicyRequestFields(policy) {
+  const norm = normalizeExecutionPolicy(policy);
+  return {
+    execution_policy: norm,
+    interactive_recovery: norm === "assisted",
+  };
+}
+
+function renderExecutionPolicySelectorHtml(selectedPolicy = loadExecutionPolicy(), idPrefix = "exec-policy") {
+  const active = normalizeExecutionPolicy(selectedPolicy);
+  const activeMeta = executionPolicyMeta(active);
+  return `<fieldset class="ic-exec-policy-box" data-exec-policy-group="${esc(idPrefix)}" style="border:1px solid var(--puma-border);border-radius:var(--puma-radius-card, 6px);padding:9px 11px;margin:8px 0;background:var(--puma-bg-subtle);">
+    <legend style="font-size:12px;font-weight:600;padding:0 5px;color:var(--puma-text-primary);">Execution policy</legend>
+    <div class="ic-exec-policy-options" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      ${EXECUTION_POLICIES.map((opt) => {
+        const checked = opt.id === active;
+        const radioId = `${idPrefix}-${opt.id}`;
+        return `<label for="${esc(radioId)}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid ${checked ? "var(--puma-border-active, var(--puma-accent))" : "var(--puma-border)"};border-radius:var(--puma-radius-badge, 4px);background:${checked ? "var(--puma-accent-soft, var(--puma-bg-surface))" : "var(--puma-bg-surface)"};color:var(--puma-text-primary);font-size:12.5px;cursor:pointer;">
+          <input type="radio" id="${esc(radioId)}" name="${esc(idPrefix)}" value="${esc(opt.id)}" data-exec-policy-radio="${esc(idPrefix)}"${checked ? " checked" : ""}>
+          <span><strong>${esc(opt.label)}</strong></span>
+          ${opt.badge ? `<span class="ic-badge-pill" style="font-size:10.5px;border-radius:var(--puma-radius-badge, 4px);padding:1px 5px;background:var(--puma-accent-pill-bg);border:1px solid var(--puma-accent-border);color:var(--puma-accent);">${esc(opt.badge)}</span>` : ""}
+        </label>`;
+      }).join("")}
+    </div>
+    <p id="${esc(idPrefix)}-help" data-exec-policy-help="${esc(idPrefix)}" class="ic-muted" style="margin:6px 0 0;font-size:12px;line-height:1.4;">${esc(activeMeta.help)}</p>
+  </fieldset>`;
+}
+
+function bindExecutionPolicySelector(container, idPrefix, onChange = null) {
+  if (!container || typeof container.querySelectorAll !== "function") {
+    return { getPolicy: () => loadExecutionPolicy() };
+  }
+  const radios = Array.from(container.querySelectorAll(`[data-exec-policy-radio="${CSS.escape(idPrefix)}"]`));
+  const helpEl = container.querySelector(`[data-exec-policy-help="${CSS.escape(idPrefix)}"]`);
+  const getPolicy = () => {
+    const picked = radios.find((r) => r.checked);
+    return normalizeExecutionPolicy(picked ? picked.value : loadExecutionPolicy());
+  };
+  const syncVisuals = () => {
+    const current = getPolicy();
+    const meta = executionPolicyMeta(current);
+    for (const r of radios) {
+      const label = r.closest("label");
+      if (!label) continue;
+      label.style.borderColor = r.checked ? "var(--puma-border-active, var(--puma-accent))" : "var(--puma-border)";
+      label.style.background = r.checked ? "var(--puma-accent-soft, var(--puma-bg-surface))" : "var(--puma-bg-surface)";
+    }
+    if (helpEl) helpEl.textContent = meta.help;
+  };
+  for (const r of radios) {
+    r.addEventListener("change", () => {
+      const next = saveExecutionPolicy(r.value);
+      syncVisuals();
+      if (typeof onChange === "function") onChange(next);
+    });
+  }
+  syncVisuals();
+  return { getPolicy };
+}
 
 export function createRunControls({
   $, state, api, closeExecNodePopover, detectScenarioTargetMix, isNodeCardDirty, isScenarioDirty, playSound,
@@ -141,6 +251,14 @@ export function createRunControls({
       void interventionPanel.open({ runId: detail.runId || state.activeRun?.id || state.activeRunId || "" });
     };
     window.addEventListener("puma:open-intervention-panel", _openInterventionHandler);
+
+    if (_minimiseInterventionHandler) {
+      window.removeEventListener("puma:minimise-intervention-panel", _minimiseInterventionHandler);
+    }
+    _minimiseInterventionHandler = () => {
+      interventionPanel.minimise();
+    };
+    window.addEventListener("puma:minimise-intervention-panel", _minimiseInterventionHandler);
   }
   function syncCheckState(val, snapshot, exactComplete) {
     if (typeof syncAuthoringCheck !== "function") return;
@@ -389,12 +507,14 @@ export function createRunControls({
       ...rememberedExceptionIds,
       ...((driftInfo?.activeRemembered || []).map((ex) => ex.id).filter(Boolean)),
     ])];
+    const initialPolicy = loadExecutionPolicy();
     $("#aux-dialog-title").textContent = "Step through scenario on physical handset";
     $("#aux-dialog-body").innerHTML = `
       ${scopedPhoneList(phones)}
       ${planReview}
       ${driftInfo ? renderActiveRememberedExceptionsBannerHtml(driftInfo) : ""}
       <p>You choose when to dispatch each checked step.</p>
+      ${renderExecutionPolicySelectorHtml(initialPolicy, "step-exec-policy")}
       ${effectsHtml}
       ${exploratoryFingerprint ? "<p><strong>Exploratory version mismatch:</strong> the original scenario runs once without promoting compatibility verification.</p>" : ""}
       <label class="ic-field-inline"><input type="checkbox" id="test-confirm-real"> I confirm the assigned handsets &amp; accounts are authorised and may generate real artefacts.</label>
@@ -403,6 +523,7 @@ export function createRunControls({
         <button type="button" id="test-begin-btn" data-checked-fingerprint="${esc(checkedFingerprint)}" class="ic-pill ic-pill-run" data-exploratory-fingerprint="${esc(exploratoryFingerprint)}">Start step-through run</button>
       </div>
     `;
+    const stepPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "step-exec-policy", () => playSound("ui", "tick"));
     if (driftInfo) bindForgetActiveExceptions($("#aux-dialog-body"), onForgetReload || (() => { $("#aux-dialog").close(); void runScenario(null); }));
     const cancelBtn = $("#test-cancel-btn");
     if (cancelBtn) cancelBtn.onclick = () => $("#aux-dialog").close();
@@ -424,12 +545,13 @@ export function createRunControls({
             scenario: plan, fingerprint: exploratoryFingerprint, mode: "step",
             confirmed_physical_artifacts: true, exception_scope: "once",
           })).grant : "";
+          const chosenPolicy = saveExecutionPolicy(stepPolicyCtl.getPolicy());
           const request = {
             scenario: plan,
             checked_fingerprint: checkedFingerprint,
             mode: "step",
             confirmed_physical_artifacts: true,
-            interactive_recovery: true,
+            ...executionPolicyRequestFields(chosenPolicy),
             recording_session_id: state.recActiveId,
             exploratory_grant: grant,
             ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),
@@ -1311,6 +1433,7 @@ export function createRunControls({
     if (dlg.open) dlg.close();
     dlg.classList.remove("ic-dialog-wide", "ic-dialog-wide-bp", "ic-dialog-wide-exec", "ic-dialog-wide-runs");
     const driftInfo = getVersionDriftInfo(checked);
+    const initialPolicy = loadExecutionPolicy();
     const scope = mode === "selected" ? selectedIds.length + " selected steps"
       : (mode === "repeat" ? "Full plan × " + iterations : "Full plan");
     $("#aux-dialog-title").textContent = "Run on real phones?";
@@ -1320,6 +1443,7 @@ export function createRunControls({
       ${scopedPhoneList(phones)}
       ${savedOwnedPlanInfo(checked?.owned_plan)}
       ${planReview}
+      ${renderExecutionPolicySelectorHtml(initialPolicy, "confirm-exec-policy")}
       ${renderPlannedEffects(plan, checked, mode, selectedIds)}
       <p>Nothing has started. By choosing Run on real phones, confirm that the test phones and accounts are authorised for these actions and the records they may create.</p>
       ${drift ? "<p>The app version differs from the saved pin. This run uses a one-time exploratory approval and does not qualify the version.</p>" : ""}
@@ -1328,9 +1452,13 @@ export function createRunControls({
         <button type="button" id="cancel-live-btn" class="ic-pill">Cancel</button>
         <button type="button" id="confirm-live-btn" class="ic-pill ic-pill-run">Run on real phones</button>
       </div>`;
+    const confirmPolicyCtl = bindExecutionPolicySelector($("#aux-dialog-body"), "confirm-exec-policy", () => playSound("ui", "tick"));
     return new Promise(resolve => {
       let accepted = false;
-      dlg.addEventListener("close", () => resolve(accepted), { once: true });
+      dlg.addEventListener("close", () => resolve({
+        accepted,
+        executionPolicy: saveExecutionPolicy(confirmPolicyCtl.getPolicy()),
+      }), { once: true });
       bindForgetActiveExceptions($("#aux-dialog-body"), () => { dlg.close(); });
       $("#cancel-live-btn").onclick = () => dlg.close();
       $("#confirm-live-btn").onclick = () => { accepted = true; dlg.close(); };
@@ -1783,6 +1911,7 @@ export function createRunControls({
     `;
     const statusEl = $("#qr-blockers-status");
     const rerunScope = () => planContext?.selectedIds?.length ? planContext.selectedIds : null;
+    const qrPolicyCtl = bindExecutionPolicySelector(body, "qr-exec-policy", () => playSound("ui", "tick"));
     bindForgetActiveExceptions(body, () => {
       dlg.close();
       void runScenario(rerunScope());
@@ -1957,6 +2086,7 @@ export function createRunControls({
           </fieldset>` : ""}
       </section>` : "";
     const primaryLabel = isDirty ? "Save and start run" : "Start run";
+    const initialPolicy = loadExecutionPolicy();
     $("#aux-dialog-title").textContent = "Confirm phone run";
     body.innerHTML = `
       <div class="ic-quick-run-banner">
@@ -1971,6 +2101,7 @@ export function createRunControls({
       <p class="ic-muted" style="margin:6px 0 8px;">Normal runs never wipe or reset phones.${hasIosInRun ? " WebDriverAgent starts on demand on a per-UDID port (8200–8999) when an iOS session opens." : ""}</p>
       ${phonesHtml}
       ${driftCheckHtml}
+      ${renderExecutionPolicySelectorHtml(initialPolicy, "qr-exec-policy")}
       <details class="ic-run-check-details" style="margin-top:6px;">
         <summary>Plan &amp; version details</summary>
         ${renderRunPlanReview(state, val, { ...planContext, draft: isDirty })}
@@ -1993,6 +2124,7 @@ export function createRunControls({
         <button type="button" id="qr-run-btn" class="ic-pill ic-pill-run"${nonApprovableDrift ? " disabled" : ""}>${esc(primaryLabel)}</button>
       </div>
     `;
+    const qrPolicyCtl = bindExecutionPolicySelector(body, "qr-exec-policy", () => playSound("ui", "tick"));
     bindForgetActiveExceptions(body, () => {
       dlg.close();
       void runScenario(mode === "selected" ? selectedIds : null, "", { parentScenarioRunId });
@@ -2162,6 +2294,7 @@ export function createRunControls({
             })).grant)
           : "";
         statusEl.textContent = "Approving run…";
+        const chosenPolicy = saveExecutionPolicy(qrPolicyCtl.getPolicy());
         const request = {
           scenario: activePlan,
           checked_fingerprint: activeVal.fingerprint,
@@ -2169,7 +2302,7 @@ export function createRunControls({
           iterations,
           selected_node_ids: selectedIds,
           confirmed_physical_artifacts: true,
-          interactive_recovery: true,
+          ...executionPolicyRequestFields(chosenPolicy),
           recording_session_id: state.recActiveId,
           exploratory_grant: grant,
           direct_local_run: true,
@@ -2612,7 +2745,8 @@ export function createRunControls({
         });
         return;
       }
-      if (!await confirmPhysicalRun(plan, mode, selectedIds, iterations, exploratoryFingerprint, phones, planReview(val), val, { parentScenarioRunId })) return;
+      const confirmResult = await confirmPhysicalRun(plan, mode, selectedIds, iterations, exploratoryFingerprint, phones, planReview(val), val, { parentScenarioRunId });
+      if (!confirmResult?.accepted) return;
       if (changed()) throw new Error("The plan changed. Check it again.");
       const reviewedDigest = val.owned_plan?.digest;
       if (typeof reviewedDigest !== "string" || !/^[0-9a-f]{64}$/.test(reviewedDigest)) {
@@ -2623,10 +2757,11 @@ export function createRunControls({
         selected_node_ids: selectedIds, confirmed_physical_artifacts: true,
         exception_scope: "once",
       })).grant : "";
+      const chosenPolicy = saveExecutionPolicy(confirmResult.executionPolicy);
       const request = {
         scenario: plan, checked_fingerprint: val.fingerprint, mode, iterations,
         selected_node_ids: selectedIds,
-        confirmed_physical_artifacts: true, interactive_recovery: true, recording_session_id: state.recActiveId,
+        confirmed_physical_artifacts: true, ...executionPolicyRequestFields(chosenPolicy), recording_session_id: state.recActiveId,
         exploratory_grant: grant,
         owned_plan_digest: reviewedDigest,
         ...(parentScenarioRunId ? { parent_scenario_run_id: parentScenarioRunId } : {}),

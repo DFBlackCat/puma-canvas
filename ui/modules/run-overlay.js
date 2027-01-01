@@ -22,6 +22,8 @@ export function formatStepStopReason(runNode) {
     text = rawHeadline || "Paused for operator intervention";
   } else if (skipReason === "dependency_skipped") {
     text = "Skipped (dependency)";
+  } else if (skipReason === "best_effort_skipped") {
+    text = "Best-effort skipped";
   } else if (skipReason === "operator_skipped") {
     text = "Skipped (operator)";
   } else if (skipReason === "operator_unresolved") {
@@ -83,7 +85,7 @@ export function buildLongRunPromptHtml({ nodeId, promptKey, elapsedText, isCriti
         `</div>` +
       `</div>` +
       `<div class="ic-long-run-actions">` +
-        `<button type="button" class="ic-btn-xs ic-long-run-btn-primary" data-long-run-log="${esc(nodeId)}" data-long-run-key="${esc(promptKey)}">Yes — log dismissal</button>` +
+        `<button type="button" class="ic-btn-xs ic-long-run-btn-primary" data-long-run-log="${esc(nodeId)}" data-long-run-key="${esc(promptKey)}">Yes, log dismissal</button>` +
         `<button type="button" class="ic-btn-xs ic-btn-danger" data-long-run-stop="1">Stop run</button>` +
         `<button type="button" class="ic-btn-xs" data-long-run-dismiss="${esc(promptKey)}">Dismiss</button>` +
       `</div>` +
@@ -116,9 +118,110 @@ export function syncLongRunFloat(card, { nodeId, promptKey, elapsedText, isCriti
 }
 
 let _journalJumpHandler = null;
+let _visibilityChangeHandler = null;
 const _interventionClickBound = new WeakSet();
 
 export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration, isScenarioDirty, playSound, renderCanvas, syncStopButtonVisibility, onOpenStepInJournal = null }) {
+  function nodeTimeoutSeconds(nodeId) {
+    if (!nodeId) return null;
+    const rn = state.activeRun?.nodes?.[nodeId];
+    const scenarioNode = Array.isArray(state.scenario?.nodes)
+      ? state.scenario.nodes.find((n) => n.id === nodeId)
+      : null;
+    const rawCandidates = [
+      rn?.timeout_s,
+      rn?.diagnostic_summary?.timeout_s,
+      scenarioNode?.timing?.timeout_s,
+      scenarioNode?.timeout_s,
+      state.scenario?.defaults?.timeout_s,
+    ];
+    for (const raw of rawCandidates) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return null;
+  }
+
+  function isSlowBannerSuppressed(card, nodeId) {
+    if (!card) return true;
+    if (card.classList.contains("ic-exec-intervention") || isRunAwaitingIntervention(state.activeRun)) return true;
+    const pending = state.activeRun?.pending_intervention;
+    if (pending?.fast_missing_element === true && (!nodeId || pending.node_id === nodeId)) return true;
+    const rn = nodeId ? state.activeRun?.nodes?.[nodeId] : null;
+    if (rn) {
+      const st = String(rn.state || "").toLowerCase();
+      if (st && st !== "running") return true;
+      if (rn.fast_missing_element === true) return true;
+      const diag = rn.diagnostic_summary || {};
+      if (diag.fast_missing_element === true || diag.failure_classification === "fast_missing_element") return true;
+    }
+    return false;
+  }
+
+  function updateElapsedAndLongRunning() {
+    const el = $("#run-overlay-elapsed");
+    if (el && state.activeRun) el.textContent = computeRunElapsedText(state.activeRun);
+    const now = Date.now();
+    const activeCardsWithLiveSpan = new Set();
+    for (const span of $$("[data-live-started-at]")) {
+      const startedIso = span.dataset.liveStartedAt || "";
+      const ts = Date.parse(startedIso);
+      if (!Number.isFinite(ts)) continue;
+      const elapsedText = formatExecDuration(Math.max(0, now - ts));
+      span.textContent = elapsedText;
+
+      const card = span.closest?.(".ic-node, .ic-projection-card");
+      if (!card) continue;
+      const nodeId = card.dataset?.nodeId || card.dataset?.projNodeId || "";
+      if (isSlowBannerSuppressed(card, nodeId)) {
+        card.classList.remove("ic-exec-long-running", "ic-exec-long-critical");
+        card.querySelector?.(".ic-long-run-float")?.remove();
+        continue;
+      }
+      activeCardsWithLiveSpan.add(card);
+      const lr = evaluateLongRunningState(startedIso, now, nodeTimeoutSeconds(nodeId));
+      card.classList.toggle("ic-exec-long-running", lr.isLong);
+      card.classList.toggle("ic-exec-long-critical", lr.isCritical);
+      if (!lr.isLong) {
+        card.querySelector?.(".ic-long-run-float")?.remove();
+        continue;
+      }
+      const promptKey = `${state.activeRun?.id || "run"}:${nodeId}:${startedIso}`;
+      if (!flaggedLongRunningKeys.has(promptKey)) {
+        flaggedLongRunningKeys.add(promptKey);
+        playSound?.("execution", "review");
+      }
+      if (!card.classList.contains("ic-node") || !nodeId) continue;
+      syncLongRunFloat(card, {
+        nodeId,
+        promptKey,
+        elapsedText,
+        isCritical: lr.isCritical,
+        dismissed: isLongRunPromptDismissed(promptKey),
+      });
+    }
+    for (const stale of $$(".ic-long-run-float")) {
+      const card = stale.closest?.(".ic-node, .ic-projection-card");
+      const nodeId = card?.dataset?.nodeId || card?.dataset?.projNodeId || "";
+      if (!card || !activeCardsWithLiveSpan.has(card) || isSlowBannerSuppressed(card, nodeId)) {
+        card?.classList?.remove("ic-exec-long-running", "ic-exec-long-critical");
+        stale.remove();
+      }
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    if (_visibilityChangeHandler) {
+      document.removeEventListener("visibilitychange", _visibilityChangeHandler);
+    }
+    _visibilityChangeHandler = () => {
+      if (document.visibilityState === "visible") {
+        updateElapsedAndLongRunning();
+      }
+    };
+    document.addEventListener("visibilitychange", _visibilityChangeHandler);
+  }
+
   if (typeof window !== "undefined" && typeof onOpenStepInJournal === "function") {
     if (_journalJumpHandler) {
       window.removeEventListener("puma:open-step-in-journal", _journalJumpHandler);
@@ -290,7 +393,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         label: "Running",
         pillCls: "ic-st-running",
         accentCls: "ic-exec-running",
-        tooltip: "Executing — click for live details",
+        tooltip: "Executing. Click for live details.",
         durationText: durationText || "0s",
         liveStartedAt,
         needsConfirmDot: false,
@@ -303,7 +406,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         label: "Failed",
         pillCls: "ic-st-failed",
         accentCls: "ic-exec-red",
-        tooltip: runNode?.diagnostic_summary?.headline || runNode?.error || "Execution failed — click for diagnostics",
+        tooltip: runNode?.diagnostic_summary?.headline || runNode?.error || "Execution failed. Click for diagnostics.",
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -320,7 +423,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         accentCls: "ic-exec-red",
         tooltip: revOutcome === "contradicted"
           ? "Practitioner review: intended activity did not occur"
-          : "An earlier repetition was rejected by practitioner review — inspect repetition history",
+          : "An earlier repetition was rejected by practitioner review. Inspect repetition history.",
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -358,7 +461,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         label: "Confirmed",
         pillCls: "ic-st-confirmed",
         accentCls: "ic-exec-green",
-        tooltip: "Practitioner confirmed — not independent forensic verification",
+        tooltip: "Practitioner confirmed (not independent forensic verification).",
         durationText,
         liveStartedAt: "",
         needsConfirmDot: false,
@@ -388,6 +491,18 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
           pillCls: "ic-st-skipped ic-st-skipped-dep",
           accentCls: "ic-exec-muted",
           tooltip: runNode?.diagnostic_summary?.headline || `Skipped due to skipped dependency${blocker}.`,
+          durationText: "",
+          liveStartedAt: "",
+          needsConfirmDot: false,
+        };
+      }
+      if (skipReason === "best_effort_skipped") {
+        return {
+          key: "skipped",
+          label: "Best-effort skipped",
+          pillCls: "ic-st-skipped ic-st-best-effort-skipped",
+          accentCls: "ic-exec-amber",
+          tooltip: runNode?.diagnostic_summary?.headline || "Skipped automatically under Best effort execution policy.",
           durationText: "",
           liveStartedAt: "",
           needsConfirmDot: false,
@@ -447,8 +562,8 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
         pillCls: "ic-st-returned",
         accentCls: "ic-exec-returned",
         tooltip: needsConfirmDot
-          ? "Execution returned without error — awaiting practitioner confirmation; not independently verified"
-          : "Execution checks returned — click to inspect evidence or confirm",
+          ? "Execution returned without error; awaiting practitioner confirmation (not independently verified)."
+          : "Execution checks returned. Click to inspect evidence or confirm.",
         durationText,
         liveStartedAt: "",
         needsConfirmDot,
@@ -473,7 +588,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     const reviewLabel = prOutcome === "confirmed"
       ? `Confirmed (${pr?.actor || "practitioner"})`
       : prOutcome === "contradicted"
-        ? `Rejected — intended activity did not occur (${pr?.actor || "practitioner"})`
+        ? `Rejected: intended activity did not occur (${pr?.actor || "practitioner"})`
         : prOutcome === "inconclusive"
           ? `Inconclusive (${pr?.actor || "practitioner"})`
           : "Not reviewed";
@@ -791,7 +906,7 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
       : "";
     const isSim = srun.execution_channel === "synthetic";
     const simBadge = isSim
-      ? `<span class="ic-sim-chip" title="Deterministic synthetic simulation run — no physical handset actions dispatched">Synthetic simulation</span>`
+      ? `<span class="ic-sim-chip" title="Deterministic synthetic simulation run: no physical handset actions dispatched.">Synthetic simulation</span>`
       : srun.execution_channel === "unknown" ? '<span class="ic-run-hist-tag">Source not established</span>' : "";
 
     const subItems = [
@@ -895,45 +1010,8 @@ export function createRunOverlay({ $, $$, state, deviceById, formatExecDuration,
     positionRunOverlayPill();
     syncRunTracker(srun?.id || state.activeRunId);
     if (isRunning) {
-      overlayElapsedTimer = setInterval(() => {
-        const el = $("#run-overlay-elapsed");
-        if (el && state.activeRun) el.textContent = computeRunElapsedText(state.activeRun);
-        const now = Date.now();
-        for (const span of $$("[data-live-started-at]")) {
-          const startedIso = span.dataset.liveStartedAt || "";
-          const ts = Date.parse(startedIso);
-          if (!Number.isFinite(ts)) continue;
-          const elapsedText = formatExecDuration(Math.max(0, now - ts));
-          span.textContent = elapsedText;
-
-          const lr = evaluateLongRunningState(startedIso, now);
-          const card = span.closest?.(".ic-node, .ic-projection-card");
-          if (!card) continue;
-          if (card.classList.contains("ic-exec-intervention") || isRunAwaitingIntervention(state.activeRun)) {
-            card.classList.remove("ic-exec-long-running", "ic-exec-long-critical");
-            card.querySelector?.(".ic-long-run-float")?.remove();
-            continue;
-          }
-          card.classList.toggle("ic-exec-long-running", lr.isLong);
-          card.classList.toggle("ic-exec-long-critical", lr.isCritical);
-          if (!lr.isLong) continue;
-
-          const nodeId = card.dataset?.nodeId || card.dataset?.projNodeId || "";
-          const promptKey = `${state.activeRun?.id || "run"}:${nodeId}:${startedIso}`;
-          if (!flaggedLongRunningKeys.has(promptKey)) {
-            flaggedLongRunningKeys.add(promptKey);
-            playSound?.("execution", "review");
-          }
-          if (!card.classList.contains("ic-node") || !nodeId) continue;
-          syncLongRunFloat(card, {
-            nodeId,
-            promptKey,
-            elapsedText,
-            isCritical: lr.isCritical,
-            dismissed: isLongRunPromptDismissed(promptKey),
-          });
-        }
-      }, 1000);
+      updateElapsedAndLongRunning();
+      overlayElapsedTimer = setInterval(updateElapsedAndLongRunning, 1000);
     }
   }
 

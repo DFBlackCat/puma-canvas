@@ -1300,7 +1300,7 @@ appium --address 127.0.0.1 --port 4725</code></pre>
         <div class="grid-2">
           <div class="card">
             <h4>Actions</h4>
-            <p>Single automated app operations (for example, opening a URL in Chrome or reading brightness in Settings). Use the <em>Actions</em> tab on the left to filter by platform (Android / iOS), origin (Native / Custom), or search by keyword. iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
+            <p>Single automated app operations (for example, opening a URL in Chrome or reading brightness in Settings). Use the <em>Actions</em> tab on the left to filter by platform (Android / iOS), origin (Native / Custom), or search by keyword. iOS actions can be planned and exported on Windows; live iOS runs require a macOS host with Xcode and Appium XCUITest (see <a href="#ios-setup">iOS &amp; macOS setup</a> below and <code>docs/IOS_MACOS_SETUP.md</code> in your install folder).</p>
           </div>
           <div class="card">
             <h4>Built-in Blueprints</h4>
@@ -1314,6 +1314,13 @@ appium --address 127.0.0.1 --port 4725</code></pre>
             <h4>Unapplied edits</h4>
             <p>Double-click any card (or select it and press <span class="kbd">Enter</span>) to edit its inputs. Click <em>Apply</em> to save changes onto the card. An amber <em>Unapplied</em> badge warns if edits are still pending.</p>
           </div>
+        </div>
+
+        <div id="ios-setup" class="callout callout-note" data-section="ios-setup">
+          <span class="callout-label">iOS &amp; macOS SETUP</span>
+          <p>
+            On Windows or Linux you can author, validate, and export portable iOS plans, then transfer them to a macOS host to run on physical iPhones with Xcode, <code>appium driver install xcuitest</code>, and WebDriverAgent signing. WebDriverAgent starts on demand on a per-UDID port (8200 to 8999) when a session opens. Follow <code>docs/IOS_MACOS_SETUP.md</code> in your install folder for step-by-step commands, signing checks, and troubleshooting.
+          </p>
         </div>
 
         <h3>Link steps and set edge conditions</h3>

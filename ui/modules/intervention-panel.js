@@ -22,6 +22,7 @@ const DECISION_SUCCESS_LABELS = {
   manual_substitute: "Manual substitution",
   skip_with_dependents: "Skip step and dependents",
   stop_run: "Stop run",
+  best_effort_skipped: "Best-effort skipped",
 };
 
 const REJECTED_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -189,7 +190,7 @@ function parseOverridePayload(intObj, rawOverrides) {
     if (typ === "number" || typ === "int" || typ === "integer" || typ === "float") {
       if (nextStr.trim() === "") {
         if (spec.required) continue;
-        typedVal = "";
+        typedVal = null;
       } else {
         const num = Number(nextStr);
         if (!Number.isFinite(num)) {
@@ -340,11 +341,15 @@ export function createInterventionPanel({
   function renderRetryPaneHtml(intObj) {
     const allowed = isDecisionAllowed(intObj, "retry_step");
     if (!allowed) {
+      const assistedAllowed = isDecisionAllowed(intObj, "assisted_execute");
+      const disabledLabel = intObj?.uncertain_physical_effect === true ? "Retry unavailable" : "Retry limit reached";
       return `
         <div class="ic-int-pane" role="tabpanel" id="ic-int-pane-retry_step" aria-labelledby="ic-int-tab-retry_step">
           <div class="ic-int-notice ic-int-notice-blocked" role="status">${esc(retryBlockedExplanation(intObj))}</div>
           <div class="ic-int-actions">
+            <button type="button" class="ic-int-btn" data-int-submit="retry_step" disabled>${esc(disabledLabel)}</button>
             <div class="ic-int-actions-right">
+              ${assistedAllowed ? `<button type="button" class="ic-int-btn ic-int-btn-primary" data-int-switch-tab="assisted_execute">Switch to Assisted retry</button>` : ""}
               <button type="button" class="ic-int-btn" data-int-switch-tab="manual_substitute">Switch to Manual substitution</button>
               <button type="button" class="ic-int-btn" data-int-switch-tab="skip_with_dependents">Preview skip impact</button>
             </div>
@@ -669,8 +674,10 @@ export function createInterventionPanel({
             <div class="ic-int-tabs" role="tablist" aria-label="Recovery paths">
               ${DECISION_TABS.map((t) => {
                 const isSel = selectedTab === t.id;
-                const tabCls = `ic-int-tab${t.danger ? " is-danger-tab" : ""}`;
-                return `<button type="button" role="tab" id="ic-int-tab-${esc(t.id)}" class="${tabCls}" aria-selected="${isSel ? "true" : "false"}" aria-controls="ic-int-pane-${esc(t.id)}" tabindex="${isSel ? "0" : "-1"}" data-int-tab="${esc(t.id)}">${esc(t.label)}</button>`;
+                const tabAllowed = isDecisionAllowed(intObj, t.id);
+                const tabCls = `ic-int-tab${t.danger ? " is-danger-tab" : ""}${!tabAllowed ? " is-disabled" : ""}`;
+                const titleAttr = !tabAllowed ? ` title="${esc(retryBlockedExplanation(intObj, t.id))}"` : "";
+                return `<button type="button" role="tab" id="ic-int-tab-${esc(t.id)}" class="${tabCls}" aria-selected="${isSel ? "true" : "false"}" aria-disabled="${tabAllowed ? "false" : "true"}" aria-controls="ic-int-pane-${esc(t.id)}" tabindex="${isSel ? "0" : "-1"}" data-int-tab="${esc(t.id)}"${titleAttr}>${esc(t.label)}</button>`;
               }).join("")}
             </div>
             ${errorMessage ? `<p class="ic-int-error" role="alert">${esc(errorMessage)}</p>` : ""}

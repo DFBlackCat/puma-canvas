@@ -901,7 +901,7 @@ export function createWorkbenchSettings({
             <h3 id="settings-section-compatibility" tabindex="-1">Known limitations</h3>
             <ul class="ic-settings-limitations">
               <li><strong>Android:</strong> Full action catalogue included. Formal physical-device acceptance for this build is still pending.</li>
-              <li><strong>iOS:</strong> Action catalogue included for planning and export. This build has not been tested on an iPhone yet.</li>
+              <li><strong>iOS:</strong> Action catalogue included for planning and export. Live iOS runs require macOS with Xcode and Appium XCUITest (<a href="/help.html#ios-setup" target="_blank" rel="noopener">iOS &amp; macOS setup</a>, or <code>docs/IOS_MACOS_SETUP.md</code> in your install folder). This build has not been tested on an iPhone yet.</li>
               <li><strong>Google Maps:</strong> Upstream <code>pumapy 7.1.0</code> expects <code>26.47.00</code>; version <code>26.49.00</code> fails <code>home_state</code> detection.</li>
               <li><strong>Motorola Android 13 (Settings &amp; messaging):</strong> Check installed app versions and test accounts locally before relying on automation.</li>
               <li><strong>Multi-phone runs:</strong> You can plan independent steps side by side, though simultaneous handset use has not been formally qualified in this build.</li>
@@ -911,7 +911,7 @@ export function createWorkbenchSettings({
             <h3 id="settings-section-help" tabindex="-1">About Canvas &amp; help</h3>
             <p class="ic-muted">Canvas is an independent tool for building test plans and recording runs. It runs on top of the Netherlands Forensic Institute's PUMA runtime.</p>
             <details class="ic-rec-disclosure"><summary>Quick guide to Canvas</summary>${quickGuideHtml()}</details>
-            <p class="ic-muted puma-settings-note"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
+            <p class="ic-muted puma-settings-note"><a href="/help.html" target="_blank" rel="noopener">Open Help Guide</a> · Docs in your install folder: <code>README.md</code>, <code>GETTING_STARTED.md</code>, <code>USER_GUIDE.md</code>, <code>docs/IOS_MACOS_SETUP.md</code>, <code>KNOWN_LIMITATIONS.md</code>, <code>TROUBLESHOOTING.md</code>, and <code>SECURITY.md</code>.</p>
             <p class="ic-muted puma-settings-note">Reporting a bug? Include your Canvas version, mode (Normal or Demo), sanitised logs, and synthetic steps to reproduce. Never attach live case data, serial numbers, or credentials.</p>
           </section>
         </div>
@@ -1443,6 +1443,7 @@ export function createWorkbenchSettings({
         $("#aux-dialog-body").innerHTML = `
           <p>This macOS host can run live iOS plans once Xcode (<code>xcrun</code>, <code>xcodebuild</code>), Appium with the XCUITest driver (<code>appium driver install xcuitest</code>), and WebDriverAgent signing are configured.</p>
           <p class="ic-muted">Connect and unlock the iPhone, accept <strong>Trust This Computer</strong> on the phone screen if prompted (Canvas never dismisses consent dialogs automatically), and note that WebDriverAgent starts on demand on ports 8200–8999 when a session opens.</p>
+          <p class="ic-muted">See <code>docs/IOS_MACOS_SETUP.md</code> in your install folder or open <a href="/help.html#ios-setup" target="_blank" rel="noopener">iOS &amp; macOS setup in Help</a>.</p>
           <div class="ic-dialog-actions">
             <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
             <button type="button" id="ios-guide-export" class="ic-pill">Export portable plan (.json)</button>
@@ -1451,6 +1452,7 @@ export function createWorkbenchSettings({
         $("#aux-dialog-title").textContent = "iOS requires a macOS host";
         $("#aux-dialog-body").innerHTML = `
           <p>iOS actions can be planned and exported on Windows/Linux; live iOS runs require a macOS host with Xcode and Appium XCUITest.</p>
+          <p class="ic-muted">See <code>docs/IOS_MACOS_SETUP.md</code> in your install folder or open <a href="/help.html#ios-setup" target="_blank" rel="noopener">iOS &amp; macOS setup in Help</a>.</p>
           <div class="ic-dialog-actions">
             <button type="button" id="ios-guide-close" class="ic-pill">Close</button>
             <button type="button" id="ios-guide-export" class="ic-pill ic-pill-run">Export portable plan (.json)</button>

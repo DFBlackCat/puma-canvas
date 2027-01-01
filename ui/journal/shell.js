@@ -416,6 +416,7 @@ export function renderShellSkeleton(mount) {
         <span class="ov-order-by-pill" id="ov-order-by-pill" title="Current row ordering">ORDER BY Time (newest)</span>
       </div>
     </div>
+    <div class="ov-pending-intervention-banner" id="ov-pending-intervention-banner" hidden role="alert" aria-live="polite"></div>
     <div class="ov-clock-banner" id="ov-clock-banner" hidden role="status"></div>
     <div class="ov-shell" id="ov-shell">
       <aside class="ov-tree-pane" id="ov-tree-pane" aria-label="Runs and sessions"></aside>
@@ -1257,20 +1258,29 @@ export function renderTimelinePanel({
         return `<button type="button" class="ov-tl-bar is-${esc(item.tone)}${isSelected ? " is-selected" : ""}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;top:${4 + subRow * 26}px;--ov-tl-subrow:${subRow};" data-ov-tl-entry="${esc(item.row.id)}" data-ov-tl-ts="${Math.round(item.tMs)}" data-ov-tl-subrow="${subRow}" title="${esc(titleStr)}" aria-pressed="${isSelected ? "true" : "false"}">${prefix}<span class="ov-tl-bar-text">${esc(label)}</span></button>`;
       }).join("");
 
-      // Collect up to 2 salient annotations per lane for the Notes sub-row
-      const noteItems = [];
+      // Collect up to 2 non-overlapping salient annotations per lane for the Notes sub-row
+      const noteCandidates = [];
       for (const item of lane.items) {
         const txt = timelineNoteText(item.row);
         if (!txt) continue;
-        noteItems.push({
+        const prio = item.tone === "failed" ? 0 : (item.tone === "partial" ? 1 : 2);
+        noteCandidates.push({
           id: item.row.id,
           tMs: item.tMs,
           tone: item.tone,
+          prio,
           text: txt.length > 48 ? `${txt.slice(0, 47)}…` : txt,
-          leftPct: Math.max(1, Math.min(72, ((item.tMs - domainStart) / domainSpan) * 100)),
+          leftPct: Math.max(1, Math.min(62, ((item.tMs - domainStart) / domainSpan) * 100)),
         });
+      }
+      noteCandidates.sort((a, b) => a.prio - b.prio || a.tMs - b.tMs);
+      const noteItems = [];
+      for (const cand of noteCandidates) {
+        if (noteItems.some((kept) => Math.abs(kept.leftPct - cand.leftPct) < 34)) continue;
+        noteItems.push(cand);
         if (noteItems.length >= 2) break;
       }
+      noteItems.sort((a, b) => a.leftPct - b.leftPct);
 
       const notesHtml = noteItems.map((n) => `
         <button type="button" class="ov-tl-note-chip is-${esc(n.tone)}" style="left:${n.leftPct.toFixed(2)}%;" data-ov-tl-entry="${esc(n.id)}" data-ov-tl-ts="${Math.round(n.tMs)}" title="${esc(n.text)}">
