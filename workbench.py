@@ -154,28 +154,32 @@ def recover_scenario_owners() -> None:
     with transaction() as db:
         db.execute("BEGIN IMMEDIATE")
         rows = db.execute(
-            "SELECT id,fitness_json FROM scenario_runs WHERE state IN ('running','cancelling')",
+            "SELECT id,state,fitness_json FROM scenario_runs WHERE state IN ('running','cancelling','awaiting_intervention')",
         ).fetchall()
         for row in rows:
             fit = json.loads(row["fitness_json"] or "{}")
-            if fit.get("owner_protocol") != 1:
+            if fit.get("owner_protocol") != 1 and row["state"] != "awaiting_intervention":
                 continue
             try:
                 with claim_scenario_owner(DATA, row["id"]):
-                    ts = now()
-                    from puma_canvas.engine.recovery import recover_lost
-                    recover_lost(db, row["id"], recovered_at=ts)
-                    summary = "Execution owner was lost. Reconcile any dispatched actions before repeating them."
-                    fit.update(verification_status="needs_review", recovery_state="interrupted")
-                    db.execute(
-                        """UPDATE scenario_runs SET state='completed_with_review',ended_at=?,summary=?,fitness_json=?
-                           WHERE id=?""", (ts, summary, json.dumps(fit), row["id"]),
-                    )
-                    db.execute(
-                        """UPDATE scenario_node_runs SET state=CASE WHEN state='running' THEN 'inconclusive' ELSE 'skipped' END,
-                           ended_at=?, outcome=? WHERE scenario_run_id=? AND state IN ('running','pending')""",
-                        (ts, summary, row["id"]),
-                    )
+                    if row["state"] == "awaiting_intervention":
+                        from puma_canvas.engine.intervention import expire_orphaned_interventions
+                        expire_orphaned_interventions(db, row["id"])
+                    else:
+                        ts = now()
+                        from puma_canvas.engine.recovery import recover_lost
+                        recover_lost(db, row["id"], recovered_at=ts)
+                        summary = "Execution owner was lost. Reconcile any dispatched actions before repeating them."
+                        fit.update(verification_status="needs_review", recovery_state="interrupted")
+                        db.execute(
+                            """UPDATE scenario_runs SET state='completed_with_review',ended_at=?,summary=?,fitness_json=?
+                               WHERE id=?""", (ts, summary, json.dumps(fit), row["id"]),
+                        )
+                        db.execute(
+                            """UPDATE scenario_node_runs SET state=CASE WHEN state='running' THEN 'inconclusive' ELSE 'skipped' END,
+                               ended_at=?, outcome=? WHERE scenario_run_id=? AND state IN ('running','pending')""",
+                            (ts, summary, row["id"]),
+                        )
             except DeviceBusy:
                 continue
 

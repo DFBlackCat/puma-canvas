@@ -8,6 +8,7 @@ import hmac
 import html as html_mod
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -55,7 +56,25 @@ import trial_queue
 import upstream_updates
 import workbench as wb
 
+_LOG = logging.getLogger(__name__)
 TOKEN = secrets.token_urlsafe(32)
+_LOCAL_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*|/(?:Users|home|var|etc|tmp|private|opt|root)/[^\s:'\"]+)"
+)
+
+
+def _public_error_message(err: BaseException) -> str:
+    """Return a concise client-facing error message without raw local paths or tracebacks."""
+    if isinstance(err, OSError) and not isinstance(err, PermissionError):
+        msg = err.strerror or "A local file or device operation failed."
+    elif isinstance(err, subprocess.SubprocessError):
+        msg = "A local helper command failed."
+    else:
+        msg = str(err) or type(err).__name__
+    if "Traceback (most recent call last):" in msg:
+        msg = msg.splitlines()[-1].strip() or "The request could not be completed."
+    msg = _LOCAL_PATH_RE.sub("[local path]", msg)
+    return msg[:600]
 STATIC = wb.PROJECT / "ui"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -964,7 +983,7 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.DatabaseError:
             self._json({"error": "A database error occurred."}, 500)
         except (ValueError, TypeError, OSError, subprocess.SubprocessError) as err:
-            self._json({"error": str(err) or type(err).__name__}, 400)
+            self._json({"error": _public_error_message(err)}, 400)
 
     def do_GET(self) -> None:
         self._handle(self._get)
@@ -1599,13 +1618,19 @@ class Handler(BaseHTTPRequestHandler):
             filename, payload = session_recorder.session_unresolved_json(route.split("/")[3])
             self._send(payload, "application/json; charset=utf-8", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.xlsx"):
+            if not self._check_export_access():
+                return
             tz_name = str(query.get("tz") or "UTC")
             filename, payload = session_recorder.session_xlsx(route.split("/")[3], tz_name=tz_name)
             self._send(payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.jsonl"):
+            if not self._check_export_access():
+                return
             filename, payload = session_recorder.session_jsonl(route.split("/")[3])
             self._send(payload, "application/x-ndjson; charset=utf-8", filename=filename)
         elif route.startswith("/api/recording-sessions/") and route.endswith("/export.csv"):
+            if not self._check_export_access():
+                return
             tz_name = str(query.get("tz") or "UTC")
             filename, payload = session_recorder.session_csv(route.split("/")[3], tz_name=tz_name)
             self._send(payload, "text/csv; charset=utf-8", filename=filename)
@@ -1909,6 +1934,14 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _check_export_access(self) -> bool:
+        """Require X-PUMA-Token and block cross-site browser export requests."""
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site and fetch_site != "same-origin":
+            self._json({"error": "Cross-site export requests are not permitted."}, 403)
+            return False
+        return self._check_token()
+
     def _delete(self, route: str, query: dict) -> None:
         if not self._check_token():
             return
@@ -2076,10 +2109,29 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") and "Content-Length" not in self.headers:
             self._json({"error": "Content-Length header is required."}, 411)
             return
-        size = int(self.headers.get("Content-Length", "-1"))
-        max_body = UPLOAD_DATASET_MAX_BODY_BYTES if route == "/api/synthetic/upload-dataset" else 24 * 1024 * 1024
-        if not 0 <= size <= max_body:
-            raise ValueError("The request is too large or incomplete.")
+        raw_cl = self.headers.get("Content-Length")
+        if raw_cl is None or not str(raw_cl).strip():
+            self._json({"error": "Content-Length header is required."}, 400)
+            return
+        raw_cl_s = str(raw_cl).strip()
+        if not re.fullmatch(r"\d+", raw_cl_s):
+            self._json({"error": "Invalid Content-Length header."}, 400)
+            return
+        size = int(raw_cl_s)
+        _is_control_route = (
+            (route.startswith("/api/scenario-runs/") and route.endswith(("/intervention/decide", "/cancel", "/operator-note")))
+            or (route.startswith("/api/jobs/") and route.endswith("/cancel"))
+            or route == "/api/cancel"
+        )
+        if route == "/api/synthetic/upload-dataset":
+            max_body = UPLOAD_DATASET_MAX_BODY_BYTES
+        elif _is_control_route:
+            max_body = 256 * 1024
+        else:
+            max_body = 24 * 1024 * 1024
+        if size > max_body:
+            self._json({"error": "Request body exceeds the maximum permitted size."}, 413)
+            return
         if route in {"/api/prepared-files/create", "/api/prepared-files/list", "/api/prepared-files/pack"}:
             if self.server.preview:
                 raise PermissionError("Prepared test files belong to a Normal local workspace.")
@@ -2376,13 +2428,22 @@ class Handler(BaseHTTPRequestHandler):
             checker.acknowledge(body.get("key"), body.get("disposition"))
             self._json(checker.status())
         elif route == "/api/import":
+            self._require_live("Import external runs")
             raw_path = str(body.get("path", "")).strip().strip('"')
             if not raw_path:
                 raise ValueError("Enter a local folder or result file path.")
             path = Path(raw_path).expanduser()
             if not path.is_absolute():
                 raise ValueError("Use an absolute local path.")
-            self._json(wb.import_runs(path, str(body.get("app_id") or "")))
+            resolved_path = path.resolve(strict=False)
+            allowed_roots = [wb.DATA.resolve(), wb.PROJECT.resolve()]
+            if wb.RESEARCH is not None:
+                allowed_roots.append(wb.RESEARCH.resolve())
+            if not any(resolved_path.is_relative_to(root) for root in allowed_roots):
+                raise PermissionError(
+                    "Import path must be inside the workspace, data directory, or configured research directory."
+                )
+            self._json(wb.import_runs(resolved_path, str(body.get("app_id") or "")))
         elif route == "/api/import-history":
             self._json(wb.import_history())
         elif route in {"/api/discover", "/api/devices/discover"}:
@@ -2782,6 +2843,9 @@ class Handler(BaseHTTPRequestHandler):
             ), 200)
         elif route == "/api/scenarios/normal-approval":
             self._require_live("Confirm an exact physical scenario")
+            if body.get("execution_policy") is not None and str(body.get("execution_policy")).strip():
+                from puma_canvas.engine import intervention as _int_mod
+                _int_mod.resolve_execution_policy(execution_policy=body.get("execution_policy"))
             from puma_canvas.normal_admission import issue
             approval_req = {**body}
             if body.get("parent_scenario_run_id"):
@@ -2802,6 +2866,15 @@ class Handler(BaseHTTPRequestHandler):
             )}, 201)
         elif route == "/api/scenarios/test/start":
             self._require_live("Physical device test")
+            from puma_canvas.engine import intervention as _int_mod
+            req_policy = body.get("execution_policy") if "execution_policy" in body else None
+            if req_policy is not None and str(req_policy).strip():
+                _int_mod.resolve_execution_policy(execution_policy=req_policy)
+            req_interactive = (
+                bool(body["interactive_recovery"])
+                if "interactive_recovery" in body and body["interactive_recovery"] is not None
+                else None
+            )
             from puma_canvas.normal_admission import consume
             consume({**body, "mode": "step"})
             self._json(scenario_engine.start_scenario_test(
@@ -2813,6 +2886,8 @@ class Handler(BaseHTTPRequestHandler):
                 marker_replay=body.get("marker_replay"),
                 parent_scenario_run_id=str(body.get("parent_scenario_run_id") or ""),
                 remembered_exception_ids=list(body.get("remembered_exception_ids") or []) or None,
+                interactive_recovery=req_interactive,
+                execution_policy=req_policy,
             ), 201)
         elif route.startswith("/api/scenario-tests/") and route.endswith("/step"):
             self._require_live("Step physical test")
@@ -2823,6 +2898,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(scenario_engine.abort_scenario_test(route.split("/")[3]))
         elif route == "/api/scenarios/execute":
             self._require_live("Execute scenario")
+            from puma_canvas.engine import intervention as _int_mod
+            req_policy = body.get("execution_policy") if "execution_policy" in body else None
+            if req_policy is not None and str(req_policy).strip():
+                _int_mod.resolve_execution_policy(execution_policy=req_policy)
+            req_interactive = (
+                bool(body["interactive_recovery"])
+                if "interactive_recovery" in body and body["interactive_recovery"] is not None
+                else None
+            )
             from puma_canvas.normal_admission import consume_execution_scope_v2
             bench_approval, owned_digest, scoped_permissions, direct_local_run = consume_execution_scope_v2(body)
             scn_payload = body.get("scenario") if isinstance(body.get("scenario"), dict) else body
@@ -2841,7 +2925,8 @@ class Handler(BaseHTTPRequestHandler):
                 marker_replay=body.get("marker_replay"),
                 parent_scenario_run_id=str(body.get("parent_scenario_run_id") or ""),
                 remembered_exception_ids=list(body.get("remembered_exception_ids") or []) or None,
-                interactive_recovery=bool(body.get("interactive_recovery", False)),
+                interactive_recovery=req_interactive,
+                execution_policy=req_policy,
             )
             self._json(res, 202)
         elif route == "/api/scenarios/validate-subset":
@@ -3390,6 +3475,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             self._json(res, 202)
         elif route.startswith("/api/scenario-runs/") and route.endswith("/intervention/decide"):
+            self._require_live("Decide intervention")
             parts = route.split("/")
             if len(parts) != 6 or not isinstance(body, dict):
                 raise ValueError("Invalid intervention decision request.")
@@ -3480,6 +3566,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/journal/manual":
             self._json(journal_store.add_manual_entry(body), 201)
         elif route == "/api/journal/capture-screenshot":
+            self._require_live("Capture phone screenshot")
             if not isinstance(body, dict):
                 raise ValueError("Provide a JSON object with device_id.")
             raw_did = body.get("device_id")
@@ -3721,6 +3808,7 @@ class Handler(BaseHTTPRequestHandler):
                 201,
             )
         elif route == "/api/farm/appium/stop":
+            self._require_live("Stop managed Appium")
             raw_port = body.get("port")
             if raw_port in (None, ""):
                 raise ValueError("Provide the managed Appium port to stop.")
@@ -3856,8 +3944,11 @@ class Handler(BaseHTTPRequestHandler):
                                 snapshot_name=snap_name,
                                 details={"avd_name": avd_name, "port": verified_port},
                             )
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            _LOG.warning(
+                                "Failed to record snapshot_restored transition for '%s' (%s): %s",
+                                avd_name, snap_name, err,
+                            )
                 else:
                     if self._call_avd_manager("save_snapshot", snap_name, status=201, **kwargs):
                         farm_service.record_device_event(
@@ -4029,8 +4120,8 @@ def main() -> None:
                 from puma_canvas.engine import intervention as _int_mod
                 with wb.transaction() as _int_db:
                     _int_mod.expire_orphaned_interventions(_int_db)
-            except Exception:
-                pass
+            except Exception as err:
+                _LOG.warning("Failed to expire orphaned interventions on startup: %s", err)
         active_provider = configure_device_provider(
             preview=args.preview,
             disable_farm_provider=args.standalone_provider,

@@ -758,7 +758,7 @@ def validate_scenario(raw: dict, *, require_live_devices: bool = False, allow_ve
     effective_appium_url = configured_appium_url or wb.APPIUM
     appium_status = None
     paired_health = {}
-    if not local_binding_review and not wb.PREVIEW_ONLY and physical_targets:
+    if require_live_devices and not local_binding_review and not wb.PREVIEW_ONLY and physical_targets:
         if supervised_bench:
             from puma_canvas.normal_bench import EXPECTED_VERSIONS, appium_url
             checked_targets = paired_targets or {bench["target_id"]: bench}

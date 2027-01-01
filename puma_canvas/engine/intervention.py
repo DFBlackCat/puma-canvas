@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import hmac
 import json
+import logging
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -27,7 +29,11 @@ from . import diagnostics_bundle
 from .provenance import _is_sensitive_param
 from .validator import _topological_waves
 
+_LOG = logging.getLogger(__name__)
+
 DEFAULT_MAX_RETRIES = 3
+
+VALID_EXECUTION_POLICIES: tuple[str, ...] = ("strict", "assisted", "best_effort")
 
 VALID_STATUSES = frozenset({"pending", "resolved", "cancelled", "expired"})
 VALID_DECISIONS = frozenset({
@@ -125,6 +131,172 @@ _INTERVENTION_COLS: tuple[str, ...] = (
 
 _WAITER_LOCK = threading.Lock()
 _WAITERS: dict[tuple[str, str], dict[str, Any]] = {}
+_SCHEMA_LOCK = threading.Lock()
+_SCHEMA_READY_KEYS: set[tuple[str, int, int]] = set()
+
+_VALIDATION_ERROR_RE = re.compile(
+    r"(missing\s+(?:required|mandatory)|required\s+(?:input|parameter|field)|"
+    r"parameter\s+schema|invalid\s+parameter|pre[- ]run\s+validation|"
+    r"validation\s+error|input\s+validation|mandatory\s+input)",
+    re.IGNORECASE,
+)
+_VALIDATION_EXC_TYPES = frozenset({"ValueError", "TypeError", "KeyError"})
+_VALIDATION_OUTCOME_STATUSES = frozenset({
+    "missing_input",
+    "validation_error",
+    "schema_error",
+    "invalid_parameter",
+    "invalid_input",
+})
+_VERSION_BLOCKER_EXC_TYPES = frozenset({"VersionMismatchError"})
+_VERSION_BLOCKER_OUTCOME_STATUSES = frozenset({
+    "approval_version_changed",
+    "version_mismatch",
+    "version_drift_blocked",
+})
+_VERSION_BLOCKER_RE = re.compile(
+    r"(approval_version_changed|versionmismatcherror|version\s+drift\s+blocked)",
+    re.IGNORECASE,
+)
+_SECURITY_EXC_TYPES = frozenset({"PermissionError", "DeviceBusy", "ReceiptConflict"})
+_REQUIRED_NODE_RUN_COLS: tuple[str, ...] = (
+    "skip_reason",
+    "skipped_by_node_id",
+    "intervention_id",
+)
+
+
+def resolve_execution_policy(
+    execution_policy: Any = None,
+    interactive_recovery: bool | None = None,
+    scenario_defaults: dict[str, Any] | None = None,
+) -> str:
+    """Resolve the authoritative execution policy for a scenario run.
+
+    Priority:
+    1. Explicit non-empty ``execution_policy`` (validated strictly).
+    2. ``interactive_recovery=True`` -> ``"assisted"``.
+    3. ``interactive_recovery=False`` -> ``"strict"``.
+    4. ``scenario_defaults["execution_policy"]`` (validated strictly).
+    5. Default ``"strict"``.
+    """
+    if execution_policy is not None:
+        raw = str(execution_policy).strip().lower()
+        if raw:
+            if raw not in VALID_EXECUTION_POLICIES:
+                raise ValueError(
+                    f"Invalid execution_policy {execution_policy!r}. "
+                    f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+                )
+            return raw
+    if interactive_recovery is True:
+        return "assisted"
+    if interactive_recovery is False:
+        return "strict"
+    if isinstance(scenario_defaults, dict):
+        raw_def = scenario_defaults.get("execution_policy")
+        if raw_def is not None:
+            def_val = str(raw_def).strip().lower()
+            if def_val:
+                if def_val not in VALID_EXECUTION_POLICIES:
+                    raise ValueError(
+                        f"Invalid scenario default execution_policy {raw_def!r}. "
+                        f"Choose one of: {', '.join(VALID_EXECUTION_POLICIES)}."
+                    )
+                return def_val
+    return "strict"
+
+
+def _policy_from_fitness(fit: dict[str, Any] | None) -> str:
+    if not isinstance(fit, dict):
+        return "strict"
+    raw = str(fit.get("execution_policy") or "").strip().lower()
+    if raw in VALID_EXECUTION_POLICIES:
+        return raw
+    return "assisted" if fit.get("interactive_recovery") else "strict"
+
+
+def reset_schema_cache() -> None:
+    """Clear memoised schema-readiness entries (used after schema resets or missing-table recovery)."""
+    with _SCHEMA_LOCK:
+        _SCHEMA_READY_KEYS.clear()
+
+
+def _db_schema_cache_key(db: sqlite3.Connection) -> tuple[str, int, int] | None:
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        main_file = ""
+        for r in rows:
+            if str(r[1]) == "main":
+                main_file = str(r[2] or "")
+                break
+        if not main_file:
+            return None
+        abs_path = os.path.abspath(main_file)
+        st = os.stat(abs_path)
+        return (os.path.normcase(abs_path), int(st.st_ino), int(st.st_ctime_ns))
+    except OSError:
+        return None
+
+
+def _is_missing_schema_error(err: sqlite3.OperationalError) -> bool:
+    msg = str(err).lower()
+    return "no such table" in msg or "no such column" in msg
+
+
+def best_effort_block_reason(
+    *,
+    node: dict[str, Any],
+    diag: dict[str, Any] | None = None,
+    error: str = "",
+    outcome: str = "",
+    outcome_status: str = "",
+    state: str = "failed",
+    classification: dict[str, Any] | None = None,
+    dispatched: bool = True,
+) -> str:
+    """Return a non-empty block reason when best_effort must NOT auto-skip a step failure."""
+    diag_dict = diag if isinstance(diag, dict) else {}
+    cls = classification if isinstance(classification, dict) else classify_step_failure(
+        node=node,
+        diag=diag_dict,
+        error=error,
+        outcome=outcome,
+        outcome_status=outcome_status,
+        state=state,
+    )
+    out_st = str(outcome_status or diag_dict.get("outcome_status") or "").strip().lower()
+    exc_type = str(diag_dict.get("exception_type") or "").strip()
+    if not exc_type and ":" in str(error or ""):
+        prefix = str(error).split(":", 1)[0].strip()
+        if prefix.isidentifier():
+            exc_type = prefix
+    blob = " ".join(
+        str(part)
+        for part in (
+            exc_type,
+            diag_dict.get("exception_message"),
+            diag_dict.get("appium_error"),
+            error,
+            outcome,
+        )
+        if part
+    )
+
+    if cls.get("uncertain_physical_effect") or out_st in _UNCERTAIN_OUTCOME_STATUSES or str(state or "").lower() == "inconclusive":
+        return "uncertain_physical_effect"
+    if exc_type in _VERSION_BLOCKER_EXC_TYPES or out_st in _VERSION_BLOCKER_OUTCOME_STATUSES or _VERSION_BLOCKER_RE.search(blob):
+        return "version_drift_blocker"
+    if exc_type in _SECURITY_EXC_TYPES:
+        return "security_or_admission_blocker"
+    if (
+        exc_type in _VALIDATION_EXC_TYPES
+        or out_st in _VALIDATION_OUTCOME_STATUSES
+        or _VALIDATION_ERROR_RE.search(blob)
+        or (not dispatched and out_st == "pre_activity_not_started")
+    ):
+        return "validation_or_missing_input"
+    return ""
 
 
 def _utc_now() -> str:
@@ -153,8 +325,13 @@ def _table_exists(db: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
-def ensure_schema(db: sqlite3.Connection) -> None:
+def ensure_schema(db: sqlite3.Connection, *, force: bool = False) -> None:
     """Create scenario_run_interventions table, triggers, and additive node columns without implicit commit."""
+    cache_key = None if force else _db_schema_cache_key(db)
+    if cache_key is not None:
+        with _SCHEMA_LOCK:
+            if cache_key in _SCHEMA_READY_KEYS:
+                return
     db.execute("""
         CREATE TABLE IF NOT EXISTS scenario_run_interventions (
             intervention_id TEXT PRIMARY KEY,
@@ -251,6 +428,7 @@ def ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'Intervention transition is not permitted or modifies immutable diagnosis fields');
         END
     """)
+    node_runs_ready = False
     if _table_exists(db, "scenario_node_runs"):
         existing_cols = {row[1] for row in db.execute("PRAGMA table_info(scenario_node_runs)").fetchall()}
         for col_name, col_def in (
@@ -260,6 +438,15 @@ def ensure_schema(db: sqlite3.Connection) -> None:
         ):
             if col_name not in existing_cols:
                 db.execute(f"ALTER TABLE scenario_node_runs ADD COLUMN {col_name} {col_def}")
+        node_runs_ready = True
+    if cache_key is not None and node_runs_ready:
+        with _SCHEMA_LOCK:
+            _SCHEMA_READY_KEYS.add(cache_key)
+    elif force:
+        refresh_key = _db_schema_cache_key(db)
+        if refresh_key is not None and node_runs_ready:
+            with _SCHEMA_LOCK:
+                _SCHEMA_READY_KEYS.add(refresh_key)
 
 
 def _short_selector_label(selector_hint: str) -> str:
@@ -922,16 +1109,20 @@ def wake_run_waiters(scenario_run_id: str, *, reason: str = "cancelled") -> int:
                     WHERE scenario_run_id = ? AND status = 'pending'""",
                 (target_status, _utc_now(), srun_id),
             )
-    except Exception:
-        pass
+    except Exception as err:
+        _LOG.warning("Failed to close pending interventions for run %s: %s", srun_id, err)
     return woken
 
 
 def expire_orphaned_interventions(db: sqlite3.Connection, scenario_run_id: str | None = None) -> int:
-    """Conservatively mark orphaned pending interventions as expired without ever auto-replaying."""
+    """Atomically and idempotently reconcile orphaned awaiting_intervention runs without auto-replay."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     ensure_schema(db)
     with _WAITER_LOCK:
         live_keys = set(_WAITERS.keys())
+    live_runs = {sid for sid, _ in live_keys}
+
     if scenario_run_id:
         rows = db.execute(
             "SELECT scenario_run_id, intervention_id FROM scenario_run_interventions "
@@ -942,6 +1133,7 @@ def expire_orphaned_interventions(db: sqlite3.Connection, scenario_run_id: str |
         rows = db.execute(
             "SELECT scenario_run_id, intervention_id FROM scenario_run_interventions WHERE status = 'pending'"
         ).fetchall()
+
     expired_runs: set[str] = set()
     expired_count = 0
     ts = _utc_now()
@@ -959,15 +1151,68 @@ def expire_orphaned_interventions(db: sqlite3.Connection, scenario_run_id: str |
         if changed:
             expired_count += changed
             expired_runs.add(sid)
-    for sid in expired_runs:
-        db.execute(
-            """UPDATE scenario_runs
-                  SET state = 'completed_with_review',
-                      ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END,
-                      summary = 'Pending intervention expired after listener restart. Inspect device evidence before restarting.'
-                WHERE id = ? AND state = 'awaiting_intervention'""",
-            (ts, sid),
-        )
+
+    # Also catch runs stranded in awaiting_intervention after a crash between decision commit and worker ack.
+    if _table_exists(db, "scenario_runs"):
+        if scenario_run_id:
+            awaiting_rows = db.execute(
+                "SELECT id FROM scenario_runs WHERE id = ? AND state = 'awaiting_intervention'",
+                (scenario_run_id,),
+            ).fetchall()
+        else:
+            awaiting_rows = db.execute(
+                "SELECT id FROM scenario_runs WHERE state = 'awaiting_intervention'"
+            ).fetchall()
+        for r in awaiting_rows:
+            sid = str(r["id"])
+            if sid not in live_runs:
+                expired_runs.add(sid)
+
+    has_node_runs = _table_exists(db, "scenario_node_runs")
+    has_receipts = _table_exists(db, "canvas_execution_receipts")
+    summary_text = "Pending intervention expired after listener restart. Inspect device evidence before restarting."
+    for sid in sorted(expired_runs):
+        run_row = db.execute(
+            "SELECT state, fitness_json FROM scenario_runs WHERE id = ?",
+            (sid,),
+        ).fetchone()
+        if run_row is not None and str(run_row["state"] or "") == "awaiting_intervention":
+            fit = _safe_json_loads(run_row["fitness_json"], {})
+            if not isinstance(fit, dict):
+                fit = {}
+            fit["recovery_state"] = "interrupted"
+            fit["verification_status"] = "needs_review"
+            fit["interrupted_during_intervention"] = True
+            db.execute(
+                """UPDATE scenario_runs
+                      SET state = 'completed_with_review',
+                          ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END,
+                          summary = ?,
+                          fitness_json = ?
+                    WHERE id = ? AND state = 'awaiting_intervention'""",
+                (ts, summary_text, json.dumps(fit), sid),
+            )
+            if has_node_runs:
+                db.execute(
+                    """UPDATE scenario_node_runs
+                          SET state = 'inconclusive',
+                              ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END,
+                              outcome = CASE WHEN outcome = '' THEN 'Interrupted before step outcome was confirmed.' ELSE outcome END
+                        WHERE scenario_run_id = ? AND state IN ('awaiting_intervention', 'running')""",
+                    (ts, sid),
+                )
+                db.execute(
+                    """UPDATE scenario_node_runs
+                          SET state = 'skipped',
+                              ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END,
+                              skip_reason = 'run_interrupted',
+                              outcome = CASE WHEN outcome = '' THEN 'Skipped because run was interrupted.' ELSE outcome END
+                        WHERE scenario_run_id = ? AND state = 'pending'""",
+                    (ts, sid),
+                )
+        if has_receipts:
+            from .recovery import recover_lost
+            recover_lost(db, sid, recovered_at=ts)
     return expired_count
 
 
@@ -1102,15 +1347,32 @@ def get_run_intervention_state(scenario_run_id: str) -> dict[str, Any]:
         raise ValueError("scenario_run_id is required.")
     with wb.transaction() as db:
         ensure_schema(db)
-        run_row = db.execute("SELECT id, state FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+        try:
+            run_row = db.execute("SELECT id, state, fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
+        except sqlite3.OperationalError as err:
+            if not _is_missing_schema_error(err):
+                raise
+            reset_schema_cache()
+            ensure_schema(db, force=True)
+            run_row = db.execute("SELECT id, state, fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
         if not run_row:
             raise LookupError(f"Scenario run '{srun_id}' not found.")
-        history = list_interventions(db, srun_id, include_live_token=True)
+        try:
+            history = list_interventions(db, srun_id, include_live_token=True)
+        except sqlite3.OperationalError as err:
+            if not _is_missing_schema_error(err):
+                raise
+            reset_schema_cache()
+            ensure_schema(db, force=True)
+            history = list_interventions(db, srun_id, include_live_token=True)
         pending = next((item for item in reversed(history) if item["status"] == "pending"), None)
         run_state = "awaiting_intervention" if pending is not None else str(run_row["state"] or "")
+        fit = _safe_json_loads(run_row["fitness_json"], {})
+        exec_policy = _policy_from_fitness(fit)
     return {
         "scenario_run_id": srun_id,
         "run_state": run_state,
+        "execution_policy": exec_policy,
         "pending": pending,
         "history": history,
     }
@@ -1179,11 +1441,13 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
         db.execute("BEGIN IMMEDIATE")
         ensure_schema(db)
         run_row = db.execute(
-            "SELECT id, scenario_id, scenario_revision, state FROM scenario_runs WHERE id = ?",
+            "SELECT id, scenario_id, scenario_revision, state, fitness_json FROM scenario_runs WHERE id = ?",
             (srun_id,),
         ).fetchone()
         if not run_row:
             raise LookupError(f"Scenario run '{srun_id}' not found.")
+        run_fit = _safe_json_loads(run_row["fitness_json"], {})
+        run_exec_policy = _policy_from_fitness(run_fit)
 
         row = db.execute(
             f"SELECT {','.join(_INTERVENTION_COLS)} FROM scenario_run_interventions WHERE intervention_id = ?",
@@ -1322,6 +1586,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     skip_reason="operator_unresolved" if manual_outcome == "unresolved" else "",
                     independently_verified=False,
                     operator_reported=True,
+                    execution_policy=run_exec_policy,
                     source_key=f"int:{srun_id}:{int_id}:manual_sub",
                     db=db,
                 )
@@ -1352,6 +1617,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                             action_label=str(dep_node.get("label") or dep_nid),
                             independently_verified=False,
                             operator_reported=True,
+                            execution_policy=run_exec_policy,
                             source_key=f"int:{srun_id}:{int_id}:depskip:{dep_nid}",
                             db=db,
                         )
@@ -1374,6 +1640,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     action_label=node_label,
                     independently_verified=False,
                     operator_reported=True,
+                    execution_policy=run_exec_policy,
                     source_key=f"int:{srun_id}:{int_id}:opskip:{node_id}",
                     db=db,
                 )
@@ -1403,6 +1670,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                         action_label=str(dep_node.get("label") or dep_nid),
                         independently_verified=False,
                         operator_reported=True,
+                        execution_policy=run_exec_policy,
                         source_key=f"int:{srun_id}:{int_id}:depskip:{dep_nid}",
                         db=db,
                     )
@@ -1424,6 +1692,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     action_label=node_label,
                     independently_verified=False,
                     operator_reported=True,
+                    execution_policy=run_exec_policy,
                     source_key=f"int:{srun_id}:{int_id}:retry",
                     db=db,
                 )
@@ -1447,6 +1716,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     action_label=node_label,
                     independently_verified=False,
                     operator_reported=True,
+                    execution_policy=run_exec_policy,
                     source_key=f"int:{srun_id}:{int_id}:assisted",
                     db=db,
                 )
@@ -1469,6 +1739,7 @@ def decide_intervention(scenario_run_id: str, payload: dict[str, Any]) -> dict[s
                     action_label=node_label,
                     independently_verified=False,
                     operator_reported=True,
+                    execution_policy=run_exec_policy,
                     source_key=f"int:{srun_id}:{int_id}:stop",
                     db=db,
                 )

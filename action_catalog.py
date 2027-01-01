@@ -208,6 +208,8 @@ def _repo_head(repo: Path) -> str:
     except OSError:
         pass
     try:
+        if not dot_git.exists():
+            return ""
         return _git(repo, "rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -703,6 +705,8 @@ def definitions(research: Path) -> dict[str, dict]:
     if native and not (repo / ".git").exists() and (
         not explicit_register or Path(research).resolve() == _PROJECT_ROOT.resolve()
     ):
+        with _CACHE_LOCK:
+            _DEF_CACHE[cache_key] = {}
         return {}
     for row in raw["applications"]:
         if native and not row.get("native_capability", {}).get("executable_on_host"):

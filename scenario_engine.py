@@ -6,19 +6,13 @@ import json
 import logging
 import os
 import sqlite3
-from copy import deepcopy
-from dataclasses import dataclass
-import random
 import re
-import subprocess
 import sys
 import threading
 import time
 import uuid
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from datetime import datetime, timezone
 from pathlib import Path
 from functools import wraps
 from typing import Any
@@ -123,7 +117,6 @@ from puma_canvas.engine.blueprint_readiness import (
 )
 from puma_canvas.engine.validator import _topological_waves, validate_scenario
 from puma_canvas.engine.variable_resolver import _resolve_seeded_value
-import observations
 import workbench as wb
 from puma_canvas.engine import test_markers
 
@@ -3142,6 +3135,7 @@ def rehearse_saved_plan(payload: dict, *, synchronous: bool = False) -> dict:
     return start_scenario_execution(
         scn, rehearsal_fingerprint=payload["fingerprint"],
         confirmed_physical_artifacts=False, synchronous=synchronous,
+        execution_policy="strict",
     )
 
 
@@ -3164,8 +3158,12 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
                              provisioning_manifest: dict | None = None,
                              parent_scenario_run_id: str = "",
                              remembered_exception_ids: list[str] | None = None,
-                             interactive_recovery: bool = False) -> dict:
+                             interactive_recovery: bool | None = None,
+                             execution_policy: str | None = None) -> dict:
     """Native physical execution and bounded, opt-in demonstration rehearsal."""
+    from puma_canvas.engine import intervention as _int_mod
+    if execution_policy is not None and str(execution_policy).strip():
+        _int_mod.resolve_execution_policy(execution_policy=execution_policy)
     if normal_bench_sha256 and direct_local_run:
         raise PermissionError("Direct local run cannot be combined with a supervised bench profile.")
     if direct_local_run and rehearsal_fingerprint:
@@ -3213,9 +3211,17 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             checked_fingerprint=checked_fingerprint, marker_replay=marker_replay,
             parent_scenario_run_id=parent_scenario_run_id,
             remembered_exception_ids=remembered_exception_ids,
+            interactive_recovery=interactive_recovery,
+            execution_policy=execution_policy,
         )
 
     scn = _ensure_scenario_saved_for_execution(raw_or_id)
+    effective_policy = _int_mod.resolve_execution_policy(
+        execution_policy=execution_policy,
+        interactive_recovery=interactive_recovery,
+        scenario_defaults=scn.get("defaults") if isinstance(scn.get("defaults"), dict) else None,
+    )
+    effective_interactive = effective_policy == "assisted"
     exec_scn_pre = expand_scenario_blueprints(scn)
     from puma_canvas.engine.manual_checkpoint import refuse_automatic
     refuse_automatic(exec_scn_pre["nodes"])
@@ -3332,7 +3338,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             })
         } if any(b.get("remembered_exception_id") for b in bindings.values()) else {}),
         **({"direct_local_run": True} if direct_local_run else {}),
-        "interactive_recovery": bool(interactive_recovery),
+        "execution_policy": effective_policy,
+        "interactive_recovery": effective_interactive,
     }
     with ExitStack() as owner:
         owner.enter_context(claim_scenario_owner(wb.DATA, srun_id))
@@ -3398,7 +3405,8 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
             "environment_transition": environment_transition,
             "provisioning_manifest": provisioning_manifest,
             "parent_scenario_run_id": str(parent_scenario_run_id or ""),
-            "interactive_recovery": bool(interactive_recovery),
+            "interactive_recovery": effective_interactive,
+            "execution_policy": effective_policy,
         }
         assigned = {n.get(field) for n in active_nodes for field in ("device_id", "target_device_id")} - {"", None}
         device_serials = {d["id"]: d.get("serial", "") for d in wb.devices() if d["id"] in assigned}
@@ -3421,7 +3429,9 @@ def start_scenario_execution(raw_or_id: dict | str, *, mode: str = "complete", i
 
 
 def start_scenario_run(raw_or_id: dict | str, *, synchronous: bool = False,
-                       node_executor=None, skip_live_check: bool = False) -> dict:
+                       node_executor=None, skip_live_check: bool = False,
+                       execution_policy: str | None = None,
+                       interactive_recovery: bool | None = None) -> dict:
     """Validate, persist, and execute a scenario across its assigned devices."""
     return start_scenario_execution(
         raw_or_id,
@@ -3429,6 +3439,8 @@ def start_scenario_run(raw_or_id: dict | str, *, synchronous: bool = False,
         synchronous=synchronous,
         node_executor=node_executor,
         skip_live_check=skip_live_check,
+        execution_policy=execution_policy,
+        interactive_recovery=interactive_recovery,
     )
 
 
@@ -3734,6 +3746,9 @@ def get_scenario_run(srun_id: str) -> dict:
 
     res["pending_intervention"] = pending
     res["interventions"] = history
+    res["execution_policy"] = str(
+        fit.get("execution_policy") or ("assisted" if fit.get("interactive_recovery") else "strict")
+    )
     res["interactive_recovery"] = bool(fit.get("interactive_recovery", False))
     res["run_state"] = "awaiting_intervention" if pending is not None else str(res.get("state") or "")
     return res
@@ -3796,9 +3811,30 @@ def _start_scenario_test_with_lineage(
     *,
     parent_scenario_run_id: str = "",
     remembered_exception_ids: list[str] | None = None,
+    interactive_recovery: bool | None = None,
+    execution_policy: str | None = None,
     **kwargs,
 ) -> dict:
-    """Internal helper adding backward-compatible parent_scenario_run_id and remembered_exception_ids."""
+    """Internal helper adding backward-compatible lineage and execution_policy persistence."""
+    from puma_canvas.engine import intervention as _int_mod
+    scn_defaults: dict[str, Any] | None = None
+    if execution_policy is not None and str(execution_policy).strip():
+        _int_mod.resolve_execution_policy(execution_policy=execution_policy)
+    if isinstance(raw_or_id, dict) and isinstance(raw_or_id.get("defaults"), dict):
+        scn_defaults = raw_or_id["defaults"]
+    elif isinstance(raw_or_id, str):
+        try:
+            loaded_scn = get_scenario(raw_or_id)
+            if isinstance(loaded_scn.get("defaults"), dict):
+                scn_defaults = loaded_scn["defaults"]
+        except LookupError:
+            scn_defaults = None
+    effective_policy = _int_mod.resolve_execution_policy(
+        execution_policy=execution_policy,
+        interactive_recovery=interactive_recovery,
+        scenario_defaults=scn_defaults,
+    )
+    effective_interactive = effective_policy == "assisted"
     if remembered_exception_ids and not kwargs.get("exploratory_grant"):
         scn_check = _ensure_scenario_saved_for_execution(raw_or_id) if isinstance(raw_or_id, dict) else get_scenario(raw_or_id)
         _validation_for_execution(
@@ -3812,26 +3848,35 @@ def _start_scenario_test_with_lineage(
     elif remembered_exception_ids and _is_strict_bench_active():
         raise PermissionError("Strict bench profiles do not allow remembered version exceptions.")
     res = _start_scenario_test(raw_or_id, **kwargs)
-    if parent_scenario_run_id and isinstance(res, dict) and res.get("id"):
+    if isinstance(res, dict) and res.get("id"):
         srun_id = f"srun-{res['id']}"
         with wb.transaction() as db:
             row = db.execute("SELECT fitness_json FROM scenario_runs WHERE id = ?", (srun_id,)).fetchone()
             if row:
                 fit = json.loads(row["fitness_json"] or "{}") if row["fitness_json"] else {}
                 if isinstance(fit, dict):
-                    fit["parent_scenario_run_id"] = str(parent_scenario_run_id)
+                    fit["execution_policy"] = effective_policy
+                    fit["interactive_recovery"] = effective_interactive
+                    if parent_scenario_run_id:
+                        fit["parent_scenario_run_id"] = str(parent_scenario_run_id)
                     db.execute("UPDATE scenario_runs SET fitness_json = ? WHERE id = ?", (json.dumps(fit), srun_id))
+        res["execution_policy"] = effective_policy
+        res["interactive_recovery"] = effective_interactive
     return res
 
 
 @_catalogue_admission
 def start_scenario_test(raw_or_id: dict | str, *, parent_scenario_run_id: str = "",
-                        remembered_exception_ids: list[str] | None = None, **kwargs) -> dict:
-    """Wrapper adding backward-compatible parent_scenario_run_id and remembered_exception_ids."""
+                        remembered_exception_ids: list[str] | None = None,
+                        interactive_recovery: bool | None = None,
+                        execution_policy: str | None = None, **kwargs) -> dict:
+    """Wrapper adding backward-compatible lineage and execution_policy persistence."""
     return _start_scenario_test_with_lineage(
         raw_or_id,
         parent_scenario_run_id=parent_scenario_run_id,
         remembered_exception_ids=remembered_exception_ids,
+        interactive_recovery=interactive_recovery,
+        execution_policy=execution_policy,
         **kwargs,
     )
 
