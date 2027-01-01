@@ -1,6 +1,6 @@
 # Platform support and known limitations
 
-This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.5` (pinned to NFI PUMA `7.1.0`; local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices).
+This page records the verified platform scope, upstream runtime constraints, gated paths, and documented limitations of PUMA Canvas `0.9.0-rc.6` (pinned to NFI PUMA `7.1.0`; local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices).
 
 ## Platform support
 
@@ -40,7 +40,7 @@ This page records the verified platform scope, upstream runtime constraints, gat
 - **Online external routing and lookup services:** Place-query route presets (`start_route_with_queries`, `google_maps.start_route`, `ios_apple_maps.start_route`) depend on OpenStreetMap Nominatim and OSRM (`routing.openstreetmap.de`). Local `.gpx` and explicit waypoint routes operate offline. iOS App Store lookups depend on `itunes.apple.com/lookup`.
 - **macOS launcher and setup guide paths:** This repository does not include `docs/IOS_MACOS_SETUP.md`; macOS and iOS guidance lives in [macOS acceptance kit](docs/macos-acceptance-kit.md), [macOS and iOS compatibility sweep](docs/bridge/MAC_IOS_SWEEP.md), [Mac on-site run card](docs/bridge/MAC_ONSITE_RUN_CARD.md), [Drift Mac run card](docs/drift/DRIFT_MAC_RUN_CARD.md), and [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md). `Start-Canvas-Mac.command` currently invokes `scripts/mac_launch_rc4.sh` (which still prints RC4 labels while loading this checkout's `VERSION`).
 - **XLSX fallback when `openpyxl` is absent:** `export.py` automatically falls back to `_render_sheets_to_xlsx_xlsxwriter()` using `xlsxwriter` when `openpyxl` is unavailable.
-- **Separate visual-design items not included in `0.9.0-rc.5`:** Tighter border radii, additional Sanzo Wada popup harmonisation, and Build phone-frame lane header adjustments are tracked separately and are not claimed as shipped in `0.9.0-rc.5`.
+- **Operation CLARITY visual refinements (`0.9.0-rc.6`):** Tighter border radii, unified bottom-right toast notices, resizable Journal Inspector with collapsible Practitioner Review, dark-mode simulated-location panel contrast, and Build device-frame lane headers with **Assign name** are included in `0.9.0-rc.6`. Secondary overlays (such as Hover Peek, Lightbox, and offline Help badges) retain legacy pill radii pending a later sweep. See [CLARITY design and audit](docs/clarity/CLARITY_DESIGN_AND_AUDIT.md).
 - **Exported Python source (`.py`):** Canvas exports `.py` plans for inspection only and does not execute them internally.
 - **Install isolation:** Each release installs into a fresh empty folder; data directories are bound to one build and mode.
 - **Pinned transitive dependencies:** Locked packages retain strict compatibility with `pumapy==7.1.0` (`~=`) bounds. See [Security policy](SECURITY.md) for advisory reachability analysis.

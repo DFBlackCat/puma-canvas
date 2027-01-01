@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0-rc.6 (2027-01-01)
+
+Local release candidate (`preliminary_v1_candidate`, pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices). Operation CLARITY refines visual restraint, spatial ergonomics, dark-mode contrast, and cross-workspace consistency across all five workspaces without modifying backend execution behaviour or upstream `puma/` files.
+
+### Design tokens, pill restraint, and unified toast
+- **Tighter badge and panel geometry (`ui/design-tokens.css`, `ui/concept-shell.css`, `ui/canvas.css`, `ui/farm/farm.css`, `ui/home/home.css`, `ui/library/library.css`, `ui/journal/tokens.css`, `ui/journal/inspector.js`, `ui/modules/graph-renderer.js`):** Added `--puma-radius-badge: 4px`, tightened `--puma-radius-xs`/`sm`/`md`/`card`/`panel`/`lg`, and removed or converted `119` full-pill (`999px` / `radius-pill`) declarations (`118` net, with one intentional pill notch added for the iOS lane bezel).
+- **Unified bottom-right toast (`ui/concept-shell.css`, `ui/canvas.js`):** Styled `#toast` as a consistent bottom-right surface notice with `border-radius: 6px`, a `3px` semantic left accent bar (`info`, `success`, `warn`, `error`), and dark-mode accent contrast.
+
+### Journal Inspector ergonomics and dark-mode simulated-location fix
+- **Resizable Inspector and compact header (`ui/journal/shell.js`, `ui/journal/inspector.js`, `ui/journal/tokens.css`, `ui/modules/journal-workspace.js`):** Added `#ov-insp-resizer` (pointer drag, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`End`, double-click reset, persisted under `localStorage["puma.journal.inspectorWidthPx"]`), moved the **Build** action button into `.ov-insp-head-actions`, and tightened header/footer spacing.
+- **Collapsible Practitioner Review (`ui/journal/inspector.js`, `ui/modules/journal-workspace.js`, `ui/journal/tokens.css`):** Collapsed empty review note textareas behind **Add note** by default, auto-expanded entries carrying an existing note, and reclaimed vertical space inside `.ov-insp-body`.
+- **Dark-mode simulated-location panel fix (`ui/journal/tokens.css`):** Updated `#journal-workspace .ic-sim-loc-panel` to use calibrated dark theme tokens while retaining the `#DD4027` (`rgb(221, 64, 39)`) left border on `.ic-residual-loc-warn`.
+
+### Build device-frame lane headers and PARITY form polish
+- **Device-frame lane headers (`ui/modules/graph-renderer.js`, `ui/modules/board-interactions.js`, `ui/canvas.css`):** Replaced solid Deep Lyons Blue (`#1C4286`) swimlane blocks with neutral rail headers featuring a `3px` accent bar, minimal device-frame silhouette, platform eyebrow (`iOS`, `Android`, `Virtual`, or `Unassigned`), persona/device name, connection indicator, and **Assign name** affordance for unnamed or unassigned lanes.
+- **Control and overflow hardening (`ui/modules/node-editor.js`, `ui/modules/node-editor-interactions.js`, `ui/canvas.css`):** Prevented horizontal overflow in `#node-config-form` and the Open Camera zoom slider, tightened zoom metadata layout, improved follow-on spawn collision spacing, and clarified route pause speed unit hints.
+
+### Verification and documentation
+- **Automated visual and UX suite (`tests/test_clarity_visual_and_ux.py`):** Added a stdlib-only headless Chrome CDP verification test covering all five viewports (`1280x720` to `2560x1440`), Light and Dark themes, `125%` and `150%` browser zoom, resizer persistence, collapsible review height reclaim, Build device-frame lanes, unified toast styling, manual activity chip presence, and the Journal **Environment** tab.
+- **Design audit and Priority 10 status (`docs/clarity/CLARITY_DESIGN_AND_AUDIT.md`):** Documented HCI design rationale, Worker A/B/C changes, verification matrix, and an honest integration status table for INTERVENTION, OBSERVER, and PARITY.
+
 ## 0.9.0-rc.5 (2026-12-31)
 
 Local release candidate (`preliminary_v1_candidate`, pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices). Closes all 47 eligible upstream parity gaps identified in the Operation PARITY audit across all 94 Python files in pinned `pumapy==7.1.0` (`578` raw operations, `207` eligible operations covered, zero unresolved), adds scoped persistent per-device session workers for multi-step route and location workflows, adds five inspectable visible-step workflow presets, hardens parameter validation and editor UX, propagates simulated-location provenance and `residual_location_state_possible` warnings into Journal and exports, and provides an `xlsxwriter` XLSX export fallback when `openpyxl` is absent.

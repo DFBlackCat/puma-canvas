@@ -1,6 +1,6 @@
 # Getting started with PUMA Canvas
 
-This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.9.0-rc.5` to your first visual scenario, Android execution, Journal review, and exported package.
+This guide takes you from a clean Windows x64 installation of PUMA Canvas `0.9.0-rc.6` to your first visual scenario, Android execution, Journal review, and exported package.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ For offline or air-gapped installation, follow [Native Windows installation](doc
 From the extracted PUMA Canvas source folder, install into a new empty directory and launch **Normal** mode:
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.5'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.6'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```

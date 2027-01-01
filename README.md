@@ -10,11 +10,11 @@
   <img src="ui/assets/device-manager-mark.png" alt="PUMA Device Manager mark" width="165" />
 </p>
 
-# PUMA Canvas `0.9.0-rc.5`
+# PUMA Canvas `0.9.0-rc.6`
 
 Local visual scenario workbench, device manager, synthetic dataset generator, and persistent activity journal for mobile ground-truth and training data generation on pinned Netherlands Forensic Institute [PUMA `7.1.0`](https://github.com/NetherlandsForensicInstitute/puma/tree/2692ddc896c624d12ea8f8c877948992375cb877) (`pumapy==7.1.0`).
 
-![Version](https://img.shields.io/badge/version-0.9.0--rc.5-1c4286)
+![Version](https://img.shields.io/badge/version-0.9.0--rc.6-1c4286)
 ![Licence](https://img.shields.io/badge/licence-EUPL--1.2-0f766e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Android-334155)
 ![Python](https://img.shields.io/badge/python-3.12-3776ab)
@@ -180,7 +180,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 
 ## Platform support and status
 
-| Area | Status in `0.9.0-rc.5` |
+| Area | Status in `0.9.0-rc.6` |
 | --- | --- |
 | Windows x64 authoring, **Home**, **Library**, **Datasets & Packs**, **Device Manager**, **Journal**, and online/offline installer | Operational (pinned NFI PUMA `7.1.0`) |
 | Android physical execution (USB and Wireless ADB + Appium `127.0.0.1:4723`) | Partial / gated (Quick Run or strict bench profile; unscoped transport fails closed; Gate J pending) |
@@ -195,7 +195,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 | macOS acceptance kit | Experimental ([macOS acceptance kit](docs/macos-acceptance-kit.md)) |
 | Operation OBSERVER (external observations and targeted checkpoints) | Partial / gated (manual observation recording implemented and offline-verified; targeted checkpoint collection opt-in, default off, and offline-verified on controlled doubles; physical Case 12 pending hardware; see [Operation OBSERVER architecture and review](docs/observer/OBSERVER_ARCHITECTURE_AND_REVIEW.md)) |
 | Plain `X.Y.Z` release (`offline_v1`) Normal mode | Not implemented (Demo mode only) |
-| Verification baseline | Local release candidate (`87` `tests/test_*.py` files including doc integrity and parity gates, run detached with `PUMA_RESEARCH_ROOT=""`; `66` UI JS files; Gate J physical acceptance pending) |
+| Verification baseline | Local release candidate (`88` `tests/test_*.py` files including doc integrity, parity, and CLARITY visual/UX gates, run detached with `PUMA_RESEARCH_ROOT=""`; `66` UI JS files; Gate J physical acceptance pending) |
 
 ## Quick start on Windows x64
 
@@ -212,7 +212,7 @@ See [Technical architecture](docs/technical-architecture.md) for sequence diagra
 ### Install and launch
 
 ```powershell
-$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.5'
+$dest = Join-Path $env:LOCALAPPDATA 'PumaCanvas-0.9.0-rc.6'
 .\Install-PUMA-Canvas-Native.ps1 -Online -Destination $dest
 powershell -NoProfile -File "$dest\canvas\Start-PUMA-Canvas.ps1" -Port 0
 ```
@@ -235,9 +235,9 @@ See [Installation and configuration](docs/installation-and-configuration.md) and
 
 ## Known limitations
 
-Key boundaries in `0.9.0-rc.5` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
+Key boundaries in `0.9.0-rc.6` (full list in [Known limitations](KNOWN_LIMITATIONS.md)):
 
-- `0.9.0-rc.5` is a local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices.
+- `0.9.0-rc.6` is a local release candidate pending Gate J physical acceptance on dedicated Apple Silicon Mac, iPhone, and Android devices.
 - Physical iOS execution is unavailable on Windows x64, and `whatsapp_business` Android execution (`33` legacy methods deprecated since PUMA `3.0.0`) remains `inventory_only`.
 - Simulated-location and route steps inject software coordinates (not physical travel), depend on online Nominatim and OSRM services for place-query routes, and leave emulators retaining last spoofed coordinates after `reset_location()`.
 - Unscoped physical transport fails closed; live runs use Quick Run or strict reviewed bench profiles.
@@ -252,7 +252,7 @@ Key boundaries in `0.9.0-rc.5` (full list in [Known limitations](KNOWN_LIMITATIO
 | --- | --- |
 | Getting started | [Getting started](GETTING_STARTED.md) · [User guide](USER_GUIDE.md) · [Installation and configuration](docs/installation-and-configuration.md) · [Native Windows installation](docs/CANVAS_NATIVE_INSTALL.md) |
 | Workspace guides | [Scenario authoring](docs/scenario-authoring.md) · [Execution and recovery](docs/execution-and-recovery.md) · [Device management](docs/device-management.md) · [PUMA Journal](docs/journal.md) · [Library and Datasets & Packs](docs/library.md) · [Blueprint development](docs/blueprint-development.md) |
-| Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md) · [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
+| Reference | [Feature reference](docs/feature-reference.md) · [Application compatibility](docs/application-compatibility.md) · [CLARITY design and audit](docs/clarity/CLARITY_DESIGN_AND_AUDIT.md) · [Practitioner parity summary](docs/parity/PRACTITIONER_PARITY_SUMMARY.md) · [Physical acceptance card](docs/parity/PHYSICAL_ACCEPTANCE_CARD.md) · [Strict bench eligibility](docs/WINDOWS-NORMAL-ELIGIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Known limitations](KNOWN_LIMITATIONS.md) |
 | Engineering and governance | [Technical architecture](docs/technical-architecture.md) · [Development and contribution](docs/development-and-contribution.md) · [Contributing](CONTRIBUTING.md) · [Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md) · [Full docs index](docs/README.md) |
 
 For OpenVAL architectural reuse and portability contracts across all 10 reusable capability domains, see [docs/openval-portability-contracts.md](docs/openval-portability-contracts.md).

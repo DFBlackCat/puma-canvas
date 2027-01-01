@@ -1,12 +1,12 @@
 # Notices, licensing, and third-party attributions
 
-**PUMA Canvas (`0.9.0-rc.5`)**  
+**PUMA Canvas (`0.9.0-rc.6`)**  
 Copyright (c) 2026 DFBlackCat  
 Licensed under the **European Union Public Licence v. 1.2 (`EUPL-1.2`)** – see [`LICENSE`](LICENSE).
 
 PUMA Canvas is an independent companion workbench interfacing with the Netherlands Forensic Institute PUMA framework. It is not an official NFI product or endorsement (`EUPL-1.2` Article 5 – Legal Protection). When redistributing packaged archives or derivative works, retain [`LICENSE`](LICENSE), this notice file, and corresponding source access (`EUPL-1.2` Articles 3 and 5).
 
-**Packaging note (`0.9.0-rc.5`).** Source and recipient archives ship 23 SVG application cues (22 refreshed from the supplied `PUMA-App-Icons` pack plus the preserved `puma-app-v2-whatsapp-business.svg`, LF pinned via `.gitattributes`), the locally drawn Settings gear (`android_settings.png`), three device SVGs, six brand mark PNGs, and monogram fallbacks. Historical third-party publisher PNGs are omitted. The historical icon attribution note remains below solely for archival traceability.
+**Packaging note (`0.9.0-rc.6`).** Source and recipient archives ship 23 SVG application cues (22 refreshed from the supplied `PUMA-App-Icons` pack plus the preserved `puma-app-v2-whatsapp-business.svg`, LF pinned via `.gitattributes`), the locally drawn Settings gear (`android_settings.png`), three device SVGs, six brand mark PNGs, and monogram fallbacks. Historical third-party publisher PNGs are omitted. The historical icon attribution note remains below solely for archival traceability.
 
 ## 1. Vendored frontend libraries
 
