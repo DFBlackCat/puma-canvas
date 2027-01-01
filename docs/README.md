@@ -119,7 +119,7 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.7` by topic t
 The following files remain at fixed paths referenced by the installer and receipt checker:
 
 - [`docs/puma_app_capabilities.json`](puma_app_capabilities.json): Machine-readable capability register generated from pinned NFI PUMA `7.1.0`.
-- [`docs/research_notes/android_brightness_gamma_mapping.md`](research_notes/android_brightness_gamma_mapping.md): Technical note on Android 15 raw `screen_brightness` integers (`0–255`) versus Settings slider percentage gamma mapping.
+- [`docs/research_notes/android_brightness_gamma_mapping.md`](research_notes/android_brightness_gamma_mapping.md): Technical note on Android 15 raw `screen_brightness` integers (`0 to 255`) versus Settings slider percentage gamma mapping.
 - [`docs/upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md`](upstream_contributions/UPSTREAM_CONTRIBUTION_CANDIDATES.md): Candidate upstream findings against NFI PUMA `7.1.0`.
 - [`docs/upstream_contributions/nfi_puma_android15_settings_search_bar.patch`](upstream_contributions/nfi_puma_android15_settings_search_bar.patch): Minimal patch candidate for Android 15 Settings search bar selector.
 - [`docs/upstream_contributions/nfi_puma_snapchat_send_to_case.patch`](upstream_contributions/nfi_puma_snapchat_send_to_case.patch): Minimal patch candidate for Snapchat `Send To` case sensitivity.

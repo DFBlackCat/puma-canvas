@@ -40,7 +40,9 @@ Usage: mac_launch_rc4.sh [options]
 
 Options:
   --check-only             Run read-only preflight checks and exit without launching.
-  --data-dir <path>        Separate RC4 data directory (default: ../canvas-rc4-data).
+  --data-dir <path>        Separate data directory (direct invocation defaults to
+                           ../canvas-rc4-data; Start-Canvas-Mac.command passes a
+                           version-isolated directory such as ../canvas-rc7-data).
   --research-root <path>   Root containing docs/puma_app_capabilities.json.
   --import-rc3-data <dir>  Copy an existing RC3 data profile into an empty RC4 --data-dir
                            without modifying RC3 and purge saved local_version_exceptions.

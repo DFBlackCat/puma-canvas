@@ -938,7 +938,6 @@ _MANUAL_CLOCK_KEYS = (
 
 def set_device_clock(device_id: str, payload: dict) -> dict:
     """Persist or clear a practitioner's manual clock/timezone override on a device."""
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     did = str(device_id or "").strip()
     if not did:
         raise ValueError("Device ID is required.")

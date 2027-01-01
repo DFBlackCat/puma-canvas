@@ -2,7 +2,7 @@
 
 - **Branch:** `feat/bastion-0.9.0-rc7` (branched cleanly from `610cde6a56d0238268554c6d114297da966f1852` on `feat/intervention-0.9.0-rc7`)
 - **Pinned upstream source:** `NetherlandsForensicInstitute/puma` (`pumapy==7.1.0`, commit `2692ddc896c624d12ea8f8c877948992375cb877`; zero edits under `puma/`)
-- **Orchestration disclosure:** `C:\Dev\BEDE` (`0.1`) is an offline reference control plane without live provider authentication; parallel Antigravity `self` subagents pinned to `Gemini Helium (XHigh)` ran under BEDE ownership rules with a separate zero-authoring independent reviewer.
+- **Orchestration disclosure:** Local BEDE (`0.1`) is an offline reference control plane without live provider authentication; parallel Antigravity `self` subagents pinned to `Gemini Helium (XHigh)` ran under BEDE ownership rules with a separate zero-authoring independent reviewer.
 - **Physical acceptance status:** `BLOCKED-HARDWARE` (Gate J pending on dedicated laboratory devices).
 
 ## 1. Mandatory RC7 remediations closed in BASTION

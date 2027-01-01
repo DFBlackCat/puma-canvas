@@ -23,7 +23,6 @@ import time
 import uuid
 from typing import Any, Callable
 from urllib.error import URLError
-from urllib.parse import urlparse
 from urllib.request import urlopen
 
 import action_catalog

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import csv
-import enum
 import hashlib
 import importlib
 import importlib.metadata

@@ -1,7 +1,6 @@
 """Bound independent attempt streams without reordering their source ledgers."""
 from hashlib import sha256
 from io import BytesIO
-import json
 from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 
 from .pumax import DIGEST, MAX_TOTAL, _json, _strict, verify_package

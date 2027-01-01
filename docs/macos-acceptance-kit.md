@@ -4,6 +4,8 @@ This guide covers verifying, extracting, and running the `PUMA-Canvas-Mac-Accept
 
 The kit is currently experimental until physical Apple Silicon and iPhone verification completes.
 
+> **Version provenance note (`F-05`):** This guide intentionally retains `0.9.0-rc.4` because the standalone diagnostic kit archive (`PUMA-Canvas-Mac-Acceptance-0.9.0-rc.4.zip`) is an RC4-built artefact whose filename and manifest contract are pinned by `tests/test_macos_acceptance_kit.py`. Renaming or restamping this document without rebuilding the kit archive would misrepresent provenance.
+
 ## Prerequisites
 
 - Apple Silicon Mac with Xcode Command Line Tools (`xcode-select --install` if absent).
