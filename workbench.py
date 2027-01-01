@@ -183,6 +183,27 @@ def recover_scenario_owners() -> None:
             except DeviceBusy:
                 continue
 
+        # Also catch any orphaned pending intervention whose parent run already left awaiting_intervention,
+        # strictly gated by claim_scenario_owner() so another live listener is never disturbed.
+        has_int_tbl = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scenario_run_interventions'"
+        ).fetchone()
+        if has_int_tbl:
+            visited_runs = {str(r["id"]) for r in rows}
+            extra_pending = db.execute(
+                "SELECT DISTINCT scenario_run_id FROM scenario_run_interventions WHERE status='pending'"
+            ).fetchall()
+            for p_row in extra_pending:
+                sid = str(p_row["scenario_run_id"])
+                if sid in visited_runs:
+                    continue
+                try:
+                    with claim_scenario_owner(DATA, sid):
+                        from puma_canvas.engine.intervention import expire_orphaned_interventions
+                        expire_orphaned_interventions(db, sid)
+                except DeviceBusy:
+                    continue
+
         interrupted_steps = db.execute(
             """SELECT id,status,current_step_index,step_plan_json FROM scenario_tests
                WHERE status IN ('in_progress', 'cancelling')""",

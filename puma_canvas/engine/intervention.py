@@ -330,8 +330,17 @@ def ensure_schema(db: sqlite3.Connection, *, force: bool = False) -> None:
     cache_key = None if force else _db_schema_cache_key(db)
     if cache_key is not None:
         with _SCHEMA_LOCK:
-            if cache_key in _SCHEMA_READY_KEYS:
-                return
+            cached = cache_key in _SCHEMA_READY_KEYS
+        if cached:
+            try:
+                if _table_exists(db, "scenario_run_interventions"):
+                    node_cols = {r[1] for r in db.execute("PRAGMA table_info(scenario_node_runs)").fetchall()}
+                    if "intervention_id" in node_cols:
+                        return
+            except sqlite3.Error:
+                pass
+            with _SCHEMA_LOCK:
+                _SCHEMA_READY_KEYS.discard(cache_key)
     db.execute("""
         CREATE TABLE IF NOT EXISTS scenario_run_interventions (
             intervention_id TEXT PRIMARY KEY,

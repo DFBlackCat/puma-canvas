@@ -59,7 +59,7 @@ import workbench as wb
 _LOG = logging.getLogger(__name__)
 TOKEN = secrets.token_urlsafe(32)
 _LOCAL_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*|/(?:Users|home|var|etc|tmp|private|opt|root)/[^\s:'\"]+)"
+    r"(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*|\\\\[A-Za-z0-9._-]+\\[^\s:'\"]+|/(?:Users|home|var|etc|tmp|private|opt|root|Volumes|Applications)/[^\s:'\"]+)"
 )
 
 
@@ -4115,13 +4115,9 @@ def main() -> None:
                 stack.callback(scheduler.join)
                 stack.callback(scheduled_stop.set)
         else:
+            # wb.setup() invokes recover_scenario_owners(), which acquires claim_scenario_owner()
+            # before expiring any orphaned awaiting_intervention runs.
             wb.setup()
-            try:
-                from puma_canvas.engine import intervention as _int_mod
-                with wb.transaction() as _int_db:
-                    _int_mod.expire_orphaned_interventions(_int_db)
-            except Exception as err:
-                _LOG.warning("Failed to expire orphaned interventions on startup: %s", err)
         active_provider = configure_device_provider(
             preview=args.preview,
             disable_farm_provider=args.standalone_provider,

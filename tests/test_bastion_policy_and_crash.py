@@ -986,6 +986,55 @@ class TestHttpHardeningAndConcurrency(unittest.TestCase, _BastionHarnessMixin):
         san_os = srv._public_error_message(os_err)
         self.assertNotIn("Alice", san_os)
         self.assertNotIn("hidden.txt", san_os)
+        for raw_p in (
+            r"\\fileserver\cases\secret.db",
+            "/Volumes/LabDrive/exhibit.bin",
+            "/Applications/Xcode.app/Contents/Info.plist",
+        ):
+            san = srv._public_error_message(ValueError(f"Failed reading {raw_p}"))
+            self.assertNotIn("secret.db", san)
+            self.assertNotIn("LabDrive", san)
+            self.assertNotIn("Xcode.app", san)
+
+    def test_bas_m01_schema_cache_rebuilds_dropped_table_and_bas_m02_respects_owner_lock(self) -> None:
+        # BAS-M01: dropping scenario_run_interventions after caching must rebuild on next ensure_schema(db).
+        with wb.transaction() as db:
+            intv.ensure_schema(db)
+            db.execute("DROP TABLE scenario_run_interventions")
+            intv.ensure_schema(db)
+            self.assertTrue(intv._table_exists(db, "scenario_run_interventions"))
+
+        # BAS-M02: recover_scenario_owners() must NOT expire an awaiting_intervention run whose owner lock is held.
+        node = _make_node("a", "phone-a")
+        scn = _make_scenario("scn-lock", [node], [])
+        self._insert_run_shell("srun-locked01", scn, execution_policy="assisted")
+        cls = intv.classify_step_failure(
+            node=node,
+            diag={"exception_type": "NoSuchElementException", "duration_ms": 1200},
+            error="NoSuchElementException: SearchCell",
+            app_name="Apple Maps",
+            action_label="Search place",
+        )
+        intv.create_intervention(
+            scenario_run_id="srun-locked01",
+            node=node,
+            device_id="phone-a",
+            classification=cls,
+        )
+        with wb.claim_scenario_owner(wb.DATA, "srun-locked01"):
+            with intv._WAITER_LOCK:
+                intv._WAITERS.clear()
+            wb.recover_scenario_owners()
+            st = intv.get_run_intervention_state("srun-locked01")
+            self.assertIsNotNone(st["pending"])
+            self.assertEqual(st["pending"]["status"], "pending")
+            self.assertEqual(st["run_state"], "awaiting_intervention")
+        # Once the live owner releases the lock, recovery expires it cleanly.
+        wb.recover_scenario_owners()
+        st_after = intv.get_run_intervention_state("srun-locked01")
+        self.assertIsNone(st_after["pending"])
+        self.assertEqual(st_after["run_state"], "completed_with_review")
+        self.assertEqual(st_after["history"][0]["status"], "expired")
 
     def test_recording_export_rejects_bad_token_and_cross_site_fetch(self) -> None:
         req_bad_tok = Request(
@@ -1112,13 +1161,17 @@ class TestMeasuredBackendOptimisations(unittest.TestCase, _BastionHarnessMixin):
         intv.reset_schema_cache()
         with wb.transaction() as db:
             intv.ensure_schema(db)
-            with mock.patch.object(intv, "_table_exists", wraps=intv._table_exists) as mock_te:
+            traced: list[str] = []
+            db.set_trace_callback(traced.append)
+            try:
                 intv.ensure_schema(db)
-                mock_te.assert_not_called()
-            intv.reset_schema_cache()
-            with mock.patch.object(intv, "_table_exists", wraps=intv._table_exists) as mock_te2:
+                self.assertEqual([s for s in traced if "CREATE " in s.upper() or "ALTER " in s.upper()], [])
+                traced.clear()
+                intv.reset_schema_cache()
                 intv.ensure_schema(db)
-                mock_te2.assert_called()
+                self.assertTrue(any("CREATE " in s.upper() for s in traced))
+            finally:
+                db.set_trace_callback(None)
 
 
 if __name__ == "__main__":

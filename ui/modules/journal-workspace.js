@@ -7530,6 +7530,9 @@ export function createJournalWorkspace({
       jState.selectedRunId = srunId;
     }
     jState.pendingIntervention = null;
+    if (srunId && state?.activeRun && (!state.activeRun.id || state.activeRun.id === srunId)) {
+      state.activeRun.pending_intervention = null;
+    }
     renderPendingInterventionBanner();
     if (!isVisible()) return;
     stopLivePolling();

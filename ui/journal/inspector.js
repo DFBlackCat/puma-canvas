@@ -1942,11 +1942,14 @@ export function renderInspector(opts = {}) {
         <div class="ov-kv-section-head">
           <span class="ov-kv-section-title">Current parameters</span>
         </div>
-        ${keys.length ? keys.map((k) => {
-          const valHtml = formatInspectorParamValue(params[k], esc);
-          const displayKey = formatDetailKeyLabel(k);
-          return `<div class="ov-kv-row"><span class="ov-kv-key" title="${esc(k)}">${esc(displayKey)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
-        }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`}
+        ${(() => {
+          const filteredKeys = keys.filter((k) => k !== "version_decision_mode" && k !== "exploratory_exception_scope");
+          return filteredKeys.length ? filteredKeys.map((k) => {
+            const valHtml = formatInspectorParamValue(params[k], esc);
+            const displayKey = formatDetailKeyLabel(k);
+            return `<div class="ov-kv-row"><span class="ov-kv-key" title="${esc(k)}">${esc(displayKey)}</span><span class="ov-kv-val">${valHtml}</span></div>`;
+          }).join("") : `<div class="ov-kv-row"><span class="ov-kv-val">${renderNull("no parameters", esc)}</span></div>`;
+        })()}
       </section>
       <section class="ov-kv-section">
         <div class="ov-kv-section-head">
