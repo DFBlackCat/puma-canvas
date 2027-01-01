@@ -14,6 +14,7 @@ import base64
 import hashlib
 import heapq
 import json
+import logging
 import os
 import platform
 import re
@@ -31,7 +32,10 @@ import journal_query
 import workbench as wb
 from execution_ledger import AppendOnlyLedger
 
+_LOG = logging.getLogger(__name__)
 _LEDGER_LOCK = threading.Lock()
+_SCHEMA_CACHE_LOCK = threading.Lock()
+_SCHEMA_READY: dict[tuple[str, int, int], bool] = {}
 
 
 class ConflictError(Exception):
@@ -119,6 +123,7 @@ VALID_LIFECYCLE_EVENT_TYPES = frozenset({
     "run_started",
     "run_interrupted",
     "run_completed",
+    "manual_checkpoint",
     "manual_intervention",
     "other",
 })
@@ -373,8 +378,59 @@ _BIDIR_TOKENS = ("chat", "thread", "conversation", "sync", "exchange", "reciproc
 _SYSTEM_TOKENS = ("device_reset", "epoch", "wipe", "undeploy", "quarantine", "hold", "system", "discovery")
 
 
+def _reset_schema_cache() -> None:
+    """Clear the process-local ensure_schema memoisation cache."""
+    with _SCHEMA_CACHE_LOCK:
+        _SCHEMA_READY.clear()
+
+
+def _schema_cache_key(db: sqlite3.Connection) -> tuple[str, int, int] | None:
+    """Return a filesystem-identity cache key for the main SQLite database, or None if uncacheable."""
+    try:
+        db_rows = db.execute("PRAGMA database_list").fetchall()
+    except sqlite3.Error:
+        return None
+    db_file = ""
+    for row in db_rows:
+        if row[1] == "main":
+            db_file = str(row[2] or "").strip()
+            break
+    if not db_file:
+        return None
+    try:
+        st = os.stat(db_file)
+    except OSError:
+        return None
+    if not st.st_ino:
+        return None
+    return (os.path.normcase(os.path.abspath(db_file)), int(st.st_ino), int(st.st_ctime_ns))
+
+
 def ensure_schema(db: sqlite3.Connection) -> None:
     """Idempotently ensure v13 journal tables, columns, backfill, and append-only triggers."""
+    cache_key = _schema_cache_key(db)
+    if cache_key is not None:
+        with _SCHEMA_CACHE_LOCK:
+            cached_sess = _SCHEMA_READY.get(cache_key)
+        if cached_sess is not None:
+            try:
+                tbl_names = {
+                    row[0]
+                    for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
+                        "('journal_entries', 'run_expected_outcomes', 'environment_lifecycle_events', 'canvas_recording_sessions')"
+                    ).fetchall()
+                }
+                if {"journal_entries", "run_expected_outcomes", "environment_lifecycle_events"}.issubset(tbl_names):
+                    if cached_sess or "canvas_recording_sessions" not in tbl_names:
+                        ws_cols = {r[1] for r in db.execute("PRAGMA table_info(journal_workspace_state)").fetchall()}
+                        if "column_order_json" in ws_cols:
+                            return
+            except sqlite3.Error:
+                pass
+            with _SCHEMA_CACHE_LOCK:
+                _SCHEMA_READY.pop(cache_key, None)
+
     db.executescript(_SCHEMA_SQL)
     je_cols = {row[1] for row in db.execute("PRAGMA table_info(journal_entries)").fetchall()}
     for col_name, col_def in (*_V13_JOURNAL_COLUMNS, *_V14_DISTRIBUTED_COLUMNS):
@@ -513,6 +569,11 @@ def ensure_schema(db: sqlite3.Connection) -> None:
                 "ALTER TABLE canvas_recording_sessions "
                 "ADD COLUMN environment_snapshot_json TEXT NOT NULL DEFAULT '{}'"
             )
+    if cache_key is not None:
+        with _SCHEMA_CACHE_LOCK:
+            if len(_SCHEMA_READY) >= 256:
+                _SCHEMA_READY.clear()
+            _SCHEMA_READY[cache_key] = bool(has_sess)
 
 
 def _now() -> str:
@@ -1634,6 +1695,7 @@ def _append_ledger_event(event_type: str, payload: dict[str, Any]) -> str:
             ledger.write_manifest()
             return str(row.get("entry_sha256") or "")
     except Exception:
+        _LOG.warning("Failed to append journal event %r to SHA-256 ledger.", event_type, exc_info=True)
         return ""
 
 
@@ -2052,6 +2114,36 @@ def _insert_entry_row(db: sqlite3.Connection, row: dict[str, Any]) -> dict[str, 
     return _row_to_dict(saved)
 
 
+def _classify_manual_mode(row_data: dict[str, Any], params: dict[str, Any] | None = None) -> str:
+    """Distinguish planned manual checkpoints from unplanned manual interventions."""
+    p = params if isinstance(params, dict) else {}
+    aid = str(row_data.get("action_id") or "").strip().lower()
+    ev_type = str(p.get("event_type") or "").strip().lower()
+    iv_kind = str(row_data.get("intervention_kind") or "").strip().lower()
+    if (
+        aid == "manual_checkpoint"
+        or str(p.get("kind") or "").strip().lower() == "manual_checkpoint"
+        or bool(p.get("manual_checkpoint"))
+        or ev_type == "manual_checkpoint"
+        or iv_kind == "manual_checkpoint"
+    ):
+        return "planned_manual_checkpoint"
+    if (
+        aid == "manual_intervention"
+        or ev_type == "manual_intervention"
+        or iv_kind in {
+            "manual_substitution",
+            "assisted_recovery",
+            "operator_skipped",
+            "dependency_skipped",
+            "retry_attempt",
+            "stop_run",
+        }
+    ):
+        return "unplanned_manual_intervention"
+    return ""
+
+
 def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     params_text = d.pop("parameters_json", "{}")
@@ -2097,8 +2189,10 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d["skipped_by_node_id"] = ""
         d["intervention_operator"] = ""
         d["intervention_note"] = ""
+        d["execution_policy"] = ""
         d["operator_reported"] = False
         d["independently_verified"] = False
+        d["manual_mode"] = _classify_manual_mode(d, {})
         d["parameters"] = {}
     else:
         raw_params = _safe_json_loads(params_text, {})
@@ -2122,8 +2216,10 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["skipped_by_node_id"] = str((int_obj or {}).get("skipped_by_node_id") or "").strip()
             d["intervention_operator"] = str((int_obj or {}).get("operator") or "").strip()
             d["intervention_note"] = str((int_obj or {}).get("note") or "").strip()
+            d["execution_policy"] = str((int_obj or {}).get("execution_policy") or raw_params.get("execution_policy") or "").strip()
             d["operator_reported"] = bool((int_obj or {}).get("operator_reported", False))
             d["independently_verified"] = bool((int_obj or {}).get("independently_verified", False))
+            d["manual_mode"] = _classify_manual_mode(d, raw_params)
             sim_raw = raw_params.pop("simulated_location", None)
             lp_raw = raw_params.pop("location_provenance", None)
             res_raw = raw_params.pop("residual_location_state_possible", None)
@@ -2227,8 +2323,10 @@ def _row_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["skipped_by_node_id"] = ""
             d["intervention_operator"] = ""
             d["intervention_note"] = ""
+            d["execution_policy"] = ""
             d["operator_reported"] = False
             d["independently_verified"] = False
+            d["manual_mode"] = _classify_manual_mode(d, {})
             d["parameters"] = {}
     d["occurred_at"] = str(d.get("started_at") or d.get("recorded_at") or "")
     ev_text = d.pop("evidence_refs_json", "[]")
@@ -3145,6 +3243,29 @@ def get_expected_outcomes(run_id: str) -> dict[str, Any] | None:
     return _expected_outcomes_row_to_dict(row) if row is not None else None
 
 
+def get_expected_outcomes_batch(run_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch expected-outcomes rows for multiple runs in a single SQLite query."""
+    clean_ids = list(dict.fromkeys(str(rid or "").strip() for rid in (run_ids or []) if str(rid or "").strip()))
+    if not clean_ids:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    with wb.transaction() as db:
+        ensure_schema(db)
+        for start in range(0, len(clean_ids), 500):
+            chunk = clean_ids[start : start + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = db.execute(
+                f"SELECT * FROM run_expected_outcomes WHERE run_id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                parsed = _expected_outcomes_row_to_dict(row)
+                rid = str(parsed.get("run_id") or row["run_id"] or "").strip()
+                if rid:
+                    out[rid] = parsed
+    return out
+
+
 def get_entry(entry_id: str) -> dict[str, Any]:
     """Return a single hydrated Journal entry with provenance and simulated-location metadata."""
     return get_entry_inspector_metadata(entry_id)["entry"]
@@ -3481,6 +3602,7 @@ VALID_INTERVENTION_KINDS = frozenset({
     "manual_substitution",
     "operator_skipped",
     "dependency_skipped",
+    "best_effort_skipped",
     "retry_attempt",
     "stop_run",
 })
@@ -3513,9 +3635,10 @@ def record_intervention_event(
     evidence_ref: str = "",
     skip_reason: str = "",
     skipped_by_node_id: str = "",
+    execution_policy: str = "",
     input_overrides: dict[str, Any] | None = None,
     independently_verified: bool = False,
-    operator_reported: bool = True,
+    operator_reported: bool | None = None,
     source_key: str = "",
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
@@ -3550,7 +3673,7 @@ def record_intervention_event(
         truth_domain = "execution_reported"
         exec_method = "puma_behavioural"
         run_outcome = "pending"
-    elif kind in {"operator_skipped", "dependency_skipped"}:
+    elif kind in {"operator_skipped", "dependency_skipped", "best_effort_skipped"}:
         entry_kind = "lifecycle_event"
         origin_class = "system_audit"
         truth_domain = "observed"
@@ -3566,12 +3689,16 @@ def record_intervention_event(
     clean_operator = str(operator or "operator").strip()[:120]
     clean_note = str(note or "").strip()[:2000]
     clean_reason = str(reason or kind).strip()[:240]
-    clean_skip_reason = str(skip_reason or (kind if kind in {"operator_skipped", "dependency_skipped"} else "")).strip()[:80]
+    clean_skip_reason = str(
+        skip_reason or (kind if kind in {"operator_skipped", "dependency_skipped", "best_effort_skipped"} else "")
+    ).strip()[:80]
     clean_skipped_by = str(skipped_by_node_id or "").strip()[:120]
     clean_recovery_of = str(recovery_of_node_id or nid).strip()[:120]
     clean_related = str(related_entry_id or "").strip()[:120]
+    clean_policy = str(execution_policy or "").strip()[:64]
     clean_evidence_ref = str(evidence_ref or "").strip()[:500]
     clean_overrides = _scrub_ios_signing_params(dict(input_overrides)) if isinstance(input_overrides, dict) and input_overrides else {}
+    eff_operator_reported = (kind != "best_effort_skipped") if operator_reported is None else bool(operator_reported)
 
     intervention_meta: dict[str, Any] = {
         "intervention_id": int_id,
@@ -3584,8 +3711,10 @@ def record_intervention_event(
         "skip_reason": clean_skip_reason,
         "skipped_by_node_id": clean_skipped_by,
         "independently_verified": bool(independently_verified),
-        "operator_reported": bool(operator_reported),
+        "operator_reported": eff_operator_reported,
     }
+    if clean_policy:
+        intervention_meta["execution_policy"] = clean_policy
     if outcome:
         intervention_meta["outcome"] = str(outcome).strip().lower()
     if clean_evidence_ref:
@@ -3600,7 +3729,7 @@ def record_intervention_event(
             "label": clean_evidence_ref[:160],
             "reference": clean_evidence_ref,
             "source": "manual_observation" if kind == "manual_substitution" else "system_audit",
-            "operator_reported": bool(operator_reported),
+            "operator_reported": eff_operator_reported,
             "independently_verified": bool(independently_verified),
         })
 
@@ -3615,6 +3744,8 @@ def record_intervention_event(
         intended_text = f"Operator skipped {intended_text}"
     elif kind == "dependency_skipped":
         intended_text = f"Dependency-skipped {intended_text} (after {clean_skipped_by or clean_recovery_of})"
+    elif kind == "best_effort_skipped":
+        intended_text = f"Best-effort skipped {intended_text}"
     elif kind == "retry_attempt":
         intended_text = f"Operator retry requested for {intended_text}"
     elif kind == "stop_run":
