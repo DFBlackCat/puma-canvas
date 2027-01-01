@@ -46,6 +46,17 @@ This index maps the documentation estate for PUMA Canvas `0.9.0-rc.7` by topic t
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Legal | `EUPL-1.2` licensing, Leaflet `1.9.4`, 24 `CC0-1.0` audio cues, original icons, 33 locked wheels, and IANA timezone data |
 | [Repository agent guidance](../AGENTS.md) | Policy | Permanent documentation maintenance policy, technical writing rules, and verification commands |
 
+## Operation KEYSTONE (`0.9.0-rc.7`)
+
+| Document | Topic type | Contents |
+| --- | --- | --- |
+| [Execution policy matrix](keystone/EXECUTION_POLICY_MATRIX.md) | Specification | Authoritative numbered precedence rules, policy by `on_failure` by fallback edge matrix, launch paths, execution conditions, `BAS-L07(a)` escalation, and `CE1` to `CE19` closure table |
+| [Dependency security report](keystone/DEPENDENCY_SECURITY_REPORT.md) | Security audit | Live `2027-01-01T16:29:21Z` OSV and PyPI audit, `pip-audit` availability disclosure, WIN/DAR wheel parity, `pumapy==7.1.0` advisories including `pillow==13.0.0`, CycloneDX 1.5 SBOM licence gap, and full 33-package register |
+| [Performance and correctness](keystone/PERFORMANCE_CORRECTNESS.md) | Engineering audit | Full 19-cache inventory, baseline `6459b10` cold/warm benchmarks with honest root-cause attribution, cache hazard audit, and Wave 2 fixes |
+| [Residual risk register](keystone/RESIDUAL_RISK_REGISTER.md) | Governance | Consolidated BASTION (`BAS-L01` to `BAS-L07`), KEYSTONE (`CE1` to `CE19`, cache defects), and deployment findings (`F-01` to `F-07`) with `CLOSED` versus `DEFERRED` rationale |
+| [Physical acceptance pack](keystone/PHYSICAL_ACCEPTANCE_PACK.md) | Task | Practical Tier 1 to Tier 4 lab runbook linking four schema-validated JSON scenarios under `docs/keystone/acceptance_scenarios/`, preflight checks, pass/fail criteria, evidence retention, and rollback |
+| [Final release assurance](keystone/FINAL_RELEASE_ASSURANCE.md) | Assurance | Consolidated `0.9.0-rc.7` assurance report with five separate readiness verdicts and Wave 3/4 update placeholders |
+
 ## Operation INTERVENTION (`0.9.0-rc.7`)
 
 | Document | Topic type | Contents |

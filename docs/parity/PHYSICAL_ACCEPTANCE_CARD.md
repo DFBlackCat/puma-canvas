@@ -30,6 +30,8 @@ bash scripts/mac_launch_rc4.sh --check-only --data-dir ~/canvas-rc7-data
 bash scripts/mac_launch_rc4.sh --data-dir ~/canvas-rc7-data
 ```
 
+When launching via Finder, `Start-Canvas-Mac.command` passes `--data-dir ../canvas-rc7-data` automatically (remediated in Operation KEYSTONE Wave 2) so RC7 remains isolated from earlier profiles. `scripts/mac_launch_rc4.sh` also checks both `venv/bin/python` and `.venv/bin/python` (remediated in Wave 2).
+
 Clean macOS hosts without `~/canvas-rc2` must follow [docs/ios-setup.md](../ios-setup.md) first (Xcode, `uv`-managed CPython `3.12`, pinned `pumapy==7.1.0` at `2692ddc896c624d12ea8f8c877948992375cb877`, Appium, XCUITest, and WDA signing).
 
 ### Windows x64 (side-by-side from extracted source archive)
@@ -39,12 +41,16 @@ Get-FileHash -LiteralPath .\PUMA-Canvas-0.9.0-rc.7-Source-<sha>.zip -Algorithm S
 ```
 
 ```powershell
-.\Install-PUMA-Canvas-Native.ps1 -SourceDir .\PUMA-Canvas-0.9.0-rc.7 -DataDir .\canvas-rc7-data -CheckOnly
+.\Install-PUMA-Canvas-Native.ps1 -CanvasDir .\PUMA-Canvas-0.9.0-rc.7 -Destination "$env:LOCALAPPDATA\PumaCanvas-0.9.0-rc.7" -Online -ReviewOnly
 ```
 
+For an offline preflight review instead of `-Online`, supply `-PumaBundle <path>` and `-Wheelhouse <path>`.
+
 ```powershell
-.\Start-PUMA-Canvas-Native.ps1 -DataDir .\canvas-rc7-data
+powershell -NoProfile -File "$env:LOCALAPPDATA\PumaCanvas-0.9.0-rc.7\canvas\Start-PUMA-Canvas.ps1" -DataDir .\canvas-rc7-data -Port 0
 ```
+
+Do not call `Start-PUMA-Canvas-Native.ps1 -DataDir <dir>` expecting Normal mode: that wrapper defaults to Demo mode unless you pass `-Live` or `-Mode Normal`. For the consolidated Tier 1 to Tier 4 lab runbook and ready-to-import JSON scenarios, see [Physical acceptance pack](../keystone/PHYSICAL_ACCEPTANCE_PACK.md).
 
 ### Rollback (both platforms)
 

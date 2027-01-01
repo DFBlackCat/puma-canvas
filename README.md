@@ -169,7 +169,7 @@ Detailed guide: [PUMA Journal](docs/journal.md).
 flowchart LR
     UI["Browser UI<br/>(Home, Library, Build, Journal, Device Manager)"]
     Srv["Loopback HTTP server<br/>(server.py · 127.0.0.1 · X-PUMA-Token)"]
-    Core["Scenario, Blueprint, Library & Farm Services<br/>(115 package + 34 root Python modules)"]
+    Core["Scenario, Blueprint, Library & Farm Services<br/>(116 package + 34 root Python modules)"]
     DB[("SQLite v13 (WAL)<br/>workbench.sqlite3")]
     Run["Child runner & Adapters<br/>(action_runner.py)"]
     PUMA["NFI PUMA 7.1.0<br/>(Appium · ADB)"]

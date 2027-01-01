@@ -65,7 +65,7 @@ Use this path when an earlier Canvas release (such as `~/canvas-rc4` or `~/canva
    cd ~/canvas-rc7
    bash scripts/mac_launch_rc4.sh --check-only --research-root <your-existing-root> --data-dir ~/canvas-rc7-data
    ```
-   (The helper script `scripts/mac_launch_rc4.sh` is invoked by `Start-Canvas-Mac.command` and reads this checkout's `VERSION` file dynamically; it still displays its original RC4 helper banner while validating the current checkout.)
+   (The helper script `scripts/mac_launch_rc4.sh` is invoked by `Start-Canvas-Mac.command` and reads this checkout's `VERSION` file dynamically; it still displays its original RC4 helper banner while validating the current checkout. Under Operation KEYSTONE Wave 2, `Start-Canvas-Mac.command` passes `--data-dir ../canvas-rc7-data` and `scripts/mac_launch_rc4.sh` checks both `venv/bin/python` and `.venv/bin/python`.)
 3. Confirm all five preflight outputs before launching:
    - `Canvas VERSION` matches this checkout.
    - A managed Python interpreter reports `plistlib + puma/pumapy 7.1.0 OK`.
@@ -125,7 +125,7 @@ export PYTHONUTF8="1"
 ~/canvas-rc7/.venv/bin/python ~/canvas-rc7/server.py --data-dir ~/canvas-rc7-data --port 0
 ```
 
-Pass `--no-browser` if you prefer to copy the printed `http://127.0.0.1:<port>/` address manually. You may also double-click `Start-Canvas-Mac.command` in Finder (if Gatekeeper blocks it, right-click and choose **Open**, or allow it under **System Settings > Privacy & Security > Open Anyway**). Note that `Start-Canvas-Mac.command` calls `scripts/mac_launch_rc4.sh` without extra flags, so pass `--data-dir ~/canvas-rc7-data` from Terminal whenever you need a version-specific profile folder.
+Pass `--no-browser` if you prefer to copy the printed `http://127.0.0.1:<port>/` address manually. You may also double-click `Start-Canvas-Mac.command` in Finder (if Gatekeeper blocks it, right-click and choose **Open**, or allow it under **System Settings > Privacy & Security > Open Anyway**). Under Operation KEYSTONE Wave 2, `Start-Canvas-Mac.command` forwards `--data-dir ../canvas-rc7-data` to `scripts/mac_launch_rc4.sh` so RC7 profiles stay isolated from earlier releases; pass `--data-dir <custom-path>` explicitly from Terminal if you want another location.
 
 ### Confirming `Find connected phones` and identifier boundaries
 
@@ -174,7 +174,7 @@ Run `puma-canvas doctor --full --platform ios` to verify Xcode tooling, Appium `
 
 - Keep the device language in English.
 - Open Safari once on the test handset to clear first-run welcome or privacy onboarding sheets manually before unattended runs (if an onboarding sheet appears during a run, dismiss it manually and record the interaction).
-- Test with a controlled loopback page or an authorised reachable URL (for CLI-level native-versus-Canvas smoke comparison, `puma-canvas ios-smoke --udid <DEVICE_UDID>` uses distinct `PUMA-NATIVE-` and `PUMA-CANVAS-` markers).
+- Test with a controlled loopback page or an authorised reachable URL (for CLI-level native-versus-Canvas smoke comparison, `puma-canvas ios-smoke --udid <DEVICE_UDID> --output <dir>` uses distinct `PUMA-NATIVE-` and `PUMA-CANVAS-` markers).
 
 ### Apple Maps prerequisites and `SearchCell` caveat
 
@@ -224,7 +224,8 @@ Automated offline tests verify macOS diagnostics, `devicectl`/`xctrace` parsers,
 
 Live execution on physical Apple Silicon macOS and iPhone hardware remains **pending (`BLOCKED-HARDWARE`)** until Gate J is completed on dedicated laboratory equipment with sanitised evidence. Use these companion run cards when performing physical verification:
 
-- [Physical acceptance card (Gate J)](parity/PHYSICAL_ACCEPTANCE_CARD.md): risk-ranked Tier 1, Tier 2, and optional Tier 3 physical test sequence (`T1-05`, `T1-06`, `T2-05`, `T2-06`, `T3-01`, `T3-02`, and `EX-01` to `EX-03`).
+- [Physical acceptance card (Gate J)](parity/PHYSICAL_ACCEPTANCE_CARD.md): risk-ranked Tier 1, Tier 2, and Tier 3 physical test sequence (`T1-01` to `T1-05`, `T2-01` to `T2-05`, and `T3-01` to `T3-03`).
+- [Physical acceptance pack (Operation KEYSTONE)](keystone/PHYSICAL_ACCEPTANCE_PACK.md): consolidated Tier 1 to Tier 4 lab runbook linking ready-to-import JSON scenarios.
 - [Drift Mac run card](drift/DRIFT_MAC_RUN_CARD.md): focused Safari and Apple Maps `canvas.version-decision/1` verification card.
 - [macOS acceptance kit](macos-acceptance-kit.md): standalone five-stage read-only diagnostics and native-versus-Canvas CLI smoke kit.
 - [Mac on-site run card](bridge/MAC_ONSITE_RUN_CARD.md): concise on-site checklist for USB discovery, Safari, Apple Maps, and rollback.

@@ -46,25 +46,34 @@ WebDriverAgent (WDA) starts only when a live session opens. Canvas derives deter
 - **WDA local port (`8200` to `8999`):** `8200 + (zlib.crc32(udid.encode("utf-8")) % 800)`
 - **MJPEG screen port (`9200` to `9999`):** `9200 + (zlib.crc32(udid.encode("utf-8")) % 800)`
 
-Run `puma-canvas doctor --full --platform ios` to check Xcode, Appium, `xcuitest`, and Python without requiring Android `adb`.
+Run `puma-canvas doctor --full --platform ios` to check Xcode, Appium, `xcuitest`, and Python without requiring Android `adb`. If the `puma-canvas` console script is not editable-installed in the virtual environment, run the module fallback directly:
+
+```sh
+.venv/bin/python -m puma_canvas.cli doctor --full --platform ios
+```
 
 ## 4. Launch and first Safari run
 
-1. Run read-only preflight first, pointing `--data-dir` at a release-specific folder (never overwrite an earlier profile):
+1. Ensure the pinned upstream `puma/` checkout exists at commit `2692ddc896c624d12ea8f8c877948992375cb877` (skip if already present beside this checkout):
+   ```sh
+   git clone https://github.com/NetherlandsForensicInstitute/puma.git <your-root>/puma
+   git -C <your-root>/puma checkout 2692ddc896c624d12ea8f8c877948992375cb877
+   ```
+2. Run read-only preflight first, pointing `--data-dir` at a release-specific folder (never overwrite an earlier profile). Under Operation KEYSTONE Wave 2, `scripts/mac_launch_rc4.sh` checks both `venv/bin/python` and `.venv/bin/python`, and `Start-Canvas-Mac.command` passes `--data-dir ../canvas-rc7-data` automatically:
    ```sh
    bash scripts/mac_launch_rc4.sh --check-only --research-root <your-root> --data-dir ~/canvas-rc7-data
    ```
-2. Launch Canvas on loopback (`127.0.0.1`):
+3. Launch Canvas on loopback (`127.0.0.1`):
    ```sh
    bash scripts/mac_launch_rc4.sh --research-root <your-root> --data-dir ~/canvas-rc7-data --port 0
    ```
-3. Open **Device Manager** and select **Find connected phones**. Canvas parses `xcrun devicectl` (with strict `xctrace` fallback), keeps physical hardware UDIDs separate from CoreDevice UUIDs, and excludes iOS Simulators.
-4. Clear Safari first-run welcome or privacy onboarding manually on the iPhone before running a step against a loopback page or authorised URL.
-5. Choose the run **Execution policy** matching your session:
+4. Open **Device Manager** and select **Find connected phones**. Canvas parses `xcrun devicectl` (with strict `xctrace` fallback), keeps physical hardware UDIDs separate from CoreDevice UUIDs, and excludes iOS Simulators.
+5. Clear Safari first-run welcome or privacy onboarding manually on the iPhone before running a step against a loopback page or authorised URL.
+6. Choose the run **Execution policy** matching your session:
    - **Strict:** Fails closed on unexpected step failures with no mid-run interactive pause.
    - **Assisted:** Pauses on unexpected failures in the Operation INTERVENTION recovery panel for operator review, safe skipping, or manual substitution (if you switch to **Journal** while paused, use **Return to intervention** to jump straight back).
    - **Best effort:** Continues independent work where policy allows while preserving failure records and review flags for operator triage.
-6. Export results without Microsoft Excel: open `gtd-dossier.html` in Safari (printable to PDF), open `.csv` exports directly in Apple Numbers, or use `.jsonl`, `.jsonld`, `manifest.json`, and verified `.zip` packages (`.xlsx` falls back to `XlsxWriter` when `openpyxl` is absent).
+7. Export results without Microsoft Excel: open `gtd-dossier.html` in Safari (printable to PDF), open `.csv` exports directly in Apple Numbers, or use `.jsonl`, `.jsonld`, `manifest.json`, and verified `.zip` packages (`.xlsx` falls back to `XlsxWriter` when `openpyxl` is absent).
 
 ## 5. Apple Maps `SearchCell` and `Enderby` to `Warwick` caveats
 
