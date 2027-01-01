@@ -39,12 +39,95 @@ export function createGraphRenderer({
   function trackBadgesHtml(tc) {
     const parts = [];
     if (tc?.muted) {
-      parts.push(`<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>`);
+      parts.push(`<span class="ic-muted-track-pill" title="Track is muted, skipped">Muted (skipped)</span>`);
     }
     if (tc?.locked) {
-      parts.push(`<span class="ic-locked-track-pill" title="Track is locked — unlock to edit or move">${lockIconSvg(true)}Locked</span>`);
+      parts.push(`<span class="ic-locked-track-pill" title="Track is locked, unlock to edit or move">${lockIconSvg(true)}Locked</span>`);
     }
     return parts.join("");
+  }
+
+  function laneDeviceMeta(devId, dev, role) {
+    const rawId = String(devId || "").trim();
+    const isRolePlaceholder = !rawId || rawId === "__unassigned__" || rawId.startsWith("role:");
+    const isVirtual = Boolean(
+      dev && (
+        dev.is_synthetic ||
+        dev.recorded_device_kind === "synthetic" ||
+        dev.device_origin === "virtual" ||
+        /simulated|emulator|simulator|virtual/i.test(String(dev.transport || ""))
+      )
+    );
+    const platformKey = !dev
+      ? "unassigned"
+      : isVirtual
+        ? "virtual"
+        : (dev.platform === "ios" ? "ios" : "android");
+    const platformLabel = {
+      ios: "iOS",
+      android: "Android",
+      virtual: "Virtual",
+      unassigned: "Unassigned",
+    }[platformKey];
+    let connKey = "unassigned";
+    let connText = "Unassigned";
+    if (dev) {
+      if (dev.is_synthetic || dev.recorded_device_kind === "synthetic" || dev.transport === "Simulated fixture") {
+        connKey = "virtual";
+        connText = "Virtual";
+      } else if (dev.state === "device") {
+        connKey = "online";
+        connText = "Connected";
+      } else {
+        connKey = "offline";
+        connText = "Offline";
+      }
+    }
+    const friendly = String(dev?.friendly_name || dev?.persona_name || dev?.alias || "").trim();
+    const hasFriendlyName = Boolean(
+      (dev && friendly && friendly !== String(dev.id || "").trim()) ||
+      (dev && String(dev.canvas_role || "").trim()) ||
+      (role && String(role.label || "").trim())
+    );
+    const needsName = !dev || isRolePlaceholder || !hasFriendlyName;
+    const isDashed = !dev || isVirtual || isRolePlaceholder;
+    return { platformKey, platformLabel, connKey, connText, needsName, isDashed };
+  }
+
+  function renderLaneDeviceFrameHtml({
+    devId, linkDeviceId, alias, letter, color, dev, role,
+    badgeCls, aliasCls, linkCls, roleChipHtml = "", useHeading = false,
+  }) {
+    const meta = laneDeviceMeta(devId, dev, role);
+    const notchCls = meta.platformKey === "ios"
+      ? "is-ios"
+      : (meta.platformKey === "android" ? "is-android" : "is-generic");
+    const savedStatus = recordedPhoneStatus(dev);
+    const nameTitle = linkDeviceId
+      ? `${alias} (open in Device Manager)`
+      : alias;
+    const innerNameHtml = linkDeviceId
+      ? `<button type="button" class="${esc(linkCls)}" data-open-device-manager="${esc(linkDeviceId)}" title="${esc(nameTitle)}" aria-label="Open ${esc(alias)} in Device Manager"><span class="${esc(aliasCls)}">${esc(alias)}</span></button>`
+      : `<span class="${esc(aliasCls)}" title="${esc(alias)}">${esc(alias)}</span>`;
+    const primaryNameHtml = useHeading
+      ? `<h3 class="ic-lane-device-heading" title="${esc(alias)}">${innerNameHtml}${roleChipHtml}</h3>`
+      : innerNameHtml;
+    const assignHtml = meta.needsName
+      ? `<button type="button" class="ic-lane-assign-name" data-assign-lane-name="${esc(devId)}" data-lane-registered="${linkDeviceId ? "1" : "0"}" title="${esc(linkDeviceId ? `Set a friendly name for ${alias} in Device Manager` : "Assign a phone or role name for this lane")}">Assign name</button>`
+      : "";
+    return `<div class="ic-lane-device-frame is-${esc(meta.platformKey)}${meta.isDashed ? " is-dashed" : ""}" style="--lane-device-color:${esc(color)}">` +
+      `<div class="ic-lane-bezel-top" aria-hidden="true"><span class="ic-lane-bezel-notch ${notchCls}"></span></div>` +
+      `<div class="ic-lane-bezel-eyebrow">` +
+        `<span class="ic-lane-platform-lbl">${esc(meta.platformLabel)}</span>` +
+        `<span class="${esc(badgeCls)}">${esc(letter)}</span>` +
+      `</div>` +
+      primaryNameHtml +
+      assignHtml +
+      `<div class="ic-lane-status-row is-${esc(meta.connKey)}" title="${esc(savedStatus)}">` +
+        `<span class="ic-lane-status-dot" aria-hidden="true"></span>` +
+        `<span class="ic-lane-status-text">${esc(meta.connText)}</span>` +
+      `</div>` +
+    `</div>`;
   }
   function shortVersionToken(ver) {
     const clean = String(ver || "").trim();
@@ -1711,7 +1794,7 @@ export function createGraphRenderer({
     projectionSignature = signature;
     $("#plan-projection-title").textContent = lanes ? "Phone Lanes" : "Step Stack";
     $("#plan-projection-note").textContent = lanes
-      ? "Sequential multi-phone timeline — columns are execution stages (same column runs in parallel; next column runs after). Use + Next to chain turns across phones."
+      ? "Sequential multi-phone timeline: columns are execution stages (same column runs in parallel; next column runs after). Use + Next to chain turns across phones."
       : "Inherited execution order grouped by stage. Cards in the same stage may run concurrently on different phones.";
 
     const predSummaryText = (n, laneId) => {
@@ -1757,10 +1840,10 @@ export function createGraphRenderer({
         ? (n._bpParentName.length > 18 ? `${n._bpParentName.slice(0, 17)}…` : n._bpParentName)
         : "";
       const bpStepPillHtml = isBpStep
-        ? `<span class="ic-bp-step-pill" title="Step inside blueprint '${esc(n._bpParentName)}'" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.01em;background:var(--ic-surface-subtle, var(--ic-surface-muted));color:var(--ic-text-secondary, var(--ic-text));border:1px solid var(--ic-border);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">BP · ${esc(shortBpName)}</span>`
+        ? `<span class="ic-bp-step-pill" title="Step inside blueprint '${esc(n._bpParentName)}'" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--puma-radius-badge, 4px);font-size:10px;font-weight:600;letter-spacing:.01em;background:var(--ic-surface-subtle, var(--ic-surface-muted));color:var(--ic-text-secondary, var(--ic-text));border:1px solid var(--ic-border);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">BP · ${esc(shortBpName)}</span>`
         : "";
       const roleChipHtml = nodeRole
-        ? `<span class="ic-role-chip" data-role-id="${esc(nodeRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;color:${esc(roleColor)};border:1px solid ${esc(roleColor)};background:color-mix(in srgb,${esc(roleColor)} 10%,transparent);">${esc(nodeRole.label)}</span>`
+        ? `<span class="ic-role-chip" data-role-id="${esc(nodeRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--puma-radius-badge, 4px);font-size:10px;font-weight:700;color:${esc(roleColor)};border:1px solid ${esc(roleColor)};background:color-mix(in srgb,${esc(roleColor)} 10%,transparent);">${esc(nodeRole.label)}</span>`
         : "";
       const badgesHtml = `<span class="ic-projection-badges">` +
         `<span class="ic-stage-pill" title="Planned execution stage ${meta.stageNumber}">S${meta.stageNumber}</span>` +
@@ -1885,9 +1968,22 @@ export function createGraphRenderer({
         const laneRoleColor = laneRole ? roleColorFor(laneRole.role_id, state.scenario.phone_roles) : "";
         const color = laneRoleColor || colorOfPhone(id);
         const laneRoleChip = laneRole
-          ? `<span class="ic-role-chip" data-role-id="${esc(laneRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;color:${esc(laneRoleColor)};border:1px solid ${esc(laneRoleColor)};background:color-mix(in srgb,${esc(laneRoleColor)} 10%,transparent);">${esc(laneRole.label)}</span>`
+          ? `<span class="ic-role-chip" data-role-id="${esc(laneRole.role_id)}" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--puma-radius-badge, 4px);font-size:10px;font-weight:700;color:${esc(laneRoleColor)};border:1px solid ${esc(laneRoleColor)};background:color-mix(in srgb,${esc(laneRoleColor)} 10%,transparent);">${esc(laneRole.label)}</span>`
           : "";
-        const phoneGlyphSvg = `<svg class="ic-lane-phone-glyph" viewBox="0 0 16 20" width="14" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.2" y="1.5" width="11.6" height="17" rx="2"/><circle cx="8" cy="15.3" r="0.9" fill="currentColor" stroke="none"/></svg>`;
+        const laneFrameHtml = renderLaneDeviceFrameHtml({
+          devId: id,
+          linkDeviceId: phone?.id ? String(phone.id) : "",
+          alias: name,
+          letter: laneLetter,
+          color,
+          dev: phone,
+          role: laneRole,
+          badgeCls: "ic-phone-lane-badge",
+          aliasCls: "ic-phone-lane-alias",
+          linkCls: "ic-phone-lane-device-link",
+          roleChipHtml: laneRoleChip,
+          useHeading: true,
+        });
         const tc = getTrackControl(id);
         const trackStateCls = `${tc.locked ? " is-track-locked" : ""}${tc.muted ? " is-track-muted" : ""}`;
         const cells = [];
@@ -1913,10 +2009,9 @@ export function createGraphRenderer({
         `</div>`;
         return `<section class="ic-phone-lane ic-timeline-track${trackStateCls}"${phone ? ` data-phone-lane="${esc(id)}"` : ""} style="--lane-device-color:${esc(color)};grid-template-columns:${colTemplate}">` +
           `<div class="ic-phone-lane-head">` +
-            `<div class="ic-phone-lane-brand">${phoneGlyphSvg}<span class="ic-phone-lane-badge">${esc(laneLetter)}</span></div>` +
-            `<h3><span class="ic-phone-lane-dot" style="background:${esc(color)}" aria-hidden="true"></span><span>${esc(name)}</span>${laneRoleChip}</h3>` +
+            laneFrameHtml +
             `<span class="ic-muted ic-phone-lane-saved-status">${esc(recordedPhoneStatus(phone))}</span>` +
-            (tc.muted ? `<span class="ic-muted-track-pill" title="Track is muted — skipped">Muted (skipped)</span>` : "") +
+            (tc.muted ? `<span class="ic-muted-track-pill" title="Track is muted, skipped">Muted (skipped)</span>` : "") +
             `<div class="ic-phone-lane-actions">` +
               (phone
                 ? `<button type="button" class="ic-btn-xs ic-lane-add" data-add-lane-step="${esc(id)}" aria-label="Add step to ${esc(name)}" aria-pressed="${state.phoneLanePlacement === id}">Add step</button>`
@@ -2353,7 +2448,7 @@ export function createGraphRenderer({
       };
     }
 
-    // Compute Device Swimlane Containers (Wada 179 Paper White lanes with solid Deep Lyons Blue left header block)
+    // Compute Device Swimlane Containers (neutral surface rail with 3px accent bar and minimal device frame)
     const nodesByDevice = new Map();
     for (const n of state.scenario.nodes || []) {
       const r = rects[n.id];
@@ -2373,14 +2468,16 @@ export function createGraphRenderer({
         const maxY = Math.max(...boxes.map((b) => b.y + b.h));
         const dev = deviceById(devId);
         const role = assignedLaneRole(state.scenario, devId);
+        const roleColor = role ? roleColorFor(role.role_id, state.scenario.phone_roles) : "";
+        const laneColor = roleColor || (dev ? resolvePhoneColor(dev.id, spectrumIds, dev.color || "#1C4286") : "#64748b");
         const alias = dev ? phoneDisplayName(dev, state.devices) : (role?.label || devId);
         const linkDeviceId = dev?.id
           ? String(dev.id)
           : (devId && devId !== "__unassigned__" && !String(devId).startsWith("role:") ? String(devId) : "");
-        rawBands.push({ devId, linkDeviceId, alias, minX, minY, maxX, maxY });
+        rawBands.push({ devId, linkDeviceId, alias, dev, role, laneColor, minX, minY, maxX, maxY });
       }
       rawBands.sort((a, b) => a.minY - b.minY);
-      const laneHeaderW = 112;
+      const laneHeaderW = 138;
       const padLeft = 24;
       const padRight = 30;
       const padY = 22;
@@ -2394,30 +2491,32 @@ export function createGraphRenderer({
       if (!hasVerticalOverlap) {
         const sharedLeft = Math.min(...rawBands.map((b) => b.minX)) - laneHeaderW - padLeft;
         const sharedRight = Math.max(...rawBands.map((b) => b.maxX)) + padRight;
-        const sharedWidth = Math.max(260, sharedRight - sharedLeft);
+        const sharedWidth = Math.max(290, sharedRight - sharedLeft);
         swimlanes = rawBands.map((band, idx) => {
           const top = band.minY - padY;
-          const height = Math.max(108, (band.maxY - band.minY) + padY * 2);
+          const height = Math.max(118, (band.maxY - band.minY) + padY * 2);
           const letter = String.fromCharCode(65 + (idx % 26));
           return { ...band, left: sharedLeft, top, width: sharedWidth, height, letter };
         });
       }
     }
 
-    const phoneGlyphSvg = `<svg class="ic-canvas-swimlane-phone" viewBox="0 0 16 20" width="15" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.2" y="1.5" width="11.6" height="17" rx="2"/><circle cx="8" cy="15.3" r="0.9" fill="currentColor" stroke="none"/></svg>`;
     const swimlanesHtml = swimlanes.map((lane) => {
-      const deviceHeadHtml = lane.linkDeviceId
-        ? `<button type="button" class="ic-canvas-swimlane-device-link" data-open-device-manager="${esc(lane.linkDeviceId)}" title="Open ${esc(lane.alias)} in Device Manager" aria-label="Open ${esc(lane.alias)} in Device Manager">` +
-            phoneGlyphSvg +
-            `<span class="ic-canvas-swimlane-alias">${esc(lane.alias)}</span>` +
-            `<span class="ic-canvas-swimlane-link-arrow" aria-hidden="true">↗</span>` +
-          `</button>`
-        : phoneGlyphSvg +
-          `<span class="ic-canvas-swimlane-alias" title="${esc(lane.alias)}">${esc(lane.alias)}</span>`;
-      return `<div class="ic-canvas-swimlane" data-canvas-lane="${esc(lane.devId)}" style="left:${lane.left}px;top:${lane.top}px;width:${lane.width}px;height:${lane.height}px">` +
+      const frameHtml = renderLaneDeviceFrameHtml({
+        devId: lane.devId,
+        linkDeviceId: lane.linkDeviceId,
+        alias: lane.alias,
+        letter: lane.letter,
+        color: lane.laneColor,
+        dev: lane.dev,
+        role: lane.role,
+        badgeCls: "ic-canvas-swimlane-badge",
+        aliasCls: "ic-canvas-swimlane-alias",
+        linkCls: "ic-canvas-swimlane-device-link",
+      });
+      return `<div class="ic-canvas-swimlane" data-canvas-lane="${esc(lane.devId)}" style="left:${lane.left}px;top:${lane.top}px;width:${lane.width}px;height:${lane.height}px;--lane-device-color:${esc(lane.laneColor)}">` +
         `<div class="ic-canvas-swimlane-head">` +
-          deviceHeadHtml +
-          `<span class="ic-canvas-swimlane-badge">${esc(lane.letter)}</span>` +
+          frameHtml +
         `</div>` +
       `</div>`;
     }).join("");

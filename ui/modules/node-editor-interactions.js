@@ -773,7 +773,30 @@ export function bindNodeEditorInteractions({
         const opts = devChoice.deviceId && devChoice.deviceId !== curNode.device_id
           ? { laneDeviceId: devChoice.deviceId }
           : {};
-        const spawned = spawnActionNode(foApp, foAct, curNode.x + 340, curNode.y + outCount * 116, curNode.id, null, opts);
+        const candX = Math.round(curNode.x + 340);
+        let candY = Math.round(curNode.y + outCount * 124);
+        const existingBoxes = (state.scenario.nodes || []).map((n) => {
+          const el = $(`.ic-node[data-node-id="${CSS.escape(n.id)}"]`);
+          return {
+            x: Number(n.x) || 0,
+            y: Number(n.y) || 0,
+            w: el?.offsetWidth || 276,
+            h: el?.offsetHeight || 108,
+          };
+        });
+        const newW = 276;
+        const newH = 108;
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const collides = existingBoxes.some((b) =>
+            candX < b.x + b.w + 24 &&
+            candX + newW + 24 > b.x &&
+            candY < b.y + b.h + 20 &&
+            candY + newH + 20 > b.y
+          );
+          if (!collides) break;
+          candY += 124;
+        }
+        const spawned = spawnActionNode(foApp, foAct, candX, candY, curNode.id, null, opts);
         if (spawned) {
           if (devChoice.roleId && devChoice.roleId !== spawned.device_role_id) {
             spawned.device_role_id = devChoice.roleId;

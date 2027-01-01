@@ -552,6 +552,30 @@ export function bindBoardInteractions({
       if (deviceId) onOpenDeviceManager({ deviceId });
       return;
     }
+    const assignLaneBtn = event.target.closest("[data-assign-lane-name]");
+    if (assignLaneBtn) {
+      event.stopPropagation();
+      event.preventDefault();
+      const laneId = String(assignLaneBtn.dataset.assignLaneName || "").trim();
+      const isRegistered = assignLaneBtn.dataset.laneRegistered === "1"
+        || Boolean(laneId && (state.devices || []).some((d) => d.id === laneId));
+      if (isRegistered && laneId) {
+        onOpenDeviceManager({ deviceId: laneId });
+        return;
+      }
+      const roleKey = laneId.startsWith("role:") ? laneId.slice(5) : "";
+      const laneNode = (state.scenario.nodes || []).find((n) => (
+        n.device_id === laneId
+        || (roleKey && n.device_role_id === roleKey)
+        || Object.values(n.blueprint?.role_bindings || {}).includes(laneId)
+      ));
+      if (laneNode && typeof openQuickDevicePicker === "function") {
+        openQuickDevicePicker(laneNode.id, assignLaneBtn);
+      } else {
+        onOpenDeviceManager({});
+      }
+      return;
+    }
     const renameBtn = event.target.closest("[data-rename-group]");
     if (renameBtn) {
       event.stopPropagation();
@@ -977,7 +1001,7 @@ export function bindBoardInteractions({
 
   // Canvas Pointer Interactions (Pan, Node Drag, Port Wire, Marquee Select, Quick Device Swap)
   vp.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("[data-open-device-manager], .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen], .ic-minimap")) return;
+    if (e.target.closest("[data-open-device-manager], [data-assign-lane-name], .ic-lane-assign-name, .ic-phone-lane-device-link, .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], [data-rename-group], .ic-group-title-btn, .ic-group-title-input, .ic-long-run-float, [data-long-run-reopen], .ic-minimap")) return;
     if (e.target.closest(".ic-top-controls, .ic-run-overlay, .ic-exec-popover, .ic-sound-wrap, .ic-bottom-controls, .ic-popover, .ic-suggestion-bar, .ic-test-stepper, .ic-rec-panel, .ic-plan-projection, .ic-minimap")) {
       return;
     }
@@ -1247,7 +1271,7 @@ export function bindBoardInteractions({
 
   // Double-click box -> contextual configuration card; double-click empty canvas -> quick action search
   vp.addEventListener("dblclick", (e) => {
-    if (e.target.closest("[data-open-device-manager], .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], .ic-node-phone-picker, [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) {
+    if (e.target.closest("[data-open-device-manager], [data-assign-lane-name], .ic-lane-assign-name, .ic-phone-lane-device-link, .ic-canvas-swimlane-device-link, [data-assign-blueprint-role], .ic-node-phone-picker, [data-rename-group], .ic-group-title-btn, .ic-group-title-input")) {
       e.stopPropagation();
       return;
     }

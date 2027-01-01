@@ -1259,20 +1259,19 @@ export function createNodeEditor({
         const parsedNum = Number(numRaw);
         const sliderVal = Number.isFinite(parsedNum) ? Math.max(min, Math.min(max, parsedNum)) : min;
         const srcOrigin = describeFieldSource(f.name, numRaw, resolved, Boolean(f.required));
-        const srcChipHtml = `<button type="button" class="ic-src-chip ${srcOrigin.cls}" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="${esc(srcOrigin.title)} — click to choose value source">` +
+        const srcChipHtml = `<button type="button" class="ic-src-chip ${srcOrigin.cls}" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="${esc(srcOrigin.title)} - click to choose value source">` +
           `<span aria-hidden="true">${srcOrigin.icon}</span><span>${esc(srcOrigin.label)}</span></button>`;
         return `<div class="ic-sc-zoom-slider" data-zoom-slider="in:${esc(f.name)}" data-zoom-default="${esc(resetTarget)}" data-zoom-min="${esc(String(min))}" data-zoom-max="${esc(String(max))}">` +
           `<div class="ic-sc-zoom-row">` +
             `<input type="range" class="ic-sc-zoom-range" data-range-for="in:${esc(f.name)}" min="${esc(String(min))}" max="${esc(String(max))}" step="${esc(String(step))}" value="${esc(String(sliderVal))}" aria-label="${esc(pm.display_name || f.label)} slider">` +
-            `<span class="ic-sc-token-wrap${hasValue(numRaw) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(defDisp)}" data-inherited-val="${isInherited ? esc(effVal) : ""}" title="${esc(fullTip)}">` +
+            `<span class="ic-sc-token-wrap ic-sc-zoom-num-wrap${hasValue(numRaw) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(defDisp)}" data-inherited-val="${isInherited ? esc(effVal) : ""}" title="${esc(fullTip)}">` +
               `<input type="text" class="ic-sc-token-input ic-sc-zoom-num" inputmode="decimal" ${attrs} value="${esc(numRaw)}" placeholder="${esc(ph || resetTarget)}">` +
               `<span class="ic-sc-var-badge" hidden><span class="ic-sc-var-kind-tag"></span><span class="ic-sc-var-text"></span><button type="button" class="ic-sc-var-clear" data-clear-var="in:${esc(f.name)}" title="Remove variable" aria-label="Remove variable">×</button></span>` +
-              `${srcChipHtml}` +
-              `<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button>` +
             `</span>` +
             `<button type="button" class="ic-btn-xs ic-sc-zoom-reset" data-zoom-reset="in:${esc(f.name)}" title="Reset to default (${esc(resetTarget)})">Reset</button>` +
           `</div>` +
           `<div class="ic-sc-zoom-labels"><span>${esc(minLbl)}</span><span>${esc(maxLbl)}</span></div>` +
+          `<div class="ic-sc-zoom-meta">${srcChipHtml}<button type="button" class="ic-sc-var-btn" data-open-var="in:${esc(f.name)}" data-var-kind="${esc(f.kind)}" title="Choose value source or Magic Variable" aria-label="Insert variable">{x}</button></div>` +
           `<div class="ic-sc-zoom-caption">Normalised control bar fraction (0.0 to 1.0). 0.5 is halfway through the bar, not 2x optical magnification.</div>` +
         `</div>`;
       }
@@ -1306,7 +1305,7 @@ export function createNodeEditor({
         ? `<div class="ic-sc-field-hint">ISO-8601 date/time (e.g. 2026-12-31T10:00:00)</div>`
         : "";
       const routePauseHintHtml = f.name === "speed" && /^(start_route|update_route_speed)/.test(act?.id || "")
-        ? `<div class="ic-sc-field-hint">0 km/h pauses the simulated route at the current location.</div>`
+        ? `<div class="ic-sc-field-hint">Unit: km/h. 0 = paused at the current simulated location.</div>`
         : "";
       return `<span class="ic-sc-token-wrap${hasValue(displayedVal) ? "" : " ic-sc-token-empty"}" data-field-wrap="in:${esc(f.name)}" data-field-kind="${esc(f.kind)}" data-field-req="${f.required ? "1" : "0"}" data-default-val="${esc(isListJson ? formatJsonListForDisplay(defDisp) : defDisp)}" data-inherited-val="${isInherited ? esc(String(isListJson ? formatJsonListForDisplay(effVal) : effVal)) : ""}" title="${esc(fullTip)}">` +
         `${inp}` +
@@ -1817,7 +1816,7 @@ export function createNodeEditor({
         const fkey = wrap.dataset.fieldWrap || "";
         const bare = fkey.slice(3);
         const inp = $(`[name="${CSS.escape(fkey)}"]`, wrap);
-        const chip = $(`.ic-src-chip`, wrap);
+        const chip = $(`.ic-src-chip`, wrap) || wrap.closest("[data-zoom-slider]")?.querySelector(".ic-src-chip");
         if (!inp || !chip) continue;
         const isReq = wrap.dataset.fieldReq === "1";
         const srcOrigin = describeFieldSource(bare, inp.value, form._resolvedContext, isReq);
@@ -1825,7 +1824,7 @@ export function createNodeEditor({
         if (chip.dataset.srcKey === nextKey) continue;
         chip.dataset.srcKey = nextKey;
         chip.className = `ic-src-chip ${srcOrigin.cls}`;
-        chip.title = `${srcOrigin.title} — click to choose value source`;
+        chip.title = `${srcOrigin.title} - click to choose value source`;
         const spans = chip.querySelectorAll("span");
         if (spans.length === 2) {
           spans[0].textContent = srcOrigin.icon;
